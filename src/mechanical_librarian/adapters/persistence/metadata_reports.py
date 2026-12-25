@@ -1237,6 +1237,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_activity_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_summary()
 
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_consent_summary()
+
     def field_effect_activity_data(
         self, limit: int = 50, *, include_events: bool = True
     ) -> dict[str, object]:

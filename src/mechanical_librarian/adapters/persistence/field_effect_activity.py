@@ -3872,8 +3872,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return self.field_effect_activity_data(1, include_events=False)
 
     @local_operation
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        """Read only the status the consent read states (#2517).
+
+        Its counts hold the waiting states alone, through the index that lists
+        them, and it leaves out the changes that need an owner action. Every
+        other read is the summary's own.
+        """
+        return self.field_effect_activity_data(
+            1, include_events=False, waiting_only=True
+        )
+
+    @local_operation
     def field_effect_activity_data(
-        self, limit: int = 50, *, include_events: bool = True
+        self,
+        limit: int = 50,
+        *,
+        include_events: bool = True,
+        waiting_only: bool = False,
     ) -> dict[str, object]:
         """Project a bounded value-free status and chronological audit ledger."""
         if (
@@ -3962,6 +3978,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 state: count
                 for state, count in self._connection.execute(
                     "SELECT state,count(*) FROM field_effects effect WHERE "
+                    + (
+                        f"effect.state IN {_FIELD_EFFECT_WAITING_STATES_SQL} AND "
+                        if waiting_only
+                        else ""
+                    )
                     + _FIELD_EFFECT_NOT_DEFERRED_SQL
                     # A read-back waiting for its lost connection is not
                     # applying: the connection's suspension counts it as held
@@ -3987,7 +4008,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _STOPPED_WRITE_WAITING_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
-            owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
+            owner_action = (
+                {}
+                if waiting_only
+                else {
+                    "owner_action_required": self._connection.execute(
+                        _OWNER_ACTION_COUNT_SQL
+                    ).fetchone()[0]
+                }
+            )
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
             cleanup = self._connection.execute(
@@ -4076,7 +4105,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ],
                 "counts": counts,
                 "retry_waiting": retry_waiting,
-                "owner_action_required": owner_action[0],
+                **owner_action,
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,
                 "report_documents": report_documents,
