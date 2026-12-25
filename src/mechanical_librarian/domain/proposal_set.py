@@ -7069,10 +7069,12 @@ _RESTATEMENT_LEADING_ARTICLE = re.compile(
 )
 _RESTATEMENT_ARTICLE_ONLY = re.compile(r"^(?:an?|the) ", re.IGNORECASE)
 _RESTATEMENT_TRAILING_NOUN = re.compile(
-    r" (?:novel|novella|novelette|story|book)$", re.IGNORECASE
+    r" (?:novel|novella|novelette|story|book)[\u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
+    re.IGNORECASE,
 )
 _RESTATEMENT_TRAILING_POSITION = re.compile(
-    rf"[ ,:-]{{1,3}}(?:{_SERIES_POSITION_WORD} ?)?#? ?{_SERIES_NUMBER}$", re.IGNORECASE
+    rf"[ ,:-]{{1,3}}(?:{_SERIES_POSITION_WORD} ?)?#? ?{_SERIES_NUMBER}[\u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
+    re.IGNORECASE,
 )
 
 
@@ -7092,7 +7094,8 @@ def subtitle_restates_series(value: object, series_names: tuple[str, ...]) -> bo
     """
     if type(value) is not str:
         return False
-    text = " ".join(value.split()).strip(" ,:;-")
+    # A spelling mark never stops a value from restating the series (#2554).
+    text = " ".join(without_spelling_marks(value).split()).strip(" ,:;-")
     if not text:
         return False
     if series_label_segment(text):

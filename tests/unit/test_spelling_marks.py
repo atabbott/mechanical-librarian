@@ -572,58 +572,79 @@ def test_marks_before_a_producer_suffix_are_no_name(credit: str) -> None:
     target_work_identity_context(target)
 
 
-@pytest.mark.parametrize("mark", ["\u200f", "\u200e", "\u00ad", "\u200d"])
+_TAIL_MARKS = ("\u200f", "\u200e", "\u00ad", "\u200d")
+
+
+@pytest.mark.parametrize("mark", _TAIL_MARKS)
 @pytest.mark.parametrize(
-    "title", ["Title (Book 1)", "Dune (Unabridged)", "Title [Retail]", "Title, Book 2"]
+    "family,title,clean",
+    [
+        ("bracket_source_tag", "Title [retail]", "Title"),
+        ("edition_label", "Title - 2nd Edition", "Title"),
+        ("parenthesized_year", "Title (2001)", "Title"),
+        ("parenthesized_series_name", "Title (Saga)", "Title"),
+        ("trailing_series_sequence", "Title, Book 2", "Title"),
+    ],
 )
-def test_a_mark_after_a_title_tail_still_lets_it_be_read(mark: str, title: str) -> None:
+def test_a_mark_after_a_title_tail_still_lets_it_be_read(
+    mark: str, family: str, title: str, clean: str
+) -> None:
     """A right-to-left mark after a closing bracket is how many Hebrew and
-    Arabic titles end; the series, recording or edition tail is still read."""
+    Arabic titles end; the tail is still read, with the mark before it or
+    after it."""
+    from mechanical_librarian.domain.work_identity import (
+        WorkTitleTransformationFamily,
+        apply_work_title_transformation,
+    )
+
+    kind = WorkTitleTransformationFamily(family)
+    assert apply_work_title_transformation(kind, title, ("Ada",)) == clean
+    for marked in (title + mark, title.replace(" (", f" {mark}(")):
+        cleaned = apply_work_title_transformation(kind, marked, ("Ada",))
+        assert cleaned is not None and title_key(cleaned) == title_key(clean), ascii(
+            marked
+        )
+
+
+@pytest.mark.parametrize("mark", _TAIL_MARKS)
+def test_an_election_reads_a_marked_tail(mark: str) -> None:
     from mechanical_librarian.domain.work_identity import (
         direct_work_title_election_matches,
     )
 
     def cleaned(value: str) -> list[str]:
-        return [
+        return sorted(
             title_key(match.clean_title)
             for match in direct_work_title_election_matches(value, ())
-        ]
+        )
 
-    assert cleaned(title + mark) == cleaned(title)
-    assert cleaned(title) or "(" not in title
+    for title in ("Title (Book 1)", "Dune (Unabridged)", "Title [retail]"):
+        assert cleaned(title), title
+        assert cleaned(title + mark) == cleaned(title), ascii(title + mark)
 
 
-@pytest.mark.parametrize("mark", ["\u200f", "\u00ad"])
-def test_a_marked_bracket_tail_is_not_an_explicit_contradiction(mark: str) -> None:
-    from mechanical_librarian.domain.metadata_report import (
-        ProviderCandidate,
-        WorkIdentityContradiction,
-        provider_candidate_work_identity_contradiction,
+@pytest.mark.parametrize("mark", _TAIL_MARKS)
+def test_a_marked_series_label_is_still_a_label(mark: str) -> None:
+    from mechanical_librarian.domain.proposal_set import subtitle_restates_series
+    from mechanical_librarian.domain.work_identity import (
+        other_language_position,
+        series_label_name,
+        series_label_segment,
     )
 
-    record = ProviderCandidate(
-        "record-1",
-        "work-0000000001",
-        (
-            _claim(
-                "hardcover",
-                "record-1",
-                ClaimKind.TITLE,
-                "Synthetic Title",
-                scope=ClaimScope.WORK,
-            ),
-        ),
-    )
-    for title in ("Synthetic Title (Book 1)", "Synthetic Title [Retail]"):
-        assert (
-            provider_candidate_work_identity_contradiction(
-                record, title + mark, (), fold_initials=True
-            )
-            is provider_candidate_work_identity_contradiction(
-                record, title, (), fold_initials=True
-            )
-            is WorkIdentityContradiction.UNAVAILABLE
-        ), ascii(title)
+    for label in ("Saga #3", "Saga No. 4", "Saga, Book 2"):
+        assert series_label_segment(label + mark), ascii(label)
+        assert series_label_name(label + mark) == "Saga", ascii(label)
+    assert other_language_position("Saga Band 3" + mark)
+    for subtitle in ("Saga 4", "Saga #2", "A Saga Novel", "The Saga Story"):
+        for marked in (subtitle + mark, mark + subtitle):
+            assert subtitle_restates_series(marked, ("Saga",)), ascii(marked)
+
+
+def test_library_search_keys_collapse_space_around_a_mark() -> None:
+    assert _review_casefold("a \u200f b") == _review_casefold("a b") == "a b"
+    assert _review_casefold("\u200f Title") == _review_casefold("Title \u200f")
+    assert _review_casefold(_review_casefold("a \u200f b")) == "a b"
 
 
 @pytest.mark.parametrize("spelled,plain", _SPELLED)

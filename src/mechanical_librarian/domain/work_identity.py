@@ -580,15 +580,11 @@ _RECORDING_FORMAT = re.compile(
 )
 # A whitespace token of single letters, each followed by a full stop.
 _DOTTED_INITIALS = re.compile(r"(?:[^\W\d_]\.)+")
-# Each title tail below may be followed by spelling marks as well as space:
-# a right-to-left mark after a closing bracket ends many Hebrew and Arabic
-# titles (#2554, ADR-0018).
-_BRACKET_SOURCE = re.compile(
-    r"[\t\n\r\f\v ]*\[[^\[\]]{1,80}\][\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
-)
-_ELECTION_BRACKET_SOURCE = re.compile(
-    r"[\t\n\r\f\v ]*\[(?P<tag>[^\[\]]{1,80})\][\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
-)
+# Space, or a spelling mark, around a title's tail: a right-to-left mark
+# after a closing bracket ends many Hebrew and Arabic titles (#2554, ADR-0018).
+_GAP = r"[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*"
+_BRACKET_SOURCE = re.compile(rf"{_GAP}\[[^\[\]]{{1,80}}\]{_GAP}$")
+_ELECTION_BRACKET_SOURCE = re.compile(rf"{_GAP}\[(?P<tag>[^\[\]]{{1,80}})\]{_GAP}$")
 _ELECTION_BRACKET_SOURCE_TAGS = frozenset({"retail"})
 _EDITION = re.compile(
     r"[\t\n\r\f\v ]*(?:[-,:][\t\n\r\f\v ]*)?"
@@ -597,9 +593,7 @@ _EDITION = re.compile(
     r"(?:edition|ed\.)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
-_PAREN = re.compile(
-    r"[\t\n\r\f\v ]*\(([^()]*)\)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
-)
+_PAREN = re.compile(rf"{_GAP}\(([^()]*)\){_GAP}$")
 # The one closed series-marker vocabulary every series position grammar reads.
 _SERIES_WORD = r"(?:book|volume|vol\.?|part)"
 _SERIES_MARKER = re.compile(
@@ -644,7 +638,7 @@ _LEADING_NUMBER = re.compile(r"[0-9]{1,3} (?P<rest>[^\W\d_].*)")
 # A position the shared series grammar above does not spell: "Saga #3", "No. 4".
 _POSITION_NUMBER = re.compile(
     r"(?:^|[\t\n\r\f\v ])(?:#|no\.?[\t\n\r\f\v ]*#?)[\t\n\r\f\v ]*"
-    r"[0-9]{1,3}(?:\.[0-9]{1,2})?$",
+    rf"[0-9]{{1,3}}(?:\.[0-9]{{1,2}})?{_GAP}$",
     re.IGNORECASE,
 )
 _SPACED_DASHES = (" - ", " – ", " — ")
