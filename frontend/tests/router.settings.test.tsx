@@ -4000,7 +4000,79 @@ describe('restore point offer after a replaced key or password', () => {
     expect(within(region).getByRole('status')).toHaveTextContent(passwordLine)
     await user.click(within(region).getByRole('button', { name: 'Keep restore point' }))
     expect(offer()).not.toBeInTheDocument()
+    // Focus goes to the section, never to the page.
+    expect(window.document.querySelector('.settings-route')).toHaveFocus()
     expect(http.deleteRestorePoint).not.toHaveBeenCalled()
+  })
+
+  it('offers nothing while the restore point question is already open', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    expect(screen.getByText('Delete the restore point? It cannot be undone.')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    await user.type(
+      screen.getByLabelText('Current password', { selector: 'input' }),
+      'old horse battery',
+    )
+    for (const label of ['New password', 'Confirm new password'])
+      await user.type(
+        screen.getByLabelText(label, { selector: 'input' }),
+        'correct horse battery staple',
+      )
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    expect(
+      await screen.findByText('Password changed. Every other browser was signed out.'),
+    ).toBeVisible()
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it('offers the delete when a key save has no answer', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    http.writeSettings = vi.fn(async () => {
+      throw new AmbiguousMutationError()
+    })
+    renderRoute('/settings?group=providers', http)
+    await user.click(await screen.findByRole('button', { name: 'Replace Hardcover API key' }))
+    await user.type(screen.getByLabelText('Replacement Hardcover API key'), 'new-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+  })
+
+  it.each([
+    ['a replaced key', 'Anthropic', true],
+    ['a first key', 'OpenAI', false],
+  ])('offers the delete after a reviewer key only for %s', async (_case, service, offers) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    const anthropicOnly = { anthropic: true, openai: false, openrouter: false }
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(3, { keys_configured: anthropicOnly }))
+    http.configureLab = vi.fn(async () =>
+      labsAt(4, { keys_configured: { anthropic: true, openai: true, openrouter: false } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow(service))
+    if (offers) await user.click(row.getByRole('button', { name: 'Replace key' }))
+    await user.type(row.getByLabelText(`${service} API key`), 'sk-synthetic')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    await waitFor(() => expect(http.configureLab).toHaveBeenCalledOnce())
+    if (offers) {
+      const region = await screen.findByRole('region', { name: 'Restore point notice' })
+      expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    } else {
+      expect(await row.findByText('Key saved')).toBeVisible()
+      expect(offer()).not.toBeInTheDocument()
+    }
   })
 
   it('offers the delete after a reviewer key is removed', async () => {

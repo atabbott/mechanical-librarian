@@ -428,6 +428,9 @@ export default function SettingsPage() {
   )
 }
 
+// A replaced or cleared key leaves its earlier value in the restore point (#2770).
+const replacesKey = (sent: SettingsWrite) => sent.secrets.some((item) => item.operation !== 'set')
+
 const SettingsEditor = ({
   view,
   passwordForm,
@@ -511,11 +514,10 @@ const SettingsEditor = ({
     mutationFn: (value: SettingsWrite) => http.writeSettings(value),
     retry: false,
     onSuccess: (value, sent) => {
-      // A replaced or cleared key leaves its earlier value in the restore point.
-      if (sent.secrets.some((item) => item.operation !== 'set')) setReplaced('key')
+      if (replacesKey(sent)) setReplaced('key')
       onSaved(value)
     },
-    onError: (error) => {
+    onError: (error, sent) => {
       // A newer build refuses the save with a 409 too; it is not a conflict to rebase.
       if (error instanceof BuildMismatchError) {
         setBuildStale(true)
@@ -530,6 +532,8 @@ const SettingsEditor = ({
         (error instanceof ApiError && (error.status === 0 || error.status >= 500))
       ) {
         setStatus('uncertain')
+        // The offer deletes nothing, so a key that may have been replaced is enough.
+        if (replacesKey(sent)) setReplaced('key')
         onUncertain()
       } else {
         setStatus('failed')
@@ -734,7 +738,8 @@ const SettingsEditor = ({
           <p>To change a locked value, edit the file and restart Mechanical Librarian.</p>
         </section>
       ) : null}
-      {replaced === null || restorePoint[0].kind !== 'idle' ? null : (
+      {/* Hidden while an import links: the offer's Delete would leave its sheet. */}
+      {replaced === null || restorePoint[0].kind !== 'idle' || importBusy ? null : (
         <RestorePointOffer
           http={http}
           replaced={replaced}
@@ -743,7 +748,11 @@ const SettingsEditor = ({
             restorePoint[1]({ kind: 'confirming', revision, offered: true })
             if (active !== 'access') void navigate({ search: { group: 'access' } })
           }}
-          onDismiss={() => setReplaced(null)}
+          onDismiss={() => {
+            // The offer leaves the page, so focus goes to the section rather than the page.
+            setReplaced(null)
+            routeSection.current?.focus({ preventScroll: true })
+          }}
         />
       )}
       {settled ? (

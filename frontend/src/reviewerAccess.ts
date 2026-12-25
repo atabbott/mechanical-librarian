@@ -130,7 +130,12 @@ export const reviewerMutationFailure = (
   return lab ?? failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.'
 }
 
-export const useReviewerAccess = (http: ReviewHttp) => {
+/**
+ * `onKeyReplaced` runs once a saved key is replaced or removed, even when the
+ * row has left the page meanwhile, so Settings can offer the restore point's
+ * delete (#2770).
+ */
+export const useReviewerAccess = (http: ReviewHttp, onKeyReplaced?: () => void) => {
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['reviewer-access'] as const,
@@ -198,6 +203,13 @@ export const useReviewerAccess = (http: ReviewHttp) => {
       }
     },
     retry: false,
+    // Whether the key this action replaces or removes was saved when it was sent.
+    onMutate: (action) =>
+      action.kind === 'key' || action.kind === 'remove'
+        ? action.service === 'openrouter'
+          ? query.data?.openrouter_key_configured === true
+          : labs.data?.keys_configured[action.service] === true
+        : false,
     // A stale refusal or a lost answer reads both views again.
     onError: async (error) => {
       if (
@@ -206,7 +218,8 @@ export const useReviewerAccess = (http: ReviewHttp) => {
       )
         await readBoth()
     },
-    onSuccess: (result) => {
+    onSuccess: (result, _action, replacedSavedKey) => {
+      if (replacedSavedKey) onKeyReplaced?.()
       if ('view' in result) {
         queryClient.setQueryData(['reviewer-access'], result.view)
         void queryClient.invalidateQueries({ queryKey: labsKey })
