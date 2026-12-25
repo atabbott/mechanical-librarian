@@ -4089,6 +4089,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/covers/calibration"),
         ("get", "/api/v1/covers/replaced"),
         ("get", "/api/v1/covers/earlier-choice"),
+        ("get", "/api/v1/covers/history-choice"),
         ("get", "/api/v1/covers/taste"),
         ("get", "/api/v1/covers/taste/preview"),
         ("post", "/api/v1/covers/taste/retry"),
@@ -4829,6 +4830,11 @@ def test_browser_transport_hsts_in_early_failures(mode: str, failure: str) -> No
             ("x-forwarded-host", "review.test"),
             ("x-forwarded-proto", "https"),
             ("forwarded", "proto=https"),
+        ],
+        [
+            ("host", "review.test"),
+            ("x-forwarded-host", "review.test"),
+            ("x-forwarded-proto", "http"),
         ],
     ],
 )

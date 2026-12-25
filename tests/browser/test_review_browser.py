@@ -122,6 +122,7 @@ from tests.support.audiobook_reports import (
     asin_lane_observation,
     chapter_runtime_report,
     corroborated_audiobook_report,
+    set_aside_sidecars,
 )
 from tests.support.cover_operations import (
     automatic_switch,
@@ -235,7 +236,10 @@ _DEFAULT_SETTINGS_DOCUMENT = OwnerSettingsDocument.model_validate(
 
 
 def _publish_audiobook(
-    repository: Any, chapter_runtime: bool = False, companion_admission: bool = False
+    repository: Any,
+    chapter_runtime: bool = False,
+    companion_admission: bool = False,
+    sidecars_set_aside: bool = False,
 ) -> None:
     """Publish one audiobook exactly as preparation does, and stop there.
 
@@ -278,7 +282,11 @@ def _publish_audiobook(
                 MetadataLookup(ProviderQueryKind.ASIN, inspection.claims),
             ),
         ),
-        audio=inspection.audio,
+        # Every reason a file beside the audio is set aside, for Media
+        # health to name (#1795).
+        audio=replace(inspection.audio, sidecars=set_aside_sidecars())
+        if sidecars_set_aside
+        else inspection.audio,
     )
     if chapter_runtime:
         base = chapter_runtime_report(chapter_rows_omitted=True)
@@ -604,6 +612,7 @@ def _server(
     preparation: bool = False,
     preparation_terminal: bool = False,
     audiobook: bool = False,
+    sidecars_set_aside: bool = False,
     audiobook_case: bool = False,
     chapter_runtime: bool = False,
     companion_admission: bool = False,
@@ -1517,7 +1526,9 @@ def _server(
         if provider_recovery:
             repository.persist_shadow_outcome(extra_case, 3)
     if audiobook:
-        _publish_audiobook(repository, chapter_runtime, companion_admission)
+        _publish_audiobook(
+            repository, chapter_runtime, companion_admission, sidecars_set_aside
+        )
     if audiobook_case:
         _publish_audiobook_case(repository, chapter_runtime, companion_admission)
     listener_port = ReservedPort() if transport_mode == "proxy" else port
@@ -7182,6 +7193,108 @@ def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
                 expect(health).to_contain_text("12 h of local audio, 8 h shorter")
                 expect(health).to_contain_text("within 1 min 30 s")
                 expect(health).to_contain_text("Audible product B0SYNE7P1K")
+            browser.close()
+        assert errors == []
+
+
+def test_recorded_evidence_names_the_files_set_aside_beside_the_audio() -> None:
+    """Media health says which files beside the audio were set aside, and why.
+
+    One entry per reason, after the media's own observation, each naming its
+    files and giving one sentence (#1795). The section stays readable at 320
+    px with 200% text: the long unbroken box-set name wraps and nothing
+    scrolls sideways.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook=True,
+                    sidecars_set_aside=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Recorded audiobook")
+                page.get_by_role(
+                    "button", name=re.compile("^Recorded audiobook")
+                ).click()
+                evidence = page.get_by_role("region", name="Recorded evidence")
+                health = evidence.get_by_role("region", name="Media health")
+                expect(health).to_be_visible()
+                items = health.get_by_role("listitem")
+                expect(items).to_have_count(10)
+                expect(items.nth(0)).to_contain_text("Shorter than the edition")
+                expect(items.nth(1)).to_have_text(
+                    "metadata.abs and metadata.json"
+                    "Not used because Audiobookshelf writes them from its own"
+                    " record of this audiobook."
+                )
+                expect(items.nth(7)).to_have_text(
+                    "Recorded audiobook.metadata.json"
+                    "Its ASIN is not in the audio files’ tags, so its ASIN,"
+                    " narrators, performance and language were not used."
+                )
+                expect(items.nth(9)).to_have_text(
+                    "Recorded audiobook.metadata.json, Recorded audiobook.nfo, and"
+                    " Recorded audiobook.opf"
+                    "These files disagree on the description, so no file’s value"
+                    " was used."
+                )
+                # Nothing was set aside from the file that only repeated the
+                # target, or from the one a byte-order mark hid a refusal in.
+                expect(health).not_to_contain_text("Language.opf")
+                expect(health).not_to_contain_text("Marked.nfo")
+                expect(health).not_to_contain_text("sidecar")
+
+                page.set_viewport_size({"width": 320, "height": 640})
+                set_root_text(page, "200%")
+                expect(health).to_be_visible()
+                long_name = health.get_by_text(
+                    "RecordedAudiobookCompleteBoxSetBooksOneThroughNineUnabridged.opf",
+                    exact=True,
+                )
+                geometry = long_name.evaluate(
+                    """node => {
+                      const box = node.getBoundingClientRect();
+                      const range = document.createRange();
+                      range.selectNodeContents(node);
+                      const lines = new Set(
+                        [...range.getClientRects()].map(rect => Math.round(rect.top))
+                      ).size;
+                      return {right: box.right, lines};
+                    }"""
+                )
+                assert geometry["lines"] > 1, geometry
+                assert geometry["right"] <= 320, geometry
+                assert page.evaluate("document.documentElement.scrollWidth") <= 320
             browser.close()
         assert errors == []
 
@@ -15217,13 +15330,24 @@ def test_review_complete_comes_into_view_and_fits_its_card() -> None:
             page.goto(f"{origin}/library?lens=all&preview={case_id}")
             heading = page.get_by_role("heading", name="Review complete", exact=True)
             choice = page.locator(".decision-canvas [role=radio][aria-checked=false]")
+            group = page.locator(".decision-canvas [role=radiogroup]")
             while not heading.count():
+                asked = group.get_attribute("aria-label")
                 choice.first.focus()
                 with page.expect_response(
                     lambda response: response.url.endswith("/decisions")
                 ):
                     page.keyboard.press("Space")
-                expect(heading.or_(choice.first)).to_be_visible()
+                # The decided field keeps its other option on screen until the
+                # next field, or Review complete, takes its place.
+                expect(
+                    heading.or_(
+                        page.locator(
+                            f".decision-canvas [role=radiogroup]:not([aria-label={json.dumps(asked)}])"
+                            " [role=radio][aria-checked=false]"
+                        ).first
+                    )
+                ).to_be_visible()
             failures = []
             for theme in ("light", "dark"):
                 toggle = page.get_by_role("button", name=f"Use {theme} mode")

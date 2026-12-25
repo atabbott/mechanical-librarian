@@ -7,6 +7,7 @@ read one description of the recording rather than two (#966).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from mechanical_librarian.application.metadata_report import (
@@ -16,7 +17,15 @@ from mechanical_librarian.application.metadata_report import (
     with_lane_dispatch,
 )
 from mechanical_librarian.domain import human_decision
-from mechanical_librarian.domain.audio_inspection import AudioChapter
+from mechanical_librarian.domain.audio_inspection import (
+    AudioChapter,
+    AudioInspectionField,
+    AudioSidecarBinding,
+    AudioSidecarByteOrderMark,
+    AudioSidecarDigest,
+    AudioSidecarKind,
+    AudioSidecarRefusal,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
@@ -66,6 +75,7 @@ __all__ = [
     "qualified_audiobook",
     "recording_lookup_hint_report",
     "retained_recorded_only_decision",
+    "set_aside_sidecars",
 ]
 
 
@@ -270,6 +280,7 @@ def admitted_audiobook_report(
     content_digest: str = "b" * 64,
     additional_providers: tuple[ProviderObservation, ...] = (),
     chapters: tuple[AudioChapter, ...] = (),
+    sidecars: tuple[AudioSidecarDigest, ...] = (),
 ) -> MetadataReport:
     """One published recording whose work identity the runtime band admits.
 
@@ -293,7 +304,75 @@ def admitted_audiobook_report(
                 key=lambda value: value.provider,
             )
         ),
-        audio=single_track_audio_facts(content_digest, chapters=chapters),
+        audio=replace(
+            single_track_audio_facts(content_digest, chapters=chapters),
+            sidecars=sidecars,
+        ),
+    )
+
+
+def set_aside_sidecars() -> tuple[AudioSidecarDigest, ...]:
+    """A manifest with every reason a file beside the audio is set aside (#1795).
+
+    Each of the six ending reasons once (Audiobookshelf's record twice, and
+    one long unbroken name), an edition file, a series position two files
+    dispute and a description three do, and two files nothing was set aside
+    from: one repeating the target's language and one whose byte-order mark
+    hid a refusal.
+    """
+    folder = AudioSidecarBinding.FOLDER
+    opf, nfo = AudioSidecarKind.OPF, AudioSidecarKind.NFO
+    record = AudioSidecarKind.AUDIOBOOKSHELF_RECORD
+    refused = AudioSidecarRefusal
+    disputed = (AudioInspectionField.SERIES_SEQUENCE, AudioInspectionField.DESCRIPTION)
+    entries = (
+        ("Author interview.nfo", nfo, (refused.OTHER_BOOK,), ()),
+        ("Folder notes.nfo", nfo, (refused.SHARED_FOLDER,), ()),
+        ("R. F. Author.opf", opf, (refused.INITIALS_SPELLING,), ()),
+        ("Recorded audiobook.cue", AudioSidecarKind.CUE, (refused.OTHER_FILE,), ()),
+        (
+            "Recorded audiobook.metadata.json",
+            AudioSidecarKind.LIBATION,
+            (refused.OTHER_EDITION, refused.SIDECARS_DISAGREE),
+            (AudioInspectionField.DESCRIPTION,),
+        ),
+        ("Recorded audiobook.nfo", nfo, (refused.SIDECARS_DISAGREE,), disputed),
+        ("Recorded audiobook.opf", opf, (refused.SIDECARS_DISAGREE,), disputed),
+        (
+            "RecordedAudiobookCompleteBoxSetBooksOneThroughNineUnabridged.opf",
+            opf,
+            (refused.COLLECTION,),
+            (),
+        ),
+        ("metadata.abs", record, (refused.TARGET_RECORD,), ()),
+        ("metadata.json", record, (refused.TARGET_RECORD,), ()),
+    )
+    return tuple(
+        sorted(
+            (
+                *(
+                    AudioSidecarDigest(
+                        name, f"{index:064x}", kind, folder, codes, disputed=fields
+                    )
+                    for index, (name, kind, codes, fields) in enumerate(entries)
+                ),
+                AudioSidecarDigest(
+                    "Language.opf",
+                    "e" * 64,
+                    opf,
+                    folder,
+                    echoed=(AudioInspectionField.LANGUAGE,),
+                ),
+                AudioSidecarDigest(
+                    "Marked.nfo",
+                    "f" * 64,
+                    nfo,
+                    folder,
+                    byte_order_mark=AudioSidecarByteOrderMark((refused.OTHER_BOOK,)),
+                ),
+            ),
+            key=lambda entry: entry.name,
+        )
     )
 
 

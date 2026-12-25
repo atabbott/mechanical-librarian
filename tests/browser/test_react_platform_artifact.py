@@ -1410,14 +1410,19 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
 
         for case_id, label, retry in (
             ("case-1", "Visual review complete", False),
+            # case-2 is an audiobook, whose covers are never reviewed
+            # visually, so no retry is offered (#2320).
             (
                 "case-2",
                 "Visual review is unavailable.",
-                True,
+                False,
             ),
+            # No reviewer was asked for this cover, so it is a manual
+            # comparison; a reviewer is connected now, so it can be retried
+            # (#2320).
             (
                 "case-3",
-                "Visual review is unavailable.",
+                "Manual cover comparison",
                 True,
             ),
         ):
