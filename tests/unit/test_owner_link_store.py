@@ -50,6 +50,7 @@ from tests.support.metadata_report_schemas import (
     WITHOUT_UNREAD_REVIEW_WORK_SQL,
     set_pre_2038_schema,
     undo_2038_tables,
+    undo_2252_field_facts,
 )
 
 ITEM = OwnerLinkItem("abs", "Books", "item-1")
@@ -834,6 +835,7 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             + ";"
             + "".join(sql + ";" for (sql,) in kept)
         )
+        undo_2252_field_facts(connection)
         rows = connection.execute(
             "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
             "ORDER BY type,name"

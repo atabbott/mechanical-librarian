@@ -27,7 +27,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -946,7 +946,7 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
             ProviderStatus.RATE_LIMITED,
             category="http_429",
             retryable=True,
-            retry_after=bounded_retry_after(
+            retry_after=retry_after_seconds(
                 facts.headers.get("retry-after"), now=facts.now
             ),
         )
@@ -1175,6 +1175,9 @@ def _series(
         sequence = item.get("sequence")
         if type(sequence) is int and not isinstance(sequence, bool):
             sequence = str(sequence)
+        elif type(sequence) is str and not sequence.strip():
+            # Audible states an unnumbered membership as a blank position.
+            sequence = None
         memberships.append((title, sequence))
     return tuple(memberships) or ((None, None),)
 

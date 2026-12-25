@@ -92,6 +92,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_DEFERRED_SQL,
     _FIELD_EFFECT_READY_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
+    _READING_REPLACED_EFFECT_SQL,
     _STOPPED_WRITE_WAITING_SQL,
     _resume_offer_sql,
 )
@@ -1286,7 +1287,8 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
     @local_operation
     def field_effect_deferred(self, plan_id: str) -> bool:
         """Whether this ready effect waits for its authority to return, or one
-        being read back waits for its work's book link to be read (#2246)."""
+        being read back waits for its work's book link to be read (#2246) or
+        for the work's new report to be admitted (#2325)."""
         try:
             return (
                 self._connection.execute(
@@ -1294,9 +1296,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     + _FIELD_EFFECT_READY_STATES_SQL
                     + " AND "
                     + _FIELD_EFFECT_DEFERRED_SQL
-                    + " OR state='reconciling' AND "
+                    + " OR state='reconciling' AND ("
                     + _LINK_UNREAD_EFFECT_SQL
-                    + ")",
+                    + " OR "
+                    + _READING_REPLACED_EFFECT_SQL
+                    + "))",
                     (plan_id,),
                 ).fetchone()
                 is not None

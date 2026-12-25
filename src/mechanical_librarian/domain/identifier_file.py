@@ -267,13 +267,16 @@ def classify_identifier(medium: str, value: str) -> tuple[OwnerLinkScope, str] |
 
 
 def _isbn(value: str) -> str | None:
-    """`None` when not ISBN-shaped, `""` when its checksum fails, else ISBN-13."""
+    """`None` when not ISBN-shaped; `""` when its checksum fails or thirteen
+    digits start with neither 978 nor 979; else its ISBN-13."""
     if _ISBN_SHAPE.fullmatch(value) is None:
         return None
     try:
-        return owner_isbn(value.replace("-", ""))
+        family = owner_isbn(value.replace("-", ""))
     except OwnerLinkError:
         return ""
+    # Thirteen digits with a valid check digit are an ISBN only under 978 or 979.
+    return family if family.startswith(("978", "979")) else ""
 
 
 def display_text(value: str) -> str:

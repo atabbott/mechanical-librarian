@@ -23,22 +23,12 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import cast
 
 import pytest
 
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
-from mechanical_librarian.adapters.field_effect_fakes import (
-    FakeBackupReadiness,
-    FakeCapabilityObserver,
-    FakeDependencyCurrentness,
-    FakeForwardReevaluation,
-    FakeTargetService,
-    PrivateCoverRecoveryStore,
-)
-from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -46,16 +36,8 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
-from mechanical_librarian.application.field_effects import (
-    GuardedFieldApplication,
-    TargetEffectResult,
-)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
-from mechanical_librarian.domain.field_effect import (
-    FieldEffectOperation,
-    FieldEffectPlan,
-)
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
@@ -65,12 +47,13 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from tests.support.field_effects import Clock
 from tests.support.prepared_library import Library as _Library
-from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import library as library
+from tests.support.waiting_writes import FieldLane as _FieldLane
+from tests.support.waiting_writes import decision_plans as _decision_plans
+from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
 from tests.unit.test_waiting_plan_identity import (
     _cleanup,
     _CoverLane,
-    _decision_plans,
     _signals,
     _waiting_cover,
 )
@@ -82,82 +65,6 @@ _WRITE_RECOVERING = {
     ("automatic_recovery", "in_progress"),
     ("automatic_recovery", "reconciliation"),
 }
-
-
-class _FieldLane:
-    """The library fixture's applier, with its connection observable."""
-
-    def __init__(self, library: _Library, tmp_path: Path) -> None:
-        repository = library.root
-        self.target = FakeTargetService()
-        self.capability = FakeCapabilityObserver("c" * 64)
-        authority = PersistedFieldEffectAuthority(repository)
-        service = GuardedFieldApplication(
-            repository,
-            self.target,
-            FakeBackupReadiness(),
-            self.capability,
-            authority,
-            FakeDependencyCurrentness(),
-            PersistedEffectConsent(repository),
-            PrivateCoverRecoveryStore(tmp_path / "recovery", lambda _: b"old"),
-            FakeForwardReevaluation(),
-            lambda: library.now[0],
-        )
-        self.scheduler = ContinuousGuardedApplication(
-            repository,
-            {("primary", "ebooks"): service},
-            {("primary", "ebooks"): self.capability},
-            authority,
-            (("primary", "ebooks"),),
-            lambda: library.now[0],
-            lambda *_: None,
-        )
-        self.sent: list[str] = []
-        apply = self.target.apply
-
-        def counted(plan: FieldEffectPlan) -> TargetEffectResult:
-            self.sent.append(plan.plan_id)
-            return apply(plan)
-
-        self.target.apply = counted  # type: ignore[method-assign]  # reason: the fake's write is the seam counted here, so a closed plan is proven to send nothing.
-
-    def wait(self, library: _Library, decision_id: str) -> str:
-        """Plan the decision, then lose the connection before it is written."""
-        self.scheduler.schedule()
-        operation = next(
-            value
-            for value in (
-                FieldEffectOperation.from_json(document)
-                for (document,) in library.root._connection.execute(
-                    "SELECT document FROM field_effects WHERE decision_id=?",
-                    (decision_id,),
-                ).fetchall()
-            )
-        )
-        self.target.seed(operation.plan)
-        self.capability.category = "connection_unavailable"
-        self.scheduler._run_until_idle()
-        assert _decision_plans(library.root, decision_id) == [
-            (operation.plan.plan_id, "stale", "connection")
-        ]
-        return operation.plan.plan_id
-
-    def reconnect(self) -> None:
-        self.capability.category = "allowed"
-        for _ in range(4):
-            self.scheduler.wake()
-            self.scheduler._run_until_idle()
-
-    def waiting_rows(self) -> list[tuple[object, object]]:
-        """Activity's change rows, as the reviewer reads them."""
-        activity = self.scheduler.activity(
-            search=None, event_type="all", range_days=30, page=1, page_size=25
-        )
-        return [
-            (event.get("change_id"), event.get("state"))
-            for event in cast(list[dict[str, object]], activity["events"])
-        ]
 
 
 def _changed_policy(library: _Library, at: int) -> None:
@@ -198,19 +105,6 @@ def _pending(repository: SQLiteMetadataReportRepository, decision_id: str) -> bo
         json.loads(document)["decision_id"] == decision_id
         for document in repository.pending_field_effect_decision_documents(100)
     )
-
-
-def _owner_decision_id(library: _Library) -> str:
-    case = library.case()
-    destination = next(
-        str(value)
-        for _, value in library.attention()
-        if value in {proposal["destination"] for proposal in case.proposals}
-    )
-    decision = _accept(case, destination, "waiting-owner-write", 11)
-    library.root.record_human_decision(decision)
-    library.root.grant_field_effect_consents("primary", ("ebooks",), (destination,), 12)
-    return decision.decision_id
 
 
 @pytest.mark.parametrize("origin", ["automatic", "owner"])

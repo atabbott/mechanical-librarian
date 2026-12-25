@@ -16,6 +16,7 @@ database; see [SQLite topology](../architecture/sqlite-topology.md).
 | `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
 | `GET /health/owner` | None | `200 ok` when nothing waits on you; `503 needs_owner` when unattended work has stopped until you act, checked once a minute; the same word as `/health/ready` while not ready. The waiting page answers `503 needs_owner`. |
 
+First-run setup serves `/health/ready` only, not the other two.
 The container's own health check reads `/health/ready`; see
 [deployment](deployment.md#starting-stopping-and-restarting).
 
@@ -127,11 +128,13 @@ as before.
 
 ## Log lines
 
-The service writes single-line JSON events to stderr. Nothing configures Python
-`logging`; these lines are always on and have no switch. Each write is best
+The service writes single-line JSON events to stderr. These lines are always
+on and have no switch. Stderr also carries the web server's own plain-text
+lines for start, stop and errors, the one line of a refused start and any
+traceback; requests are not logged. Each event write is best
 effort: a failed write never changes preparation, dispatch, settlement or
-recovery. Lines carry no title, author, query, URL, response body, exception
-text, credential or path.
+recovery. Event lines carry no title, author, query, URL, response body,
+exception text, credential or path; a traceback can.
 
 | `event` | Written when |
 | --- | --- |
@@ -148,13 +151,15 @@ text, credential or path.
 | `identifier_import` | An identifiers file preview, import or withdrawal finished. `action` is `preview`, `import` or `withdraw`; `outcome` is `previewed`, `recorded`, `replayed`, a refusal code or `failed`; `rows` counts the file's rows and `linked` the links made or withdrawn. Never a path, row, title or item ID. |
 | `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one, which a start logs as `upgrade_waiting`. Never a table or index name. |
 | `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it), or `regenerated`, once the run is saved. An interrupted run logs only `started`. Never a count, title or path. |
-| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped` or `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`). |
+| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped`, `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`) or `reset` (the upgrade resets records it cannot keep and waits for the owner password on the page). |
 | `store_set_aside` | A container start found a database other than the application database in another build's schema, and moved it to `/data/set-aside/`; the server creates a fresh one when it next opens that store. `store` is `catalogue`, `provider_recovery`, `review_sessions`, `provider_responses`, `reviewer_answers` or `cover_downloads`. |
 | `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier. `store` is one of the `store_set_aside` values. Never a path or a date. |
 | `restore_point_delete` | Delete restore point in Settings passed the Host, Origin, session, build and CSRF checks and reached the delete; a request those checks refuse writes none. `outcome` is `deleted`, `absent` (nothing was kept), `changed` (the restore point changed since the page read it), `unsafe` (the folder is not a private folder Mechanical Librarian made, or holds something it did not make) or `failed`. |
 | `restore_point_lapse` | The server deleted, or tried to delete, the restore point 30 days after its newest copy was taken. `outcome` is `deleted`, `changed` (it changed during the delete), `unsafe` (the folder is not one Mechanical Librarian made) or `failed`; it tries again within an hour. Never a path or a date. |
 | `reviewer_answer_store` | The reviewer-answer store could not be used, so a request was sent or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept answer failed its check and was deleted) or `answer_refused` (a kept answer failed admission, was deleted and the request was sent). It carries only `reviewer_task`, when known. |
 | `cover_download_store` | The cover-download store could not be used, so a cover was downloaded or a download was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept cover failed its check and was deleted) or `copy_refused` (the decoder refused a kept cover, which was deleted and downloaded). |
+| `owner_search` | A Find this book search finished or was refused. `adapter` is the source, `lane` is `title_authors`, `isbn` or `asin`, `outcome` is `cards` or the refusal code, `cards` and `dropped` count the results shown and left out, and `more` is 1 when the source had more. Never the query, a title or a record identity. |
+| `owner_link` | A choice, replacement or withdrawal of a book link finished or was refused. `scope` is `work`, `edition` or `recording`, `action` is `link`, `replace` or `withdraw`, and a replacement that did not finish says `link`; `outcome` is `recorded`, `replayed`, a refusal code or `failed`. `adapter` and `scope` are null for a withdrawal, a replay, and a choice that ended before its result was accepted. Never an item, a record identity or a URL. |
 | `provider_request_failed`, `provider_throttled`, `provider_deadline_stop`, `provider_adapter_fault`, `provider_recovery_job`, `provider_response_store` | See [provider logs](#provider-logs). |
 
 `preparation_unknown_failure` holds only validated code identities,
@@ -197,7 +202,7 @@ and recovery line carries:
 - `adapter`, `provider`;
 - `item_ref`: `item-` plus 16 hex characters of a SHA-256 over connection,
   library and item, never the item ID;
-- `phase` (`discovery`, `asin_feed` or `recovery`), `lane_kind`,
+- `phase` (`discovery`, `link`, `asin_feed` or `recovery`), `lane_kind`,
   `query_family`, `outcome_class`, `http_status`;
 - `elapsed_ms`, `deadline_ms` and `deadline_kind` (`provider_share`,
   `aggregate` or `recovery_window`).
@@ -242,8 +247,9 @@ an export.
 
 ## Unavailable reads
 
-Library and Attention report **unavailable** when cover policy or provider
-recovery changes during a read, or when storage fails. Pending or unavailable
+Library and Attention report **unavailable** when cover policy changes during
+a read, when provider recovery changes during a read and again during the one
+fresh read the server then makes, or when storage fails. Pending or unavailable
 totals are not zero, and an unavailable page authorises no decision or write.
 Retrying reads afresh. How reads stay responsive under background work is in
 [ADR-0077](../architecture/decisions/0077-owned-responsive-review-reads.md).

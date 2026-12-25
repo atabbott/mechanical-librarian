@@ -90,6 +90,7 @@ from mechanical_librarian.adapters.persistence.question_check import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_SOURCE_SQL,
+    _AUTOMATIC_EFFECT_HELD_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _CURRENT_REVIEW_FROM_SQL,
     _OWNER_SELECTION_COPIES,
@@ -150,8 +151,10 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetFacts,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES, offer_rule
 from mechanical_librarian.domain.owner_settings import OwnerSettingsError
 from mechanical_librarian.domain.proposal_set import (
+    MEDIA_KINDS,
     POLICY_VERSION,
     ProposalSet,
     evaluate_report,
@@ -416,14 +419,50 @@ def _pin_fingerprint(destination: object, field: object) -> str | None:
     return field_fingerprint(destination, value if type(value) is dict else None)
 
 
+def _offer_rule(
+    result: object,
+    alternatives: object,
+    media_kind: object,
+    asking: object,
+    title: object,
+) -> str | None:
+    """`offer_rule` over one case result as the field facts state it (#2252).
+
+    The facts pass the current title for a subtitle alone, the one rule that
+    reads it. They read no report or proposal document, so open-time
+    validation parses nothing for them (#1231).
+    """
+    if (
+        type(result) is not str
+        or type(alternatives) is not str
+        or media_kind not in MEDIA_KINDS
+        or asking not in (0, 1)
+        or type(asking) is not int
+        or (title is not None and type(title) is not str)
+    ):
+        raise ValueError("offer rule input is invalid")
+    data = json.loads(result)
+    offered = json.loads(alternatives)
+    if type(data) is not dict or type(offered) is not list:
+        raise ValueError("offer rule input is invalid")
+    return offer_rule(
+        data,
+        offered,
+        media_kind=media_kind,
+        asking=asking == 1,
+        current_title=title,
+    )
+
+
 def _register_casefold(connection: sqlite3.Connection) -> None:
     """Give a connection the deterministic functions its facts were derived by.
 
     Every connection that inserts a report fires the browse-fact trigger, and
     every connection that validates facts recomputes them, through the fold
     and the value flags (#1334). Every connection that writes an input of the
-    attention facts reads a pin's fingerprint (ADR-0108). One that lacks them
-    fails with `no such function` and writes or accepts nothing.
+    attention facts reads a pin's fingerprint (ADR-0108), and every one that
+    derives a case's field facts reads its offer rule (#2252). One that lacks
+    them fails with `no such function` and writes or accepts nothing.
     """
     connection.create_function("ml_casefold", 1, _review_casefold, deterministic=True)
     connection.create_function(
@@ -432,6 +471,7 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
     connection.create_function(
         "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
     )
+    connection.create_function("ml_offer_rule", 5, _offer_rule, deterministic=True)
 
 
 _CURRENT_SQL = (
@@ -572,7 +612,14 @@ _REVIEW_CASE_FIELD_FACTS_SQL = (
     "CHECK(manual_bibliographic_attention IN (0,1)), "
     "has_owner_decision_actions INTEGER NOT NULL "
     "CHECK(has_owner_decision_actions IN (0,1)), "
+    "offer_rule TEXT CHECK(offer_rule IS NULL OR offer_rule IN ("
+    + ",".join(f"'{rule}'" for rule in OFFER_RULES)
+    + ")), "
     "PRIMARY KEY(review_case_id,destination)) WITHOUT ROWID"
+)
+_REVIEW_CASE_FIELD_FACT_COLUMNS = (
+    "review_case_id,destination,unresolved_choice,manual_bibliographic_attention,"
+    "has_owner_decision_actions,offer_rule"
 )
 
 
@@ -616,6 +663,62 @@ def _single_source_choice_sql(alternatives: str) -> str:
         f"AND NOT EXISTS (SELECT 1 FROM json_each({alternatives}) single_source "
         "WHERE json_extract(single_source.value,'$.assessment')<>'preserves_target' "
         "AND json_array_length(json_extract(single_source.value,'$.correlations'))>=2))"
+    )
+
+
+def _offer_rule_asking_sql(proposal_set: str) -> str:
+    """Whether the field's policy is Ask me, for `offer_rule` (#2252).
+
+    It is the policy the proposal set was evaluated under, and the posture of
+    each field a rule reads by it: ISBN form, date precision, and for a
+    subtitle either of its two controls, Subtitle or Title and subtitle, on
+    Ask me. A case with no stored policy row reads as
+    asking, so no rule quiets it before `refresh_policy_settled_field_facts`
+    derives its facts again.
+    """
+    destinations = "json_extract(offer_policy.document,'$.destinations.{}')"
+    title_layout = destinations.format("title_layout")
+    subtitle = destinations.format("subtitle")
+    return (
+        "NOT EXISTS (SELECT 1 FROM proposal_set_browse_facts offer_proposal "
+        "JOIN metadata_policy_resolutions offer_policy "
+        "ON offer_policy.resolved_policy_id=offer_proposal.resolved_policy_id "
+        "WHERE offer_proposal.proposal_set_id=" + proposal_set + " AND "
+        "CASE json_extract(result.value,'$.destination') "
+        "WHEN 'isbn' THEN " + destinations.format("isbn_form") + "<>'ask' "
+        "WHEN 'publishedDate' THEN "
+        + destinations.format("date_precision")
+        + "<>'ask' WHEN 'subtitle' THEN NOT ("
+        + title_layout
+        + "='ask' OR "
+        + subtitle
+        + "='ask') ELSE 1 END)"
+    )
+
+
+def _offer_rule_sql(case_document: str, alternatives: str) -> str:
+    """The rule that offers a case result without asking (#2252): the domain's
+    `offer_rule` through `ml_offer_rule`, with the current title passed for a
+    subtitle alone."""
+    row = case_document.removesuffix(".document")
+    subtitle = "json_extract(result.value,'$.destination')='subtitle'"
+    # Every rule reads a choice or a proposed change; skipping the call for
+    # any other outcome keeps open-time validation cheap.
+    return (
+        "CASE WHEN json_extract(result.value,'$.outcome') IN "
+        "('unresolved_choice','propose_change') THEN "
+        "ml_offer_rule(result.value," + alternatives + ",json_extract("
+        "json_extract("
+        + case_document
+        + ",'$.proposal_document'),'$.media_kind'),"
+        + _offer_rule_asking_sql(row + ".proposal_set_id")
+        + ",CASE WHEN "
+        + subtitle
+        + " THEN (SELECT json_extract(title_field.value,"
+        "'$.value') FROM json_each("
+        + case_document
+        + ",'$.target.fields') title_field "
+        "WHERE json_extract(title_field.value,'$.destination')='title') END) END"
     )
 
 
@@ -667,6 +770,9 @@ def _review_case_field_fact_values_sql(
     alternatives = (
         _offered_alternatives_sql(review_case_id) if offered else _LIVE_ALTERNATIVES_SQL
     )
+    offered_alternatives = (
+        alternatives if offered else "json_extract(" + _LIVE_ALTERNATIVES_SQL + ")"
+    )
     substituted = (
         " OR EXISTS (SELECT 1 " + _offered_field_sql(review_case_id) + ")"
         if offered
@@ -706,7 +812,7 @@ def _review_case_field_fact_values_sql(
         + ") "
         f"AND EXISTS (SELECT 1 FROM json_each({alternatives}) alternative "
         "WHERE json_extract(alternative.value,'$.assessment')<>'preserves_target') "
-        "THEN 1 ELSE 0 END"
+        "THEN 1 ELSE 0 END," + _offer_rule_sql(case_document, offered_alternatives)
     )
 
 
@@ -735,9 +841,9 @@ def refresh_policy_settled_field_facts(
         (resolved_policy_id,),
     )
     connection.execute(
-        "INSERT INTO review_case_field_facts(review_case_id,destination,"
-        "unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions) "
-        "SELECT rc.review_case_id,"
+        "INSERT INTO review_case_field_facts("
+        + _REVIEW_CASE_FIELD_FACT_COLUMNS
+        + ") SELECT rc.review_case_id,"
         + _review_case_field_fact_values_sql("rc.document", offered=True)
         + " FROM review_cases rc JOIN proposal_set_browse_facts policy "
         "ON policy.proposal_set_id=rc.proposal_set_id,"
@@ -760,9 +866,9 @@ def refresh_offered_field_facts(
         (review_case_id,),
     )
     connection.execute(
-        "INSERT INTO review_case_field_facts(review_case_id,destination,"
-        "unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions) "
-        "SELECT rc.review_case_id,"
+        "INSERT INTO review_case_field_facts("
+        + _REVIEW_CASE_FIELD_FACT_COLUMNS
+        + ") SELECT rc.review_case_id,"
         + _review_case_field_fact_values_sql("rc.document", offered=True)
         + " FROM review_cases rc,json_each(rc.document,'$.results') result "
         "WHERE rc.review_case_id=?",
@@ -773,8 +879,10 @@ def refresh_offered_field_facts(
 _REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
     "CREATE TRIGGER review_cases_project_field_facts AFTER INSERT ON review_cases "
     "BEGIN INSERT INTO review_case_field_facts("
-    "review_case_id,destination,unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions) "
-    "SELECT NEW.review_case_id," + _REVIEW_CASE_FIELD_FACT_VALUES_SQL + " "
+    + _REVIEW_CASE_FIELD_FACT_COLUMNS
+    + ") SELECT NEW.review_case_id,"
+    + _REVIEW_CASE_FIELD_FACT_VALUES_SQL
+    + " "
     "FROM json_each(NEW.document,'$.results') result; END"
 )
 _REVIEW_POINTERS_SQL = (
@@ -1621,6 +1729,36 @@ _LINK_UNREAD_EFFECT_SQL = (
     )
     + ")"
 )
+
+
+def _reading_replaced_case_sql(case: str) -> str:
+    """Whether case `case` is its work's current case and no longer stands on
+    the work's current report (#2325): the work was read again, and
+    preparation has not yet admitted the new report. Admission ends it: the
+    work leaves the case, and the ordinary guards end its effects. So does
+    the earlier report becoming current again."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages replaced "
+        "CROSS JOIN current_metadata_report_lineages reading "
+        "ON reading.connection_name=replaced.connection_name "
+        "AND reading.library_name=replaced.library_name "
+        "AND reading.item_id=replaced.item_id "
+        f"WHERE replaced.review_case_id={case} "
+        "AND reading.report_id<>replaced.report_id)"
+    )
+
+
+# A change Automatic decided waits while its case no longer stands on the
+# work's current report (#2325): it was decided from evidence a newer reading
+# has replaced. An owner's choice is not gated on it.
+_READING_REPLACED_EFFECT_SQL = (
+    "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
+    "AND "
+    + _reading_replaced_case_sql(
+        "json_extract(effect.document,'$.plan.authority.review_case_id')"
+    )
+    + ")"
+)
 # A stopped write also waits, without a round, while its work has not been
 # read with the current book link: its claim would wait the same way, and the
 # next reading replaces its case (#2245, #2246). Revival, a restored
@@ -1638,10 +1776,18 @@ _FIELD_EFFECT_HELD_SQL = (
     "AND (held.destination=effect.destination OR (held.destination='subtitle' "
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
 )
+# An automatic plan waits, unclaimed, while Automatic is off, or is paused
+# or suspended for its decision, as the claim would refuse it: selection
+# passes it by, so the next ready plan, the owner's own included, goes out
+# (#2338).
 _FIELD_EFFECT_DEFERRED_SQL = (
     "(CASE WHEN json_valid(effect.document) THEN COALESCE(("
     "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
-    "AND NOT " + _AUTOMATIC_POSTURE_SQL + ") OR "
+    "AND (NOT "
+    + _AUTOMATIC_POSTURE_SQL
+    + " OR "
+    + _AUTOMATIC_EFFECT_HELD_SQL
+    + ")) OR "
     "(json_extract(effect.document,'$.plan.authority.origin')='human' "
     "AND EXISTS (SELECT 1 FROM current_review_case_lineages awaiting "
     "JOIN review_case_transitions retirement "
@@ -1660,6 +1806,8 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + _UNRECONCILED_OWNER_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
+    + " OR "
+    + _READING_REPLACED_EFFECT_SQL
     + " OR "
     + _FIELD_EFFECT_HELD_SQL
     + "),0) ELSE 0 END OR "
@@ -2236,6 +2384,7 @@ _ATTENTION_UPDATED_COLUMNS: dict[str, tuple[str, ...]] = {
         "unresolved_choice",
         "manual_bibliographic_attention",
         "has_owner_decision_actions",
+        "offer_rule",
     ),
     "metadata_report_browse_facts": ("report_id", "format"),
     "proposal_set_browse_facts": ("proposal_set_id", "resolved_policy_id"),
@@ -2246,6 +2395,9 @@ _ATTENTION_UPDATED_COLUMNS: dict[str, tuple[str, ...]] = {
         "disposition",
         "policy_category",
         "automatic_destination",
+        # The outcome set states why Automatic abstained, which an offer
+        # rule answers or not (#2252).
+        "outcome_set_id",
     ),
     "automatic_safety_state": (
         "paused",
@@ -2355,7 +2507,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 8
-DERIVED_VERSION = 19
+DERIVED_VERSION = 23
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -3672,7 +3824,19 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
             "SELECT ledger_format_version,derived_version,derived_schema_digest "
             "FROM ledger_meta"
         ).fetchall()
-    except sqlite3.Error as error:
+    except (sqlite3.Error, UnicodeError) as error:
+        # The first read parses the schema, so damage to it surfaces here.
+        # Damage is not another build's database: it refuses as an altered
+        # ledger object does, never with the clean-rebuild line. SQLite's
+        # complaint quotes the damaged text, which need not be UTF-8.
+        code = getattr(error, "sqlite_errorcode", None)
+        if isinstance(error, UnicodeError) or (
+            type(code) is int
+            and code & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+        ):
+            raise MetadataReportError(
+                "database is unavailable or incompatible"
+            ) from error
         raise LedgerRebuildRequired from error
     if len(rows) != 1:
         raise LedgerRebuildRequired
@@ -4451,8 +4615,7 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         "FROM review_cases rc,json_each(rc.document,'$.results') result"
     )
     review_actual = (
-        "SELECT review_case_id,destination,unresolved_choice,"
-        "manual_bibliographic_attention,has_owner_decision_actions FROM review_case_field_facts"
+        "SELECT " + _REVIEW_CASE_FIELD_FACT_COLUMNS + " FROM review_case_field_facts"
     )
     shadow_expected = (
         "SELECT shadow.outcome_set_id,shadow.review_case_id,"

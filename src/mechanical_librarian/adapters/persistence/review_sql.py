@@ -19,6 +19,7 @@ from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_EFFECT_ROUND_EVENTS,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULE_ABSTENTIONS
 
 # The owner's authored descriptions are ledger and Automatic's derived
 # (ADR-0108). A statement that reads a description decision of either origin
@@ -216,7 +217,38 @@ _CURRENT_LIBRARY_FROM_SQL = (
     "LEFT JOIN review_cases rc INDEXED BY review_cases_listing "
     "ON rc.review_case_id=ml.review_case_id"
 )
-_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = "result.manual_bibliographic_attention=1"
+# A field an offer rule names is the owner's choice without asking (#2252):
+# its choice and Automatic's abstention do not ask about it, and a subtitle
+# that only repeats the title leaves the title, subtitle and series
+# combination's manual review; its title and series keep theirs, and every
+# other rule keeps that review (ADR-0097). The policy's Ask, a safety pause
+# and the record still ask. Automatic abstaining on the field
+# for a reason its rule does not answer voids the rule.
+_OFFER_RULE_VOIDED_SQL = (
+    "EXISTS (SELECT 1 FROM shadow_outcome_field_facts void_outcome "
+    "JOIN shadow_decision_outcomes void_set "
+    "ON void_set.outcome_set_id=void_outcome.outcome_set_id, "
+    "json_each(void_set.document,'$.outcomes') void_stated "
+    "WHERE void_outcome.review_case_id=rc.review_case_id "
+    "AND void_outcome.destination=result.destination "
+    "AND void_outcome.disposition='abstention' "
+    "AND json_extract(void_stated.value,'$.destination')=result.destination "
+    "AND NOT CASE result.offer_rule "
+    + "".join(
+        f"WHEN '{rule}' THEN json_extract(void_stated.value,'$.reason_code') IN ("
+        + ",".join(f"'{reason}'" for reason in reasons)
+        + ") "
+        for rule, reasons in OFFER_RULE_ABSTENTIONS.items()
+        if reasons
+    )
+    + "ELSE 0 END)"
+)
+_NO_OFFER_RULE_SQL = "(result.offer_rule IS NULL OR " + _OFFER_RULE_VOIDED_SQL + ")"
+_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = (
+    "(result.manual_bibliographic_attention=1 AND ("
+    + _NO_OFFER_RULE_SQL
+    + " OR result.offer_rule<>'subtitle_repeats_title'))"
+)
 # Original case-bound policy only: automatic projection must not become Ask.
 # "Authors and narrators" is one Policy control, so narrators asks under the
 # key authors does; an EPUB never reaches it (#1249).
@@ -250,9 +282,10 @@ _POLICY_ASK_ATTENTION_SQL = (
     "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')))"
 )
 _SHADOW_ABSTENTION_SQL = (
+    "(" + _NO_OFFER_RULE_SQL + " AND "
     "EXISTS (SELECT 1 FROM shadow_outcome_field_facts outcome WHERE "
     "outcome.review_case_id=rc.review_case_id AND "
-    "outcome.destination=result.destination AND outcome.disposition='abstention')"
+    "outcome.destination=result.destination AND outcome.disposition='abstention'))"
 )
 # The one stored safety row, read as (paused, global, category document).
 _AUTOMATIC_SAFETY_ROW_SQL = (
@@ -894,7 +927,7 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
 # as does a withdrawal beside Automatic's decision on the case.
 _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     "(result.has_owner_decision_actions=1 AND ((result.unresolved_choice=1 "
-    "AND NOT " + _COVER_SUGGESTED_SQL + ") "
+    "AND " + _NO_OFFER_RULE_SQL + " AND NOT " + _COVER_SUGGESTED_SQL + ") "
     "OR (result.destination='cover' AND EXISTS (SELECT 1 "
     "FROM current_cover_considerations current_cover "
     "JOIN cover_considerations consideration "
@@ -1294,6 +1327,7 @@ _SHADOW_OUTCOME_HISTORY_SQL = (
 
 
 __all__ = [
+    "_AUTOMATIC_EFFECT_HELD_SQL",
     "_ATTENTION_FACT_CURRENT_SQL",
     "_ATTENTION_FACT_SOURCE_SQL",
     "_ATTENTION_FACTS_JOIN_SQL",
@@ -1406,12 +1440,29 @@ _STOPPED_WRITE_CURRENT_SQL = (
     "AND lineage.item_id=effect.work_id AND lineage.review_case_id="
     "json_extract(effect.document,'$.plan.authority.review_case_id'))"
 )
+# Effect `effect` writes an automatic decision, or travels with one as its
+# subtitle, that Automatic is paused or suspended for: the claim refuses it,
+# so it waits, unclaimed, until Automatic may act again (#2245, #2338). An
+# authored description Automatic chose is held in its own table and is always
+# in the description lane, a cover in its selection's lane; an owner's is in
+# none.
+_AUTOMATIC_EFFECT_HELD_SQL = (
+    "EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
+    "json_extract(document,'$.policy_category') AS policy_category "
+    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
+    "FROM automatic_description_decisions UNION ALL SELECT decision_id,"
+    "json_extract(json_extract(document,'$.decision_document'),"
+    "'$.policy_category') "
+    "FROM automatic_cover_selections) outcome WHERE safety.singleton=1 "
+    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
+    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+    + "))"
+)
 # A stopped write that waits without spending a round (#2245): writes are
 # paused, a suspension other than a hold refuses its connection or one of its
 # fields, or Automatic is paused or suspended for one of its automatic
 # decisions' lanes. Revival skips it, and Activity says nothing of a retry.
-# An authored description Automatic chose is held in its own table and is
-# always in the description lane; an owner's is in neither (#2245).
 _STOPPED_WRITE_BLOCKED_SQL = (
     "(EXISTS (SELECT 1 FROM field_effect_control control "
     "WHERE control.singleton=1 AND control.paused=1) "
@@ -1421,14 +1472,7 @@ _STOPPED_WRITE_BLOCKED_SQL = (
     "AND (suspension.scope='connection' OR suspension.destination=effect.destination "
     "OR (suspension.destination='subtitle' "
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) "
-    "OR EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
-    "json_extract(document,'$.policy_category') AS policy_category "
-    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
-    "FROM automatic_description_decisions) outcome WHERE safety.singleton=1 "
-    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
-    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
-    + _AUTOMATIC_SAFETY_BLOCKED_SQL
-    + ")))"
+    "OR " + _AUTOMATIC_EFFECT_HELD_SQL + ")"
 )
 # A write stopped on a failure that is tried again; a cover never is (#2245).
 _RETRIED_STALE_SQL = (

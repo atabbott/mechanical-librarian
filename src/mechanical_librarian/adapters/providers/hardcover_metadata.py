@@ -20,10 +20,11 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -1260,14 +1261,17 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
         return ProviderFailure(ProviderStatus.AUTHORIZATION, category="http_403")
     if facts.status_code == 429:
         throttle = _hardcover_throttle(facts.headers, now=facts.now)
-        category, delay = (
-            (
-                "http_429",
-                bounded_retry_after(facts.headers.get("retry-after"), now=facts.now),
+        if throttle is None:
+            # A generic 429 is retried only within a minute; a longer
+            # `Retry-After` ends the request and is recorded for recovery.
+            delay = retry_after_seconds(facts.headers.get("retry-after"), now=facts.now)
+            return ProviderFailure(
+                ProviderStatus.RATE_LIMITED,
+                category="http_429",
+                retryable=delay is not None and delay <= IN_REQUEST_RETRY_AFTER_SECONDS,
+                retry_after=delay,
             )
-            if throttle is None
-            else throttle
-        )
+        category, delay = throttle
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category=category,

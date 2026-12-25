@@ -1327,6 +1327,85 @@ def test_connect_requires_session_csrf_and_origin_and_never_returns_key() -> Non
     ]
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    (
+        ("/api/setup/providers", {"providers": []}),
+        (
+            "/api/setup/libraries",
+            {"libraries": [{"name": "books", "library_id": "books"}]},
+        ),
+        ("/api/setup/mounts", {"service_paths": {"books": "/library"}}),
+        ("/api/setup/change", {"step": "connect"}),
+        ("/api/setup/reviewer", {"outcome": "skipped"}),
+        ("/api/setup/reviewer/key", {"api_key": "sk-or-v1-" + "0" * 64}),
+        ("/api/setup/reviewer/selection", {"engine": None}),
+        ("/api/setup/kick-off", {}),
+    ),
+    ids=(
+        "providers",
+        "libraries",
+        "mounts",
+        "change",
+        "reviewer",
+        "reviewer-key",
+        "reviewer-selection",
+        "kick-off",
+    ),
+)
+def test_setup_change_without_the_csrf_header_is_refused_before_any_write(
+    path: str, body: dict[str, object]
+) -> None:
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    reviewer_access.setup_reviewer_state.return_value = (7, False)
+    client, state, _connection = _client(reviewer_access)
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    revision = _reach_sources(client, headers)
+    before = state.document
+    reviewer_access.reset_mock()
+    del headers["x-csrf-token"]
+
+    response = client.post(
+        path, json={"expected_revision": revision, **body}, headers=headers
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"error": "csrf"}}
+    assert state.document == before
+    assert state.promoted is False
+    assert reviewer_access.method_calls == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "/api/setup/libraries?expected_revision=2",
+        "/api/setup/reviewer-access",
+        "/api/setup/reviewer-access/labs",
+    ),
+    ids=("libraries", "reviewer-access", "reviewer-labs"),
+)
+def test_setup_reads_refuse_a_cookie_that_names_no_session(path: str) -> None:
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    reviewer_access.read.return_value = {}
+    reviewer_access.read_labs.return_value = {}
+    client, _state, _connection = _client(reviewer_access)
+    assert _claim(client).status_code == 200
+    reviewer_access.reset_mock()
+    client.cookies.clear()  # Only the made-up session below is sent.
+
+    response = client.get(path, headers={"cookie": "ml_session=" + "f" * 40})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": {"error": "unauthorized"}}
+    assert reviewer_access.method_calls == []
+
+
 def test_surviving_session_rotates_csrf_for_mutation_after_restart() -> None:
     verifier = PasswordHasher().hash("correct horse battery staple")
     session_store = _Sessions()

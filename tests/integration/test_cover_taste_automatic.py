@@ -275,7 +275,8 @@ def _judge(library: _Library, plan: set[str], now: int = NOW) -> None:
 def _wake(library: _Library, now: int = NOW + 1) -> bool:
     """One switching step of lane 1, as the background lane runs it."""
     store = library.repository.cover_taste_judge_store()
-    return CoverTasteSwitching(lambda: store).wake(now)
+    switching = CoverTasteSwitching(lambda: store)
+    return switching.retire(now) or switching.admit(now)
 
 
 def _wakes(library: _Library, now: int = NOW + 1) -> int:
@@ -283,7 +284,7 @@ def _wakes(library: _Library, now: int = NOW + 1) -> int:
         lambda: library.repository.cover_taste_judge_store()
     )
     count = 0
-    while switching.wake(now):
+    while switching.retire(now) or switching.admit(now):
         count += 1
     return count
 
@@ -728,6 +729,12 @@ def test_a_taste_switch_writes_reads_back_lists_and_puts_back(
         assert taste["version"] == 1
         assert [rule["number"] for rule in taste["rules"]] == [1, 2]
         assert all(rule["section"] and rule["text"] for rule in taste["rules"])
+        # Show lists the version and keeps the switch under it alone; a
+        # fault-free cover's switch records no reason to list (#2383).
+        assert page["show_options"] == {"reasons": [], "versions": [1]}
+        for show, kept in (("taste-1", [library.cases["keep"]]), ("taste-2", [])):
+            shown = cover_page(library.repository, "switched", None, show=show)
+            assert [row["review_case_id"] for row in shown["items"]] == kept
         # Activity names the version only (K10).
         events = library.repository.field_effect_activity_page(
             search=None,
