@@ -338,7 +338,7 @@ class AudioSiloMetadataProvider(SchemaRejections):
             # over-bound body is a stated diagnostic rather than a silent drop.
             return None
         try:
-            return _chapter_structure(payload, self._reject_schema_members)
+            return _chapter_structure(payload)
         except (TypeError, ValueError, UnicodeError, RecursionError):
             self._reject_schema_members(1)
             return None
@@ -628,25 +628,23 @@ def _regional_asins(
     return regional
 
 
-def _chapter_structure(
-    payload: dict[str, Any], schema_rejections: Callable[[int], None]
-) -> ProviderChapterStructure | None:
+def _chapter_structure(payload: dict[str, Any]) -> ProviderChapterStructure:
+    """Read the chapter document whole; the caller counts one it can't read."""
     chapters = payload.get("chapters")
     if type(chapters) is not list:
-        schema_rejections(1)
-        return None
+        raise ValueError("provider chapters are malformed")
     durations: list[int] = []
     total = 0
     for chapter in chapters:
         if type(chapter) is not dict:
-            return None
+            raise ValueError("provider chapter is malformed")
         length = chapter.get("length_ms")
         if (
             type(length) is not int
             or isinstance(length, bool)
             or not 0 <= length <= _MAX_RUNTIME_SECONDS * 1000
         ):
-            return None
+            raise ValueError("provider chapter length is malformed")
         total += length
         if len(durations) < MAX_PROVIDER_CHAPTER_DURATIONS:
             durations.append(length // 1000)

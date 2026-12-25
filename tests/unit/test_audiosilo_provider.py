@@ -317,6 +317,33 @@ def test_a_missing_chapter_document_removes_evidence_rather_than_the_candidate()
     )
 
 
+@pytest.mark.parametrize(
+    "chapters",
+    (
+        "x",
+        ["x"],
+        [{"length_ms": "60000"}],
+        [{"length_ms": True}],
+        [{"length_ms": -1}, {"length_ms": -1}],
+        [{"length_ms": 60_000}, {}],
+    ),
+)
+def test_a_chapter_document_it_cannot_read_is_left_out_and_counted_once(
+    chapters: object,
+) -> None:
+    _seen, handle = _recorder(chapters=_json({"chapters": chapters}))
+    observation = _provider(handle).observe(asin_plan()).observation
+    (candidate,) = observation.candidates
+
+    assert () == _evidence(candidate, ProviderEvidenceKind.CHAPTER_STRUCTURE)
+    assert ("Ember Tide Protocol",) == tuple(
+        claim.value for claim in _claims(candidate, ClaimKind.TITLE)
+    )
+    assert [(FailureCategory.SCHEMA_CONSTRUCTION, 1)] == [
+        (value.category, value.count) for value in observation.diagnostics
+    ]
+
+
 def _regional_work(entries: list[dict[str, object]]) -> httpx.Response:
     work = copy.deepcopy(payload("audiosilo_work"))
     work["recordings"][0]["asin"] = entries

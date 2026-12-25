@@ -2017,6 +2017,8 @@ brackets are GitHub issues.
 - One ISBN that isn't valid no longer makes a whole Google Books, Open Library
   or Inventaire answer unreadable. That ISBN is left out and the rest of the
   answer is read, as Hardcover's already is (#2734).
+- An AudioSilo chapter list that can't be read is now counted among the parts
+  of the answer that were left out. Until now only some of them were (#2747).
 - An answer to a choice now stays with the work you made it on. When you
   opened another work before the answer arrived, that work could say your
   choice was recorded or had failed, or show as complete, while the first
