@@ -240,6 +240,9 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         except Exception as error:
             transaction.rollback()
             raise MetadataReportError("review snapshot is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def read_staged_description_preparation(
