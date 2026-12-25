@@ -47,6 +47,7 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
 from mechanical_librarian.domain.rich_metadata_preview import (
+    RICH_PREVIEW_DESTINATIONS,
     RichFieldPreview,
     RichMetadataPreview,
     compile_rich_metadata_preview,
@@ -818,11 +819,19 @@ def _rich_routing(
             else ()
         ),
     )
+    # A projected value is left to the owner when it cites only records the
+    # link reached, or when a member of its list only they support (#2331).
     link_only = frozenset(
         category
         for category, value in rich.items()
         if value.outcome == "projected"
-        and owner_link_only(report, value.source_evidence_references)
+        and owner_link_only(
+            report,
+            value.source_evidence_references,
+            RICH_PREVIEW_DESTINATIONS[category],
+            value.desired_value,
+            value.current_value,
+        )
     )
     # Beside a recording only the owner's band keeps, a rich value is asked,
     # except one only the link reached: that keeps its route, and

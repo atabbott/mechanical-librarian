@@ -692,9 +692,6 @@ def _preview_and_stored(
 @pytest.mark.parametrize(
     ("option", "current", "sources", "left_to_owner"),
     (
-        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER,), True),
-        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER), True),
-        ("replace_qualified", _OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER), True),
         (
             "replace_qualified",
             (("Reading Order", "2"),),
@@ -716,9 +713,6 @@ def _preview_and_stored(
         ),
     ),
     ids=(
-        "one_source_reorders",
-        "two_sources_reorder",
-        "sources_differ_on_order",
         "replace_only_adds",
         "fill",
         "replace",
@@ -762,6 +756,31 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
         if left_to_owner
         else ("manual" if close_link else "candidate", False)
     )
+
+
+@pytest.mark.parametrize(
+    ("current", "sources"),
+    (
+        (_CURRENT_ORDER, (_OTHER_ORDER,)),
+        (_CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER)),
+        (_OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER)),
+    ),
+    ids=("one_source_reorders", "two_sources_reorder", "sources_differ_on_order"),
+)
+def test_a_list_that_only_reorders_the_series_is_no_change(
+    current: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[tuple[str, str], ...], ...],
+) -> None:
+    """Even under Replace, the preview and the stored outcome keep it (#2364)."""
+    row, stored = _preview_and_stored(
+        _series_recording(current, *sources),
+        _draft({"series": "replace_qualified"}, {"series": "automatic"}),
+        "series",
+    )
+
+    assert (row.outcome, row.reason) == ("no_op", "unchanged")
+    assert row.desired_value == row.current_value
+    assert stored.disposition == "keep_current"
 
 
 _SPACE_AND_SHIPS = ((ClaimKind.TAG, "Space"), (ClaimKind.TAG, "Ships"))

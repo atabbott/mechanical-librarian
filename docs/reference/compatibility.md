@@ -26,7 +26,11 @@ when it starts and keeps every row, as the command does. A build that
 changes the ledger is marked
 **Ledger migration**, and the container converts it when it starts, in the
 same run. A
-ledger change that cannot be converted is marked **Clean rebuild required**.
+ledger migration that cannot keep some records names what it resets, and the
+container resets them only after the owner password is entered on its waiting
+page; settings, write permissions, API keys, the owner password and write
+history are always kept. A ledger change that cannot keep those is marked
+**Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.

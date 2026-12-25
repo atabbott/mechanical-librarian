@@ -88,8 +88,8 @@ class ProviderRequestPacer:
         `kind` names the failure the source answered with: "rate_limited" for
         a 429, "transient" for a 503, so recovery gives each hold only to a
         failure of its own kind. Only recovery reads this; it never holds a
-        request start. Of two deadlines of one kind the later one is kept, so
-        a shorter answer never brings an earlier one forward.
+        request start. The source's newest answer of a kind replaces the
+        earlier one, as `Retry-After` belongs to the response it came with.
         """
         if (
             kind not in _RETRY_AFTER_KINDS
@@ -99,9 +99,21 @@ class ProviderRequestPacer:
         ):
             raise ValueError("provider retry-after hold is invalid")
         with self._lock:
-            self._retry_after_until[kind] = max(
-                self._retry_after_until.get(kind, 0.0), self._clock() + seconds
-            )
+            self._retry_after_until[kind] = self._clock() + seconds
+
+    def clear_retry_after(self, kind: str | None = None) -> None:
+        """Forget the hold of `kind`, or every hold when `kind` is None.
+
+        A later answer that names no long wait, or a response that succeeds,
+        leaves recovery on its own schedule.
+        """
+        if kind is not None and kind not in _RETRY_AFTER_KINDS:
+            raise ValueError("provider retry-after hold is invalid")
+        with self._lock:
+            if kind is None:
+                self._retry_after_until.clear()
+            else:
+                self._retry_after_until.pop(kind, None)
 
     def retry_after_remaining(self, kind: str) -> int | None:
         """Return whole seconds left on the noted hold of `kind`, or None."""

@@ -470,6 +470,51 @@ def test_a_reordered_series_list_is_one_option_in_the_order_most_sources_give(
     assert len(option.correlations) == len({authority for authority, _ in sources})
 
 
+def test_the_current_series_in_the_order_fewer_sources_give_is_kept():
+    """Two sources against one reorder the current list: it stays (#2364)."""
+    sources = (
+        ("audnexus", _TRILOGY_FIRST),
+        ("hardcover", _TRILOGY_FIRST),
+        ("audible_catalog", _REALM_FIRST),
+    )
+    claims = [
+        _series_source_bundle(f"source-{index}", f"edition-{index}", memberships)
+        for index, (_, memberships) in enumerate(sources)
+    ]
+    report = _report(
+        fields=_fields(
+            "Current title",
+            authors=TargetField(
+                TargetDestination.AUTHORS, TargetFieldState.VALUE, ("Ada Example",)
+            ),
+            series=TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.VALUE,
+                tuple(TargetSeries(name, number) for name, number in _REALM_FIRST),
+            ),
+        ),
+        local_claims=(_local_isbn("9780306406157", "valid_isbn_13"),),
+        providers=tuple(
+            _series_provider(
+                f"source-{index}", f"edition-{index}", authority, claims[index]
+            )
+            for index, (authority, _) in enumerate(sources)
+        ),
+    )
+    result = _result(evaluate_report(report), TargetDestination.SERIES)
+
+    assert result.outcome is ProposalOutcome.KEEP
+    (option,) = result.alternatives
+    assert option.assessment is ProposalAssessment.PRESERVES_TARGET
+    assert tuple((item.name, item.sequence) for item in option.value.value) == (
+        _REALM_FIRST
+    )
+    # Every source still supports the kept list.
+    assert set(option.evidence_references) == {
+        claim.reference for bundle in claims for claim in bundle
+    }
+
+
 def test_a_series_named_twice_is_not_the_list_that_names_it_once():
     once = _series_source_bundle("first", "a", (("Elder Realm", "1"),))
     twice = _series_source_bundle(

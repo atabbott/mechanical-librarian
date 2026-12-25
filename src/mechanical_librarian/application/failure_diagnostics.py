@@ -690,6 +690,7 @@ _UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
         "newer_build",
         "stopped",
         "set_aside_unfinished",
+        "reset",
     ),
 }
 

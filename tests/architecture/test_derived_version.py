@@ -62,7 +62,16 @@ PINNED: dict[int, tuple[str, int]] = {
     16: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2239),
     17: ("4ecb8fa2dcfc12bd1c54a882097c6cd8e8656bcd9d54f1af13e66c0f1f0649a4", 2251),
     18: ("2f0ce63bf7c04202a002c0519dc3554f561ffafbbb44043b42890bce8e584946", 2289),
-    24: ("9b202029a36745f947f36ee8f54516e37c02e84c5482ed50cc4bc8bd43f2b1b9", 2253),
+    19: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2364),
+    # A manual revision: an undersized cover takes a copy of its own art before
+    # other art (#2381).
+    20: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2381),
+    # A manual revision: a tag list with a tag that only the book linked
+    # through Find this book supports is left to the owner, so an earlier
+    # build's planned tag write is decided again (#2331).
+    21: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2331),
+    22: ("dceb9c8ea806424ecb538b02a91198e259bfb8fbc2c152cafb7ef014ea9d7c59", 2252),
+    24: ("680f6df060d07776d9a63be9d806ecadf6e52280c9b1aa635c1077b647861012", 2253),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

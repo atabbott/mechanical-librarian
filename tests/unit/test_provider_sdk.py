@@ -336,6 +336,48 @@ def test_a_503_wait_retried_within_the_request_is_not_held(seconds: str) -> None
     assert pacer.retry_after_remaining("transient") is None
 
 
+def test_the_newest_answer_replaces_a_held_wait_and_success_clears_it() -> None:
+    # A Retry-After belongs to the response it came with, so recovery honours
+    # the source's newest answer, not a day-long one it has since withdrawn
+    # (#2432).
+    clock = [0.0]
+    answers: list[str | None] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        value = answers.pop(0)
+        if value == "ok":
+            return _json({"ok": True}, 200)
+        headers = {} if value is None else {"retry-after": value}
+        return _json({"error": True}, 429, **headers)
+
+    pacer = ProviderRequestPacer(1.0, clock=lambda: clock[0], sleep=lambda _: None)
+
+    def ask(*values: str | None) -> None:
+        answers[:] = list(values)
+        session = _session(handler, clocks=_quiet_clocks(), pacer=pacer)
+        if values[-1] == "ok":
+            assert {"ok": True} == _request(session, classify=_retryable_429)
+        else:
+            with pytest.raises(ProviderFailure):
+                _request(session, classify=_retryable_429)
+
+    ask("86400")
+    assert 86_400 == pacer.retry_after_remaining("rate_limited")
+    clock[0] = 600.0
+    ask("ok")
+    # A source that answered has no wait left.
+    assert pacer.retry_after_remaining("rate_limited") is None
+    ask("86400")
+    clock[0] = 3_600.0
+    ask("5", "5", "5")
+    # Its newest answer asked for five seconds.
+    assert 5 == pacer.retry_after_remaining("rate_limited")
+    ask("86400")
+    ask(None, None, None)
+    # A newest 429 that names no wait leaves recovery on its schedule.
+    assert pacer.retry_after_remaining("rate_limited") is None
+
+
 def test_classifier_owns_every_other_status_and_unknowns_are_terminal() -> None:
     def classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
         assert 1_700_000_000.0 == facts.now
