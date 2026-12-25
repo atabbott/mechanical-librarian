@@ -2011,7 +2011,6 @@ def test_a_file_root_holds_one_store_for_the_process(tmp_path: Path) -> None:
             "load_owner_password_binding",
             "SQLiteProviderRecoveryStore",
             "_compose_reviewer_access",
-            "_store_first_preparation",
             "_provider_pacers",
             "create_review_pipeline",
             "compose_continuous_guarded_application",

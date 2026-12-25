@@ -1045,6 +1045,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A service killed in the moment after Start preparation is saved, before its
+  first scan is recorded, now shows the first preparation's progress when it
+  starts again. It prepared every book before too, but showed none of it
+  until the run ended (#2588).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is

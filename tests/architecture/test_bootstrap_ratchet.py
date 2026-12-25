@@ -169,7 +169,7 @@ CEILING = {
     # directory and closes it where it is owned: the activation's close, the
     # generation's own file when no activation holds one, and store mode's
     # close once served.
-    "composition.py": 3290,
+    "composition.py": 3275,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -186,7 +186,7 @@ DEF_COUNT = {
     # description identity to application. 103 since #1700 shared one
     # generation builder between the store and file modes. 104 since #2108's
     # _StoreRuntimeActivation.close, which closes the Activity facts file.
-    "composition.py": 104,
+    "composition.py": 103,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -271,7 +271,7 @@ RESIDUAL: dict[str, int | None] = {
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
     # mode: what stays opens the store and reads its settings.
-    _C + "compose_store_runtime_generation": 97,
+    _C + "compose_store_runtime_generation": 93,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
