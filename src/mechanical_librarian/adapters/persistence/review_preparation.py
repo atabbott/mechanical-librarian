@@ -406,6 +406,7 @@ def request_matching_check(
         + (() if review_case_id is None else (review_case_id,)),
     ).fetchall()
     projections: list[tuple[str, str]] = []
+    retried_scans: set[str] = set()
     for work_id, scan_id, stage, state, same_case, case_id, proposal, report in rows:
         if same_case and (
             (stage, state) == ("complete", "complete")
@@ -414,6 +415,13 @@ def request_matching_check(
             projections.append((work_id, scan_id))
         elif state == "failed" and stage in _STORED_DATA_STAGES:
             _retry_failed_stage(connection, work_id, updated_at)
+            retried_scans.update(
+                cast(str, scan[0])
+                for scan in connection.execute(
+                    "SELECT scan_id FROM review_preparation_work WHERE work_id=?",
+                    (work_id,),
+                )
+            )
         else:
             connection.execute(
                 "UPDATE review_preparation_work SET stage='projection',state='queued',"
@@ -423,6 +431,11 @@ def request_matching_check(
                 (report, proposal, case_id, updated_at, work_id),
             )
             projections.append((work_id, scan_id))
+    # A retried work an open run shows keeps the stage and outcome its row
+    # reached as a recovery high water, as a requeued projection does: the
+    # store refuses a row that says failed over queued work with neither.
+    for scan_id in sorted(retried_scans):
+        mark_preparation_recovery(connection, scan_id)
     requeue_projection_work(
         connection, projections, updated_at, PreparationTrigger.MATCHING_CHANGED
     )
@@ -3062,9 +3075,12 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     (action.action_id,),
                 )
             if state == "stale":
+                # Past the run's three rediscoveries a stale book asks for
+                # none, but a Scan now already pending keeps its request: its
+                # pending cycle is kept too, and needs it (#2480).
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET rescan_requested="
-                    "CASE WHEN refresh_count<3 THEN 1 ELSE 0 END,"
+                    "CASE WHEN refresh_count<3 THEN 1 ELSE rescan_requested END,"
                     "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (completed_at, action.scan_id),
