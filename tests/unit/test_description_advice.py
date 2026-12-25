@@ -461,6 +461,13 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         ("Write to \u0301jane@gmail.com.", True),
         ("Shop web2book.com/\u0301sale.", True),
         ("Shop web2book.\u0301com/sale.", True),
+        ("Shop web2book.com.\u0301/evil or web2book.com.\u0301:443/evil.", True),
+        (
+            "Shop web2book.com-/evil, web2book.com-\u0301/evil or web2book.com../x.",
+            True,
+        ),
+        ("Write to jane@gmail.com.\u0301/evil.", True),
+        ("Shop web2book.com/sale or web2book.com.", False),
     ],
     ids=[
         "source_hosts",
@@ -479,6 +486,10 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         "mark_before_a_local_part",
         "mark_at_the_start_of_a_path",
         "mark_before_a_top_level_label_with_a_path",
+        "mark_on_a_final_dot_before_a_path_or_port",
+        "edge_after_a_host_before_a_path",
+        "mark_on_a_final_dot_after_an_email_domain",
+        "source_forms",
     ],
 )
 def test_a_mark_or_quote_inside_a_name_makes_another_name(
@@ -486,7 +497,10 @@ def test_a_mark_or_quote_inside_a_name_makes_another_name(
 ) -> None:
     """#2771 review round 6: a mark after a digit or hyphen is part of the
     name, and a mailbox is read whole through its quotes and comments."""
-    sources = ("Shop web2book.com, my-books.com. Write to jane@gmail.com.",)
+    sources = (
+        "Shop web2book.com, my-books.com or web2book.com/sale. Write to "
+        "jane@gmail.com or jane.doe@gmail.com.",
+    )
     assert adds_unsourced_address(text, sources) is adds
 
 

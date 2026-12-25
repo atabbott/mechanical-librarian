@@ -200,6 +200,7 @@ def _mark_class() -> str:
 
 _MARKS = _mark_class()
 _UNMARKED = re.compile(f"[{_MARKS}]+")
+_HOST_TRAIL = re.compile(rf"[.\-_{_MARKS}]*")
 _WORDS = re.compile(r"\S+")
 _RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
 # What may follow a host in a web address: a path, port, query or fragment.
@@ -411,11 +412,11 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
         found.update(host for host, _, _ in hosts)
         if not hosts or word[match.end() : match.end() + 1] not in _ADDRESS_TAILS:
             continue
-        # A host may end in the dot of a fully qualified name before its
-        # port, path, query or fragment.
+        # Dots, hyphens, underscores and marks between a host and its port,
+        # path, query or fragment, such as a fully qualified name's final
+        # dot, make no name of their own: the address still starts at the host.
         _, start, end = hosts[-1]
-        rest = match.group()[end:]
-        if rest in ("", "."):
+        if _HOST_TRAIL.fullmatch(match.group(), end):
             start += match.start()
             whole = start if whole is None else min(whole, start)
     found.update(_BARE_SCHEMES.findall(word))
