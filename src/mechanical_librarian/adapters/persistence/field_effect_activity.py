@@ -160,7 +160,7 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
-    parse_automatic_authority,
+    parse_automatic_history,
 )
 from mechanical_librarian.domain.cover_evidence import LOCAL_COVER_SOURCE_KINDS
 from mechanical_librarian.domain.cover_qualification_policy import (
@@ -640,6 +640,23 @@ def _bounded_fetch(cursor: sqlite3.Cursor, expected_max: int) -> list[tuple[Any,
     return rows
 
 
+def _earlier_qualification(qualification: str) -> bool:
+    """Whether a prepared automatic field decision was qualified by an
+    earlier version: its category, option and manifest, as the pending
+    relation carries them, name a manifest that is no longer current, so the
+    decision can no longer authorize a write (#1261). A manifest that is not
+    a string, null included, is not current, as the lane's
+    ``_pending_decision`` reads it."""
+    values = json.loads(qualification)
+    return (
+        type(values) is list
+        and len(values) == 3
+        and type(values[0]) is str
+        and type(values[1]) is str
+        and not qualification_manifest_is_current(values[0], values[1], values[2])
+    )
+
+
 class _ActivityFactsBehind(Exception):
     """This read's refresh left candidates pending; finish them and retry."""
 
@@ -772,7 +789,8 @@ _COVER_UNANSWERED_SQL = (
 
 _PENDING_PREPARED_SQL = (
     "WITH pending AS ("
-    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin "
+    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin,"
+    "NULL qualification "
     "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
     "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
     + _CORRECTIVE_KEEP_CURRENT_SQL
@@ -787,7 +805,12 @@ _PENDING_PREPARED_SQL = (
     + " AND "
     + _RECORD_NAMES_HUMAN_SQL
     + " UNION ALL "
-    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin "
+    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin,"
+    # What `qualification_manifest_is_current` reads, so the counts can say
+    # which decisions an earlier version's qualification made (#1261).
+    "json_array(json_extract(automatic.document,'$.policy_category'),"
+    "json_extract(automatic.document,'$.policy_option'),"
+    "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
     "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
     "json_extract(automatic.document,'$.outcome')='candidate' AND "
     "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
@@ -803,7 +826,7 @@ _PENDING_PREPARED_SQL = (
     + " AND "
     + _AUTOMATIC_POSTURE_SQL
     + " UNION ALL "
-    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic' "
+    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic',NULL "
     "FROM automatic_cover_pointers current "
     "JOIN automatic_cover_selections selection "
     "ON selection.selection_id=current.selection_id "
@@ -817,11 +840,11 @@ _PENDING_PREPARED_SQL = (
     + _COVER_UNANSWERED_SQL
     + " AND "
     + _AUTOMATIC_POSTURE_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human' FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
+    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human',NULL FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
     " WHERE "
     + _DESCRIPTION_NOT_SETTLED_SQL
     + _RECORD_NAMES_AUTHORED_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic' FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
+    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic',NULL FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
     " WHERE "
     + _DESCRIPTION_UNANSWERED_SQL
     + " AND "
@@ -1242,7 +1265,9 @@ def _activity_automatic_decisions(
                 or not 2 <= len(document.encode("utf-8")) <= document_limit
             ):
                 raise FieldEffectError("persistence")
-            automatic_decision = parse_automatic_authority(document)
+            # History: a decision a newer version's manifest no longer
+            # qualifies still happened and is shown (#1261).
+            automatic_decision = parse_automatic_history(document)
             if (
                 automatic_decision.decision_id != row[17]
                 or automatic_decision.decision_id in automatic_decisions
@@ -3904,7 +3929,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         destination: an owner asked to enable writes is owed the count each
         destination in the offer accounts for, and a cover destination held back
         by its own gate must not be represented by a number that includes it
-        (#639).
+        (#639). ``stale_manifest`` counts the group's automatic field
+        decisions whose qualification manifest is no longer current: still
+        prepared, but no consent can apply them (#1261).
         """
         try:
             # Each arm's lineage list is built once, as in the documents
@@ -3918,31 +3945,41 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # the current-decision term it is tested where the EXISTS was:
             # after that test, before the ordinal, and only as a test, never as
             # the arm's access path. NULL and false reject a row alike.
+            # Each group is split once more by the automatic field decision's
+            # qualification, so the same execution says how many of its
+            # decisions an earlier version's qualification made (#1261).
             statement = (
                 _PENDING_PREPARED_SQL
                 + "SELECT lineage.connection_name,lineage.library_name,pending.origin,"
-                "pending.destination,count(*) "
+                "pending.destination,pending.qualification,count(*) "
                 + _PENDING_PREPARED_FROM_SQL
                 + "GROUP BY lineage.connection_name,lineage.library_name,pending.origin,"
-                "pending.destination ORDER BY lineage.connection_name,"
+                "pending.destination,pending.qualification ORDER BY lineage.connection_name,"
                 "lineage.library_name,pending.origin,pending.destination"
             )
             rows = self._pending_read(
                 "counts",
                 lambda: tuple(self._connection.execute(statement).fetchall()),
             )
-            return tuple(
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+        groups: dict[tuple[str, str, str, str], dict[str, object]] = {}
+        for connection, library, origin, destination, qualification, count in rows:
+            group = groups.setdefault(
+                (connection, library, origin, destination),
                 {
                     "connection": connection,
                     "library": library,
                     "origin": origin,
                     "destination": destination,
-                    "count": count,
-                }
-                for connection, library, origin, destination, count in rows
+                    "count": 0,
+                    "stale_manifest": 0,
+                },
             )
-        except sqlite3.Error as error:
-            raise FieldEffectError("persistence") from error
+            group["count"] = cast(int, group["count"]) + count
+            if qualification is not None and _earlier_qualification(qualification):
+                group["stale_manifest"] = cast(int, group["stale_manifest"]) + count
+        return tuple(groups.values())
 
     @local_operation
     def pending_field_effect_plan_entries(

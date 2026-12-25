@@ -143,3 +143,29 @@ load, and #1396 would close with nothing to delete.
   constant fails the verifier and the parity test.
 - `AutomaticDecision.from_json` rejects a decision carrying any digest other
   than the current one.
+
+## Amendment 1 (proposed): a decision an earlier digest qualified is still history (2026-12-25, #1261)
+
+The Decision's "rejected as invalid" is about authority. Automatic decisions
+are derived state (ADR-0108), but until a regeneration replaces them, a
+prepared decision whose manifest a newer version rotated stays in the store,
+and it still happened. So:
+
+- `AutomaticDecision.from_json` still rejects it, as the Validation says, and
+  everything that plans, schedules, claims or writes reads decisions that way.
+  The lane steps over one and carries on, and Activity counts those per
+  library apart from Waiting for permission.
+- Activity's Events reads it with `AutomaticDecision.from_history_json`
+  (`parse_automatic_history` for either automatic kind). That read keeps every
+  other check, the exact canonical document and the identity digests
+  included, and skips only whether the manifest is current. It shows the row;
+  it grants nothing. It does not decode the old digest in ADR-0108's sense:
+  no permission set is looked up for it, and nothing keeps an old digest's
+  meaning.
+- The work's review page and its History do not yet read such decisions.
+  They still parse every automatic decision as authority, so after an
+  upgrade rotates a prepared decision's manifest and the server restarts,
+  both answer that the review is unavailable for a work that has one. How a
+  decision that will never be written is shown there is not decided; a
+  follow-up issue tracks it. Until then this amendment covers Activity
+  alone.

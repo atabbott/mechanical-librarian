@@ -4569,6 +4569,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
                 "origin": "automatic",
                 "destination": "cover",
                 "count": 1,
+                "stale_manifest": 0,
             },
         )
         repository.close()
