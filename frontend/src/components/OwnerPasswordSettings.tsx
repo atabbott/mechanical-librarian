@@ -145,7 +145,16 @@ const ProblemLine = ({ problem, reload }: { problem: Problem; reload: Ref<HTMLBu
  * Its own file because it has its own form state and request, and its
  * contract is tested directly.
  */
-export const OwnerPasswordSettings = ({ http, form }: { http: ReviewHttp; form?: FormState }) => {
+export const OwnerPasswordSettings = ({
+  http,
+  form,
+  onChanged,
+}: {
+  http: ReviewHttp
+  form?: FormState
+  /** Called once a change is confirmed, so Settings can offer the restore point's delete. */
+  onChanged?: () => void
+}) => {
   const own = useOwnerPasswordForm()
   const [state, setState] = form ?? own
   const { open, values, reveal, errors, refused, refusals, problem, pending, changed } = state
@@ -236,6 +245,7 @@ export const OwnerPasswordSettings = ({ http, form }: { http: ReviewHttp; form?:
     }
     setState({ ...closed, refusals, changed: true })
     focusNext.current = 'status'
+    onChanged?.()
   }
   // A refusal keeps what was typed. An outcome the browser cannot know is
   // read again once, never sent again: a 401 on that read goes to sign-in.

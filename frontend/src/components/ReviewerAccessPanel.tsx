@@ -78,11 +78,13 @@ function ServiceRow({
   service,
   view,
   labView,
+  onKeyReplaced,
 }: {
   access: ReviewerAccessController
   service: ReviewerService
   view: ReviewerAccessView
   labView: ReviewerLabAccessView
+  onKeyReplaced: (() => void) | undefined
 }) {
   const { mutation, mutationFailure, inSync } = access
   const name = reviewerServiceNames[service]
@@ -125,6 +127,8 @@ function ServiceRow({
           focusNext.current = 'replace'
           setKey('')
           setReplacing(false)
+          // A key saved over another leaves the earlier one in the restore point.
+          if (saved) onKeyReplaced?.()
         },
       },
     )
@@ -190,6 +194,7 @@ function ServiceRow({
                       onSuccess: () => {
                         focusNext.current = 'key'
                         setConfirmRemove(false)
+                        onKeyReplaced?.()
                       },
                     },
                   )
@@ -528,7 +533,14 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
   )
 }
 
-export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
+export const ReviewerAccessPanel = ({
+  http,
+  onKeyReplaced,
+}: {
+  http: ReviewHttp
+  /** Called once a saved key is replaced or removed (#2770). */
+  onKeyReplaced?: () => void
+}) => {
   const access = useReviewerAccess(http)
   const { query, labs: labsQuery, accessRetryTrigger } = access
   // Until both views are read, their loading line, failure and Reload share
@@ -583,6 +595,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
             service={service}
             view={view}
             labView={labView}
+            onKeyReplaced={onKeyReplaced}
           />
         ))}
       </section>

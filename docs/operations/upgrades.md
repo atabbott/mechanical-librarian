@@ -318,6 +318,10 @@ originals within seconds while writes run, and other unused files in
 `/data/artifacts` the next time the server prepares a library after a start
 or, in store mode, after a settings save.
 
+After you replace or remove a key or change the owner password while a copy
+is kept, Settings offers to delete the copy, which was taken before the
+change; nothing is deleted until you confirm.
+
 While the container is stopped, delete it by hand. The container user (UID
 65532) owns it, so from the volume's directory on the host run:
 

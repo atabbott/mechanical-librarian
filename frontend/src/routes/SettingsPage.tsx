@@ -21,6 +21,8 @@ import { IdentifierImportEntry, IdentifierImportSheet } from '../components/Iden
 import { OtherBrowsersSettings } from '../components/OtherBrowsersSettings'
 import type { OtherBrowsersState } from '../components/OtherBrowsersSettings'
 import { OwnerPasswordSettings } from '../components/OwnerPasswordSettings'
+import { RestorePointOffer } from '../components/RestorePointOffer'
+import type { ReplacedSecret } from '../components/RestorePointOffer'
 import { RestorePointSettings } from '../components/RestorePointSettings'
 import type { RestorePointState } from '../components/RestorePointSettings'
 import { ReviewerAccessPanel } from '../components/ReviewerAccessPanel'
@@ -317,6 +319,8 @@ export default function SettingsPage() {
   const passwordForm = useOwnerPasswordForm()
   const otherBrowsers = useState<OtherBrowsersState>({ kind: 'idle' })
   const restorePoint = useState<RestorePointState>({ kind: 'idle' })
+  // A key or the password replaced on this page, while it offers the restore point's delete.
+  const replaced = useState<ReplacedSecret | null>(null)
   // `stale`: the reload met a newer build, so only reloading the tab can show the settings.
   const [reconciliation, setReconciliation] = useState<
     'idle' | 'checking' | 'failed' | 'stale' | 'checked'
@@ -399,6 +403,7 @@ export default function SettingsPage() {
         passwordForm={passwordForm}
         otherBrowsers={otherBrowsers}
         restorePoint={restorePoint}
+        replaced={replaced}
         saveBlocked={
           reconciliation === 'checking' || reconciliation === 'failed' || reconciliation === 'stale'
         }
@@ -428,6 +433,7 @@ const SettingsEditor = ({
   passwordForm,
   otherBrowsers,
   restorePoint,
+  replaced: [replaced, setReplaced],
   saveBlocked,
   reloadEnded,
   onSaved,
@@ -439,6 +445,7 @@ const SettingsEditor = ({
   passwordForm: ReturnType<typeof useOwnerPasswordForm>
   otherBrowsers: [OtherBrowsersState, Dispatch<SetStateAction<OtherBrowsersState>>]
   restorePoint: [RestorePointState, Dispatch<SetStateAction<RestorePointState>>]
+  replaced: [ReplacedSecret | null, Dispatch<SetStateAction<ReplacedSecret | null>>]
   saveBlocked: boolean
   /** The reload after an uncertain save failed or met a newer build: nothing is still coming. */
   reloadEnded: boolean
@@ -503,7 +510,11 @@ const SettingsEditor = ({
   const mutation = useMutation({
     mutationFn: (value: SettingsWrite) => http.writeSettings(value),
     retry: false,
-    onSuccess: (value) => onSaved(value),
+    onSuccess: (value, sent) => {
+      // A replaced or cleared key leaves its earlier value in the restore point.
+      if (sent.secrets.some((item) => item.operation !== 'set')) setReplaced('key')
+      onSaved(value)
+    },
     onError: (error) => {
       // A newer build refuses the save with a 409 too; it is not a conflict to rebase.
       if (error instanceof BuildMismatchError) {
@@ -723,6 +734,18 @@ const SettingsEditor = ({
           <p>To change a locked value, edit the file and restart Mechanical Librarian.</p>
         </section>
       ) : null}
+      {replaced === null || restorePoint[0].kind !== 'idle' ? null : (
+        <RestorePointOffer
+          http={http}
+          replaced={replaced}
+          onDelete={(revision) => {
+            setReplaced(null)
+            restorePoint[1]({ kind: 'confirming', revision, offered: true })
+            if (active !== 'access') void navigate({ search: { group: 'access' } })
+          }}
+          onDismiss={() => setReplaced(null)}
+        />
+      )}
       {settled ? (
         <SavedNotice focusable ref={statusTarget}>
           {statusCopy}
@@ -1150,7 +1173,7 @@ const SettingsEditor = ({
                 <p className="settings-immediate">
                   Changes here apply at once and are not part of Save settings.
                 </p>
-                <ReviewerAccessPanel http={http} />
+                <ReviewerAccessPanel http={http} onKeyReplaced={() => setReplaced('key')} />
               </>
             ) : null}
             {active === 'background' ? (
@@ -1175,7 +1198,13 @@ const SettingsEditor = ({
             ) : null}
             {active === 'access' ? (
               <>
-                {locked ? null : <OwnerPasswordSettings http={http} form={passwordForm} />}
+                {locked ? null : (
+                  <OwnerPasswordSettings
+                    http={http}
+                    form={passwordForm}
+                    onChanged={() => setReplaced('password')}
+                  />
+                )}
                 <OtherBrowsersSettings http={http} state={otherBrowsers} />
                 <RestorePointSettings http={http} state={restorePoint} />
                 {sectionNumbers('access', false)}
