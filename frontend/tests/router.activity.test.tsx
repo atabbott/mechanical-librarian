@@ -34,6 +34,7 @@ import {
   permissionReadiness,
   readActivity,
   renderRoute,
+  wholeText,
   loadRouteModules,
 } from './fixtures'
 
@@ -546,7 +547,7 @@ describe('Activity route', () => {
       `<p>New <em>words</em></p><p>More ${'w'.repeat(473)} …</p>`,
       '<p>Chosen <strong>text</strong></p>',
     ])
-    expect(screen.getByText('Literal <b>tags</b> stay').tagName).toBe('DD')
+    expect(screen.getByText('Literal <b>tags</b> stay').closest('dd')).not.toBeNull()
     expect(document.querySelectorAll('dd strong')).toHaveLength(2)
   })
 
@@ -2904,7 +2905,7 @@ describe('Activity route', () => {
     expect(screen.getByText('Prepared value')).toBeVisible()
     expect(screen.getByText('The current value changed after this was prepared')).toBeVisible()
     expect(screen.queryByText('Durable evidence')).toBeNull()
-    expect(screen.getByText('Current waiting work · Title update')).toBeVisible()
+    expect(screen.getByText(wholeText('Current waiting work · Title update'))).toBeVisible()
     await user.click(screen.getByRole('button', { name: /^Hide details for /u }))
     const pageInput = screen.getByRole('spinbutton', { name: 'Activity page number' })
     await user.clear(pageInput)
@@ -4471,7 +4472,7 @@ it('lists each field’s prepared changes under it in the permission review (#13
   expect(group).toHaveAttribute('open')
   expect(within(title).getByText('Chosen automatically')).toBeVisible()
   expect(within(title).getByText('1 change')).toBeVisible()
-  expect(within(title).getByText('Real Tigers', { selector: 'strong' })).toBeVisible()
+  expect(within(title).getByText('Real Tigers', { selector: 'strong *' })).toBeVisible()
   expect(within(title).getByText('Not set')).toBeVisible()
   expect(
     within(title).getByText('Title and subtitle: Separate title and subtitle · Hardcover'),

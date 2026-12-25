@@ -37,6 +37,7 @@ repository long after this module is constructed.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -44,15 +45,18 @@ import sqlite3
 import stat
 import sys
 import time
+from array import array
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import KW_ONLY, dataclass, replace
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Final, Literal, TypeVar, cast
+from typing import Any, Final, Generic, Literal, TypeAlias, TypeVar, cast
 
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -64,7 +68,10 @@ from mechanical_librarian.adapters.persistence.activity_facts import (
     Candidate,
     Version,
 )
-from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.binding import (
+    DatabaseState,
+    _LinuxDatabaseBinding,
+)
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
@@ -128,6 +135,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
+    TransactionScope,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
@@ -267,7 +275,9 @@ _ACTIVITY_REQUEST_STEP_SECONDS = 0.25
 _ACTIVITY_PAGE_CACHE_MAX_BYTES = MAX_REPORT_BYTES
 _ActivityRead = TypeVar("_ActivityRead")
 _ActivityDatabaseIdentity = tuple[int, int, int, int]
-_ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity]
+# The revision, the file identity and, inside a read transaction over a bound
+# file, the committed state that transaction reads.
+_ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity, DatabaseState | None]
 
 # A decision retained from before audiobook writes existed is history, not
 # pending work: it must not be offered for consent, counted as prepared, or
@@ -1587,6 +1597,122 @@ def _activity_keys(predicate: str) -> str:
 
 
 _ACTIVITY_KEY_ORDER = " ORDER BY occurred_at DESC,event_id DESC,source_kind,change_id"
+# The keys in the order SQLite reads them, each with what `_ranked_key` needs
+# to place it in `_ACTIVITY_KEY_ORDER` itself. Text is read as its bytes, as
+# BINARY compares it, and a key whose order this cannot reproduce is marked.
+_ACTIVITY_KEY_SCAN = (
+    "SELECT source_kind,CAST(change_id AS BLOB),"
+    "CASE WHEN typeof(occurred_at) IN ('integer','real') THEN occurred_at END,"
+    "CAST(event_id AS BLOB),typeof(occurred_at) IN ('integer','real') "
+    "AND typeof(event_id)='text' AND typeof(change_id)='text' "
+    "AND instr(CAST(event_id AS BLOB),x'00')=0 FROM activity_keys"
+)
+_DESCENDING_BYTES = bytes(range(255, -1, -1))
+# Keys held to place one page, and rendered matches held to place one search
+# page as the old batches held its page and the last; a deeper page is placed
+# by its times first.
+_HELD_ACTIVITY_KEYS = 4096
+_HELD_SEARCH_MATCHES = 200
+_RankedKey: TypeAlias = tuple[int | float, bytes, str, bytes]
+
+
+class _UnrankedKey(Exception):
+    """A key `_ranked_keys` cannot place: SQLite orders the ledger instead."""
+
+
+def _ranked_keys(rows: Iterable[tuple[Any, ...]]) -> Iterator[_RankedKey]:
+    """Each scanned key as a tuple that ascends in `_ACTIVITY_KEY_ORDER`.
+
+    The order is newest time, then the event id descending, then the kind and
+    the change id ascending. A number ascends negated; an event id without a
+    NUL byte descends as its complemented bytes ended by 0xFF, which sorts
+    after any complemented byte, so a shorter id still follows a longer one
+    that begins with it. Any other key raises `_UnrankedKey`.
+    """
+    for kind, change, occurred_at, event, ordinary in rows:
+        if not ordinary or type(kind) is not str:
+            raise _UnrankedKey
+        yield (
+            -occurred_at,
+            event.translate(_DESCENDING_BYTES) + b"\xff",
+            kind,
+            change,
+        )
+
+
+def _activity_key(key: _RankedKey) -> tuple[str, str]:
+    """The (kind, change id) a ranked key names, decoded as SQLite would."""
+    return key[2], key[3].decode("utf-8")
+
+
+_Ranked = TypeVar("_Ranked", bound=tuple[Any, ...])
+
+
+class _RankedWindow(Generic[_Ranked]):
+    """One page of items, chosen from items offered in any order.
+
+    Each item is a tuple whose first element is its `_RankedKey`; keys are
+    unique, so nothing after it is ever compared. The window holds the first
+    ``offset + size`` items while that is at most ``limit``, or when told
+    to, and always the last ``size`` items, which answer a page past the end.
+    Past that bound it keeps only each key's time, so `page_times` can narrow
+    a second read to the page.
+    """
+
+    def __init__(
+        self, offset: int, size: int, limit: int, *, held: bool = False
+    ) -> None:
+        self.offset = offset
+        self.size = size
+        self.held = held or offset + size <= limit
+        self.total = 0
+        self.last: _Ranked | None = None
+        self._latest: list[_Ranked] = []
+        self._times = None if self.held else array("q")
+
+    def _offered(self, items: Iterable[_Ranked]) -> Iterator[_Ranked]:
+        latest, times = self._latest, self._times
+        for item in items:
+            self.total += 1
+            if self.last is None or item > self.last:
+                self.last = item
+            if len(latest) < self.size:
+                heapq.heappush(latest, item)
+            elif item > latest[0]:
+                heapq.heapreplace(latest, item)
+            if times is not None:
+                if type(item[0][0]) is not int:
+                    raise _UnrankedKey
+                times.append(-item[0][0])
+            yield item
+
+    def take(self, items: Iterable[_Ranked]) -> list[_Ranked]:
+        """Offer every item; the page's items, in order, when they are held."""
+        offered = self._offered(items)
+        if self.held:
+            return heapq.nsmallest(self.offset + self.size, offered)[self.offset :]
+        for _ in offered:
+            pass
+        return []
+
+    def page_count(self) -> int:
+        return max(1, (self.total + self.size - 1) // self.size)
+
+    def final_page(self) -> list[_Ranked]:
+        """The last page's items, in order."""
+        count = self.total % self.size or self.size
+        return sorted(self._latest)[-count:] if self.total else []
+
+    def page_times(self) -> tuple[int, int, int]:
+        """The newest and oldest time the page shows, and how many keys are newer.
+
+        Every key between the two times is on the page or shares a time with
+        one that is, so a read of that range, less the newer keys, places it.
+        """
+        times = sorted(cast(array[int], self._times), reverse=True)
+        newest = times[self.offset]
+        oldest = times[min(self.offset + self.size, len(times)) - 1]
+        return newest, oldest, bisect_left(times, -newest, key=lambda time: -time)
 
 
 def _restored_activity_columns() -> str:
@@ -2036,8 +2162,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # Set, under the page cache lock, while a pending refresh may abandon
         # its read for bounded catch-up and a retry (#1225).
         self._activity_fact_retry = False
-        # A configured reader's pending counts and readiness example, each with
-        # the revision and file identity it was read at (#1223).
+        # A configured reader's pending counts, readiness example and count of
+        # stopped writes to retry, each with the stamp it was read at (#1223).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
@@ -3502,35 +3628,58 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> _ActivityRead:
         """Serve a configured reader's ``read`` once per exact stamp (#1223).
 
-        An entry holds a value with the revision and file identity sampled
-        both before and after it was read, and is served only while both are
-        unchanged, so a lost race costs a recomputation and never a stale
-        answer. A refusal raises out of ``read`` and is never stored, and a
-        stamp that cannot be sampled leaves the read exactly as it was.
+        An entry holds a value with the stamp sampled both before and after it
+        was read. It is served while the revision and file identity are
+        unchanged, or when Library visits alone are proved to have committed
+        since (#2517): no ``read`` given here may read ``library_visit``. So a
+        lost race costs a recomputation and never a stale answer. A refusal
+        raises out of ``read`` and is never stored, and a stamp that cannot be
+        sampled leaves the read exactly as it was.
         """
         entries = self._pending_reads
         if entries is None:
             return read()
         try:
-            stamp = (
-                self._activity_projection_revision(),
-                self._activity_database_identity(),
-            )
+            stamp = self._pending_stamp()
         except FieldEffectError:
             return read()
         entry = entries.get(kind)
-        if entry is not None and entry[0] == stamp:
-            return cast("_ActivityRead", entry[1])
+        if entry is not None:
+            kept, value = entry
+            if kept[:2] == stamp[:2]:
+                return cast("_ActivityRead", value)
+            if (
+                self._binding is not None
+                # This connection's own writes are never a visit.
+                and kept[0][1] == stamp[0][1]
+                and self._binding.only_library_visits_between(kept[2], stamp[2])
+            ):
+                entries[kind] = stamp, value
+                return cast("_ActivityRead", value)
         value = read()
         try:
-            if stamp == (
-                self._activity_projection_revision(),
-                self._activity_database_identity(),
-            ):
+            if stamp == self._pending_stamp():
                 entries[kind] = stamp, value
         except FieldEffectError:
             pass
         return value
+
+    def _pending_stamp(self) -> _ActivityStamp:
+        """Sample what this connection reads now.
+
+        Reading the revision takes the shared lock, which an open read
+        transaction keeps until it ends. No commit can reach the file while it
+        is held, so the state read after it is the state the transaction reads.
+        Outside a transaction nothing holds the file, so no state is claimed.
+        """
+        revision = self._activity_projection_revision()
+        return (
+            revision,
+            self._activity_database_identity(),
+            self._binding.committed_state()
+            if self._binding is not None and self._connection.in_transaction
+            else None,
+        )
 
     def _pending_field_effect_decision_documents(
         self,
@@ -4095,8 +4244,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return self.field_effect_activity_data(1, include_events=False)
 
     @local_operation
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        """Read only the status the consent read states (#2517).
+
+        Its counts hold the waiting states alone, through the index that lists
+        them, and it leaves out the changes that need an owner action. Every
+        other read is the summary's own.
+        """
+        return self.field_effect_activity_data(
+            1, include_events=False, waiting_only=True
+        )
+
+    @local_operation
     def field_effect_activity_data(
-        self, limit: int = 50, *, include_events: bool = True
+        self,
+        limit: int = 50,
+        *,
+        include_events: bool = True,
+        waiting_only: bool = False,
     ) -> dict[str, object]:
         """Project a bounded value-free status and chronological audit ledger."""
         if (
@@ -4185,6 +4350,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 state: count
                 for state, count in self._connection.execute(
                     "SELECT state,count(*) FROM field_effects effect WHERE "
+                    + (
+                        f"effect.state IN {_FIELD_EFFECT_WAITING_STATES_SQL} AND "
+                        if waiting_only
+                        else ""
+                    )
                     + _FIELD_EFFECT_NOT_DEFERRED_SQL
                     # A read-back waiting for its lost connection is not
                     # applying: the connection's suspension counts it as held
@@ -4197,20 +4367,31 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # A stopped write tried again on its own once its wait has passed
             # waits to retry, as its row's note says; one that nothing may
             # try, or that stopped trying, does not (#2245).
-            retry_waiting = self._connection.execute(
-                "SELECT count(*) FROM field_effects effect WHERE "
-                + _RETRIED_STALE_SQL
-                + " AND "
-                + _STOPPED_WRITE_CURRENT_SQL
-                + " AND "
-                + _RETRY_ROUNDS_SQL
-                + "<? AND "
-                + _RETRY_ROOM_SQL
-                + " AND NOT "
-                + _STOPPED_WRITE_WAITING_SQL,
-                (FIELD_EFFECT_RETRY_ROUNDS,),
-            ).fetchone()[0]
-            owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
+            retry_waiting = self._pending_read(
+                "retry",
+                lambda: self._connection.execute(
+                    "SELECT count(*) FROM field_effects effect WHERE "
+                    + _RETRIED_STALE_SQL
+                    + " AND "
+                    + _STOPPED_WRITE_CURRENT_SQL
+                    + " AND "
+                    + _RETRY_ROUNDS_SQL
+                    + "<? AND "
+                    + _RETRY_ROOM_SQL
+                    + " AND NOT "
+                    + _STOPPED_WRITE_WAITING_SQL,
+                    (FIELD_EFFECT_RETRY_ROUNDS,),
+                ).fetchone()[0],
+            )
+            owner_action = (
+                {}
+                if waiting_only
+                else {
+                    "owner_action_required": self._connection.execute(
+                        _OWNER_ACTION_COUNT_SQL
+                    ).fetchone()[0]
+                }
+            )
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
             cleanup = self._connection.execute(
@@ -4299,7 +4480,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ],
                 "counts": counts,
                 "retry_waiting": retry_waiting,
-                "owner_action_required": owner_action[0],
+                **owner_action,
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,
                 "report_documents": report_documents,
@@ -6193,21 +6374,28 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         transaction = self._transaction("activity_fact_step", deferred=True)
         try:
             transaction.begin()
-            self._admit_activity_facts(store, step=True)
+            self._admit_activity_facts(store, step=True, scope=transaction)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         finally:
             transaction.rollback()
 
     def _admit_activity_facts(
-        self, store: ActivityFactStore, *, step: bool = False
+        self,
+        store: ActivityFactStore,
+        *,
+        step: bool = False,
+        scope: TransactionScope | None = None,
     ) -> tuple[ActivityFactStatus, _ActivityDatabaseIdentity] | None:
         """Refresh ``store`` from this reader's open read snapshot.
 
         Returns the admitted status, which may still have candidates pending
         or not be this snapshot's to serve, or None when this reader must
         serve the canonical projection from now on. ``step`` lets an unchecked
-        generation take the next step of its start-up check.
+        generation take the next step of its start-up check. Given the
+        outermost ``scope`` of that read, which nothing reads after this, the
+        store ends the read before it writes its file, so the file's commit
+        holds off no writer of this database (#2518).
         """
         self._connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
         revision = self._activity_projection_revision()
@@ -6224,6 +6412,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         prior = self._activity_fact_stamp
         if prior is not None and prior[0] == revision and prior[1] != identity:
             raise FieldEffectError("persistence")
+        released: list[FieldEffectError | None] = []
+
+        def release() -> None:
+            # The bytes are compared while the read still holds writers off,
+            # as they are below when the read stays open.
+            failure: FieldEffectError | None = None
+            try:
+                if identity != self._activity_database_identity():
+                    failure = FieldEffectError("persistence")
+            except FieldEffectError as error:
+                failure = error
+            self._connection.rollback()
+            released.append(failure)
+
         head = store.status(self._activity_fact_borrower)
         current = (
             head is not None
@@ -6239,6 +6441,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._activity_fact_borrower,
                 unchanged=head.version if current and head is not None else None,
                 step=step,
+                release=None if scope is None or scope.nested else release,
             )
         except (
             FieldEffectError,
@@ -6264,7 +6467,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         if status is None:
             self._activity_facts = None
             return None
-        if identity != self._activity_database_identity():
+        if released:
+            if released[0] is not None:
+                raise released[0]
+        elif identity != self._activity_database_identity():
             raise FieldEffectError("persistence")
         if status.checked and status.current:
             assert status.version is not None
@@ -6487,7 +6693,79 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         page: int,
         page_size: int,
     ) -> tuple[list[tuple[Any, ...]], int, int, int, int | None]:
-        """Select one non-search page with its total and oldest included time.
+        """Select one non-search page with its total and oldest included time."""
+        try:
+            keys, total, oldest_included = self._ranked_ledger_page(
+                predicate, parameters, page, page_size
+            )
+        except _UnrankedKey:
+            keys, total, oldest_included = self._sorted_ledger_page(
+                predicate, parameters, page, page_size
+            )
+        page_count = max(1, (total + page_size - 1) // page_size)
+        rows = self._activity_rows(keys, guarded=False) if keys else []
+        return rows, total, page_count, min(page, page_count), oldest_included
+
+    def _activity_key_scan(
+        self, predicate: str, parameters: list[object]
+    ) -> sqlite3.Cursor:
+        """The selected keys in the order SQLite reads them, sorting nothing."""
+        return self._connection.execute(
+            _activity_keys(predicate) + _ACTIVITY_KEY_SCAN, parameters
+        )
+
+    def _ranked_ledger_page(
+        self,
+        predicate: str,
+        parameters: list[object],
+        page: int,
+        page_size: int,
+    ) -> tuple[list[tuple[str, str]], int, int | None]:
+        """Place one page's keys without ordering the history in SQLite.
+
+        A sort of every key spills the history into the container's 64 MiB
+        temp space (#2613). The keys are read unordered instead, and only the
+        page's keys, the last page's and, for a deep page, every key's time
+        are kept in memory. A deep page is read again between its times.
+        """
+        window: _RankedWindow[tuple[_RankedKey]] = _RankedWindow(
+            (page - 1) * page_size, page_size, _HELD_ACTIVITY_KEYS
+        )
+        with closing(self._activity_key_scan(predicate, parameters)) as scan:
+            keys = window.take((key,) for key in _ranked_keys(scan))
+        # The oldest included time is the last key's, as the whole union
+        # orders it; anything but an integer there refuses the ledger.
+        oldest_included = None if window.last is None else -window.last[0][0]
+        if window.total and type(oldest_included) is not int:
+            raise FieldEffectError("persistence")
+        if page > window.page_count():
+            keys = window.final_page()
+        elif window.total and not window.held:
+            newest, oldest, newer = window.page_times()
+            narrowed: _RankedWindow[tuple[_RankedKey]] = _RankedWindow(
+                window.offset - newer, page_size, _HELD_ACTIVITY_KEYS, held=True
+            )
+            with closing(
+                self._activity_key_scan(
+                    predicate + " AND occurred_at<=? AND occurred_at>=?",
+                    [*parameters, newest, oldest],
+                )
+            ) as scan:
+                keys = narrowed.take((key,) for key in _ranked_keys(scan))
+        return (
+            [_activity_key(key) for (key,) in keys],
+            window.total,
+            cast(int | None, oldest_included),
+        )
+
+    def _sorted_ledger_page(
+        self,
+        predicate: str,
+        parameters: list[object],
+        page: int,
+        page_size: int,
+    ) -> tuple[list[tuple[Any, ...]], int, int | None]:
+        """Select one page by SQLite's own order, for keys only it can place.
 
         One window over the ordered keys finds the count, the oldest time and
         the page's identities. An out-of-range page is a rare second pass:
@@ -6525,8 +6803,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         page_count = max(1, (total + page_size - 1) // page_size)
         if total and page > page_count:
             keys, _, _ = select(page_count)
-        rows = self._activity_rows(keys, guarded=False) if keys else []
-        return rows, total, page_count, min(page, page_count), oldest_included
+        return keys, total, oldest_included
 
     def _activity_rows(
         self, keys: list[tuple[Any, ...]], *, guarded: bool
@@ -6603,6 +6880,113 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         while batch := cursor.fetchmany(64):
             yield batch
 
+    def _searched_events(
+        self,
+        rows: list[tuple[Any, ...]],
+        search: str,
+        document_limit: int,
+        scalar_limit: int,
+    ) -> list[tuple[dict[str, object], str | None] | None]:
+        """Each row's event and report document if it matches, else None."""
+        events, documents, reports = self._project_activity_rows(
+            rows,
+            document_limit=document_limit,
+            scalar_limit=scalar_limit,
+            searched=True,
+        )
+        found: list[tuple[dict[str, object], str | None] | None] = []
+        for event in events:
+            report_id = event.get("report_id")
+            named = type(report_id) is str
+            if search not in activity_search_text(
+                event, reports.get(cast(str, report_id)) if named else None
+            ):
+                found.append(None)
+                continue
+            if type(event.get("occurred_at")) is not int:
+                raise FieldEffectError("persistence")
+            found.append(
+                (event, documents.get(cast(str, report_id)) if named else None)
+            )
+        return found
+
+    def _ranked_search_page(
+        self,
+        predicate: str,
+        parameters: list[object],
+        *,
+        search: str,
+        page: int,
+        page_size: int,
+        document_limit: int,
+        scalar_limit: int,
+    ) -> tuple[list[dict[str, object]], dict[str, str], int, int, int, int | None]:
+        """Render and match the corpus in the order SQLite reads it.
+
+        Every row is rendered either way, so the order only decides which
+        matches a page shows; `_RankedWindow` places them, with what they
+        rendered, as `_ranked_ledger_page` places keys (#2613).
+        """
+        oldest_included: int | None = None
+        Match: TypeAlias = tuple[_RankedKey, tuple[dict[str, object], str | None]]
+
+        def matched(predicate: str, parameters: list[object]) -> Iterator[Match]:
+            nonlocal oldest_included
+            with closing(self._activity_key_scan(predicate, parameters)) as scan:
+                ranked = _ranked_keys(scan)
+                # Each batch is read in the ledger's order, as `_activity_rows`
+                # checks it.
+                while batch := sorted(islice(ranked, 64)):
+                    rows = self._activity_rows(
+                        [_activity_key(key) for key in batch], guarded=True
+                    )
+                    for key, retained in zip(
+                        batch,
+                        self._searched_events(
+                            rows, search, document_limit, scalar_limit
+                        ),
+                        strict=True,
+                    ):
+                        if retained is not None:
+                            occurred_at = cast(int, retained[0]["occurred_at"])
+                            oldest_included = (
+                                occurred_at
+                                if oldest_included is None
+                                else min(oldest_included, occurred_at)
+                            )
+                            yield key, retained
+
+        window: _RankedWindow[Match] = _RankedWindow(
+            (page - 1) * page_size, page_size, _HELD_SEARCH_MATCHES
+        )
+        shown = window.take(matched(predicate, parameters))
+        page_count = window.page_count()
+        if page > page_count:
+            shown = window.final_page()
+        elif window.total and not window.held:
+            newest, oldest, newer = window.page_times()
+            narrowed: _RankedWindow[Match] = _RankedWindow(
+                window.offset - newer, page_size, _HELD_SEARCH_MATCHES, held=True
+            )
+            shown = narrowed.take(
+                matched(
+                    predicate + " AND occurred_at<=? AND occurred_at>=?",
+                    [*parameters, newest, oldest],
+                )
+            )
+        return (
+            [event for _, (event, _) in shown],
+            {
+                cast(str, event["report_id"]): document
+                for _, (event, document) in shown
+                if type(event.get("report_id")) is str and document is not None
+            },
+            window.total,
+            page_count,
+            min(page, page_count),
+            oldest_included,
+        )
+
     def _activity_search_page(
         self,
         predicate: str,
@@ -6617,6 +7001,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         candidates: set[Candidate] | None,
     ) -> tuple[list[dict[str, object]], dict[str, str], int, int, int, int | None]:
         """Stream, render and match the corpus, or collect its facts."""
+        if collect is None:
+            try:
+                return self._ranked_search_page(
+                    predicate,
+                    parameters,
+                    search=search,
+                    page=page,
+                    page_size=page_size,
+                    document_limit=document_limit,
+                    scalar_limit=scalar_limit,
+                )
+            except _UnrankedKey:
+                pass
         oldest_included: int | None = None
         matched: list[tuple[dict[str, object], str | None]] = []
         trailing: deque[tuple[dict[str, object], str | None]] = deque(maxlen=page_size)
@@ -6627,7 +7024,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             else self._collected_activity_batches(predicate, parameters, candidates)
         )
         for batch in batches:
-            batch_events, batch_documents, reports = self._project_activity_rows(
+            if collect is None:
+                for retained in self._searched_events(
+                    batch, search, document_limit, scalar_limit
+                ):
+                    if retained is None:
+                        continue
+                    occurred_at = cast(int, retained[0]["occurred_at"])
+                    oldest_included = (
+                        occurred_at
+                        if oldest_included is None
+                        else min(oldest_included, occurred_at)
+                    )
+                    if (page - 1) * page_size <= matched_count < page * page_size:
+                        matched.append(retained)
+                    trailing.append(retained)
+                    matched_count += 1
+                continue
+            batch_events, _, reports = self._project_activity_rows(
                 batch,
                 document_limit=document_limit,
                 scalar_limit=scalar_limit,
@@ -6651,25 +7065,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         cast(str, event["event_id"]),
                     )
                     collect[candidate] = fact
-                    continue
-                if search not in activity_search_text(event, report):
-                    continue
-                occurred_at = event.get("occurred_at")
-                if type(occurred_at) is not int:
-                    raise FieldEffectError("persistence")
-                oldest_included = (
-                    occurred_at
-                    if oldest_included is None
-                    else min(oldest_included, occurred_at)
-                )
-                report_document = (
-                    batch_documents.get(report_id) if type(report_id) is str else None
-                )
-                retained = (event, report_document)
-                if (page - 1) * page_size <= matched_count < page * page_size:
-                    matched.append(retained)
-                trailing.append(retained)
-                matched_count += 1
         total = matched_count
         page_count = max(1, (total + page_size - 1) // page_size)
         selected_page = min(page, page_count)

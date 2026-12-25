@@ -42,6 +42,8 @@ def _report(
     *,
     actionable: bool = True,
     competing: bool = True,
+    library: str = "ebooks",
+    item: str = "item-1",
 ) -> MetadataReport:
     """One ebook report whose opening matter and a provider propose titles.
 
@@ -68,8 +70,8 @@ def _report(
     return MetadataReport.create(
         target=TargetFacts(
             "primary",
-            "ebooks",
-            "item-1",
+            library,
+            item,
             default_target_fields(title),
         ),
         file=FileFacts(0, content_digest * 64, file_identity * 64),

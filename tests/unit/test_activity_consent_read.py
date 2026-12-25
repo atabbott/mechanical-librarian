@@ -38,6 +38,7 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.bootstrap.composition import (
     compose_field_effect_activity_projection,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from tests.unit.test_pending_field_effect_lookup import (  # noqa: F401
     _digest,
     _effect,
@@ -212,6 +213,178 @@ def test_the_consent_read_states_what_activity_states_in_every_queue_state(
     assert bases[2:] == [bases[2]] * 4
 
 
+def _every_state(writer: sqlite3.Connection) -> None:
+    """Plant effects in every state, each state in a count of its own."""
+    connection, library, item, case = writer.execute(
+        "SELECT connection_name,library_name,item_id,review_case_id "
+        "FROM current_review_case_lineages WHERE review_case_id IS NOT NULL LIMIT 1"
+    ).fetchone()
+    placed = 0
+
+    def effect(
+        state: str,
+        target: str = "title",
+        connection: str = connection,
+        **document: object,
+    ) -> str:
+        nonlocal placed
+        placed += 1
+        decision = "human_decision_" + _digest(f"state-{placed}")
+        _effect(
+            writer,
+            f"state-{placed}",
+            decision,
+            json.dumps(
+                {
+                    "plan": {"authority": {"origin": "owner", "review_case_id": case}},
+                    **document,
+                }
+            ),
+            state,
+            # One effect a field: a busy target would defer the others on it.
+            target=(connection, library, item if document else f"w{placed}", target),
+        )
+        writer.execute(
+            "INSERT INTO field_effect_authorities VALUES(?,1,1,'{}')", (decision,)
+        )
+        return "effect_plan_" + _digest(f"state-{placed}")
+
+    for state, count in (
+        ("planned", 1),
+        ("retryable", 2),
+        ("claimed", 4),
+        ("applying", 8),
+        ("reconciling", 16),
+        ("verified", 3),
+        ("superseded", 3),
+        ("abandoned", 3),
+    ):
+        for _ in range(count):
+            effect(state)
+    # Deferred: the field is held after an unexpected answer.
+    writer.execute(
+        "INSERT INTO field_effect_suspensions VALUES('destination',?,'genres',"
+        "'unexpected_effect_behavior',1,'{}')",
+        (connection,),
+    )
+    for state in ("planned", "retryable"):
+        effect(state, "genres")
+    # Read back once its lost connection returns.
+    plan = effect("reconciling", connection="lost")
+    writer.execute(
+        "INSERT INTO field_effect_actions VALUES(?,?,'targeted_read','claimed',1,1,'{}')",
+        ("effect_action_" + _digest("read-back"), plan),
+    )
+    writer.execute(
+        "INSERT INTO field_effect_suspensions VALUES('connection','lost','',"
+        "'connection_unavailable',1,'{}')"
+    )
+    # Stopped: tried again on its own, waiting for the owner, and neither.
+    for failure in ("circuit_open", "target_changed", "readback", "consent"):
+        effect("stale", failure=failure)
+    effect("stale", "cover", failure="circuit_open")
+    writer.commit()
+
+
+def test_the_consent_read_counts_every_waiting_state(
+    readers: tuple[sqlite3.Connection, list[str], _Readers],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its narrow counts equal Activity's with every state in the store (#2517)."""
+    writer, _, value = readers
+    _every_state(writer)
+    consent = _assert_oracle(value.permissions, value.history)
+    waiting = cast("dict[str, int]", consent["waiting"])
+    # The deferred and read-back effects are in none; one stopped write retries.
+    assert waiting["scheduled"] == 1
+    assert waiting["retrying"] == 2 + 1
+    assert waiting["applying"] == 4 + 8 + 16
+    repository = cast("SQLiteMetadataReportRepository", value.permissions._repository)
+    whole = repository.field_effect_activity_summary()
+    narrow = repository.field_effect_consent_summary()
+    # The two that wait for the owner, and the stopped cover.
+    assert whole.pop("owner_action_required") == 3
+    counts = cast("dict[str, int]", whole.pop("counts"))
+    assert narrow.pop("counts") == {
+        state: count
+        for state, count in counts.items()
+        if state not in {"stale", "verified", "superseded", "abandoned"}
+    }
+    assert narrow == whole
+    # A read that left one waiting state out would not equal Activity's.
+    states = field_effect_activity._FIELD_EFFECT_WAITING_STATES_SQL
+    names = states[1:-1].split(",")
+    assert len(names) == 5
+    for name in names:
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                field_effect_activity,
+                "_FIELD_EFFECT_WAITING_STATES_SQL",
+                "(" + ",".join(other for other in names if other != name) + ")",
+            )
+            assert value.permissions.activity_consent() != consent, name
+
+
+def test_a_damaged_stopped_write_refuses_activity_but_not_the_consent_read(
+    readers: tuple[sqlite3.Connection, list[str], _Readers],
+) -> None:
+    """Only the owner-action count reads the event history of a stopped write
+    whose subtitle decision was replaced, and the consent read, which never
+    states that count, leaves it out (#2517)."""
+    writer, _, value = readers
+    connection, library, item, case = writer.execute(
+        "SELECT connection_name,library_name,item_id,review_case_id "
+        "FROM current_review_case_lineages WHERE review_case_id IS NOT NULL LIMIT 1"
+    ).fetchone()
+    title, subtitle = (
+        "human_decision_" + _digest(f"damaged-{field}") for field in ("title", "sub")
+    )
+    _effect(
+        writer,
+        "damaged",
+        title,
+        json.dumps(
+            {
+                "failure": "circuit_open",
+                "plan": {
+                    "authority": {"origin": "owner", "review_case_id": case},
+                    "subtitle_companion": {"authority": {"decision_id": subtitle}},
+                },
+            }
+        ),
+        "stale",
+        target=(connection, library, item, "title"),
+    )
+    writer.execute("INSERT INTO field_effect_authorities VALUES(?,1,1,'{}')", (title,))
+    writer.execute(
+        "INSERT INTO field_effect_authorities VALUES(?,0,1,'{}')", (subtitle,)
+    )
+    writer.commit()
+    expected = _assert_oracle(value.permissions, value.history)
+    # No constraint refuses this document: only damage to the file leaves it.
+    writer.execute(
+        "INSERT INTO field_effect_events(event_id,plan_id,sequence,kind,occurred_at,"
+        "document) VALUES(?,?,1,'stale',1,'{not json')",
+        ("effect_event_" + _digest("damaged"), "effect_plan_" + _digest("damaged")),
+    )
+    writer.commit()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        value.history.activity()
+    repository = cast("SQLiteMetadataReportRepository", value.permissions._repository)
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.field_effect_activity_summary()
+    assert value.permissions.activity_consent() == expected
+    # With the subtitle's decision current, the count of stopped writes to
+    # retry reads that history too, and the consent read refuses as before.
+    writer.execute(
+        "UPDATE field_effect_authorities SET current=1 WHERE decision_id=?", (subtitle,)
+    )
+    writer.commit()
+    for application in (value.permissions, value.history):
+        with pytest.raises(FieldEffectError, match="persistence"):
+            application.activity_consent()
+
+
 def test_the_consent_read_takes_no_activity_history_step(
     readers: tuple[sqlite3.Connection, list[str], _Readers],
     monkeypatch: pytest.MonkeyPatch,
@@ -247,7 +420,7 @@ def test_the_consent_read_is_one_snapshot(
     connection = repository._connection
     seen: list[bool] = []
     for name in (
-        "field_effect_activity_summary",
+        "field_effect_consent_summary",
         "pending_field_effect_decision_counts",
     ):
         read = getattr(repository, name)

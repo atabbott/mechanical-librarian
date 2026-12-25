@@ -72,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
 )
 from mechanical_librarian.domain.provider_recovery import RECOVERY_FAILURES
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.validation import prefixed_hex_identity
 
 # v4: a description fact's formatted copy (#2003).
@@ -271,6 +272,11 @@ class ContinuousFieldEffectRepository(Protocol):
     ) -> str | None: ...
     def lift_field_effect_holds(self, now: int) -> int: ...
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int: ...
+    def next_refused_field_effect_writes(
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
+    ) -> tuple[tuple[str, str, str, str, str], ...]: ...
     def field_effect_connection_replan(
         self, decision_id: str
     ) -> FieldEffectOperation | None: ...
@@ -294,6 +300,7 @@ class ContinuousFieldEffectRepository(Protocol):
     ) -> tuple[str, str] | None: ...
     def field_effect_activity_data(self, limit: int) -> dict[str, object]: ...
     def field_effect_activity_summary(self) -> dict[str, object]: ...
+    def field_effect_consent_summary(self) -> dict[str, object]: ...
 
     def field_effect_activity_page(
         self,
@@ -488,6 +495,10 @@ class ContinuousGuardedApplication:
         self._walk_revision: tuple[int, int] | None = None
         self._walk_ended_at: int | None = None
         self._resume_cursor: tuple[int, str] | None = None
+        # When the refused fields were last asked about, and the stopped write
+        # each was asked through (#2454).
+        self._refusals_asked_at: int | None = None
+        self._refusal_probe_after: dict[tuple[str, str], str] = {}
         self._capability_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._capability_lock = threading.Lock()
         self._serialize: Callable[[Callable[[], object]], object] = lambda call: call()
@@ -863,6 +874,67 @@ class ContinuousGuardedApplication:
             self._announce("activity", None)
             self._announce("library", None)
 
+    def _ask_refused_fields(self) -> None:
+        """Ask again about each refused field a stopped write waits on (#2454).
+
+        A field refused for its permission or its shape is otherwise asked
+        about only on the way to planning a decision, so with none pending the
+        write would wait for good. Each such field is asked about through one
+        of its stopped writes, as often as an idle walk starts, rotating so
+        that one item that keeps failing cannot hide the rest.
+        """
+        now = self._clock()
+        asked = self._refusals_asked_at
+        if asked is not None and 0 <= now - asked < _UNSOLICITED_WALK_SECONDS:
+            return
+        self._refusals_asked_at = now
+        for (
+            connection,
+            library,
+            work_id,
+            destination,
+            plan_id,
+        ) in self._repository.next_refused_field_effect_writes(
+            self._libraries, self._refusal_probe_after
+        ):
+            if self._stop.is_set():
+                return
+            self._refusal_probe_after[connection, destination] = plan_id
+            self._ask_refused_field(connection, library, work_id, destination)
+
+    def _ask_refused_field(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> None:
+        """Observe one field on one work, and lift its refusal if disproved."""
+        capability = self._capabilities.get((connection, library))
+        if capability is None:
+            return
+        observed_at = self._clock()
+        observed = capability.observe(
+            _CapabilityProbe(work_id, destination)  # type: ignore[arg-type]  # reason: observers read only work_id and destination, which the probe supplies.
+        )
+        if observed.category == "connection_unavailable":
+            # An outage, or a book the service refused, says nothing of the
+            # field. Recorded here it would hold every stopped write on the
+            # connection with nothing watching for its return.
+            return
+        affected_review_case_ids: set[str] = set()
+        try:
+            lifted = self._schedule_capability_ready(
+                observed.category,
+                connection,
+                destination,
+                observed_at,
+                affected_review_case_ids,
+            )
+        finally:
+            self._flush_affected_review_case_ids(affected_review_case_ids)
+        if lifted:
+            self.wake()
+            # As for a hold's end: the field returns to Library and Attention.
+            self._announce("activity", None)
+            self._announce("library", None)
+
     def _revive_due_retries(self) -> None:
         """Try each stopped write again once its wait has passed (#2245).
 
@@ -880,8 +952,25 @@ class ContinuousGuardedApplication:
             self._announce("activity", None)
 
     def retry_stopped(self, plan_id: str) -> FieldEffectOperation:
-        """Try a write that stopped trying once more, at the owner's word."""
+        """Try a write that stopped trying once more, at the owner's word.
+
+        A field last refused for its permission or its shape is asked about
+        first: the write would otherwise stop on the old answer (#2454).
+        """
         operation = self._repository.get_field_effect(plan_id)
+        for member in (operation.plan, operation.plan.subtitle_plan()):
+            if member is not None and (
+                self._repository.field_effect_capability_suspension(
+                    member.connection, member.destination
+                )
+                in {"insufficient_permission", "field_unavailable"}
+            ):
+                self._ask_refused_field(
+                    member.connection,
+                    member.library,
+                    member.work_id,
+                    member.destination,
+                )
         retried = self._application(operation).retry_stopped(plan_id)
         self.wake()
         return retried
@@ -1384,40 +1473,52 @@ class ContinuousGuardedApplication:
                 return False
             capability_digest = observed.digest
         operation: FieldEffectOperation | None
-        if snapshot.paired_bundle_id is not None:
-            operation = self._plan_paired_title(
-                decision,
-                snapshot,
-                application,
-                capability,
-                released,
-                capability_digest,
-                observed_at,
-                key,
-                generation,
-                epoch,
-                affected_review_case_ids,
-            )
-        else:
-            operation = application.plan(
-                decision,
-                connection=snapshot.connection,
-                library=snapshot.library,
-                work_id=snapshot.work_id,
-                destination=snapshot.destination,
-                pre_value=snapshot.pre_value,
-                desired_value=snapshot.decision_value,
-                target_fingerprint=snapshot.target_fingerprint,
-                target_version=snapshot.target_version,
-                dependency_digests=(
-                    snapshot.dependency_digests or (snapshot.target_fingerprint,)
-                ),
-                capability_digest=capability_digest,
-                allow_corrective_keep_current=(
-                    type(decision) is HumanDecision
-                    and decision.outcome == "keep_current"
-                ),
-            )
+        try:
+            if snapshot.paired_bundle_id is not None:
+                operation = self._plan_paired_title(
+                    decision,
+                    snapshot,
+                    application,
+                    capability,
+                    released,
+                    capability_digest,
+                    observed_at,
+                    key,
+                    generation,
+                    epoch,
+                    affected_review_case_ids,
+                )
+            else:
+                operation = application.plan(
+                    decision,
+                    connection=snapshot.connection,
+                    library=snapshot.library,
+                    work_id=snapshot.work_id,
+                    destination=snapshot.destination,
+                    pre_value=snapshot.pre_value,
+                    desired_value=snapshot.decision_value,
+                    target_fingerprint=snapshot.target_fingerprint,
+                    target_version=snapshot.target_version,
+                    dependency_digests=(
+                        snapshot.dependency_digests or (snapshot.target_fingerprint,)
+                    ),
+                    capability_digest=capability_digest,
+                    allow_corrective_keep_current=(
+                        type(decision) is HumanDecision
+                        and decision.outcome == "keep_current"
+                    ),
+                )
+        except FieldEffectError as error:
+            # A later answer for the field replaced this decision while it was
+            # read and checked: its plan's record refuses it and nothing plans
+            # (#2663, #2664). One still pending is named, as a decision that
+            # cannot bind is, so the queue behind it still moves.
+            if error.code != "authority":
+                raise
+            if not self._withdrawn(decision):
+                self._failed_decision = (decision.decision_id, "authority")
+                self._set_last_failure("authority")
+            return False
         if operation is None:
             return False
         if (
@@ -1725,7 +1826,7 @@ class ContinuousGuardedApplication:
         page: int = 1,
         page_size: int = 25,
     ) -> dict[str, object]:
-        normalized_search = search.strip().casefold() if search is not None else None
+        normalized_search = search_fold(search.strip()) if search is not None else None
         if (
             (
                 normalized_search is not None
@@ -1761,7 +1862,7 @@ class ContinuousGuardedApplication:
 
     def _consent_state(self) -> dict[str, object]:
         permission, waiting, _ = self._consent_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_consent_summary()
         )
         return {
             "backup_ready": None,
@@ -2736,6 +2837,8 @@ class ContinuousGuardedApplication:
                         failures.append(error)
             if not self._stop.is_set():
                 self._lift_expired_holds()
+            if not self._stop.is_set():
+                self._ask_refused_fields()
             if not self._stop.is_set():
                 self._revive_due_retries()
             if not self._stop.is_set():

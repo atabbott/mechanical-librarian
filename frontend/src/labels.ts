@@ -704,6 +704,14 @@ export const fieldObservationText = (
   return text.startsWith(prefix) ? text.slice(prefix.length) : text
 }
 
+// A library value inside a sentence written as one string: a right-to-left
+// value is marked, so it never reorders the words around it (#2558). `Isolates`
+// renders the sentence and turns each mark into a `<bdi>`; a value that is an
+// element's own text sits in a `<bdi>` directly.
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u
+export const isolated = (value: string) =>
+  RIGHT_TO_LEFT.test(value) ? `\u2068${value}\u2069` : value
+
 // One vocabulary for every preparation count, in the masthead and the run line
 // alike (#1366); a count not yet known reads as an ellipsis, never 0. Only the
 // ready count stands at zero, so a quiet run is not a wall of zeros (#641).

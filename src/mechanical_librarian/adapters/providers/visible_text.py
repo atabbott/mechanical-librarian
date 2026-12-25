@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 
@@ -584,9 +585,51 @@ def stated_description(value: object) -> object:
     return UNPROJECTABLE_DESCRIPTION if rendered else projected
 
 
+# The blank space a source may leave at either end of a value. Any other
+# control or space character stays, for the caller's validation to refuse.
+_EDGE_SPACE = (
+    " \t\r\n\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
+
+
+def trimmed_text(value: object) -> object:
+    """Read one stated value without the blank space around it (#2637).
+
+    A stray space at a source says nothing about the book, so it neither
+    loses the value nor hides that the value disagrees with another source.
+    Anything but text, and every character inside it, is returned as stated.
+    """
+    return value.strip(_EDGE_SPACE) if type(value) is str else value
+
+
+class StatedMembers[Member: Hashable]:
+    """One stated list's members, each counted once however it is spaced.
+
+    A member that repeats another once the blank space around either is
+    dropped is that member again. A repeat with no blank space around either
+    is kept, as stated.
+    """
+
+    def __init__(self) -> None:
+        self.values: list[Member] = []
+        self._spaced: set[Member] = set()
+
+    def add(self, stated: object, read: Member) -> bool:
+        """Keep one member as read, and say whether it is a new one."""
+        spaced = stated != read
+        new = read not in self.values or not (spaced or read in self._spaced)
+        if new:
+            self.values.append(read)
+        if spaced:
+            self._spaced.add(read)
+        return new
+
+
 __all__ = [
     "DESCRIPTION_OVERSIZED",
     "HTML_VISIBLE_TEXT_VERSION",
+    "StatedMembers",
     "UNPROJECTABLE_DESCRIPTION",
     "carries_markup",
     "decoded_description",
@@ -596,5 +639,6 @@ __all__ = [
     "reading_references_decode",
     "shown_description",
     "stated_description",
+    "trimmed_text",
     "visible_description",
 ]

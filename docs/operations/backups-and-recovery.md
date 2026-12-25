@@ -261,7 +261,10 @@ response, for a while. Suspensions survive restart.
   shape. Other destinations stay eligible. A fresh successful capability check
   clears it if it disproves the cause. After a restored permission, the writes
   that stopped on it are tried again on the next pass; after a field shape
-  that works again, they keep the wait they already had.
+  that works again, they keep the wait they already had. While a stopped
+  write waits on the field, Mechanical Librarian asks Audiobookshelf about
+  the field again about every ten minutes, and Try again in Activity asks
+  at once. An outage during that check changes nothing.
 - **`unexpected_effect_behavior`.** Any other non-success response, or an HTTP
   protocol error. A capability check never clears it. It lifts an hour after
   the last such response, and each later hold on the same field lasts twice as
