@@ -607,6 +607,10 @@ def rear_facts(
                 value = validate_projection_text(value, "rear-spine cue", 280)
             except EvidenceValueError:
                 continue
+            if _SENTINEL.search(value) is not None:
+                # Text holding the withheld-text marker is skipped like
+                # other unsafe text, so no value is mistaken for one.
+                continue
             field = canonical = None
             role = None
             attribution = opening._author_attribution(

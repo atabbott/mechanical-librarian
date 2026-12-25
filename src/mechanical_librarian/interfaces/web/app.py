@@ -2529,7 +2529,9 @@ class _ReportEvidence(_ClosedModel):
         "performance_type",
         "adult_product",
     ]
-    role: str | None = Field(default=None, max_length=64)
+    # Distinct fixed roles joined with `+` run to 94 characters
+    # (`evidence_bounds.validate_role_projection`).
+    role: str | None = Field(default=None, max_length=94)
     state: Literal[
         "valid",
         "absent",
@@ -2546,7 +2548,7 @@ class _ReportProviderEvidence(_ClosedModel):
     candidate: str = Field(max_length=128)
     kind: str = Field(max_length=64)
     provider: str = Field(max_length=128)
-    role: str | None = Field(default=None, max_length=64)
+    role: str | None = Field(default=None, max_length=94)
     state: str = Field(max_length=32)
     value: str | None = Field(default=None, max_length=16_384)
 

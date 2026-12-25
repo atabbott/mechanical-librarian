@@ -14467,7 +14467,7 @@
           "role": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "maxLength": 94,
                 "type": "string"
               },
               {
@@ -14526,7 +14526,7 @@
           "role": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "maxLength": 94,
                 "type": "string"
               },
               {
