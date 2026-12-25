@@ -398,26 +398,10 @@ def test_a_restored_older_database_keeps_every_append_only_mark(
     the backup lacks are swept away in bounded shares, every append-only
     table keeps its mark, and the final step reads none of them whole."""
     facts = _facts_path(ledger.path)
-    _previous(ledger.root, ledger.path, facts)
-    older = sqlite3.connect(":memory:")
-    try:
-        ledger.root._connection.backup(older)
-        for index in range(1, 4):
-            _record_decision(ledger.root, index)
-        newer = _previous(ledger.root, ledger.path, facts)
-        older.backup(ledger.root._connection)
-    finally:
-        older.close()
-    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 64)
+    newer = _restored(ledger, facts)
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
     reader, store = _generation(ledger.root, ledger.path, facts)
-    whole: list[str] = []
-    digests = store._digests
-
-    def read_whole(source: str) -> dict[bytes, bytes]:
-        whole.append(source)
-        return digests(source)
-
-    monkeypatch.setattr(store, "_digests", read_whole)
+    whole = _whole_reads(monkeypatch, store)
     try:
         activity = reader._field_effect_activity
         activity._activity_fact_step()
@@ -430,6 +414,140 @@ def test_a_restored_older_database_keeps_every_append_only_mark(
         current = store.contents()
         assert current is not None
         assert set(newer.facts) - set(current.facts)
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+def _restored(ledger: _Ledger, facts: Path) -> activity_facts._Contents:  # noqa: F811
+    """Leave ``facts`` three decisions ahead of an older copy put back over
+    the database, as a backup restore does; return the newer file."""
+    _previous(ledger.root, ledger.path, facts)
+    older = sqlite3.connect(":memory:")
+    try:
+        ledger.root._connection.backup(older)
+        for index in range(1, 4):
+            _record_decision(ledger.root, index)
+        newer = _previous(ledger.root, ledger.path, facts)
+        older.backup(ledger.root._connection)
+    finally:
+        older.close()
+    return newer
+
+
+def _whole_reads(
+    monkeypatch: pytest.MonkeyPatch, store: ActivityFactStore
+) -> list[str]:
+    """Every table ``store`` witnesses whole from now on."""
+    whole: list[str] = []
+    digests = store._digests
+
+    def read_whole(source: str) -> dict[bytes, bytes]:
+        whole.append(source)
+        return digests(source)
+
+    monkeypatch.setattr(store, "_digests", read_whole)
+    return whole
+
+
+def test_rows_added_while_a_restored_table_is_swept_keep_its_mark(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row written after its table's rows were read can reuse the key of a
+    stale witness from the newer file. The sweep removes that witness too,
+    so the final step admits the row from the mark and still reads no
+    append-only table whole."""
+    facts = _facts_path(ledger.path)
+    _restored(ledger, facts)
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    whole = _whole_reads(monkeypatch, store)
+    try:
+        activity = reader._field_effect_activity
+        activity._activity_fact_step()
+        while (check := store._check) is not None and not (
+            check.sweeping and activity_facts._TABLES[check.index] == "human_decisions"
+        ):
+            activity._activity_fact_step()
+        for index in range(4, 7):
+            _record_decision(ledger.root, index)
+        while (check := store._check) is not None and check.phase == "rows":
+            activity._activity_fact_step()
+        assert check is not None
+        assert set(check.marks) == check.append_only
+        reader.initialize_activity_facts()
+        assert whole and not set(whole) & check.append_only
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+@pytest.mark.parametrize("key", [b"(99999999999999999999,)", b"('\\ud800',)"])
+def test_a_stored_key_no_row_could_have_costs_only_its_tables_mark(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    key: bytes,
+) -> None:
+    """A witness key written outside the product that no SQLite row could
+    carry is not looked up: its table keeps no mark, the final step reads it
+    whole and removes the key, and the file serves."""
+    facts = _facts_path(ledger.path)
+    _previous(ledger.root, ledger.path, facts)
+    raw = sqlite3.connect(facts, isolation_level=None)
+    try:
+        raw.execute(
+            "INSERT INTO witnesses VALUES('human_decisions',?,zeroblob(32))", (key,)
+        )
+    finally:
+        raw.close()
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    try:
+        activity = reader._field_effect_activity
+        activity._activity_fact_step()
+        while (check := store._check) is not None and check.phase == "rows":
+            activity._activity_fact_step()
+        assert check is not None
+        assert "human_decisions" not in check.marks
+        reader.initialize_activity_facts()
+        assert not store._disabled and not store._rebuilt
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_a_lock_held_during_the_check_keeps_its_progress(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A share rolled back by another process's lock is taken again by the
+    next step; the check does not start over."""
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 8)
+    facts = _facts_path(ledger.path)
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    try:
+        activity = reader._field_effect_activity
+        for _ in range(3):
+            activity._activity_fact_step()
+        check = store._check
+        assert check is not None and check.phase == "rows"
+        before = (check.index, check.after, check.matched, check.inserted)
+        other = sqlite3.connect(facts, isolation_level=None)
+        try:
+            other.execute("BEGIN")
+            other.execute("SELECT count(*) FROM witnesses").fetchone()
+            activity._activity_fact_step()
+        finally:
+            other.execute("COMMIT")
+            other.close()
+        held = store._check
+        assert held is not None and held is not check
+        assert (held.index, held.after, held.matched, held.inserted) == before
+        assert not store._disabled and facts.exists()
+        reader.initialize_activity_facts()
         _assert_served_exactly(ledger.root, ledger.path, reader, store)
     finally:
         reader.close()

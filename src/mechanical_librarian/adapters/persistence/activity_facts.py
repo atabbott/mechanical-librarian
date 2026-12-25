@@ -22,7 +22,7 @@ import sqlite3
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Lock
 from typing import Any, cast
@@ -133,7 +133,8 @@ def _decoded(key: object, arity: int) -> tuple[object, ...] | None:
 
     None for a key that no source row could have written exactly: one that
     does not parse back to ``arity`` SQLite values (NULL, which no lookup can
-    find, included) or that would not encode to the same bytes again.
+    find, an integer outside 64 bits and text that is not UTF-8 included) or
+    that would not encode to the same bytes again.
     """
     if type(key) is not bytes or len(key) > _KEY_LIMIT:
         return None
@@ -148,6 +149,14 @@ def _decoded(key: object, arity: int) -> tuple[object, ...] | None:
         or _encoded(values) != key
     ):
         return None
+    for value in values:
+        if type(value) is int and not -(2**63) <= value < 2**63:
+            return None
+        if type(value) is str:
+            try:
+                value.encode()
+            except UnicodeEncodeError:
+                return None
     return values
 
 
@@ -1210,6 +1219,9 @@ class ActivityFactStore:
             else:
                 fresh = False
             version = self._version
+            # What this step changes in memory, restored when another
+            # process's lock rolls its share back.
+            saved = replace(check, marks=dict(check.marks), cases=set(check.cases))
         try:
             if fresh:
                 shapes = {table: _shape(connection, table) for table in _TABLES}
@@ -1223,6 +1235,12 @@ class ActivityFactStore:
                 return self._refresh(
                     connection, project, borrower, version, None, check
                 )
+        except _Busy:
+            # Nothing of the share was published: the next step takes it again.
+            with self._lock:
+                if self._check is check:
+                    self._check = None if fresh else saved
+            raise
         except BaseException:
             # A step that did not finish leaves its share unrecorded, so the
             # next step starts the check again; what was published stands.
@@ -1368,8 +1386,10 @@ class ActivityFactStore:
         """Sweep the next ``budget`` stored witnesses of ``table`` in key order.
 
         Each key is looked up in the snapshot by its primary key; a witness
-        whose row is not there is removed with the share, making what it
-        reached pending. Returns how many keys were read; the sweep ends at a
+        whose row is not there, or is above the table's mark because it was
+        written since its rows were read, is removed with the share, making
+        what it reached pending. The final step then admits such a row from
+        the mark. Returns how many keys were read; the sweep ends at a
         share that reads fewer.
         """
         with self._held() as db:
@@ -1401,12 +1421,13 @@ class ActivityFactStore:
         for start in range(0, len(listed), _CASE_CHUNK):
             chunk = listed[start : start + _CASE_CHUNK]
             found.update(
-                _key(table, *row)[1]
+                _key(table, *row[1:])[1]
                 for row in connection.execute(
-                    f"SELECT {names} FROM {table} WHERE ({names}) IN "
+                    f"SELECT rowid,{names} FROM {table} WHERE ({names}) IN "
                     f"(VALUES {','.join([placeholder] * len(chunk))})",
                     [item for value in chunk for item in value],
                 )
+                if row[0] <= check.last
             )
         for key in values.keys() - found:
             changes[(table, key)] = None
