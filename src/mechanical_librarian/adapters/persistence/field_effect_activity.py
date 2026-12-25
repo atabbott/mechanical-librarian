@@ -1356,6 +1356,20 @@ _COVER_SAFEGUARD_EVENT_TYPE = (
     "WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent',"
     "'no_action') THEN 'review' ELSE 'unknown' END"
 )
+# A valid automatic preparation that asked no reviewer, which Activity leaves
+# out (#2320); it reads the consideration's report as ``report``.
+_COVER_SAFEGUARD_UNASKED = (
+    "CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' "
+    "AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 "
+    "AND json_valid(event.document) AND typeof(consideration.document)='text' "
+    "AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 "
+    "AND json_valid(consideration.document) AND report.report_id=review.report_id "
+    "AND report.document_digest="
+    "json_extract(consideration.document,'$.report_document_digest') "
+    "THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' "
+    "AND json_extract(consideration.document, '$.reviewer_engine') IS NULL "
+    "ELSE 0 END"
+)
 
 
 def _read_with(read: str, value: str) -> str:
@@ -1452,9 +1466,11 @@ _ACTIVITY_SINGLE_KEYS = (
               FROM cover_consideration_events event
               JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
               JOIN review_cases review ON review.review_case_id=event.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
              WHERE (event.kind<>'selected' OR NOT EXISTS (
                    SELECT 1 FROM automatic_cover_selections selection
-                    WHERE selection.decision_id=event.decision_id))""",
+                    WHERE selection.decision_id=event.decision_id))
+               AND NOT {_COVER_SAFEGUARD_UNASKED}""",
     ),
     (
         "policy_transition",
@@ -1784,9 +1800,7 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
              WHERE (event.kind<>'selected' OR NOT EXISTS (
                    SELECT 1 FROM automatic_cover_selections selection
                     WHERE selection.decision_id=event.decision_id))
-               AND NOT CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest')
-                            THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' AND json_extract(consideration.document, '$.reviewer_engine') IS NULL
-                            ELSE 0 END{scope("cover_safeguard", "event.event_id", "AND")}"""
+               AND NOT {_COVER_SAFEGUARD_UNASKED}{scope("cover_safeguard", "event.event_id", "AND")}"""
 
 
 def _policy_transition_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:

@@ -101,6 +101,34 @@ def _plant(raw: sqlite3.Connection) -> None:
             occurred_at=at + number,
             document="{}",
         )
+    # A preparation that asked no reviewer is left out; its owner retry is not.
+    (digest,) = raw.execute(
+        "SELECT document_digest FROM metadata_reports WHERE report_id=?", (report,)
+    ).fetchone()
+    unasked = _id("cover_consideration_", 84, 2)
+    _insert(
+        raw,
+        "cover_considerations",
+        consideration_id=unasked,
+        review_case_id=case,
+        report_id=report,
+        occurred_at=at,
+        document=json.dumps(
+            {"reviewer_status": "unavailable", "report_document_digest": digest}
+        ),
+    )
+    for number, kind in enumerate(("automatic_prepared", "owner_retry_prepared"), 4):
+        _insert(
+            raw,
+            "cover_consideration_events",
+            event_id=_id("cover_consideration_event_", 90, number),
+            consideration_id=unasked,
+            review_case_id=case,
+            kind=kind,
+            decision_id=_id("automatic_decision_", 83, 98),
+            occurred_at=at + number,
+            document="{}",
+        )
     # One automatic decision id in both decision ledgers, the selection
     # earlier, at the same time and later; and a selection alone.
     for number, offset in enumerate((-50, 0, 50), 1):
@@ -343,6 +371,9 @@ def test_the_keys_are_the_whole_union_ranked(planted: _Ledger) -> None:
     connection = planted.canonical._field_effect_activity._connection
     union = _union_keys(connection, "occurred_at>=?", (0,))
     assert {key[0] for key in union} == KINDS
+    covers = {change for kind, change, _, _ in union if kind == "cover_safeguard"}
+    assert _id("cover_consideration_event_", 90, 4) not in covers
+    assert _id("cover_consideration_event_", 90, 5) in covers
     # One row each for the decision id in both ledgers, the description id
     # in both tables, the attempt with three candidates and the ISBN set.
     assert len(union) == len(set((kind, change) for kind, change, _, _ in union))
