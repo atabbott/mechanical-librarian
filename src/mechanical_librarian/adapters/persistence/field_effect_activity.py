@@ -56,7 +56,7 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Final, Literal, TypeAlias, TypeVar, cast
+from typing import Any, Final, Generic, Literal, TypeAlias, TypeVar, cast
 
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -1603,8 +1603,11 @@ _ACTIVITY_KEY_SCAN = (
     "AND instr(CAST(event_id AS BLOB),x'00')=0 FROM activity_keys"
 )
 _DESCENDING_BYTES = bytes(range(255, -1, -1))
-# Keys held to place one page; a deeper page is placed by its times first.
+# Keys held to place one page, and rendered matches held to place one search
+# page as the old batches held its page and the last; a deeper page is placed
+# by its times first.
 _HELD_ACTIVITY_KEYS = 4096
+_HELD_SEARCH_MATCHES = 200
 _RankedKey: TypeAlias = tuple[int | float, bytes, str, bytes]
 
 
@@ -1637,43 +1640,50 @@ def _activity_key(key: _RankedKey) -> tuple[str, str]:
     return key[2], key[3].decode("utf-8")
 
 
-class _RankedWindow:
-    """One page of keys, chosen from keys offered in any order.
+_Ranked = TypeVar("_Ranked", bound=tuple[Any, ...])
 
-    It holds the first ``offset + size`` keys while that is at most
-    `_HELD_ACTIVITY_KEYS`, or when told to, and always the last ``size``
-    keys, which answer a page past the end. Past that bound it keeps only
-    each key's time, so `page_times` can narrow a second read to the page.
+
+class _RankedWindow(Generic[_Ranked]):
+    """One page of items, chosen from items offered in any order.
+
+    Each item is a tuple whose first element is its `_RankedKey`; keys are
+    unique, so nothing after it is ever compared. The window holds the first
+    ``offset + size`` items while that is at most ``limit``, or when told
+    to, and always the last ``size`` items, which answer a page past the end.
+    Past that bound it keeps only each key's time, so `page_times` can narrow
+    a second read to the page.
     """
 
-    def __init__(self, offset: int, size: int, *, held: bool = False) -> None:
+    def __init__(
+        self, offset: int, size: int, limit: int, *, held: bool = False
+    ) -> None:
         self.offset = offset
         self.size = size
-        self.held = held or offset + size <= _HELD_ACTIVITY_KEYS
+        self.held = held or offset + size <= limit
         self.total = 0
-        self.last: _RankedKey | None = None
-        self._latest: list[_RankedKey] = []
+        self.last: _Ranked | None = None
+        self._latest: list[_Ranked] = []
         self._times = None if self.held else array("q")
 
-    def _offered(self, keys: Iterable[_RankedKey]) -> Iterator[_RankedKey]:
+    def _offered(self, items: Iterable[_Ranked]) -> Iterator[_Ranked]:
         latest, times = self._latest, self._times
-        for key in keys:
+        for item in items:
             self.total += 1
-            if self.last is None or key > self.last:
-                self.last = key
+            if self.last is None or item > self.last:
+                self.last = item
             if len(latest) < self.size:
-                heapq.heappush(latest, key)
-            elif key > latest[0]:
-                heapq.heapreplace(latest, key)
+                heapq.heappush(latest, item)
+            elif item > latest[0]:
+                heapq.heapreplace(latest, item)
             if times is not None:
-                if type(key[0]) is not int:
+                if type(item[0][0]) is not int:
                     raise _UnrankedKey
-                times.append(-key[0])
-            yield key
+                times.append(-item[0][0])
+            yield item
 
-    def take(self, keys: Iterable[_RankedKey]) -> list[_RankedKey]:
-        """Offer every key; the page's keys, in order, when they are held."""
-        offered = self._offered(keys)
+    def take(self, items: Iterable[_Ranked]) -> list[_Ranked]:
+        """Offer every item; the page's items, in order, when they are held."""
+        offered = self._offered(items)
         if self.held:
             return heapq.nsmallest(self.offset + self.size, offered)[self.offset :]
         for _ in offered:
@@ -1683,8 +1693,8 @@ class _RankedWindow:
     def page_count(self) -> int:
         return max(1, (self.total + self.size - 1) // self.size)
 
-    def final_page(self) -> list[_RankedKey]:
-        """The last page's keys, in order."""
+    def final_page(self) -> list[_Ranked]:
+        """The last page's items, in order."""
         count = self.total % self.size or self.size
         return sorted(self._latest)[-count:] if self.total else []
 
@@ -6654,28 +6664,32 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         page's keys, the last page's and, for a deep page, every key's time
         are kept in memory. A deep page is read again between its times.
         """
-        window = _RankedWindow((page - 1) * page_size, page_size)
+        window: _RankedWindow[tuple[_RankedKey]] = _RankedWindow(
+            (page - 1) * page_size, page_size, _HELD_ACTIVITY_KEYS
+        )
         with closing(self._activity_key_scan(predicate, parameters)) as scan:
-            keys = window.take(_ranked_keys(scan))
+            keys = window.take((key,) for key in _ranked_keys(scan))
         # The oldest included time is the last key's, as the whole union
         # orders it; anything but an integer there refuses the ledger.
-        oldest_included = None if window.last is None else -window.last[0]
+        oldest_included = None if window.last is None else -window.last[0][0]
         if window.total and type(oldest_included) is not int:
             raise FieldEffectError("persistence")
         if page > window.page_count():
             keys = window.final_page()
         elif window.total and not window.held:
             newest, oldest, newer = window.page_times()
-            narrowed = _RankedWindow(window.offset - newer, page_size, held=True)
+            narrowed: _RankedWindow[tuple[_RankedKey]] = _RankedWindow(
+                window.offset - newer, page_size, _HELD_ACTIVITY_KEYS, held=True
+            )
             with closing(
                 self._activity_key_scan(
                     predicate + " AND occurred_at<=? AND occurred_at>=?",
                     [*parameters, newest, oldest],
                 )
             ) as scan:
-                keys = narrowed.take(_ranked_keys(scan))
+                keys = narrowed.take((key,) for key in _ranked_keys(scan))
         return (
-            [_activity_key(key) for key in keys],
+            [_activity_key(key) for (key,) in keys],
             window.total,
             cast(int | None, oldest_included),
         )
@@ -6846,13 +6860,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """Render and match the corpus in the order SQLite reads it.
 
         Every row is rendered either way, so the order only decides which
-        matches a page shows; `_RankedWindow` places them as
-        `_ranked_ledger_page` places keys, and the shown rows are read and
-        rendered again (#2613).
+        matches a page shows; `_RankedWindow` places them, with what they
+        rendered, as `_ranked_ledger_page` places keys (#2613).
         """
         oldest_included: int | None = None
+        Match: TypeAlias = tuple[_RankedKey, tuple[dict[str, object], str | None]]
 
-        def matched(predicate: str, parameters: list[object]) -> Iterator[_RankedKey]:
+        def matched(predicate: str, parameters: list[object]) -> Iterator[Match]:
             nonlocal oldest_included
             with closing(self._activity_key_scan(predicate, parameters)) as scan:
                 ranked = _ranked_keys(scan)
@@ -6876,46 +6890,31 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 if oldest_included is None
                                 else min(oldest_included, occurred_at)
                             )
-                            yield key
+                            yield key, retained
 
-        window = _RankedWindow((page - 1) * page_size, page_size)
-        keys = window.take(matched(predicate, parameters))
+        window: _RankedWindow[Match] = _RankedWindow(
+            (page - 1) * page_size, page_size, _HELD_SEARCH_MATCHES
+        )
+        shown = window.take(matched(predicate, parameters))
         page_count = window.page_count()
         if page > page_count:
-            keys = window.final_page()
+            shown = window.final_page()
         elif window.total and not window.held:
             newest, oldest, newer = window.page_times()
-            narrowed = _RankedWindow(window.offset - newer, page_size, held=True)
-            keys = narrowed.take(
+            narrowed: _RankedWindow[Match] = _RankedWindow(
+                window.offset - newer, page_size, _HELD_SEARCH_MATCHES, held=True
+            )
+            shown = narrowed.take(
                 matched(
                     predicate + " AND occurred_at<=? AND occurred_at>=?",
                     [*parameters, newest, oldest],
                 )
             )
-        # Rendered in batches of 64 as before: a 100-row page in one call
-        # would pass its report and policy bounds.
-        selected = [
-            retained
-            for start in range(0, len(keys), 64)
-            for retained in self._searched_events(
-                self._activity_rows(
-                    [_activity_key(key) for key in keys[start : start + 64]],
-                    guarded=True,
-                ),
-                search,
-                document_limit,
-                scalar_limit,
-            )
-        ]
-        # The same snapshot renders the same rows: each shown row matched.
-        shown = [retained for retained in selected if retained is not None]
-        if len(shown) != len(keys):
-            raise FieldEffectError("persistence")
         return (
-            [event for event, _ in shown],
+            [event for _, (event, _) in shown],
             {
                 cast(str, event["report_id"]): document
-                for event, document in shown
+                for _, (event, document) in shown
                 if type(event.get("report_id")) is str and document is not None
             },
             window.total,
