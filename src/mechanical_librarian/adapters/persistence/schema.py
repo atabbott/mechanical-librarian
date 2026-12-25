@@ -128,6 +128,7 @@ from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
     COVER_TASTE_VERDICT_SCHEMA,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
     COVER_SELECTION_AUTHORITY_SCHEMA,
@@ -428,7 +429,7 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return search_fold(" ".join(value.split()))
+    return search_fold(" ".join(without_spelling_marks(value).split()))
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -2608,7 +2609,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 8
-DERIVED_VERSION = 41
+DERIVED_VERSION = 44
 
 
 def _whole(column: str, minimum: int) -> str:

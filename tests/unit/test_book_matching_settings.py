@@ -143,9 +143,12 @@ def test_file_authority_reads_the_matching_check_for_its_level(tmp_path: Path) -
     repository, _store = _seed_full_store(tmp_path / "file.sqlite3")
     asked: list[str] = []
 
-    def counted(level: str) -> MatchingCheck:
+    def counted(level: str, libraries: tuple[tuple[str, str], ...]) -> MatchingCheck:
         asked.append(level)
-        return repository.matching_check(level)
+        assert libraries == tuple(
+            (library.connection, library.name) for library in view.document.libraries
+        )
+        return repository.matching_check(level, libraries)
 
     operations = OwnerSettingsOperations(FileOwnerSettingsRepository.of(view, counted))
     try:
@@ -161,6 +164,32 @@ def test_file_authority_reads_the_matching_check_for_its_level(tmp_path: Path) -
     assert read.authority == "file"
     assert read.document == view.document
     assert read.matching_check == MatchingCheck(current_works=0, checking=0, failed=0)
+
+
+def test_the_store_reads_the_matching_check_for_its_configured_libraries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed library's cases stay in the store, and no scan checks them,
+    so Settings counts only the libraries it configures (#2647)."""
+    from mechanical_librarian.adapters.persistence import owner_settings
+
+    repository, store = _seed_full_store(tmp_path / "configured.sqlite3")
+    asked: list[object] = []
+
+    def counted(
+        connection: sqlite3.Connection, level: str, libraries: object = None
+    ) -> tuple[int, int, int]:
+        asked.append(libraries)
+        return (0, 0, 0)
+
+    monkeypatch.setattr(owner_settings, "matching_check_counts", counted)
+    try:
+        document = store.read().document
+    finally:
+        repository.close()
+    assert asked == [
+        tuple((library.connection, library.name) for library in document.libraries)
+    ]
 
 
 def test_the_review_configuration_refuses_a_level_that_is_not_a_member() -> None:

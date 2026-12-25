@@ -373,8 +373,8 @@ where the exact band found nothing.
   state what the rung stripped. An ebook's `band_parenthesized_series_name`
   needs no runtime, and a product that states no series may admit it unless the
   bracket names a volume, part or collection or ends in a bare number. A local
-  title with a variant or format term (abridged, dramatised, full cast and
-  similar) never admits.
+  title with a variant or format term (abridged, "Hörspiel", full cast
+  and similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
   product, and the reverse.
 - **Listed translator:** an Audible or Audnexus author suffixed `translator`,
@@ -518,17 +518,17 @@ fetch time of the held answer that served it, or now when it goes live.
   through its admitted recording, with no ISBN. Other dates stay visible as
   incompatible.
 - Title and creator links record one comparison method: exact; normalized
-  (NFC, case, whitespace); typographic punctuation (non-breaking spaces, curly
-  quotes, en and em dashes); or single-author `Family, Given` inversion. Links
-  never strip diacritics.
-- A provider title or subtitle with a control or format character is a
-  value-free `malformed` claim. Blank space around a value is dropped, any
-  inside a line reads as one space, and accents join their letters (NFC). A
-  source's plain-text description keeps its line breaks. Other safe Unicode is
-  kept.
+  (NFC, case, whitespace, spelling marks); typographic punctuation
+  (non-breaking spaces, curly quotes, en and em dashes); or single-author
+  `Family, Given` inversion. Links never strip diacritics.
+- A provider title or subtitle of spelling marks alone, or with another
+  control or format character, is a value-free `malformed` claim. Blank space
+  around a value is dropped, inner runs read as one space, and accents join
+  their letters (NFC). A source's plain-text description keeps its line breaks.
+  Other safe Unicode is kept.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
-  never create agreement.
+  never agree.
 
 ### Covers
 
@@ -541,8 +541,8 @@ cover is compared for an admitted recording. With no admitted recording, a
 portrait or square cover, at most twice as tall as wide, bound to the witnessed
 work is offered as an owner choice when the current cover is empty, or was read
 and is under 300 pixels on its shorter edge; every other cover stays evidence.
-The cover packet, and so the gallery and the owner's decision, then holds only
-the current cover and those offered covers. While no recording is admitted no
+The cover packet, which the gallery shows, then holds only the current cover
+and those offered covers. While no recording is admitted no
 cover is ranked, recommended or `selectable`, whatever its identity, so none is
 automatic: cover admission and its validation refuse such an audiobook.
 Choosing an unverified offered cover confirms the match. The review API marks
