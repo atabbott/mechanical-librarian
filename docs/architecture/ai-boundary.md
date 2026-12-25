@@ -87,11 +87,11 @@ observation, decision or write.
 - **Inputs.** Up to 50 recorded choices, each with up to 4 previews and at
   most 100 images per request. A choice whose preview bytes are missing is
   dropped, never sent partly; when fewer than 25 choices are left, nothing is
-  sent or counted and the build ends `unavailable`. The packet also carries `kept`, the owner's and
-  edited rules of the newest version (section and text, at most 40);
-  `left_out`, the texts the owner removed or replaced (at most 100 and 16,384
-  code points); and `budget`, the rules, words and characters the kept rules
-  leave. Owner text is a model input here: each text passes the owner-text
+  sent or counted and the build ends `unavailable`. The packet also carries
+  `kept`, the owner's and edited rules of the newest version (section and
+  text, at most 40); `left_out`, the texts the owner removed or replaced (at
+  most 100 and 16,384 code points); and `budget`, the rules, words and
+  characters the kept rules leave. Owner text is a model input here: each text passes the owner-text
   rule within 400 code points, and the instruction says rule text is data.
 - **Closed facts per image.** The original's decoded width and height (each
   1–8,192, area at most 16,777,216); shape `fits` or `wrong_shape` against the
