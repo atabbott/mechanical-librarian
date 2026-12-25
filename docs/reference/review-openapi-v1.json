@@ -14313,7 +14313,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-report-detail-v8",
+            "const": "review-report-detail-v9",
             "title": "Schema Version",
             "type": "string"
           },

@@ -3303,6 +3303,37 @@ def test_an_encrypted_declared_cover_is_never_opened() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "reshape",
+    (
+        lambda value: epub_alternate_directory_bytes(value, value),
+        lambda value: epub_alternate_member_name_bytes(
+            value, "EPUB/package.opf", "EPUB/other.opf"
+        ),
+        lambda value: epub_alternate_member_name_bytes(
+            value, "EPUB/opening.xhtml", "EPUB/other.xhtml"
+        ),
+    ),
+)
+def test_an_archive_read_differently_from_its_validation_is_malformed(
+    reshape: Callable[[bytes], bytes],
+) -> None:
+    plain = opening_strict_xhtml()
+    assert _inspect_locally(plain).outcome is EpubInspectionOutcome.SUCCESS
+    value = reshape(plain)
+    request = _request(value)
+
+    inspection = _inspect_locally(value)
+    cover = child._selected_cover(
+        replace(request, capability=EpubPackageCapability.PACKAGE),
+        EpubOpeningLimits(),
+    )
+
+    assert inspection.outcome is EpubInspectionOutcome.MALFORMED
+    assert inspection.facts == ()
+    assert cover == ({"state": "invalid_declaration"}, None)
+
+
 # --- Books the reader refuses must end in a named outcome ----------------------
 
 _TITLE_PAGE = (
@@ -3525,37 +3556,6 @@ def test_back_matter_holding_the_withheld_text_marker_is_skipped(
     outcome, claims = _read_by_parent(tmp_path, value)
     assert outcome == "success"
     assert all(marker not in claim.observed for claim in claims)
-
-
-@pytest.mark.parametrize(
-    "reshape",
-    (
-        lambda value: epub_alternate_directory_bytes(value, value),
-        lambda value: epub_alternate_member_name_bytes(
-            value, "EPUB/package.opf", "EPUB/other.opf"
-        ),
-        lambda value: epub_alternate_member_name_bytes(
-            value, "EPUB/opening.xhtml", "EPUB/other.xhtml"
-        ),
-    ),
-)
-def test_an_archive_read_differently_from_its_validation_is_malformed(
-    reshape: Callable[[bytes], bytes],
-) -> None:
-    plain = opening_strict_xhtml()
-    assert _inspect_locally(plain).outcome is EpubInspectionOutcome.SUCCESS
-    value = reshape(plain)
-    request = _request(value)
-
-    inspection = _inspect_locally(value)
-    cover = child._selected_cover(
-        replace(request, capability=EpubPackageCapability.PACKAGE),
-        EpubOpeningLimits(),
-    )
-
-    assert inspection.outcome is EpubInspectionOutcome.MALFORMED
-    assert inspection.facts == ()
-    assert cover == ({"state": "invalid_declaration"}, None)
 
 
 # --- Titles with invisible characters (#2439 follow-on, unit 8) ----------------
