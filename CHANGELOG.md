@@ -1082,6 +1082,10 @@ brackets are GitHub issues.
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
+- A service killed in the moment after Start preparation is saved, before its
+  first scan is recorded, now shows the first preparation's progress when it
+  starts again. It prepared every book before too, but showed none of it
+  until the run ended (#2588).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
@@ -1110,6 +1114,12 @@ brackets are GitHub issues.
   unsafe text, in the opening and back pages; and a package identifier
   in non-ASCII digits, such as fullwidth or superscript ones, is never read
   as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- **Derived regeneration required.** An EPUB whose title or subtitle holds an
+  invisible formatting character no longer ends as "internal failure",
+  "unknown" or "unreadable media", and an audiobook's companion EPUB with such
+  a title is no longer skipped, so its facts now arrive and existing reports
+  are rebuilt. A soft hyphen is dropped; any other such character, as in some
+  Persian or Indic titles, leaves the title out (#2522).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say
@@ -1333,7 +1343,8 @@ brackets are GitHub issues.
   The third was Mechanical Librarian stopping just after preparation picked
   up one of several works whose retries had come due at the same time. In
   each case it now starts normally and preparation carries on. An install
-  that already stops this way is not repaired by this build (#2444).
+  that already stops this way repairs itself the first time this build
+  starts, as the entry for #2462 says (#2444).
 - The app no longer reports its database as unavailable or incompatible at
   its next start after the host clock is set back during preparation, a
   rescan or Scan now in the second a book's failure is recorded, saving Book
@@ -1345,6 +1356,37 @@ brackets are GitHub issues.
   library's books failed and a later scan in the same run no longer found
   that book because it had been removed from the library. The save was lost
   before and is now kept. The app still started normally afterwards (#2505).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after Audiobookshelf could not be reached while preparation
+  was listing a library or reading a book, including a book in a library the
+  visible run did not show, or after a later connection check found it
+  reachable again. It now starts normally. A database the next start already
+  refuses is not repaired by this build (#2568).
+- Removing a library in Settings while it was being prepared, pausing
+  preparation, then adding it back, with or without a Book matching change
+  saved in between, no longer leaves a database the next start reports as
+  unavailable or incompatible. The app now starts normally, and Book
+  matching's check of that library's books runs at Resume. A database
+  already refused is not repaired by this build (#2569).
+- Preparation no longer stops until the app is restarted, with the error
+  "review preparation persistence failed", when Audiobookshelf cannot list
+  a library after the sources were changed during preparation. The scan now
+  ends with those books not read again and preparation carries on. The app
+  still started normally afterwards (#2508).
+- Changing the sources in the same second as pressing Scan now while a
+  library is being prepared no longer leaves a database the next start
+  reports as unavailable or incompatible. The app now starts normally. A
+  database already refused is not repaired by this build (#2570).
+- Saving description advice twice in the same second, or pressing Resume
+  after saving it, can no longer be refused with the error "review
+  preparation persistence failed". The save was lost before and is now
+  kept. The app still started normally afterwards (#2509).
+- The app no longer reports its database as unavailable or incompatible at
+  a later start after a book already read was sent back to an earlier
+  step: by a Book matching change and a new listing of its library, or by
+  a later step that failed for a moment (a metadata source or the reviewer
+  out of reach, say) and was retried. A database already refused is not
+  repaired by this build (#2599).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
@@ -1359,6 +1401,20 @@ brackets are GitHub issues.
   Another was a source's retry bringing back a new search result. The
   third was a Preview mode result for a work that had changed since. In
   each case it now starts normally and preparation carries on (#2445).
+- An install that stops at every start with `first boot state is
+  unavailable`, because the app's working data no longer fits together, now
+  repairs itself. Before the server starts, the container checks the
+  database, then rebuilds the app's working data once and keeps a restore
+  point. Your choices are kept. Preparation starts again from the beginning,
+  and a choice not yet written is kept or asked again, as in any
+  regeneration. The rebuild happens once per build. If the server still
+  refuses the database after it, that start stops as before, and later
+  starts show the waiting page instead of rebuilding again. A newer build
+  tries once more. If the volume is too full, the waiting page says so and
+  nothing is changed. Where the database was altered, comes from a newer
+  build, holds saved choices the check itself refuses, or is held by another
+  container, nothing is changed, the earlier restore point stays and the
+  start stops as before (#2462).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1753,6 +1809,46 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- **Derived regeneration required.** Three kinds of title and number now match
+  as they should. "Example (Example Trilogy, #1)" is read as that volume, not
+  as the whole trilogy, in Duplicates, Book matching and the sidecar check
+  (#2545). A curly apostrophe after an accented letter matches however the
+  accent is stored (#2543). Duplicates counts an ISBN-10 and its ISBN-13 as
+  one ISBN, so such copies are the same edition (#2544).
+- When a new search finds that a source no longer has a record, the answer held
+  from before is removed. Until now it was kept, and the next ordinary reading
+  of the book used it again and brought the record's values back (#2529).
+- An Inventaire work listed in more than one series no longer has its number
+  given to one of them. Inventaire doesn't say which series the number counts
+  in, so the number is left out and no series is proposed from it. The names
+  still help to match the book (#2530).
+- One Audiobookshelf item whose details hold broken text, such as half of an
+  emoji, no longer stops the scan of its whole library. Its broken values are
+  left out, and it needs attention if its title, an author, a file or its
+  folder is broken. A field that now holds a value Mechanical Librarian can't
+  write is treated as changed, not as a write with an unknown outcome (#2582).
+- A redirect to an address that can't be used is now an ordinary failed answer
+  from a source, a reviewer or Audiobookshelf, and a source that gave one is
+  tried again. Until now it ended in an unexpected error (#2583).
+- An OpenAI, Anthropic or OpenRouter reply that is nested too deeply, has a
+  part of no named type or holds broken text is recorded as a reply that could
+  not be used, instead of as a fault or an unavailable reviewer (#2584).
+- An audiobook's ASIN is looked up in the next Audible store when a store
+  doesn't sell it. Until now the lookup stopped at the first store, and a book
+  whose ASIN no store sells was never searched for by title (#2639).
+- A library is read in full when Audiobookshelf's own count of its books is too
+  low. Until now none of it was read until Audiobookshelf restarted or a book
+  was added or removed (#2621).
+- An answer to a choice now stays with the work you made it on. When you
+  opened another work before the answer arrived, that work could say your
+  choice was recorded or had failed, or show as complete, while the first
+  work said nothing, and a second choice for the same field could be sent.
+  Resume after fresh checks and Retry description advice now keep to their own
+  work in the same way (#2527).
+- Settings saved after a change in another tab no longer fails with no value
+  named when a source was turned off in one tab and used in the other, or a
+  source was added in both. The source that is off leaves every library and
+  adds no covers, as it does when you turn it off yourself (#2528).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
@@ -1793,6 +1889,22 @@ brackets are GitHub issues.
   It now builds the list once and reads only the cover writes. On a synthetic
   library of 10,000 works, reading each of these tabs took about a third of
   the time or less. What they show is unchanged (#2493).
+- **Derived regeneration required.** A title replacement that deletes a series
+  label now asks you when the label is in a language other than English. Until
+  now only English labels such as "Book 3" and "Vol. 2" counted, so "Salzwiese
+  (Marschsaga, Band 3)" could become "Salzwiese" automatically when nothing
+  else kept the series. A volume word with a number now counts ("Band 3",
+  "Tome 3", "Libro 3", "Книга 3", "3. kötet"), and so does a counted volume
+  ("第3巻", "제3권"). This only asks you more often: nothing new is matched or
+  written (#2557).
+- **Derived regeneration required.** An ebook whose title carries a bracketed
+  volume in a language other than English is no longer matched to a source
+  record for the bare title that states no series. "Turmsaga (Band 2)" used to
+  be matched to the record for "Turmsaga", which is the first book. The
+  English "(Volume 2)" was already refused. "(Band 2)", "(Teil 2)",
+  "(Tome 2)", "(Tom 2)", "(Том 2)" and "(第2巻)" are now refused the same way.
+  A bracketed series name, such as "(Turmsaga)" or "(Turmsaga, #2)", is
+  matched as before. This only makes matching stricter (#2562).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
@@ -1806,6 +1918,15 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- Writes to Audiobookshelf no longer stop until a restart when one pass of the
+  write worker meets an error it did not expect, such as another task holding
+  the database. The next pass tries again; a change sent while its record could
+  not be saved is read back from Audiobookshelf, never sent twice (#2623).
+- On a large library, Library no longer recounts every prepared change each
+  time it is opened. The check for write permission that it waits for reads
+  only the counts it states, and opening Library no longer discards the count
+  kept from the last time. After any other saved change it still counts again
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -249,7 +249,8 @@ export default function LibraryPage({
     }
   } | null>(null)
   const [completionInspection, setCompletionInspection] = useState<string | null>(null)
-  const [ownerCommand, setOwnerCommand] = useState<string | null>(null)
+  // By case: a command on another work leaves this one's status shown (#2527).
+  const [ownerCommands, setOwnerCommands] = useState<Readonly<Record<string, string | null>>>({})
   // What the owner is told on the case they were moved to when theirs was
   // superseded under them, and the case whose field heading takes focus (M4).
   const [ownerNotice, setOwnerNotice] = useState<{
@@ -1021,6 +1022,8 @@ export default function LibraryPage({
       },
     })
   }
+  const setOwnerCommand = (key: string | null) =>
+    setOwnerCommands((current) => ({ ...current, [selectedReviewCaseId]: key }))
   const choose = (
     field: ReviewField,
     outcome: DecisionCommand['outcome'],
@@ -1419,7 +1422,7 @@ export default function LibraryPage({
                   toggleChoiceEvidence={toggleChoiceEvidence}
                   choose={choose}
                   coverPrepareFailure={coverPrepareFailure}
-                  ownerCommand={ownerCommand}
+                  ownerCommand={ownerCommands[selectedReviewCaseId] ?? null}
                   setOwnerCommand={setOwnerCommand}
                   ownerNotice={ownerNotice}
                   automaticHandling={automaticHandling}

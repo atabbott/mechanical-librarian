@@ -99,7 +99,7 @@ class _Repository:
     def field_effect_revision(self):
         return (0, 0)
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return ()
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -158,7 +158,7 @@ class _RecoveryRepository(_Repository):
             for plan_id in self.plans + self.actions
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -209,7 +209,7 @@ class _StuckRecoveryRepository(_Repository):
             for plan_id in self.plans
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):

@@ -62,6 +62,17 @@ from tests.integration.test_book_matching_recheck import (
 )
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import reopen_without_derived_rows
+from tests.support.level_offers import (
+    LIVE_SYNOPSIS,
+    SYNOPSIS,
+    choose,
+    counts,
+    field_of,
+    level_description_report,
+    level_store,
+    offer_of,
+    owner_client,
+)
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
@@ -74,17 +85,6 @@ from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
 from tests.unit import test_identity_refused_retention as retained
 from tests.unit.test_cover_packets import _source
-from tests.unit.test_level_offer_binding import (
-    LIVE_SYNOPSIS,
-    SYNOPSIS,
-    choose,
-    counts,
-    field_of,
-    level_description_report,
-    level_store,
-    offer_of,
-    owner_client,
-)
 from tests.unit.test_owner_answer_holds import OWN
 from tests.unit.test_owner_answer_holds import _store as _holds_store
 from tests.unit.test_owner_pins import _ASKED_AGAIN, _read

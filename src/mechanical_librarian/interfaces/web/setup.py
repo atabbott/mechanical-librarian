@@ -625,7 +625,8 @@ def create_setup_app(
                 409
                 if error.code == "stale"
                 else 422
-                if error.code.startswith("invalid_") or error.code == "mounts_unready"
+                if error.code.startswith("invalid_")
+                or error.code in {"missing_provider_key", "mounts_unready"}
                 else 502
             )
             return HTTPException(status, {"error": error.code})

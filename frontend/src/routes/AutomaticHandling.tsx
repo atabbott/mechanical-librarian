@@ -16,15 +16,19 @@ export const ResumeFailedLine = () => <p role="status">{resumeFailedOutsideOffer
 
 export const AutomaticHandlingPanel = ({
   handling,
+  reviewCaseId,
   selected,
 }: {
   handling: ReturnType<typeof useAutomaticHandling>
+  reviewCaseId: string
   selected: ReviewField
 }) => {
   const {
     automaticCompletedForSelected,
     automaticPanelVisible,
     automaticReload,
+    // Another field's or work's request leaves this one's controls alone.
+    automaticRequesting: requesting,
     automaticReturnFailed,
     automaticShown,
     automaticTrigger,
@@ -39,7 +43,7 @@ export const AutomaticHandlingPanel = ({
       className="automatic-handling-panel"
       aria-label="Automatic handling"
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !returnAutomatic.isPending) {
+        if (event.key === 'Escape' && !requesting) {
           event.preventDefault()
           closeAutomaticPanel()
         }
@@ -82,23 +86,24 @@ export const AutomaticHandlingPanel = ({
             <button
               ref={keepManualHandling}
               type="button"
-              disabled={returnAutomatic.isPending}
+              disabled={requesting}
               onClick={closeAutomaticPanel}
             >
               Keep manual handling
             </button>
             <button
               type="button"
-              disabled={returnAutomatic.isPending || automaticCompletedForSelected}
+              disabled={requesting || automaticCompletedForSelected}
               onClick={() => {
                 if (!selectedAutomaticKey) return
                 returnAutomatic.mutate({
+                  caseId: reviewCaseId,
                   destination: selected.destination,
                   key: selectedAutomaticKey,
                 })
               }}
             >
-              {returnAutomatic.isPending ? 'Requesting a new check…' : 'Resume after a new check'}
+              {requesting ? 'Requesting a new check…' : 'Resume after a new check'}
             </button>
           </div>
         </>

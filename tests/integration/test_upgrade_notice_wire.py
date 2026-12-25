@@ -39,6 +39,7 @@ from tests.integration.test_screens_across_regeneration import (
     _client as _screens_client,
 )
 from tests.integration.test_screens_across_regeneration import _store as _screens_store
+from tests.support.level_offers import field_of
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import prepared, regenerate
 from tests.support.review_web_doubles import idle_preparation
@@ -46,7 +47,6 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_level_offer_binding import field_of
 from tests.unit.test_owner_answer_holds import _store
 
 _ORIGIN = "https://review.test"

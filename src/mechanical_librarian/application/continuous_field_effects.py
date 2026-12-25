@@ -19,6 +19,7 @@ from mechanical_librarian.application.field_effects import (
     GuardedFieldApplication,
 )
 from mechanical_librarian.application.operation_admission import (
+    AdmissionClosedError,
     OperationAdmission,
     WorkClass,
 )
@@ -119,6 +120,32 @@ def _walk_event(cause: _WalkCause, pages: int, decisions: int) -> None:
         pass
 
 
+def _pass_failed_event(error: str) -> None:
+    """Write one value-free line for a write pass that failed unexpectedly.
+
+    It carries only the exception's type name, never its message, so it needs
+    no redaction; a failing sink is ignored (#2623).
+    """
+    try:
+        sys.stderr.write(
+            json.dumps(
+                {
+                    "code": "unexpected",
+                    "error": error
+                    if error.isascii() and error.isidentifier() and len(error) <= 128
+                    else None,
+                    "event": "field_application_pass_failed",
+                    "level": "warning",
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+    except Exception:
+        pass
+
+
 @dataclass(frozen=True, slots=True)
 class _CapabilityProbe:
     work_id: str
@@ -146,7 +173,11 @@ class ContinuousFieldEffectRepository(Protocol):
     """Complete application-owned persistence contract for guarded work."""
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]: ...
     def pending_field_effect_action_plan_ids(
         self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
@@ -265,6 +296,7 @@ class ContinuousFieldEffectRepository(Protocol):
     def field_effect_activity_summary(
         self, configured: tuple[tuple[str, str], ...] | None = None
     ) -> dict[str, object]: ...
+    def field_effect_consent_summary(self) -> dict[str, object]: ...
     def field_effect_paused(self) -> bool: ...
 
     def field_effect_activity_page(
@@ -1736,7 +1768,7 @@ class ContinuousGuardedApplication:
 
     def _consent_state(self) -> dict[str, object]:
         permission, waiting, _ = self._consent_projection(
-            self._repository.field_effect_activity_summary(self._libraries)
+            self._repository.field_effect_consent_summary()
         )
         return {
             "backup_ready": None,
@@ -2609,25 +2641,93 @@ class ContinuousGuardedApplication:
             if self._operation_admission is None
             else self._operation_admission.classify("background")
         ):
+            # A pass that fails can leave a write claimed or sent with its
+            # outcome unrecorded. The next pass first settles such writes by
+            # the restart rules (`_recover_interrupted`): a claimed one is
+            # handed back unsent, a sent one is read back, never sent again.
+            recovery_owed = False
             if self._dormant_start:
                 self._dormant_start = False
                 try:
                     self._recover_startup()
+                except AdmissionClosedError:
+                    return
+                except ExceptionGroup as group:
+                    if group.subgroup(AdmissionClosedError) is not None:
+                        return
+                    self._set_last_failure("unavailable")
+                    recovery_owed = True
                 except Exception as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
+                    recovery_owed = True
+            reported: str | None = None
             while not self._stop.is_set():
                 self._wake.wait(self._polling_seconds)
                 self._wake.clear()
+                # A recovery that fails still lets the pass run: one write it
+                # cannot settle must not hold back every other (#2623).
+                recovery_failure: Exception | None = None
+                if recovery_owed:
+                    try:
+                        self._recover_interrupted()
+                        recovery_owed = False
+                    except AdmissionClosedError:
+                        return
+                    except Exception as error:
+                        recovery_failure = error
                 try:
                     self._run_until_idle()
+                    if recovery_failure is not None:
+                        raise recovery_failure
+                except AdmissionClosedError:
+                    # The database is closing for good; nothing later can pass.
+                    return
                 except (FieldEffectError, GuardedApplicationError, ValueError) as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
+                    recovery_owed = True
+                except Exception as error:
+                    # Anything else, a busy or failing database included, is
+                    # this pass's failure, not the worker's end: the next pass
+                    # tries again (#2623). It is logged once until a pass
+                    # completes or the failure changes.
+                    self._set_last_failure("unavailable")
+                    recovery_owed = True
+                    if type(error).__name__ != reported:
+                        reported = type(error).__name__
+                        _pass_failed_event(reported)
                 else:
+                    reported = None
                     # A completed poll recovers a transient worker/storage fault,
                     # not a rejected decision still pending behind the cursor.
                     self._set_last_failure(
                         self._failed_decision[1] if self._failed_decision else None
                     )
+
+    def _recover_interrupted(self) -> None:
+        """Settle every write a failed pass left claimed or sent.
+
+        These are the restart rules (`_recover_startup`), for those two states
+        only: a claimed write returns to ``retryable`` unsent, and a sent one,
+        whose outcome was not recorded, is read back rather than sent again. A
+        write being read back is the ordinary pass's work and is left to it.
+        ``apply`` rereads each write under the slot, so one a foreground
+        request finished meanwhile is left as it ended; one it handed back as
+        ``retryable`` goes through every guard and a fresh claim, as the
+        scheduler would take it. A failure leaves the recovery owed.
+        """
+        failures: list[Exception] = []
+        self._drain_recovery(
+            lambda limit: self._repository.pending_field_effect_plan_ids(
+                limit, served=frozenset(self._applications), interrupted=True
+            ),
+            self.apply,
+            failures,
+        )
+        for failure in failures:
+            if isinstance(failure, AdmissionClosedError):
+                raise failure
+        if failures:
+            raise GuardedApplicationError("recovery") from failures[0]
 
     def _run_until_idle(self) -> None:
         with (

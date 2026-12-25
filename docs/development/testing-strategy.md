@@ -300,8 +300,9 @@ These rules apply to every new test, beside the code economy rules in
   when it needs its own name, and say why.
 - **Build fixtures through shared builders**: `tests/support/` for the
   backend, `frontend/tests/fixtures.tsx` for the frontend. A test module never
-  imports another test module's fixtures. Inline a payload only where its
-  exact shape is under test.
+  imports another test module's fixtures: `test_shared_test_builders.py` pins
+  the exact number left from before this rule, which only falls. Inline a
+  payload only where its exact shape is under test.
 - **Force failures through a seam that survives refactoring.** Do not replace a
   method on the object under test and call a sibling that uses it: if the
   callee moves, the test stays green while testing nothing. Use a fake
@@ -440,3 +441,12 @@ back an upgrade as the operations pages say. It compares ledger censuses
 (counts and digests, never values) and prints one `backup-restore-drill-v1`
 verdict. `tests/unit/test_backup_restore_drill.py` covers its census,
 comparison and backup check in the fast tier.
+
+The upgrade rehearsal (`scripts/upgrade_rehearsal.py`) is maintainer-manual
+too and uses the drill's library, containers and census. It starts the
+candidate on an earlier build's volume twice over: once stopped with writes and
+preparation paused, and once killed while Audiobookshelf had applied a write
+but not answered it. A recorder between the two notes every change sent to
+Audiobookshelf, so the `upgrade-rehearsal-v1` verdict covers what an upgrade
+writes as well as what it keeps. `tests/unit/test_upgrade_rehearsal.py` covers
+its checks and the recorder's reading of a write in the fast tier.
