@@ -3552,3 +3552,83 @@ def test_an_archive_read_differently_from_its_validation_is_malformed(
     assert inspection.outcome is EpubInspectionOutcome.MALFORMED
     assert inspection.facts == ()
     assert cover == ({"state": "invalid_declaration"}, None)
+
+
+# --- Titles with invisible characters (#2439 follow-on, unit 8) ----------------
+
+_INVISIBLE_TITLES = {
+    "zero-width-non-joiner": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+    "zero-width-joiner": "Family \U0001f468\u200d\U0001f469\u200d\U0001f467",
+    "byte-order-mark": "\ufeffA Title",
+    "word-joiner": "A\u2060Title",
+}
+
+
+def _title_claims(claims: tuple[Any, ...]) -> list[tuple[str, str | None, Any]]:
+    return [
+        (claim.kind.value, claim.canonical, claim.state)
+        for claim in claims
+        if claim.kind.value in {"title", "subtitle"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        '<dc:title id="t">{}</dc:title>',
+        '<dc:title id="s">{}</dc:title>'
+        '<meta refines="#s" property="title-type">subtitle</meta>',
+    ],
+    ids=["package-title", "package-subtitle"],
+)
+def test_a_package_title_drops_its_soft_hyphens(tmp_path: Path, place: str) -> None:
+    """A soft hyphen only marks where a word may break, so a title that
+    holds one reads without it. It used to end the book as an internal
+    failure."""
+    value = _book(place.format("Donau\u00addampf\u00adschiff"))
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert (
+        "Donaudampfschiff",
+        FieldState.VALID,
+    ) in [(canonical, state) for _kind, canonical, state in _title_claims(claims)]
+
+
+def test_an_opening_title_drops_its_soft_hyphens(tmp_path: Path) -> None:
+    """The same holds for the title page, where the book ended as unknown."""
+    value = _book(body=_TITLE_PAGE.format("Donau\u00addampf\u00adschiff"))
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert ("title", "Donaudampfschiff", FieldState.VALID) in _title_claims(claims)
+
+
+@pytest.mark.parametrize("title", _INVISIBLE_TITLES.values(), ids=_INVISIBLE_TITLES)
+@pytest.mark.parametrize(
+    "place",
+    [
+        '<dc:title id="t">{}</dc:title>',
+        '<dc:title id="s">{}</dc:title>'
+        '<meta refines="#s" property="title-type">subtitle</meta>',
+        "opening",
+    ],
+    ids=["package-title", "package-subtitle", "opening-title"],
+)
+def test_a_title_with_another_invisible_character_is_left_out(
+    tmp_path: Path, place: str, title: str
+) -> None:
+    """Any other invisible formatting character can change how the title
+    reads, so no title is offered from it. The book still reads, and its
+    other facts are kept."""
+    value = (
+        _book(body=_TITLE_PAGE.format(title))
+        if place == "opening"
+        else _book(place.format(title))
+    )
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert claims
+    assert not [
+        canonical
+        for _kind, canonical, state in _title_claims(claims)
+        if state is FieldState.VALID and canonical is not None and title in canonical
+    ]
