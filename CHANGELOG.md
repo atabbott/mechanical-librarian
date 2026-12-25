@@ -1134,9 +1134,6 @@ brackets are GitHub issues.
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
   as Check key does (#2142).
-- A source that asks to wait longer than a minute is no longer asked again
-  within seconds. The request stops, and recovery waits as long as the source
-  asked, up to a day, before it tries that source again (#2432).
 - A value you accepted is now written while automatic decisions are paused or
   suspended, even when an automatic write was already queued. That write used
   to be tried first and refused, and nothing behind it went out. It now waits
