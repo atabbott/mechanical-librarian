@@ -1092,8 +1092,7 @@ brackets are GitHub issues.
   100 MB was refused with "The file is too complex for Mechanical Librarian
   to read.", and its embedded cover was reported as an invalid declaration.
   Reading a very large EPUB now uses up to about 300 MB of memory while it
-  is read. Smaller books use what they did before. No rebuild or setting
-  change is needed (#2572).
+  is read. No rebuild or setting change is needed (#2572).
 - Import identifiers in Settings, Libraries now works when the workspace is
   opened over plain HTTP at a network address. There, in every browser,
   Preview always ended with "This page couldn't be shown. Try again." The
