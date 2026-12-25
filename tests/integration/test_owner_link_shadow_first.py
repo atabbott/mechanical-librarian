@@ -56,6 +56,8 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
+    candidate_admission_basis,
+    target_work_identity_context,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -63,6 +65,7 @@ from mechanical_librarian.domain.owner_link import (
     OwnerLinkTarget,
 )
 from mechanical_librarian.domain.proposal_set import (
+    _asin_admission_needs_anchor,
     evaluate_report,
     owner_link_reached,
     provider_candidate_level_admission,
@@ -84,12 +87,14 @@ from tests.support.audiobook_providers import payload
 from tests.support.cover_producers import _preview
 from tests.support.genre_reports import publish_genre_case
 from tests.support.hardcover_evidence import books_envelope, hardcover_answer
+from tests.support.metadata_report_doubles import audio_result
 from tests.support.owner_link_audiobooks import (
     _LEAD_EDITION,
     AUDIO_AUTHOR,
     AUDIO_TITLE,
     LEAD_ASIN,
     _audio_report,
+    _audnexus,
     _DescriptorObserver,
     _ungated,
 )
@@ -168,7 +173,10 @@ def _cover_outcomes(report: MetadataReport) -> list[str]:
 # --- Ebook: a Hardcover work link, Google Books by ISBN and by the anchor ---
 
 
-def _ebook_report(tmp_path: Path) -> MetadataReport:
+def _ebook_report(
+    tmp_path: Path, *, isbn_record: tuple[str, str] = (LINKED_TITLE, LINKED_AUTHOR)
+) -> MetadataReport:
+    """One linked ebook; `isbn_record` is the title and author Google states."""
     path = prep._store(tmp_path)
     prep._link(path, "ebooks", "ebook", WORK_LINK)
     isbn = LocalClaim.create(
@@ -192,9 +200,7 @@ def _ebook_report(tmp_path: Path) -> MetadataReport:
             ProviderBinding(
                 "google_books",
                 True,
-                lambda: prep._google(
-                    [], lambda _: _volume(LINKED_TITLE, LINKED_AUTHOR)
-                ),
+                lambda: prep._google([], lambda _: _volume(*isbn_record)),
                 authority="google_books",
             ),
         ),
@@ -248,6 +254,16 @@ def test_an_ebook_work_link_decides_nothing_on_what_only_it_reached(
         assert not set(_cover_outcomes(report)) & _LINK_OUTCOMES
 
 
+def test_an_isbn_record_naming_the_items_own_book_is_not_the_links(
+    tmp_path: Path,
+) -> None:
+    report = _ebook_report(tmp_path, isbn_record=(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR))
+    google = prep._provider(report, "google_books")
+    assert [
+        owner_link_reached(report, google, value) for value in google.candidates
+    ] == [None]
+
+
 # --- Audiobook: a Hardcover work link, Audible search and the Audnexus feed --
 
 
@@ -286,6 +302,76 @@ def test_an_audiobook_work_link_publishes_and_decides_nothing_it_alone_reached(
     assert any(
         recommendation == "recommend_candidate"
         for recommendation, _ in ungated.values()
+    )
+
+
+_OWN_ASIN = "B0SYNE7P1K"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "basis"),
+    ((970, "target"), (60, None)),
+    ids=("the_recording", "another_running_time"),
+)
+def test_a_record_the_files_own_asin_kept_is_not_the_links(
+    tmp_path: Path, minutes: int, basis: str | None
+) -> None:
+    # The file names its product itself, so what a source answers about that
+    # ASIN is the item's own evidence, even with a running time that keeps it
+    # from being taken as the recording.
+    def audnexus(request: httpx.Request) -> httpx.Response:
+        answer = _audnexus(request)
+        if answer.status_code != 200:
+            return answer
+        return httpx.Response(200, json={**answer.json(), "runtimeLengthMin": minutes})
+
+    report = _audio_report(
+        tmp_path,
+        audio=audio_result(
+            (
+                (ClaimKind.ASIN, _OWN_ASIN, "embedded_tag", None),
+                (ClaimKind.DURATION, "58200.000", "embedded_tag", None),
+            )
+        ),
+        audnexus=audnexus,
+    )
+    provider = prep._provider(report, "audnexus")
+    (candidate,) = provider.candidates
+    assert candidate_admission_basis(provider, candidate) == basis
+    assert owner_link_reached(report, provider, candidate) is None
+
+
+def test_a_record_the_items_own_title_also_admits_is_not_the_links(
+    tmp_path: Path,
+) -> None:
+    # The library's title and author differ from the linked record's in case
+    # alone, so its own ASIN's product is admitted without the anchor.
+    report = _audio_report(
+        tmp_path,
+        current={
+            TargetDestination.TITLE: AUDIO_TITLE.upper(),
+            TargetDestination.AUTHORS: (AUDIO_AUTHOR,),
+            TargetDestination.ASIN: _OWN_ASIN,
+        },
+    )
+    assert report.owner_link is not None
+    assert report.owner_link.anchor == (AUDIO_TITLE, (AUDIO_AUTHOR,))
+    provider = prep._provider(report, "audnexus")
+    reached = {
+        value.identity: owner_link_reached(report, provider, value)
+        for value in provider.candidates
+    }
+    assert reached[f"audnexus-book-{_OWN_ASIN}"] is None
+
+
+def test_a_linked_recordings_own_product_needs_no_anchor(tmp_path: Path) -> None:
+    # A recording link names its product as the item's own ASIN would, so the
+    # lane that asked with it stands without the linked record's title.
+    report = prep._recording_report(tmp_path, 970)
+    provider = prep._provider(report, "audnexus")
+    (candidate,) = provider.candidates
+    assert not _asin_admission_needs_anchor(
+        report, provider, candidate, target_work_identity_context(report.target)
     )
 
 

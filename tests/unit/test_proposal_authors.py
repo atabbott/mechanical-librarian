@@ -275,6 +275,46 @@ def test_ambiguous_provider_author_credits_do_not_become_partial_authors(
 
 
 @pytest.mark.parametrize(
+    "role", (None, "translator"), ids=("unspecified", "translator")
+)
+def test_a_record_with_another_kind_of_creator_offers_no_partial_authors(
+    role: str | None,
+) -> None:
+    claims = tuple(
+        _claim(
+            "catalogue",
+            "edition-1",
+            ClaimKind.CREATOR,
+            name,
+            scope=ClaimScope.WORK,
+            role=creator_role,
+            order=order,
+        )
+        for order, (name, creator_role) in enumerate(
+            (("Ada Author", "author"), ("Bea Credit", role))
+        )
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                title=None,
+                fields=_fields(
+                    None,
+                    authors=TargetField(
+                        TargetDestination.AUTHORS,
+                        TargetFieldState.MISSING,
+                    ),
+                ),
+                providers=(_provider("catalogue", "edition-1", claims),),
+            )
+        ),
+        TargetDestination.AUTHORS,
+    )
+    assert ProposalOutcome.INELIGIBLE == result.outcome
+    assert () == result.alternatives
+
+
+@pytest.mark.parametrize(
     "state",
     (FieldState.MALFORMED, FieldState.OVERSIZED),
     ids=("malformed", "oversized"),
@@ -1202,6 +1242,9 @@ def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -
         ("Seán Example", "Shaun Example", False),
         ("Seán Example", "Sean Examples", False),
         ("Sean Example", "Sean Example", False),
+        pytest.param("Élodie Example", "Elodie Example", True, id="first_letter"),
+        # A dotless i is a letter of its own, not an i that lost a mark.
+        pytest.param("Işık Example", "Isik Example", False, id="another_letter"),
     ),
 )
 def test_a_mark_stripped_member_drops_a_current_mark_from_the_same_letters(

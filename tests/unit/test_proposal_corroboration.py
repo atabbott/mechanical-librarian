@@ -53,6 +53,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
     ProposalSet,
+    _complete_provider_creator_set,
     _target_backed_lookup_contains,
     evaluate_report,
 )
@@ -901,6 +902,102 @@ def test_isbn_backed_creator_corroboration_requires_exact_complete_membership(
     assert {claim.reference for claim in (*explicit.claims, *neutral.claims)} == set(
         admitted.alternatives[0].evidence_references
     )
+
+
+def test_a_sources_own_untyped_creators_do_not_hide_another_sources(
+    membership_lane: MetadataDiscoveryLane,
+) -> None:
+    """A source cannot corroborate itself, whatever order its records come in."""
+    explicit, neutral = _membership_explicit(), _membership_neutral()
+    result = _membership_result(
+        _membership_observation(
+            membership_lane,
+            "a-open",
+            "open_library",
+            _membership_candidate("a-open", "open-neutral", "real-work", None),
+        ),
+        _membership_observation(
+            membership_lane, "hardcover-connection", "hardcover", neutral
+        ),
+        _membership_observation(
+            membership_lane, "open-connection", "open_library", explicit
+        ),
+    )
+    assert ProposalOutcome.PROPOSE_CHANGE is result.outcome
+    assert ("explicit_author_corroborates_untyped_creator",) == result.reasons
+    assert {claim.reference for claim in (*explicit.claims, *neutral.claims)} == set(
+        result.alternatives[0].evidence_references
+    )
+
+
+@pytest.mark.parametrize(
+    ("contributor", "allow_narrators", "complete"),
+    (
+        pytest.param(None, False, True, id="authors_alone"),
+        pytest.param("narrator", True, True, id="recordings_narrator"),
+        pytest.param("narrator", False, False, id="narrator_of_no_recording"),
+        pytest.param("editor", True, False, id="recordings_editor"),
+    ),
+)
+def test_an_author_set_is_complete_beside_a_recordings_narrators_only(
+    contributor: str | None, allow_narrators: bool, complete: bool
+) -> None:
+    authors = _membership_explicit()
+    contributors = (
+        ()
+        if contributor is None
+        else (
+            _claim(
+                "open-connection",
+                "open-edition",
+                ClaimKind.CONTRIBUTOR,
+                "Example Contributor",
+                scope=ClaimScope.WORK,
+                role=contributor,
+                order=2,
+            ),
+        )
+    )
+    creators = _complete_provider_creator_set(
+        replace(authors, claims=(*authors.claims, *contributors)),
+        "author",
+        allow_narrators=allow_narrators,
+    )
+    assert creators == ((authors.claims, None) if complete else None)
+
+
+def test_an_author_set_needs_every_work_identity_or_none() -> None:
+    whole = _closed_matrix_candidate(
+        "open-library", "edition", ("Mick Herron", "Jane Doe"), ("author",) * 2, 2
+    )
+    assert _complete_provider_creator_set(whole, "author") == (
+        whole.claims,
+        whole.identity_bindings,
+    )
+    partial = replace(whole, identity_bindings=whole.identity_bindings[:1])
+    assert _complete_provider_creator_set(partial, "author") is None
+    # An identity of the edition's own credit says nothing about the work's.
+    credit = _claim(
+        "open-library",
+        "edition",
+        ClaimKind.CREATOR,
+        "Mick Herron",
+        scope=ClaimScope.EDITION,
+        role="author",
+        order=2,
+    )
+    edition = replace(
+        whole,
+        claims=(*whole.claims, credit),
+        identity_bindings=(
+            replace(
+                whole.identity_bindings[0],
+                claim_reference=credit.reference,
+                scope=ClaimScope.EDITION,
+            ),
+        ),
+    )
+    assert _complete_provider_creator_set(edition, "author") == (whole.claims, None)
 
 
 def test_isbn_lane_candidate_cannot_name_another_work(

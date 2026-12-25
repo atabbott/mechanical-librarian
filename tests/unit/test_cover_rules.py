@@ -201,6 +201,20 @@ def test_an_audiobook_takes_portrait_art_only_without_takeable_square_art() -> N
     assert square_current.outcome is CoverOutcome.KEEP
 
 
+def test_the_tallest_square_art_is_not_portrait_for_an_audiobook() -> None:
+    election = _elect(
+        (
+            _candidate("square", (1000, 1000)),
+            _candidate("tallest", (1000, SQUARE_EDGE_HIGH)),
+        ),
+        medium="audiobook",
+    )
+
+    assert SQUARE_EDGE_HIGH / 1000 == SQUARE_MAX_ASPECT
+    assert election.excluded == ()
+    assert set(election.ranked) == {"square", "tallest"}
+
+
 @pytest.mark.parametrize(
     ("short", "eligible"),
     [(COVER_FLOOR_SHORT_EDGE - 1, False), (COVER_FLOOR_SHORT_EDGE, True)],
@@ -235,6 +249,22 @@ def test_same_art_from_three_sources_collapses_to_the_sharpest_copy() -> None:
     )
     assert election.ranked == ("large", "other")
     assert election.choice == "large"
+
+
+def test_each_art_with_several_copies_is_its_own_group() -> None:
+    election = _elect(
+        tuple(
+            _candidate(f"{name}-{size[0]}", size, measures=_measures(art=art))
+            for art, name in enumerate(("first", "second"))
+            for size in ((400, 600), (800, 1200))
+        )
+    )
+
+    assert set(election.groups) == {
+        SameArtGroup(("first-400", "first-800"), representative="first-800"),
+        SameArtGroup(("second-400", "second-800"), representative="second-800"),
+    }
+    assert set(election.ranked) == {"first-800", "second-800"}
 
 
 def test_collapse_stays_inside_one_call_and_never_admits_a_candidate() -> None:

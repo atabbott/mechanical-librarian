@@ -71,6 +71,17 @@ def test_shared_title_subtitle_destination_requires_every_owner_to_ignore(
     )
 
 
+def test_an_unknown_destination_option_is_refused() -> None:
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+
+    destinations = {
+        **dict(MetadataPolicyProfile.builtin().destinations),
+        "subtitle": "never",
+    }
+    with pytest.raises(ProposalValueError):
+        _ignored_policy_targets(destinations)
+
+
 def test_exact_sixteen_results_are_deterministic_and_round_trip() -> None:
     proposal_set = evaluate_report(_report())
     assert tuple(TargetDestination) == tuple(
@@ -158,6 +169,33 @@ def test_prior_policy_document_is_rejected_and_current_replay_is_exact() -> None
 
     assert current == ProposalSet.from_json(current.to_json())
     assert current == evaluate_report(_report())
+
+
+def test_ignored_linked_destinations_retain_their_dependencies() -> None:
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+
+    destinations = {
+        **dict(MetadataPolicyProfile.builtin().destinations),
+        "title_layout": "ignore",
+        "subtitle": "ignore",
+        "series": "ignore",
+    }
+    linked = {
+        result.destination: (result.reasons, result.dependencies)
+        for result in evaluate_report(
+            _report(), policy_destinations=destinations
+        ).results
+        if result.dependencies
+    }
+    ignored = ("policy_ignored",)
+    assert linked == {
+        TargetDestination.TITLE: (
+            ignored,
+            (TargetDestination.SUBTITLE, TargetDestination.SERIES),
+        ),
+        TargetDestination.SUBTITLE: (ignored, (TargetDestination.TITLE,)),
+        TargetDestination.SERIES: (ignored, (TargetDestination.TITLE,)),
+    }
 
 
 def test_linked_destinations_retain_fixed_dependencies() -> None:

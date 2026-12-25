@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -18,6 +20,8 @@ import pytest
 import mechanical_librarian
 from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.decision_question import (
+    DECISION_QUESTION_SCHEMA,
+    OfferShapeError,
     decision_question,
     offer_members,
     target_part,
@@ -321,6 +325,102 @@ def test_field_the_offer_does_not_have_has_no_question() -> None:
     assert (
         decision_question(offer, _target_field(case, "publisher"), "publisher") is None
     )
+
+
+def _digest_of(document: dict[str, object]) -> str:
+    """The SHA-256 of a document's canonical JSON, as the ledger's halves are."""
+    return hashlib.sha256(
+        json.dumps(
+            document, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("field", "state", "value"),
+    (
+        (None, "absent", None),
+        ({"state": "null", "value": None}, "empty", None),
+        ({"state": "value", "value": "Ünder Press"}, "value", "Ünder Press"),
+    ),
+    ids=("not_read", "empty", "value"),
+)
+def test_a_questions_halves_are_the_digests_the_ledger_keeps(
+    field: dict[str, object] | None, state: str, value: object
+) -> None:
+    """ADR-0108: an answer's stored halves outlive a regeneration and an
+    upgrade and are compared with new ones, so under one schema version each
+    half is the digest of exactly this document."""
+    offer = [
+        {
+            "destination": "publisher",
+            "lineage": {"alternative_level": {"rule": "work_identity:title_creator"}},
+            "proposal_id": "review_proposal_" + "a" * 64,
+            "result": {
+                "alternatives": [
+                    {
+                        "alternative_id": alternative,
+                        "value": {"kind": "text", "value": name},
+                    }
+                    for alternative, name in (
+                        ("alternative_level", "Level Press"),
+                        ("alternative_live", "Live Press"),
+                    )
+                ]
+            },
+        }
+    ]
+
+    question = decision_question(offer, field, "publisher")
+
+    assert question is not None
+    assert question.offer_part == _digest_of(
+        {
+            "members": [
+                {
+                    "alternatives": [
+                        {
+                            "rule": "work_identity:title_creator",
+                            "value": {"kind": "text", "value": "Level Press"},
+                        },
+                        {
+                            "rule": None,
+                            "value": {"kind": "text", "value": "Live Press"},
+                        },
+                    ],
+                    "destination": "publisher",
+                }
+            ],
+            "part": "offer",
+            "schema": DECISION_QUESTION_SCHEMA,
+        }
+    )
+    assert question.target_part == _digest_of(
+        {
+            "destination": "publisher",
+            "part": "target",
+            "schema": DECISION_QUESTION_SCHEMA,
+            "state": state,
+            "value": value,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "result", (None, {"alternatives": None}), ids=("no_result", "no_alternatives")
+)
+def test_an_offer_that_is_not_the_projections_shape_is_refused(
+    result: dict[str, object] | None,
+) -> None:
+    offer = [
+        {
+            "destination": "publisher",
+            "proposal_id": "review_proposal_" + "a" * 64,
+            "result": result,
+        }
+    ]
+    with pytest.raises(OfferShapeError):
+        offer_members(offer, "publisher")
 
 
 @pytest.mark.parametrize(

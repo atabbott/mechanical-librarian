@@ -236,6 +236,80 @@ def test_recording_publication_stays_context_while_publisher_keeps_earned_author
         )
 
 
+def _recording_with_publishers(names: tuple[str, ...]) -> MetadataReport:
+    """One recording two providers describe, each naming its own publisher."""
+    base = asserted_asin_report(provider_duration="58200.000")
+    providers = []
+    for provider, name in zip(("catalogue", "mirror"), names, strict=True):
+        candidate = audiobook_candidate(
+            base.local_claims, provider=provider, duration="58200.000"
+        )
+        publisher = ProviderClaim.create(
+            provider=provider,
+            candidate=candidate.identity,
+            kind=ClaimKind.PUBLISHER,
+            value=name,
+            state=FieldState.VALID,
+            scope=ClaimScope.EDITION,
+            applicability="not_applicable",
+            raw_order=6,
+        )
+        providers.append(
+            qualify_provider_observation(
+                replace(
+                    asin_lane_observation(base.local_claims),
+                    provider=provider,
+                    candidates=(
+                        replace(candidate, claims=(*candidate.claims, publisher)),
+                    ),
+                ),
+                MetadataLookup(
+                    ProviderQueryKind.ASIN,
+                    base.local_claims,
+                    work_title=base.target.current_title,
+                    work_authors=("Corin Halloway",),
+                    audio=base.audio,
+                ),
+            )
+        )
+    return MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=tuple(providers),
+        audio=base.audio,
+    )
+
+
+@pytest.mark.parametrize(
+    "names,disposition,reason",
+    (
+        (
+            ("Example Audio", "Example Audio Plc"),
+            "candidate",
+            "unique_supported_candidate",
+        ),
+        (("Example Audio", "Other Audio"), "conflict", "ambiguous_eligible_actions"),
+    ),
+    ids=("one_company_with_and_without_plc", "two_companies"),
+)
+def test_a_recordings_publisher_is_filled_only_when_its_names_differ_by_plc(
+    names, disposition, reason
+):
+    report = _recording_with_publishers(names)
+    publisher = _recording_outcomes(report, ("publisher_preference",))["publisher"]
+    assert (publisher.disposition, publisher.reason_code) == (disposition, reason)
+    (result,) = (
+        value
+        for value in evaluate_report(report).results
+        if value.destination is TargetDestination.PUBLISHER
+    )
+    offered = {value.alternative_id for value in result.alternatives}
+    assert len(offered) == 2
+    assert publisher.candidate_id in (offered if disposition == "candidate" else {None})
+
+
 def test_numeric_recording_asin_survives_actual_packet_linkage_and_reopen():
     base = asserted_asin_report(provider_duration="58200.000")
     observation = asin_lane_observation(base.local_claims)
@@ -2509,6 +2583,26 @@ def _recording_outcomes(
 
 def _routing(outcome: ShadowFieldOutcome) -> tuple[str, str, str | None]:
     return outcome.policy_destination, outcome.disposition, outcome.policy_option
+
+
+@pytest.mark.parametrize("category", ("title_layout", "subtitle"))
+def test_a_subtitle_answers_to_its_own_policy_only_when_that_is_automatic(category):
+    report = synthetic_audiobook_bibliographic_report(
+        title="Synthetic Journey",
+        source_title="Synthetic Journey",
+        source_subtitle="A Voyage Beyond the Shore",
+    )
+    subtitle = _recording_outcomes(report, (category,))["subtitle"]
+    assert subtitle.policy_category == category
+
+
+def test_an_unsupported_policy_leaves_a_rich_field_unsupported():
+    explicit = _recording_outcomes(admitted_audiobook_report(), ())["explicit"]
+    assert (explicit.policy_destination, explicit.disposition) == (
+        "unsupported",
+        "unsupported",
+    )
+    assert explicit.reason_code == "unsupported_destination"
 
 
 _SERIES_STRIP: dict[str, Any] = {

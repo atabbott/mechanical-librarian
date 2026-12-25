@@ -703,6 +703,9 @@ _TABLE: tuple[tuple[str, tuple[str, list[str]], list, str, bool, str | None], ..
     # A no-safe subtitle that does not repeat the title is a non-goal.
     ("subtitle", _NO_SAFE, [_subtitle("A Tale of Courage")], "ebook", False, None),
     ("subtitle", _NO_SAFE, [_subtitle("Mistborn, Book 3")], "ebook", False, None),
+    # Nor is one unresolved for another reason, though it repeats the title.
+    ("subtitle", _CE, [_subtitle("Secret History")], "ebook", False, None),
+    ("subtitle", _IIC, [_subtitle("Secret History")], "ebook", False, "single_source"),
     ("subtitle", _UTC, [_subtitle("A Tale of Courage", 2)], "ebook", False, None),
     ("subtitle", _UTC, [_subtitle("Mistborn, Book 3", 1, ("local_a", "provider_a"))], "ebook", False, None),
     ("subtitle", _UTC, [_subtitle("A Tale of Courage"), _subtitle("Another")], "ebook", False, None),

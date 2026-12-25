@@ -242,6 +242,29 @@ def test_a_name_that_is_not_a_rotation_is_still_offered():
     ]
 
 
+def test_a_name_that_rotates_into_itself_is_still_offered():
+    # The package and the opening pages each name one author; only the
+    # provider lists both, and it states "Example Example" as the package does.
+    report = MetadataReport.from_json(
+        isbn_title_report(
+            titles=("Example Title",),
+            local_authors=("Example Example",),
+            opening_authors=("Bea Writer",),
+            target_authors=("Example Example",),
+            provider_authors=("Example Example", "Bea Writer"),
+        ).to_json()
+    )
+    authors = next(
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.AUTHORS
+    )
+
+    assert ("Example Example", "Bea Writer") in [
+        value.value.value for value in authors.alternatives
+    ]
+
+
 def test_a_coauthor_does_not_carry_a_rotated_name_back_in():
     report = MetadataReport.from_json(
         isbn_title_report(

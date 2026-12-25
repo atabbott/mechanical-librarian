@@ -79,6 +79,7 @@ from tests.support.audiobook_reports import (
     asserted_asin_report,
     manual_audiobook_observation,
     recorded_dispatch,
+    synthetic_audiobook_product_lookup_report,
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
@@ -942,6 +943,7 @@ def _cast_report(
     third_language: str | None = None,
     third_first: bool = False,
     local_language: str = "en",
+    listed: int = 3,
 ) -> MetadataReport:
     base = asserted_asin_report(provider_duration="58200.000")
     target = audio_target("The Synthetic Journey", ("Example Author",))
@@ -964,9 +966,12 @@ def _cast_report(
         products[2]["language"] = third_language
     if third_first:
         products[2]["asin"] = "A000000001"
+    products = products[-listed:]
     if reverse:
         products.reverse()
-    provider = _provider(lambda req: _json({"products": products, "total_results": 3}))
+    provider = _provider(
+        lambda req: _json({"products": products, "total_results": listed})
+    )
     try:
         o = m.observe_provider("audible", "audible_catalog", provider, plan).observation
     finally:
@@ -1041,6 +1046,43 @@ def test_all_plausible_products_must_supply_complete_equal_cast(
     )
 
 
+@pytest.mark.parametrize(
+    ("narrator", "agrees"),
+    (("Example Narrator", True), ("Different Reader", False)),
+    ids=("same_cast", "other_cast"),
+)
+def test_two_plausible_products_agree_only_on_one_cast(
+    narrator: str, agrees: bool
+) -> None:
+    r = _cast_report([{"name": narrator}], listed=2)
+    refs = _cast_references(r)
+    assert len(refs) == 2
+    assert p.narrator_candidate_set_agrees(r, refs) is agrees
+
+
+@pytest.mark.parametrize(
+    ("credit", "complete"),
+    (
+        ("Example Narrator", True),
+        ("Full Cast", False),
+        ("Full-Cast", False),
+        ("Various Narrators", False),
+    ),
+    ids=("person", "full_cast", "hyphenated_full_cast", "various_narrators"),
+)
+def test_a_cast_label_is_not_a_complete_cast(credit: str, complete: bool) -> None:
+    r = _cast_report([{"name": credit}], listed=1)
+    (candidate,) = (
+        candidate
+        for observation in r.providers
+        for candidate in p._plausible_narrator_candidates(r, observation)
+    )
+    assert (
+        p.provider_candidate_supports_complete_narrators(candidate, _cast_references(r))
+        is complete
+    )
+
+
 def test_canonical_input_permutation_retains_cast_members() -> None:
     a = _cast_report([{"name": "Example Narrator"}])
     b = _cast_report([{"name": "Example Narrator"}], True)
@@ -1079,6 +1121,53 @@ def test_explicit_incompatible_language_keeps_review_candidate_but_not_cast_vote
     assert not any(
         x.destination == "narrators" and x.recommendation == "recommend_candidate"
         for x in decisions
+    )
+
+
+def test_a_product_outside_the_librarys_languages_has_no_cast_vote() -> None:
+    r = _cast_report([{"name": "Different Reader"}], third_language="de")
+    report = d.MetadataReport.create(
+        target=r.target,
+        file=r.file,
+        local_claims=tuple(
+            claim for claim in r.local_claims if claim.kind is not d.ClaimKind.LANGUAGE
+        ),
+        local_reasons=r.local_reasons,
+        providers=r.providers,
+        audio=r.audio,
+        library_languages=("en",),
+    )
+    refs = _cast_references(report)
+    assert len(refs) == 2
+    assert p.narrator_candidate_set_agrees(report, refs)
+
+
+@pytest.mark.parametrize(
+    ("edition", "plausible"),
+    (
+        pytest.param("unabridged", True, id="the_titles_edition"),
+        pytest.param("abridged", False, id="another_edition"),
+    ),
+)
+def test_a_product_of_another_edition_than_the_title_names_has_no_cast_vote(
+    edition: str, plausible: bool
+) -> None:
+    report = synthetic_audiobook_product_lookup_report(
+        (
+            {
+                "asin": "B000000001",
+                "title": "Synthetic Journey",
+                "authors": [{"name": "Example Author"}],
+                "narrators": [{"name": "Example Narrator"}],
+                "formatType": edition,
+            },
+        ),
+        target_title="Synthetic Journey (Unabridged)",
+    )
+    lookup = next(o for o in report.providers if o.authority == "audnexus")
+    assert lookup.candidates
+    assert p._plausible_narrator_candidates(report, lookup) == (
+        lookup.candidates if plausible else ()
     )
 
 
