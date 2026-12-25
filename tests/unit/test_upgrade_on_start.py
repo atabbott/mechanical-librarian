@@ -45,6 +45,7 @@ from mechanical_librarian.application import regenerate_derived
 from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -355,7 +356,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         (RegenerationRefusal(Refusal.INTEGRITY), Waiting.INTEGRITY),
         (RegenerationRefusal(Refusal.BACKUP_UNSAFE), Waiting.BACKUP_UNSAFE),
         (RegenerationRefusal(Refusal.NO_DATABASE), None),
-        (RegenerationRefusal(Refusal.LEDGER_ALTERED), None),
         (RegenerationRefusal(Refusal.BACKUP_MISMATCH), Waiting.STOPPED),
         (LedgerFromNewerBuild(), Waiting.NEWER_BUILD),
         (LedgerRebuildRequired(), None),
@@ -371,7 +371,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         "integrity",
         "backup_unsafe",
         "no_database",
-        "ledger_altered",
         "another_refusal",
         "newer_build",
         "clean_rebuild",
@@ -385,15 +384,30 @@ def test_admission_refusals_map_by_exact_type(
     error: BaseException,
     expected: Waiting | None,
 ) -> None:
-    """A missing database is created and a clean rebuild or altered ledger
-    refused by today's path; a newer build's ledger and the refusals a start
-    names wait, and any other failure is `stopped`, never today's exit."""
+    """A missing database is created and a clean rebuild refused by today's
+    path; a newer build's ledger and the refusals a start names wait, and any
+    other failure is `stopped`, never today's exit."""
     session = _Session()
     store = _Store(session, error)
     assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == []
     assert store.admitted == 1
     assert _events(capsys) == ([] if expected is None else [_waiting(expected)])
+
+
+def test_an_altered_ledger_at_admission_ends_the_start(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An altered ledger object stops the start at admission, before the
+    start would move any companion store aside (#2379)."""
+    session = _Session()
+    store = _Store(session, RegenerationRefusal(Refusal.LEDGER_ALTERED))
+    with pytest.raises(LedgerAltered) as raised:
+        _upgrade(store, grace_seconds=0)
+    assert raised.value.__suppress_context__
+    assert session.calls == []
+    assert store.admitted == 1
+    assert _events(capsys) == []
 
 
 _REGENERATE = {"plain_only": False}
