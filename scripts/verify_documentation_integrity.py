@@ -72,12 +72,13 @@ WORD_BUDGET = 6000
 # (2026-12-24, when queued changes merged together took them just over:
 # "Over limits is fine"). Automation policy 6,600 since bundle 22, when the
 # documentation corrections (#2524) merged with bundle 21's changes took it
-# 25 words over, under the same word.
+# 25 words over, under the same word; 6,700 since the policy settings
+# corrections (#2721, #2723, #2725, #2729) stated four rules the page lacked.
 WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6500,
     Path("docs") / "architecture" / "security.md": 6500,
     Path("docs") / "architecture" / "sqlite-topology.md": 6500,
-    Path("docs") / "product" / "automation-policy.md": 6600,
+    Path("docs") / "product" / "automation-policy.md": 6700,
 }
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the

@@ -1196,9 +1196,7 @@ class HumanDecision:
             or original.outcome not in VALUE_OUTCOMES
             or original.application == "settled"
         )
-        question = (
-            None if proposal is None else case_question(case, offer, destination)
-        )
+        question = None if proposal is None else case_question(case, offer, destination)
         ignored = proposal is not None and policy_ignored_proposal(proposal)
         if (
             question is None

@@ -55,10 +55,10 @@ GOVERNED_BY = {
     "isbn": "isbn_form",
     "asin": "asin",
 }
-IGNORED_SUBTITLE = {"ignore", "manual", "unsupported"}
 LISTS = {"series", "genres", "tags"}
 # Decided together: a title that drops its series label asks unless the series is
-# kept or filled, or a subtitle split keeps the label.
+# kept or filled, or a subtitle split keeps the label. A split needs both Title
+# and subtitle and Subtitle; Series on Ignore still changes the title (#2722).
 JOINED = {"title": "title_layout", "subtitle": "subtitle", "series": "series"}
 # Between them Automatic writes each field on at least one medium.
 BOOKS = tuple(
@@ -170,12 +170,11 @@ def test_settings_in_combination_keep_the_policy_page_promises(
                 continue
             if decision.writes:
                 written.add(name)
-            # Automatic acts only on a field set to Automatic. A subtitle set to
-            # Ignore can still be asked about (#2729), but is never decided.
+            # Automatic acts only on a field set to Automatic, and Ignore
+            # leaves a field alone, the subtitle included (#2729).
             assert not decision.writes or settings[field] == "automatic", name
             if settings[field] == "ignore":
-                left = {"ignore"} if name != "subtitle" else IGNORED_SUBTITLE
-                assert decision.disposition in left, name
+                assert decision.disposition == "ignore", name
             # Preview names what Automatic decides. A list is written joined to
             # the members the library holds, so its value is not compared.
             preview = previewed.get(name)

@@ -40,7 +40,9 @@ chosen, and one of these settings:
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
-  `policy_ignored`, with no Attention row and no automatic decision.
+  `policy_ignored`, with no Attention row and no automatic decision. Your choice
+  there that is not yet written is still written while Audiobookshelf holds
+  the value you saw.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 
@@ -106,7 +108,9 @@ Amendments 2 and 6).
 Each field's default option is marked (default) in
 [options and defaults by media](#options-and-defaults-by-media). Every field
 defaults to Automatic except `tags` and `asin` (Ask me) and `explicit` (Not
-supported). A library may override any field. Choosing an option with no
+supported). A library may override any field, only from a configuration
+file: the browser refuses a save that changes an override.
+Choosing an option with no
 automatic effect while the field is Automatic changes it to Ask me, and the
 Policy page says so.
 
@@ -117,8 +121,6 @@ Automatic decisions are recorded and written only in Automatic. Preview records
 what policy would do without deciding or writing, so you can start there.
 Turning on Automatic reprocesses the works already prepared, decides each from
 what Preview showed, then writes those decisions under your write permission.
-An automatic decision recorded before you left Automatic decides nothing
-afterwards, so it keeps no field out of Attention.
 
 Automatic stops when something fails. While automatic decisions are paused or
 suspended, work that would be automatic waits in Attention. If recording
@@ -154,7 +156,9 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; "preserve" records no change. Each
+"Fill" needs a field known to be empty; an audiobook description cut off with
+"…", or holding only a placeholder, counts as empty. "Preserve" records no
+change. Each
 operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
 
@@ -192,6 +196,11 @@ audiobook "none" never takes the ebook entry.
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
 | `explicit` | `adult_product` | none | explicit: fill, preserve, replace |
+
+The Policy page calls `contributor_names:preserve` "Ask me about narrators",
+`date_precision:year` "Ask me about audiobook dates" and `title_layout:preserve`
+"Ask me before splitting a title": on an audiobook each leaves that change to
+you.
 
 ## Evidence
 
@@ -363,7 +372,8 @@ the [segment rule](../operations/proposal-set.md#subtitles). A source never
 confirms itself. For an empty subtitle, `A Novel` and `Stories` are generic
 marketing and never become a proposal, even when the book's own package states
 them. When Subtitle is Automatic, the fill decides the subtitle unless an
-automatic title and subtitle split already covers it.
+automatic title and subtitle split already covers it. A subtitle without a split
+follows the Subtitle setting alone, whatever Title and subtitle is set to.
 
 Audiobook subtitles may fill an empty value, or replace a subtitle that is only
 an award, bestseller or adaptation announcement with descriptive text. On
