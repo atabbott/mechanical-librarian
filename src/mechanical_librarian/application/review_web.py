@@ -219,6 +219,7 @@ ReviewLibrarySchemaVersion = Literal["review-library-v13"]
 REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
 
 # v8: the files beside the audio that were set aside, and why (#1795).
+# v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
 ReviewReportDetailSchemaVersion = Literal["review-report-detail-v9"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
     "review-report-detail-v9"

@@ -247,7 +247,7 @@ describe('the work header', () => {
       .fn<ReviewHttp['getReportDetail']>()
       .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
       .mockResolvedValue(
-        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v8' }) as never),
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v9' }) as never),
       )
     const http = withView(offered, {
       getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
@@ -296,7 +296,7 @@ describe('the work header', () => {
     const http = withView(offered, {
       getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
       getReportDetail: vi.fn(async () =>
-        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v8' }) as never),
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v9' }) as never),
       ),
     })
     renderRoute('/library?lens=all', http)
