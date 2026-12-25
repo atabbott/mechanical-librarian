@@ -37,6 +37,7 @@
   "tests/integration/test_preparation_waiting_writes.py": 17.7,
   "tests/integration/test_provider_recovery_composition.py": 19.9,
   "tests/integration/test_readme_demo.py": 36.3,
+  "tests/integration/test_request_races.py": 230.0,
   "tests/integration/test_review_case_lifecycle.py": 46.6,
   "tests/integration/test_shared_connection_serialization.py": 4.6,
   "tests/unit/test_activity_background_projection.py": 40.4,
