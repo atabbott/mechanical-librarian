@@ -228,6 +228,11 @@ have used to keep everything, and no longer holds the other sources back. The
 rule applies only to the searches decision 5 covers; an ordinary re-read is
 unchanged. No schema, version or rebuild changes.
 
+A source that keeps answering unreadably holds the book back at every weekly
+search, as one that stays down does: the kept report and case stay until it
+can be read again, or until a requested refresh or another fresh start
+prepares the book again.
+
 Validation. `tests/unit/test_unmatched_recording_research.py`: a failed search
 where every source had answered, where the failing source had already failed,
 and where the report did not have that source.

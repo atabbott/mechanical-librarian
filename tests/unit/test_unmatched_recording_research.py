@@ -1274,8 +1274,8 @@ def test_a_failed_search_over_complete_evidence_replaces_nothing(
 def test_a_deterministic_provider_status_is_an_answer_not_a_failure(
     application_path: Path,
 ) -> None:
-    """A status a later ask would repeat is not a failed search: the content
-    rule decides, and the work keeps its slot."""
+    """A candidate limit is an answer, not a failed search (ADR-0102
+    decision 5): the content rule decides, and the work keeps its slot."""
     report = _report("Prepared once", "a", "b")
     _drain(_pipeline(application_path, report, 20, unmatched=False))
     work, current, lineage, package = _state(application_path)
