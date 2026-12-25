@@ -2355,8 +2355,8 @@ brackets are GitHub issues.
   paused, Activity and Library say prepared changes wait for Resume writes
   (#2260), and with no library holding permission, Activity says writes are
   off. The masthead no longer asks for you over a book that is tried again by
-  itself. Status no longer lists a write that could not be confirmed after a
-  restart as planned work (#2608).
+  itself (#2803). Status no longer lists a write that could not be confirmed
+  after a restart as planned work (#2608).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
