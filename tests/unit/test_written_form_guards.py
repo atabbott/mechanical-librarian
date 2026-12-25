@@ -7,6 +7,7 @@ from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
+    _name_letters,
     evaluate_report,
 )
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
@@ -98,6 +99,13 @@ def test_turning_a_name_round_never_drops_its_accent(tmp_path) -> None:
 
     assert _result(report, "authors").outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert _written(tmp_path, report, "authors", **_CANONICAL) == []
+
+
+def test_a_turned_name_keeps_its_sharp_s() -> None:
+    # F38 decides "Weiß, Peter" against two "Peter Weiss" displays before
+    # #2250 runs, as on main; the turn-round's own comparison keeps ß apart.
+    assert _name_letters("Peter Weiß") != _name_letters("Peter Weiss")
+    assert _name_letters("Peter  Weiß") == _name_letters("peter weiß")
 
 
 def test_a_name_is_turned_round_as_sources_write_it_with_its_accent() -> None:

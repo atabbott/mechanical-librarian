@@ -3895,10 +3895,11 @@ def _provider_consensus_contributor_display_election(
 
 def _name_letters(name: str) -> str:
     """A name's letters, accents kept, for telling a turned name from its
-    source: case, spaces and full stops aside."""
+    source: case, spaces and full stops aside. `lower`, not `casefold`, so
+    "ß" stays apart from "ss"."""
     return "".join(
         character
-        for character in unicodedata.normalize("NFC", name).casefold()
+        for character in unicodedata.normalize("NFC", name).lower()
         if not character.isspace() and character != "."
     )
 
