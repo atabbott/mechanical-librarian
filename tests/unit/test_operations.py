@@ -660,7 +660,7 @@ def test_container_start_on_refused_setup_variables_prints_their_line(
     """With no bootstrap file, the refusal of the compose.yaml variables is
     the container's one line: the variable to correct, never its value
     (#2370 after #2379)."""
-    assert not REVIEW_BOOTSTRAP_PATH.exists()
+    assert not os.path.lexists(REVIEW_BOOTSTRAP_PATH)
     for name in list(os.environ):
         if name.startswith(VARIABLE_PREFIX):
             monkeypatch.delenv(name)

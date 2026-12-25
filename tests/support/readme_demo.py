@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -846,7 +846,7 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
         stack.enter_context(
             patch.object(
                 composition,
-                "load_review_bootstrap",
+                "resolve_review_bootstrap",
                 functools.partial(_fixed_bootstrap, bootstrap),
             )
         )
@@ -861,7 +861,9 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
         )
 
 
-def _fixed_bootstrap(bootstrap: ReviewBootstrap, _path: Path) -> ReviewBootstrap:
+def _fixed_bootstrap(
+    bootstrap: ReviewBootstrap, _environment: Mapping[str, str]
+) -> ReviewBootstrap:
     return bootstrap
 
 
