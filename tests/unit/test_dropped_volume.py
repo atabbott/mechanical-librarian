@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain import dropped_volume
 from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
 from mechanical_librarian.domain.metadata_report import TargetSeries
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -45,6 +46,7 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone-Saga 2",
         "Stöne Saga: 2",
         "Stone Saga, Books 1-3",
+        "Stone Saga’Book 2",
     ),
 )
 def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) -> None:
@@ -80,6 +82,44 @@ def test_a_dropped_volume_is_read_in_other_scripts(
 ) -> None:
     assert leaves_only_the_series(current, candidate, ())
     assert leaves_only_the_series(current, candidate, (candidate,))
+
+
+@pytest.mark.parametrize(
+    "current,candidate,series",
+    (
+        ("Stone Saga Series, Book 2", "Stone Saga Series", "Stone Saga"),
+        ("The Stone Saga Trilogy, Book 2", "The Stone Saga Trilogy", "Stone Saga"),
+        ("Stone Saga 1: Stone Saga", "Stone Saga", "Stone Saga"),
+        ("Stone & Saga 2", "Stone and Saga", "Stone & Saga"),
+        ("Vitamin A 2", "Vitamin A", "Vitamin A"),
+        ("Stone’s Saga 2", "Stone's Saga", "Stones Saga"),
+    ),
+)
+def test_a_series_is_known_by_its_loosely_read_name(
+    current: str, candidate: str, series: str
+) -> None:
+    assert leaves_only_the_series(current, candidate, (series,))
+
+
+@pytest.mark.parametrize("current", ("_", "ﷺ" * 30, "½" * 200, "2", "Stone Saga"))
+def test_an_odd_title_drops_no_volume(current: str) -> None:
+    for candidate in ("Stone Saga", "_", "The"):
+        assert not leaves_only_the_series(current, candidate, ("Stone Saga",))
+
+
+def test_a_long_title_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    read = dropped_volume._letters
+
+    def counted(character: str) -> str:
+        nonlocal calls
+        calls += 1
+        return read(character)
+
+    monkeypatch.setattr(dropped_volume, "_letters", counted)
+    for tail in (" a" * 250, " (" + "a " * 248 + ")", " Stone Saga" * 45):
+        leaves_only_the_series("Stone Saga" + tail, "Stone Saga", ("Stone Saga",))
+    assert calls < 12_000
 
 
 def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:

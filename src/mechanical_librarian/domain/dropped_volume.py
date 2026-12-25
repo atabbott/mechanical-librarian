@@ -12,7 +12,6 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from typing import Final
 
-from mechanical_librarian.domain.field_value_comparison import title_article_key
 from mechanical_librarian.domain.work_identity import (
     NUMBER_WORDS,
     OTHER_LANGUAGE_VOLUME_WORDS,
@@ -54,6 +53,10 @@ _VOLUME: Final = re.compile(
     rf"|{_COUNT}(?!\w)|[ivxl]{{1,7}}(?!\w))"
     r"(?:(?: (?:of|von|van|de|di) |/| ?[-–&] ?)[0-9]{1,3}(?!\w))?"
 )
+# Closing words that only say a name is a series, as `_loose` reads them.
+_SERIES_WORDS: Final = frozenset(
+    {"series", "trilogy", "serie", "reihe", "trilogie", "trilogia"}
+)
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
     rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
@@ -63,36 +66,70 @@ _FIRST: Final = frozenset({"1", "i", "one", "一", "上"})
 
 
 def _comparable(title: str) -> str:
-    """A title's comparison form with every digit written 0 to 9: NFKC turns
-    "２" and "Ⅱ" into "2" and "II", and the Arabic "٢" is a decimal digit too.
-    A file name's underscores are spaces."""
-    key = title_article_key(unicodedata.normalize("NFKC", title.replace("_", " ")))
-    return "".join(
-        str(unicodedata.decimal(character)) if character.isdecimal() else character
-        for character in key
+    """A title in small letters with every digit written 0 to 9: NFKC turns "２"
+    and "Ⅱ" into "2" and "II", and the Arabic "٢" is a decimal digit too. A file
+    name's underscores are spaces."""
+    text = unicodedata.normalize("NFKC", title.replace("_", " ")).casefold()
+    return " ".join(
+        "".join(
+            str(unicodedata.decimal(character)) if character.isdecimal() else character
+            for character in text
+        ).split()
     )
+
+
+def _letters(character: str) -> str:
+    """What one character adds to a name read loosely; a space parts words."""
+    if character == "&":
+        return " and "
+    if character in "'‘’`":
+        return ""
+    plain = "".join(
+        part
+        for part in unicodedata.normalize("NFKD", character)
+        if not unicodedata.combining(part)
+    )
+    return re.sub(r"[\W_]", " ", unicodedata.normalize("NFC", plain).casefold())
 
 
 def _rests_after(title: str, name: str) -> Iterator[str]:
     """What a title in its comparison form says after a name it opens with as
-    whole words. The name is read loosely, so "stone_saga 2" opens with "Stone
-    Saga"; a word it leaves out, as "a" is, may belong to the name or not."""
-    sought = _loose(name)
-    for end in range(1, len(title) + 1) if sought else ():
+    whole words. The name is read loosely, so "stone-saga 2" opens with "Stone
+    Saga"; an article after it may belong to it or not."""
+    words = [
+        word
+        for word in "".join(map(_letters, _comparable(name))).split()
+        if word not in ("the", "a", "an")
+    ]
+    if not words:
+        return
+    letters = [_letters(character) for character in title]
+    # Where each loose letter's character ends in the title.
+    ends = [end for end, added in enumerate(letters, 1) for _ in added]
+    loose = "".join(letters)
+    article = r"(?:(?:the|a|an) +)*"
+    opened = re.match(
+        f" *{article}" + f" +{article}".join(map(re.escape, words)), loose
+    )
+    if opened is None:
+        return
+    with_article = re.compile(r"(?: +(?:the|a|an)(?!\w))+").match(loose, opened.end())
+    for found in (opened, with_article):
+        if found is None:
+            continue
+        end = ends[found.end() - 1]
+        if ends[found.end() : found.end() + 1] == [end]:
+            continue
+        while end < len(title) and unicodedata.category(title[end])[0] == "M":
+            end += 1
         before, after = title[:end], title[end:]
         # Japanese and Chinese write the number against the title, "塔の物語2";
         # in other scripts a letter here continues the name's last word.
-        if (
-            not before[-1].isalnum()
-            or (after[:1].isalpha() and after[0].isascii())
+        if not (
+            (after[:1].isalpha() and after[0].isascii())
             or (before[-1].isdigit() and after[:1].isdigit())
         ):
-            continue
-        opened = _loose(before)
-        if opened == sought:
             yield after
-        elif len(opened) > len(sought):
-            return
 
 
 def _volume_first(text: str) -> tuple[str, str] | None:
@@ -125,7 +162,8 @@ def leaves_only_the_series(
     nothing says the candidate is a book's own title.
     """
     title, names = _comparable(current), tuple(series_names)
-    named = any(named_within(candidate, value) for value in names)
+    series = _series_name(candidate)
+    named = any(named_within(series, value) for value in names)
     for after in _rests_after(title, candidate):
         found = _volume_first(after)
         if found is None:
@@ -136,11 +174,10 @@ def leaves_only_the_series(
                     return True
             continue
         volume, rest = found
-        if _loose(rest) == _loose(candidate) or (
-            _SERIES_LABEL.match(rest) and named_within(candidate, rest)
-        ):
+        if _SERIES_LABEL.match(rest) and named_within(series, rest):
             return not _is_first(volume)
-        if named or not (names or rest):
+        # "Stone Saga 02 - Stone Saga" names nothing else either.
+        if named or not (names or rest) or _loose(rest) == _loose(candidate):
             return True
     leading = _volume_first(title)
     if leading is None:
@@ -157,6 +194,13 @@ def leaves_only_the_series(
 def _loose(name: str) -> str:
     """A name's words without case, accents, punctuation or an article."""
     return unicodedata.normalize("NFC", " ".join(_relation_tokens(name)))
+
+
+def _series_name(name: str) -> str:
+    """A name without the word that only says it is a series: "Stone Saga" for
+    "Stone Saga Series"."""
+    words = _loose(name).split()
+    return " ".join(words[:-1] if words[1:] and words[-1] in _SERIES_WORDS else words)
 
 
 def named_within(name: str, text: str) -> bool:
