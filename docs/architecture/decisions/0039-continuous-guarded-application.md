@@ -182,9 +182,10 @@ library's write permission and the product then showed writes as calm.
    A plan among these whose history reached `applying`, so that its request
    may have reached Audiobookshelf, is not closed unread: in the same
    transaction it moves to `reconciling` (`restart_readback`) with its read
-   pending, and that read decides it as any reconciling plan's read does. It
-   is `verified` when Audiobookshelf holds the change, and otherwise ends
-   `stale` without being sent again (#2566).
+   pending and its authority withdrawn, and is reconciled as
+   [Read-back across an upgrade](#read-back-across-an-upgrade) says. It is
+   never sent again, and no other plan writes the field until that read
+   settles (#2566).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
 

@@ -486,12 +486,26 @@ def _change(library: _Library, change: str) -> None:
 def _kept_for_readback(
     library: _Library, write: _Unconfirmed, decision_id: str
 ) -> None:
+    """The plan waits for its read, through passes that run while
+    Audiobookshelf is still unreachable."""
     operation = _planned(library)[decision_id]
     assert (operation.state, operation.failure) == ("reconciling", "restart_readback")
     assert library.root._connection.execute(
         "SELECT kind,state FROM field_effect_actions WHERE plan_id=?",
         (write.plan_id,),
     ).fetchall() == [("targeted_read", "pending")]
+    # Its case never authorizes it again, so its read alone decides it.
+    assert not library.root.field_effect_authority_held(decision_id)
+    for _ in range(3):
+        library.now[0] += 1
+        write.scheduler.wake()
+        try:
+            write.scheduler._run_until_idle()
+        except GuardedApplicationError:
+            pass
+    operation = _planned(library)[decision_id]
+    assert (operation.state, operation.failure) == ("reconciling", "restart_readback")
+    assert write.sent == [write.plan_id]
 
 
 _CHANGES = [
@@ -573,7 +587,8 @@ def test_a_write_sent_before_the_change_that_did_not_land_is_not_sent_again(
     _settle(library, 60)
     write.reconnect()
 
-    assert _planned(library)[decision_id].state == "stale"
+    operation = _planned(library)[decision_id]
+    assert (operation.state, operation.failure) == ("stale", "not_applied")
     assert _plan_events(library, write.plan_id)[-2:] == ["reconciling", "stale"]
     # The kept plan was sent once, before the change, and never again.
     assert write.sent.count(write.plan_id) == 1

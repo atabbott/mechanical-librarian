@@ -2523,8 +2523,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         A plan with an ``applying`` event moves to ``reconciling``
         (``restart_readback``) with its targeted read pending, keeping its
         attempt, claim token and history, as an upgrade run keeps one
-        (ADR-0108, #2200). Its authority is withdrawn all the same, so it is
-        never sent again: its read alone decides it. Whether it was kept.
+        (ADR-0108, #2200). Its decision's authority, and its subtitle
+        companion's, is then withdrawn, as the upgrade run withdraws every
+        authority after its keep: its case never authorizes it again, so its
+        read alone decides it, a lost connection keeps that read waiting, it
+        is never sent again, and no other plan writes the field before that
+        read settles. Whether it was kept.
         """
         if (
             self._connection.execute(
@@ -2543,6 +2547,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         self._upsert_field_effect_action(
             kept, "targeted_read", "pending", 0, changed_at
         )
+        for member in (kept.plan, kept.plan.subtitle_plan()):
+            if member is not None:
+                self._revoke_field_effect_authority_in_transaction(
+                    member.authority.decision_id, changed_at, required=False
+                )
         return True
 
     def _supersede_waiting_consent_plans(
@@ -2607,6 +2616,13 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ).fetchall()
             for document, state in rows:
                 waiting = FieldEffectOperation.from_json(document)
+                # A keep's revocation may already have closed a later row of
+                # the same decision.
+                if self._connection.execute(
+                    "SELECT state FROM field_effects WHERE plan_id=?",
+                    (waiting.plan.plan_id,),
+                ).fetchone() != (state,):
+                    continue
                 # One that may have reached Audiobookshelf is read back, never
                 # closed unread (#2566).
                 if self._keep_sent_for_readback(waiting, state, changed_at):
