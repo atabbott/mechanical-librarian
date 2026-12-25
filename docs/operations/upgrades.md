@@ -325,9 +325,11 @@ Preparation reads every configured library from the start, reusing stored
 provider and reviewer answers, and a preparation pause you set stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
 asks again when the choices or the value in Audiobookshelf changed. A cover
-you chose that is not yet written is kept when the work's new covers include
-the same picture and Audiobookshelf still has the cover you chose it over, and
-asked again otherwise. For a
+you chose that is not yet written is asked again unless the work's new covers
+include the same picture and Audiobookshelf still has the cover you chose it
+over. It is also asked again where the picture's match is contradicted, or is
+not confirmed and you did not accept that when choosing, or where a write of
+it stopped for you. For a
 description you chose from the adviser, the choices are the descriptions its
 sources offer and your cleanup choices. One chosen before 0.40.0 is
 asked again. Activity keeps your rows, every write and every "no change
