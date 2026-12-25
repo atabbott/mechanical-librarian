@@ -51,7 +51,12 @@ from typing import Final
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.assemble_release_bundle import LICENCE_SOURCES, BundleError, assemble
+from scripts.assemble_release_bundle import (
+    THIRD_PARTY_NOTICES,
+    BundleError,
+    assemble,
+    licence_members,
+)
 from scripts.qualify_audiobookshelf_field_effect import IMAGES
 
 ROOT: Final = Path(__file__).resolve().parents[1]
@@ -64,6 +69,8 @@ AUDIOBOOKSHELF_IMAGE: Final = IMAGES[AUDIOBOOKSHELF_VERSION]
 SERVICE: Final = "mechanical-librarian"
 ORIGIN: Final = "http://localhost:8080"
 LICENCE_EXPRESSION: Final = "AGPL-3.0-or-later AND OFL-1.1"
+# Where the image's notices stage puts the third-party notices.
+IMAGE_NOTICES: Final = "/opt/mechanical-librarian/licenses"
 # The other files the release workflow lists in its signed `SHA256SUMS`, which
 # an owner who downloads only the bundle does not have.
 RELEASE_MANIFEST_SIBLINGS: Final = (
@@ -93,10 +100,12 @@ BOOK_AUTHOR: Final = "Example Author"
 # (`lastScan`, `scanVersion`) moves on Audiobookshelf's own rescans.
 WATCHED_ITEM_FIELDS: Final = ("media", "updatedAt", "isMissing", "isInvalid")
 _LICENCE_PROBE: Final = (
-    "import hashlib, importlib.metadata as m, json\n"
+    "import hashlib, importlib.metadata as m, json, pathlib\n"
     "d = m.distribution('mechanical-librarian')\n"
     "files = {str(p).split('/licenses/', 1)[1]: hashlib.sha256(p.locate()"
     ".read_bytes()).hexdigest() for p in d.files or () if '/licenses/' in str(p)}\n"
+    f"for p in sorted(pathlib.Path({IMAGE_NOTICES!r}).iterdir()):\n"
+    "    files['LICENSES/' + p.name] = hashlib.sha256(p.read_bytes()).hexdigest()\n"
     "print(json.dumps({'expression': d.metadata['License-Expression'],"
     " 'files': files}))\n"
 )
@@ -707,8 +716,12 @@ def check_licences(compose: list[str], install: Path, report: Report) -> None:
     )
     shipped = {
         name: hashlib.sha256((install / name).read_bytes()).hexdigest()
-        for name in (licence.as_posix() for licence in LICENCE_SOURCES)
+        for name in licence_members()
     }
+    inventory = json.loads(
+        (install / "LICENSES/third-party-inventory.json").read_text(encoding="utf-8")
+    )
+    report.facts["third_party_components"] = len(inventory["components"])
     report.record(
         "image_carries_bundle_licences",
         found["files"] == shipped,
@@ -782,6 +795,27 @@ def preflight(report: Report) -> None:
         raise CheckError("port_8080_in_use")
 
 
+def image_notices(image: str, target: Path, project: str) -> Path:
+    """Copy the image's third-party notices out, as the release workflow does."""
+    container = f"{project}-notices"
+    run("docker", "create", "--name", container, image, step="image_notices_missing")
+    try:
+        target.mkdir(parents=True)
+        for name in THIRD_PARTY_NOTICES:
+            run(
+                "docker",
+                "cp",
+                f"{container}:{IMAGE_NOTICES}/{name}",
+                str(target / name),
+                step="image_notices_missing",
+            )
+    finally:
+        subprocess.run(
+            ("docker", "rm", "-f", container), check=False, capture_output=True
+        )
+    return target
+
+
 def install_and_check(
     image: str, version: str, work: Path, report: Report, keep: bool
 ) -> None:
@@ -799,6 +833,9 @@ def install_and_check(
             image_ref=RELEASE_IMAGE_REF,
             image_digest=digest,
             output=work / "download",
+            licences_from=image_notices(
+                f"{RELEASE_IMAGE_REF}@{digest}", work / "notices", project
+            ),
         )
         report.facts["bundle_sha256"] = bundle.sha256
         # Check against the release's whole manifest, as an owner would.
