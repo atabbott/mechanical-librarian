@@ -1762,6 +1762,12 @@ brackets are GitHub issues.
   each pass of its write loop to look for one waiting on a lost connection
   when none is lost, nor every choice you made to look for one waiting to be
   checked again (#2467).
+- Covers opens To decide, Kept and Switched faster in a large library. Each
+  request built the list of works two or three times, once for the page and
+  again for the counts, and read every stored write to find the cover writes.
+  It now builds the list once and reads only the cover writes. On a synthetic
+  library of 10,000 works, reading each of these tabs took about a third of
+  the time or less. What they show is unchanged (#2493).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
