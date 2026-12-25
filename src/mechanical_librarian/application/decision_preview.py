@@ -28,8 +28,8 @@ def preview_shadow_decision(
     review_case_id: str,
 ) -> ShadowDecisionSet:
     try:
-        # The engine decides on ignored fields too, as the stored decision
-        # does, so the preview names what Automatic will decide (#2722).
+        # The engine decides on ignored fields too, so the preview is the
+        # decision set the stored decision records, before policy (#2722).
         return decide_shadow_packet(
             repository.preview_shadow_packet(
                 review_case_id, include_policy_ignored=True
