@@ -3751,6 +3751,9 @@ def _isbn(value: str, length: int) -> str:
     if (
         length not in {10, 13}
         or len(text) != length
+        # `isdigit` also takes full-width and Arabic digits, which the claim
+        # refuses together with the whole answer (#2717).
+        or not text.isascii()
         or any(
             not character.isdigit()
             and not (length == 10 and character == "X" and index == 9)
