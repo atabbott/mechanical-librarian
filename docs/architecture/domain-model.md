@@ -271,12 +271,16 @@ A `FieldEffectOperation` moves through a closed state machine:
 | `applying` | `verified`, `reconciling`, `retryable`, `stale` |
 | `reconciling` | `verified`, `retryable`, `stale` |
 | `retryable` | `claimed`; `verified` when a pre-read shows the value already landed; `superseded` when authority or consent is withdrawn; `stale`; `abandoned`; `reconciling` (`restart_readback`) when a regeneration keeps a sent write for read-back |
-| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back |
+| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back, or when an activation or preparation retires or displaces its case after its request may have been sent |
 
 In this table `verified`, `superseded` and `abandoned` are terminal. `stale`
 is terminal too, except that a plan staled by an unavailable connection becomes
 `superseded` if its authority or consent is withdrawn, or `reconciling` when a
-regeneration keeps it, sent, for read-back. The store also puts some ended
+regeneration keeps it, sent, for read-back. An activation or preparation that
+retires or displaces its case also moves it to `reconciling` instead of
+`superseded` once its history reached `applying`, so a request that may have
+reached Audiobookshelf is read back before anything else writes the field
+(#2566). The store also puts some ended
 plans back to work outside the table, and each meets every guard again before
 anything is sent:
 

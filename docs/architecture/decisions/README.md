@@ -63,7 +63,7 @@ status line that says who accepted it and when.
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
 | [0052](0052-record-automatic-no-change.md) | accepted | Record automatic no-change outcomes |
-| [0053](0053-dormant-provider-recovery.md) | accepted; #2206 amendment accepted 2026-12-15; amendment accepted 2026-12-24 | Gate dormant provider recovery on one scoped canary |
+| [0053](0053-dormant-provider-recovery.md) | accepted; #2206 amendment accepted 2026-12-15; amendment accepted 2026-12-24; quota hold amendment accepted 2026-12-25 | Gate dormant provider recovery on one scoped canary |
 | [0054](0054-scoped-provider-successors.md) | accepted | Bind retried provider lanes to scoped successor evidence |
 | [0055](0055-connection-scoped-preparation-recovery.md) | accepted; #2186 amendment accepted 2026-12-14 | Pause review preparation per target connection |
 | [0056](0056-edition-overflow-work-witness.md) | accepted; amendment accepted 2026-12-24 | Keep a work-only witness when editions overflow |
