@@ -184,6 +184,7 @@ from mechanical_librarian.domain.reviewer_access import (
     OpenAIFamily,
     OpenRouterModelId,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.upgrade_notice import (
     RESET_WORD_CHARACTERS_MAX,
     RESET_WORDS_MAX,
@@ -3884,7 +3885,7 @@ class _PreviewLeaveResponse(_ClosedModel):
     can_confirm: Literal[False]
     confirmation_required: Literal[True]
     libraries: list[_PreviewLeaveImpact]
-    posture: Literal["review", "preview"]
+    posture: Literal["review", "preview", "automatic"]
     requested_posture: Literal["qualified_decision_only_unavailable"]
     schema_version: Literal["preview-posture-leave-preview-v1"]
 
@@ -4902,7 +4903,7 @@ def _register_operations_routes(
             if not application.operations_available:
                 raise OperationsError("support_unavailable")
             return _SupportPreviewResponse.model_validate(application.support_preview())
-        except OperationsError:
+        except (OperationsError, FieldEffectError):
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
 
     @app.post(
@@ -4926,7 +4927,7 @@ def _register_operations_routes(
                     "Content-Disposition": "attachment; filename=mechanical-librarian-support.json"
                 },
             )
-        except OperationsError:
+        except (OperationsError, FieldEffectError):
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
 
 
@@ -5924,11 +5925,11 @@ def _register_activity_routes(
         _require_session(sessions, ml_session)
         # Query normalisation belongs at the HTTP boundary so hostile values
         # are a client error, never an application/persistence outage.  Both
-        # the received and Unicode-casefolded forms are bounded.
+        # the received and the folded forms are bounded.
         if q is not None:
             if len(q) > 128:
                 raise HTTPException(status_code=422, detail={"code": "invalid"})
-            q = q.strip().casefold() or None
+            q = search_fold(q.strip()) or None
             if q is not None and len(q) > 128:
                 raise HTTPException(status_code=422, detail={"code": "invalid"})
         if range_days not in {7, 30, 90} or page_size not in {25, 50, 100}:

@@ -237,7 +237,9 @@ Settled.
 Rows show title, authors, library and format, never internal keys. Long titles
 wrap within two lines. A work whose report recorded its library's cover shows
 it, and others show a spine of initials. Search covers title, authors,
-library, Audiobookshelf item ID and format, and takes wildcards literally. A
+library, Audiobookshelf item ID and format, and takes wildcards literally. It
+finds text in either case and either Unicode form of its letters, and reads
+Turkish `İ` and `ı` as `i`; other accents count. A
 work without a case opens a summary with no decision controls. Could not
 finish rows with no report do not open. A prepared audiobook with no case
 counts as recorded, and its summary shows its evidence
@@ -603,7 +605,9 @@ The page edits one draft of all settings; each section counts its changes,
 indirect ones too. While anything is unsaved, a bottom tray shared with Policy
 lists before and after values and offers Discard all and Save settings. A tray
 taller than a third of the window scrolls with the page. Save settings checks
-every value and goes to the first that needs fixing. "Settings saved and
+every value and goes to the first that needs fixing. An Audiobookshelf
+endpoint with no `http://` or `https://`, or that names no host, is refused
+and nothing is saved. "Settings saved and
 in use." appears once, above the page's end and the tray, so nothing moves. If
 settings changed elsewhere, saving loads them under your draft. An edit to a
 value changed in both places takes the newer value, and the tray counts these.
@@ -641,6 +645,11 @@ never sentence-casing it. Acronyms stay capitalised, languages read by name with
 their tag ("English (en)"), and sizes use MB. Times within the past hour are
 relative, others today show the clock time, and other days add the date. A time
 still ahead is never relative.
+
+A title, author or offered value takes the direction of its own text, so a
+Hebrew or Arabic one keeps its punctuation and numbers on the correct side.
+Search boxes, Find this book and the box for your own value take the direction
+of what is typed.
 
 ## Responsive and accessible behaviour
 
