@@ -97,6 +97,7 @@ from mechanical_librarian.application.review_web import (
     LibraryLensFilter,
     ReviewLibraryProgress,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.human_decision import pinned_field_fingerprint
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import (
@@ -1590,7 +1591,11 @@ def _review_search_pattern(search: str | None) -> tuple[str | None, str]:
     ):
         raise MetadataReportError("review search is invalid")
     escaped = (
-        search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        without_spelling_marks(search)
+        .casefold()
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
     )
     return search, f"%{escaped}%"
 

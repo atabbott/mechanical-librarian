@@ -180,6 +180,7 @@ from mechanical_librarian.domain.metadata_report import (
     surviving_discovery_titles,
     target_performance_claims,
     target_work_identity_context,
+    title_key,
     validate_provider_access_time,
     work_discovery_lane_payloads,
     work_ladder_diagnostics,
@@ -428,9 +429,7 @@ def _validate_recording_context(
         normalize_title(title)
         for author in authors:
             normalize_title(author)
-        if len({normalize_title(value).casefold() for value in authors}) != len(
-            authors
-        ):
+        if len({title_key(value) for value in authors}) != len(authors):
             raise MetadataReportError("recording context is invalid")
 
 
@@ -3456,7 +3455,7 @@ def metadata_lookup(
         or len(
             {
                 # Reached only once every author entry is a ``str``.
-                normalize_title(comparison_author(cast("str", value))).casefold()
+                title_key(comparison_author(cast("str", value)))
                 for value in authors.value
             }
         )

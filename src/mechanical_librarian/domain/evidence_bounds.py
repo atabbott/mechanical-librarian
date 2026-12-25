@@ -30,6 +30,13 @@ _BIDI_CONTROLS = frozenset(
         0x2069,
     }
 )
+# Invisible characters spelling uses (#2554, #2581, ADR-0018): Persian,
+# Hindi and Sinhala need the joiners, and a soft hyphen or word joiner only
+# says where a word may or may not break. A title or name keeps them as its
+# source spells them, and every comparison removes them. Every other format
+# character stays refused.
+SPELLING_MARKS = frozenset("\u00ad\u200c\u200d\u2060\ufeff")
+_SPELLING_MARK_TRANSLATION = str.maketrans(dict.fromkeys(SPELLING_MARKS))
 _FORBIDDEN_CODEPOINTS = re.compile(
     "[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\ufdd0-\ufdef"
     + "".join(map(chr, sorted(_BIDI_CONTROLS)))
@@ -89,7 +96,12 @@ class EvidenceValueError(ValueError):
 
 
 def validate_text(value: object, label: str, maximum: int) -> str:
-    if type(value) is not str or not value or value.strip() != value:
+    if (
+        type(value) is not str
+        or value.strip() != value
+        # Marks alone show nothing, as an empty value shows nothing (#2581).
+        or not without_spelling_marks(value).strip()
+    ):
         raise EvidenceValueError(f"{label} must be non-empty trimmed text")
     if (
         len(value) > maximum
@@ -101,6 +113,11 @@ def validate_text(value: object, label: str, maximum: int) -> str:
     ).search(value):
         raise EvidenceValueError(f"{label} contains forbidden control or Unicode text")
     return value
+
+
+def without_spelling_marks(value: str) -> str:
+    """`value` as it reads, without the invisible marks spelling uses."""
+    return value.translate(_SPELLING_MARK_TRANSLATION)
 
 
 def has_forbidden_codepoints(value: str) -> bool:

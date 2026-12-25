@@ -18,6 +18,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     _FORBIDDEN_CODEPOINTS,
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.validation import exact_type, nonempty_text
 from mechanical_librarian.domain.validation import text as exact_text
@@ -1356,7 +1357,7 @@ TITLE_RELATION_OVERLAP = 0.5
 
 
 def _relation_tokens(value: str) -> tuple[str, ...]:
-    decomposed = unicodedata.normalize("NFKD", value)
+    decomposed = unicodedata.normalize("NFKD", without_spelling_marks(value))
     folded = "".join(
         character for character in decomposed if not unicodedata.combining(character)
     ).casefold()
@@ -1979,7 +1980,7 @@ def _filename_author_title_prefix_remainder(
 
 
 def _comparison_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFC", value).casefold()
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value)).casefold()
     return " ".join(normalized.split())
 
 
@@ -2144,7 +2145,9 @@ def fold_lone_apostrophes(value: str) -> str:
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:
-    normalized = unicodedata.normalize("NFC", value).replace("_", " ")
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value)).replace(
+        "_", " "
+    )
     balanced = _balanced_typographic_preserving_case(normalized, admission=True)
     return tuple(
         token.casefold()

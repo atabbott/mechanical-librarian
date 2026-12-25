@@ -94,7 +94,7 @@ from mechanical_librarian.domain.metadata_report import (
     finalize_candidate_comparisons,
     isbn_family,
     normalize_date_value,
-    normalize_title,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -2729,7 +2729,7 @@ def _search_authors(names: object, keys: object) -> tuple[tuple[str, str | None]
     for index, raw_name in enumerate(names):
         try:
             name = _text(raw_name)
-            normalized = normalize_title(name).casefold()
+            normalized = title_key(name)
         except (ValueError, EvidenceValueError):
             continue
         if normalized in seen:

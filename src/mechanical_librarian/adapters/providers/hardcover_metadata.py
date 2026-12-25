@@ -77,9 +77,11 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.cover_rules import COVER_FLOOR_SHORT_EDGE
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
+    SPELLING_MARKS,
     EvidenceValueError,
     validate_projection_text,
     validate_role_projection,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
@@ -119,8 +121,8 @@ from mechanical_librarian.domain.metadata_report import (
     finalize_candidate_comparisons,
     isbn_family,
     normalize_date_value,
-    normalize_title,
     provider_candidate_work_identity_admission,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -2502,14 +2504,11 @@ def _parse_edition_enrichment_overflow(
         role = contribution["contribution"]
         if role is not None and validate_role_projection(role).casefold() != "author":
             continue
-        if (
-            author_id in author_ids
-            or normalize_title(author["name"]).casefold() in author_names
-        ):
+        if author_id in author_ids or title_key(author["name"]) in author_names:
             raise ValueError("provider overflow authors are contradictory")
         ordinal = len(authors)
         author_ids[author_id] = author["name"]
-        author_names.add(normalize_title(author["name"]).casefold())
+        author_names.add(title_key(author["name"]))
         claim = _claim(
             provider,
             work_identity,
@@ -3693,8 +3692,11 @@ def _text(value: object, maximum: int) -> str:
         or len(value) > maximum
         or value.strip() != value
         or "\x00" in value
+        or not without_spelling_marks(value).strip()
         or any(
-            unicodedata.category(character) in {"Cc", "Cf", "Cs"} for character in value
+            unicodedata.category(character) in {"Cc", "Cf", "Cs"}
+            and character not in SPELLING_MARKS
+            for character in value
         )
     ):
         raise ValueError("provider text invalid")

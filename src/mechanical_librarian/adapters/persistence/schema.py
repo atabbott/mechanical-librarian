@@ -121,6 +121,7 @@ from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
     COVER_TASTE_VERDICT_SCHEMA,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
     COVER_SELECTION_AUTHORITY_SCHEMA,
@@ -388,7 +389,7 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return " ".join(value.split()).casefold()
+    return " ".join(without_spelling_marks(value).split()).casefold()
 
 
 def _review_value_flags(target: object, providers: object) -> str:

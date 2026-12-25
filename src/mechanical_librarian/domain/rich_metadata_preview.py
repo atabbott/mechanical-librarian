@@ -57,7 +57,7 @@ from mechanical_librarian.domain.metadata_report import (
     WorkIdentityContradiction,
     field_evidence_providers,
     isbn_family,
-    normalize_title,
+    title_key,
     provider_candidate_work_identity_contradiction,
     echoed_target_values,
     report_work_identity_context,
@@ -1102,7 +1102,7 @@ def _subtitle_corroboration(
     value = candidate.value.value
     if type(value) is not str:
         return (), None
-    desired = normalize_title(value).casefold()
+    desired = title_key(value)
     explicit = tuple(
         claim.reference
         for claim in report.local_claims
@@ -1110,7 +1110,7 @@ def _subtitle_corroboration(
         and claim.state is FieldState.VALID
         and type(observed := claim.canonical or claim.observed) is str
         and observed
-        and normalize_title(observed).casefold() == desired
+        and title_key(observed) == desired
     )
     if explicit:
         return tuple(sorted(explicit)), None

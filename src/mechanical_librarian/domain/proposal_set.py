@@ -34,6 +34,7 @@ from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_outcomes import (
     language_canonical_name,
@@ -120,6 +121,7 @@ from mechanical_librarian.domain.metadata_report import (
     recording_variant_conflict,
     report_work_identity_context,
     target_work_identity_context,
+    title_key,
     work_discovery_lane_payloads,
 )
 from mechanical_librarian.domain.provider_value_language import (
@@ -2482,7 +2484,7 @@ def subtitle_segment_evidence(
     report: MetadataReport, value: str | None = None
 ) -> tuple[SubtitleSegmentEvidence, ...]:
     """Return every colon segment of a WORK title claim, local or provider."""
-    sought = None if value is None else normalize_title(value).casefold()
+    sought = None if value is None else title_key(value)
     segments: list[SubtitleSegmentEvidence] = []
     sources: list[tuple[str, str, str | None]] = [
         (
@@ -2514,7 +2516,7 @@ def subtitle_segment_evidence(
             ):
                 continue
             component = match.preserved_component
-            if sought is not None and normalize_title(component).casefold() != sought:
+            if sought is not None and title_key(component) != sought:
                 continue
             segments.append(
                 SubtitleSegmentEvidence(
@@ -2612,7 +2614,7 @@ def _segment_corroborated_subtitle(
     it only names the corroboration guard that closed the choice.
     """
     attested = {
-        normalize_title(observed).casefold()
+        title_key(observed)
         for claim in report.local_claims
         if claim.kind is ClaimKind.SUBTITLE
         and claim.state is FieldState.VALID
@@ -2620,8 +2622,7 @@ def _segment_corroborated_subtitle(
         and observed
     }
     attested.update(
-        normalize_title(segment.value).casefold()
-        for segment in subtitle_segment_evidence(report)
+        title_key(segment.value) for segment in subtitle_segment_evidence(report)
     )
     if not attested:
         return None, None
@@ -2630,11 +2631,10 @@ def _segment_corroborated_subtitle(
         for alternative in alternatives
         if alternative.value.kind is ProposalValueKind.TEXT
         and type(alternative.value.value) is str
-        and normalize_title(alternative.value.value).casefold() in attested
+        and title_key(alternative.value.value) in attested
     )
     distinct = {
-        normalize_title(cast(str, alternative.value.value)).casefold()
-        for alternative in matching
+        title_key(cast(str, alternative.value.value)) for alternative in matching
     }
     if len(distinct) != 1:
         return None, None
@@ -2664,7 +2664,7 @@ def _segment_corroborated_subtitle(
 
 def _explicit_subtitle_references(report: MetadataReport, value: str) -> frozenset[str]:
     """Return local subtitle claims that independently attest one value."""
-    sought = normalize_title(value).casefold()
+    sought = title_key(value)
     return frozenset(
         claim.reference
         for claim in report.local_claims
@@ -2672,7 +2672,7 @@ def _explicit_subtitle_references(report: MetadataReport, value: str) -> frozens
         and claim.state is FieldState.VALID
         and type(observed := claim.canonical or claim.observed) is str
         and observed
-        and normalize_title(observed).casefold() == sought
+        and title_key(observed) == sought
     )
 
 
@@ -3524,14 +3524,14 @@ def _series_component_is_preserved(
     if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
         if any(
             type(value) is TargetSeries
-            and normalize_title(value.name).casefold() == component.casefold()
+            and title_key(value.name) == component.casefold()
             for value in target.value
         ):
             return True
     return any(
         observed.value.kind is ProposalValueKind.SERIES
         and any(
-            normalize_title(value.name).casefold() == component.casefold()
+            title_key(value.name) == component.casefold()
             for value in cast("tuple[TargetSeries, ...]", observed.value.value)
         )
         for observed in _series_observations(report)
@@ -4067,7 +4067,7 @@ def _target_backed_lookup_contains(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(comparison_author(value)).casefold()
+                title_key(comparison_author(value))
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -4088,7 +4088,7 @@ def _target_backed_lookup_contains(
             and claim.basis == "target_metadata"
             and claim.state is FieldState.VALID
             and type(claim.canonical) is str
-            and normalize_title(claim.canonical).casefold() == expected_title.casefold()
+            and title_key(claim.canonical) == expected_title.casefold()
             for reference in target_title_references
         )
         if expected_title is not None
@@ -7729,7 +7729,10 @@ def _selected_bibliographic_value(
 
 def _bibliographic_tokens(value: str) -> tuple[str, ...]:
     return tuple(
-        token.casefold() for token in re.findall(r"[^\W_]+", normalize_title(value))
+        token.casefold()
+        for token in re.findall(
+            r"[^\W_]+", without_spelling_marks(normalize_title(value))
+        )
     )
 
 

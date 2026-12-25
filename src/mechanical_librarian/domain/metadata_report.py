@@ -68,12 +68,14 @@ from mechanical_librarian.domain.epub_inspection import (
     normalize_date_value as _normalize_date_value,
 )
 from mechanical_librarian.domain.evidence_bounds import (
+    SPELLING_MARKS,
     EvidenceValueError,
     formatted_description_text,
     validate_formatted_description,
     validate_incumbent_description,
     validate_projection_text,
     validate_role_projection,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -1232,12 +1234,22 @@ def normalize_title(value: str) -> str:
     if type(value) is not str:
         raise ReportValueError("title is invalid")
     normalized = " ".join(unicodedata.normalize("NFC", value).split())
-    _text(normalized, "title", 512)
+    # The marks spelling uses are kept as written; every other control or
+    # format character, and a value of nothing but marks, is refused (#2554).
+    _text(without_spelling_marks(normalized).strip(), "title", 512)
+    if len(normalized) > 512:
+        raise ReportValueError("title is invalid")
     try:
         validate_projection_text(normalized, "title", 512)
     except EvidenceValueError as error:
         raise ReportValueError("title is not public-safe") from error
     return normalized
+
+
+def title_key(value: str) -> str:
+    """The form two titles or names are compared in: `normalize_title`'s,
+    case-folded, without the marks spelling uses (#2554, ADR-0018)."""
+    return " ".join(without_spelling_marks(normalize_title(value)).split()).casefold()
 
 
 SOFT_HYPHEN = "\u00ad"
@@ -1251,8 +1263,11 @@ def normalize_file_title(value: str) -> str | None:
     other invisible formatting character can change how the title reads, so
     a title holding one is left out, as is one too long to keep.
     """
+    text = value.replace(SOFT_HYPHEN, "")
+    if any(character in SPELLING_MARKS for character in text):
+        return None
     try:
-        return normalize_title(value.replace(SOFT_HYPHEN, ""))
+        return normalize_title(text)
     except ReportValueError:
         return None
 
@@ -2574,9 +2589,7 @@ class EditionEnrichmentOverflow:
             raise ReportValueError("edition overflow identity bindings are invalid")
         references = tuple(author.reference for author in self.authors)
         identities = tuple(binding.identity for binding in self.identity_bindings)
-        names = tuple(
-            normalize_title(author.value or "").casefold() for author in self.authors
-        )
+        names = tuple(title_key(author.value or "") for author in self.authors)
         if (
             len(set(references)) != len(references)
             or len(set(identities)) != len(identities)
@@ -4178,7 +4191,7 @@ def target_work_identity_context(
     if (
         not normalized_title
         or any(not value for value in normalized_authors)
-        or len({value.casefold() for value in normalized_authors})
+        or len({title_key(value) for value in normalized_authors})
         != len(normalized_authors)
     ):
         return None
@@ -4352,7 +4365,7 @@ def work_discovery_lane_payloads(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(comparison_author(cast("str", value))).casefold()
+                title_key(comparison_author(cast("str", value)))
                 for value in authors.value
             }
         )
@@ -4873,15 +4886,12 @@ def provider_candidate_work_identity_contradiction(
         or type(target_authors) is not tuple
         or not target_authors
         or any(type(value) is not str or not value for value in target_authors)
-        or len({normalize_title(value).casefold() for value in target_authors})
-        != len(target_authors)
+        or len({title_key(value) for value in target_authors}) != len(target_authors)
         or work_title_has_variant_marker(target_title)
     ):
         return WorkIdentityContradiction.UNAVAILABLE
     title, authors, work_identity, variant_excluded = claims
-    if variant_excluded or len(
-        {normalize_title(value).casefold() for value in authors}
-    ) != len(authors):
+    if variant_excluded or len({title_key(value) for value in authors}) != len(authors):
         return WorkIdentityContradiction.UNAVAILABLE
     # A nested author list is compared against itself: only the title, the
     # provider work identity and the variant checks can still contradict.
@@ -5135,8 +5145,7 @@ def _linked_edition_work_identity_claims(
         or len(titles) != 1
         or titles[0].state is not FieldState.VALID
         or titles[0].value is None
-        or normalize_title(titles[0].value).casefold()
-        != normalize_title(local_title).casefold()
+        or title_key(titles[0].value) != title_key(local_title)
         or any(
             c.state not in {FieldState.VALID, FieldState.ABSENT, FieldState.UNSUPPORTED}
             for c in creators
@@ -5145,8 +5154,7 @@ def _linked_edition_work_identity_claims(
             c.state is FieldState.VALID
             and (
                 c.value is None
-                or normalize_title(c.value).casefold()
-                not in {normalize_title(a).casefold() for a in work[1]}
+                or title_key(c.value) not in {title_key(a) for a in work[1]}
             )
             for c in creators
         )
@@ -5735,7 +5743,7 @@ def _target_backed_work_lookup(
         # rather than TargetSeries values.
         and len(
             {
-                normalize_title(comparison_author(value)).casefold()
+                title_key(comparison_author(value))
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -5834,7 +5842,7 @@ def owner_link_anchor_values(
     creators: list[str] = []
     for value in claims[1]:
         name = normalize_title(value)
-        if name and name.casefold() not in {other.casefold() for other in creators}:
+        if name and title_key(name) not in {title_key(other) for other in creators}:
             creators.append(name)
     if not title or not creators:
         return None
@@ -8393,7 +8401,7 @@ def _manifestation_publication_consistent(candidate: ProviderCandidate) -> bool:
     if any(
         evidence.kind is ProviderEvidenceKind.PHYSICAL_FORMAT
         and evidence.scope is ClaimScope.EDITION
-        and normalize_title(evidence.value).casefold() in _PRINT_FORMAT_CONTRADICTIONS
+        and title_key(evidence.value) in _PRINT_FORMAT_CONTRADICTIONS
         for evidence in candidate.evidence
     ):
         return False
@@ -8892,7 +8900,8 @@ def _duration_band_method(provider_value: str, local_value: str) -> ComparisonMe
 
 
 def _comparison_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFC", value).casefold()
+    # ADR-0018 step 3 also removes the marks spelling uses (#2554).
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value)).casefold()
     return " ".join(part for part in re.split(r"[\t\n\r\f\v ]+", normalized) if part)
 
 
@@ -9003,7 +9012,7 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
         # title normaliser, which is written for prose, must not touch them.
         _projection_text(value, "comparison audio value", MAX_SCALAR_CHARACTERS)
         return value
-    return normalize_title(value).casefold()
+    return title_key(value)
 
 
 def report_content_address(identity_data: dict[str, object]) -> str:

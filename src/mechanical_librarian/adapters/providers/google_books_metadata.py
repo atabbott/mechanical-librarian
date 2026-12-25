@@ -73,7 +73,7 @@ from mechanical_librarian.domain.metadata_report import (
     comparison_links,
     finalize_candidate_comparisons,
     isbn_family,
-    normalize_title,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -910,7 +910,7 @@ def _string_list(value: object, maximum: int) -> tuple[str, ...]:
     if type(value) is not list or len(value) > maximum:
         raise ValueError("provider string list is malformed")
     values = tuple(_text(item) for item in value)
-    normalized = tuple(normalize_title(item).casefold() for item in values)
+    normalized = tuple(title_key(item) for item in values)
     if len(set(normalized)) != len(normalized):
         raise ValueError("provider string list is duplicated")
     return values
