@@ -434,8 +434,8 @@ an outdated comparison shows the current one.
 
 ### Covers view
 
-Works, Covers and [Duplicates](duplicates.md), beside Library's title, switch
-views. Covers groups each work with a case by what its cover asks, under four
+Works, Covers, [Duplicates](duplicates.md) and [Names](names.md), beside
+Library's title, switch views. Covers groups each work with a case by what its cover asks, under four
 counted tabs. To decide lists suggested switches under Switch suggested, then
 open choices under Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and author. A cover you

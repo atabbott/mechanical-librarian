@@ -270,7 +270,8 @@ applies. The reasons include no usable value, sources that disagree or are too
 few, a value for another work, an unproved link to this work, an unusable
 current value, a current value no source confirms, and a kind of change
 Automatic is not offered for. When the sources do not confirm an ebook's ISBN
-for its edition, the reason says so. For an audiobook with an empty ISBN the
+for its edition, the reason says so. An ISBN the file itself states has its
+own reason while that way of choosing is not yet qualified. For an audiobook with an empty ISBN the
 order is unreadable or incomplete evidence, conflicting ISBNs, a weak link to
 the recording, an unreadable source, then no ISBN. Library and Evidence show
 this recorded reason without working it out again. When no specific reason was
@@ -635,7 +636,10 @@ How a recording is matched is in the
   source states whole minutes, two more differences may be ignored. One is a
   series decoration that the recording's own series states, such as "(Saga,
   Book 2)" or "Saga Book 2 - Title". The other is "J.R.R." against "J. R. R.".
-  Ignoring them never changes the title.
+  Ignoring them never changes the title. Within the same limits, a translator
+  whom Audible or Audnexus lists among a product's authors may be set aside
+  too, when the remaining authors match the library's completely, the
+  narrators on both sides share a name and no stated language differs.
 - Language, abridgement, full-cast and part conflicts matter. An unknown
   language is not a conflict. Media-health facts never vote on the match.
 - Narrator agreement counts only when every plausible source gives the same

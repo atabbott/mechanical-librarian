@@ -338,7 +338,7 @@ changes and one-pixel rules. Ambient shadow is reserved for genuinely floating
 or consequential layers: the preparation popover, dropdown and More menus, the
 notice under a work action, the Settings saved notice, the Attention drawer,
 sticky Policy and Settings finish trays, the Policy notebook above 760px,
-dialogs, the focused skip link, and the key number on a cover card.
+dialogs and the focused skip link.
 Translucent sticky surfaces use a restrained 12px backdrop blur.
 
 ### Shadow Vocabulary

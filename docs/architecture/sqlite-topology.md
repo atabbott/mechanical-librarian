@@ -53,8 +53,8 @@ tables stay separate is recorded in
   rebuild](../operations/upgrades.md#clean-rebuild). The entry point also moves
   every other database of another schema to `/data/set-aside/`.
 - **Owner-only files.** The application, session, provider-recovery, catalogue
-  and kept-answer databases are created `0600` and must be owned by the
-  runtime user. The
+  and kept-answer databases are created `0600`, and all but the application
+  database must be owned by the runtime user. The
   application and catalogue databases refuse a parent directory other users
   can access. The session, provider-recovery and kept-answer databases live in
   `/data/private`, which must be a private directory.
