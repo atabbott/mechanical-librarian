@@ -319,3 +319,70 @@ def test_a_lasting_failure_is_logged_again_only_when_it_changes(
         "RuntimeError",
         "OSError",
     ]
+
+
+def _strand_claimed(effects: _EffectEnvironment, plan_id: str) -> None:  # noqa: F811
+    """Leave `plan_id` claimed with nothing sent, as a pass that failed
+    recording its send would."""
+    transition = effects.repository.transition_field_effect
+
+    def refuse(plan: str, expected: str, state: str, *args: object) -> object:
+        if (expected, state) == ("claimed", "applying"):
+            raise sqlite3.OperationalError("database is locked")
+        return transition(plan, expected, state, *args)  # type: ignore[arg-type]  # reason: passes the repository's own arguments through.
+
+    with (
+        patch.object(effects.repository, "transition_field_effect", refuse),
+        pytest.raises(sqlite3.OperationalError),
+    ):
+        effects.service.apply(plan_id)
+    assert effects.service.status(plan_id).state == "claimed"
+
+
+def test_a_failed_dormant_start_recovery_is_owed_to_the_first_pass(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    _strand_claimed(effects, plan_id)
+    sent = _count_sends(effects)
+    pending = effects.repository.pending_field_effect_plan_ids
+    refused: list[int] = []
+
+    def refuse_once(limit: int, **kwargs: object) -> tuple[str, ...]:
+        if not refused:
+            refused.append(limit)
+            raise sqlite3.OperationalError("database is locked")
+        return pending(limit, **kwargs)  # type: ignore[arg-type]  # reason: passes the repository's own arguments through.
+
+    service = _service(effects)
+    with patch.object(effects.repository, "pending_field_effect_plan_ids", refuse_once):
+        try:
+            service.start_dormant()
+            service.admit()
+            _until(lambda: effects.service.status(plan_id).state == "verified")
+        finally:
+            service.begin_drain()
+    assert refused == [100]
+    assert sent == [plan_id]
+
+
+def test_only_claimed_and_sent_writes_are_interrupted(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    claimed = _plan(effects, suffix="1")
+    _strand_claimed(effects, claimed.plan.plan_id)
+    read_back = _plan(effects, destination="subtitle", suffix="2")
+
+    def lose_read_back(_: object) -> None:
+        effects.target.fail_read_next = True
+
+    effects.target.after_apply = lose_read_back
+    assert effects.service.apply(read_back.plan.plan_id).state == "reconciling"
+    served = frozenset({("primary", "books")})
+    assert effects.repository.pending_field_effect_plan_ids(
+        100, served=served, interrupted=True
+    ) == (claimed.plan.plan_id,)
+    assert set(
+        effects.repository.pending_field_effect_plan_ids(100, served=served)
+    ) == {claimed.plan.plan_id, read_back.plan.plan_id}

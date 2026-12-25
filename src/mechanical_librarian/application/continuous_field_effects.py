@@ -173,7 +173,11 @@ class ContinuousFieldEffectRepository(Protocol):
     """Complete application-owned persistence contract for guarded work."""
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]: ...
     def pending_field_effect_action_plan_ids(
         self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
@@ -2599,6 +2603,11 @@ class ContinuousGuardedApplication:
                     self._recover_startup()
                 except AdmissionClosedError:
                     return
+                except ExceptionGroup as group:
+                    if group.subgroup(AdmissionClosedError) is not None:
+                        return
+                    self._set_last_failure("unavailable")
+                    recovery_owed = True
                 except Exception as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
                     recovery_owed = True
@@ -2611,7 +2620,8 @@ class ContinuousGuardedApplication:
                 recovery_failure: Exception | None = None
                 if recovery_owed:
                     try:
-                        recovery_owed = not self._recover_interrupted()
+                        self._recover_interrupted()
+                        recovery_owed = False
                     except AdmissionClosedError:
                         return
                     except Exception as error:
@@ -2644,32 +2654,31 @@ class ContinuousGuardedApplication:
                         self._failed_decision[1] if self._failed_decision else None
                     )
 
-    def _recover_interrupted(self) -> bool:
-        """Settle one page of writes a failed pass left claimed or sent;
-        whether none can remain.
+    def _recover_interrupted(self) -> None:
+        """Settle every write a failed pass left claimed or sent.
 
-        These are the restart rules (`_recover_startup`): a claimed write
-        returns to ``retryable`` unsent, and a sent one, whose outcome was not
-        recorded, is read back rather than sent again. A write being read back
-        is the ordinary pass's work and is left to it. ``apply`` rereads each
-        write under the slot, so one a foreground request was applying is
-        found finished, never taken twice.
+        These are the restart rules (`_recover_startup`), for those two states
+        only: a claimed write returns to ``retryable`` unsent, and a sent one,
+        whose outcome was not recorded, is read back rather than sent again. A
+        write being read back is the ordinary pass's work and is left to it.
+        ``apply`` rereads each write under the slot, so one a foreground
+        request finished meanwhile is left as it ended; one it handed back as
+        ``retryable`` goes through every guard and a fresh claim, as the
+        scheduler would take it. A failure leaves the recovery owed.
         """
-        page = self._served(self._repository.pending_field_effect_plan_ids)(100)
-        failure: Exception | None = None
-        for plan_id in page:
-            if self._stop.is_set():
-                return False
-            try:
-                if self.status(plan_id).state in {"claimed", "applying"}:
-                    self.apply(plan_id)
-            except AdmissionClosedError:
-                raise
-            except Exception as error:
-                failure = failure or error
-        if failure is not None:
-            raise GuardedApplicationError("recovery") from failure
-        return len(page) < 100
+        failures: list[Exception] = []
+        self._drain_recovery(
+            lambda limit: self._repository.pending_field_effect_plan_ids(
+                limit, served=frozenset(self._applications), interrupted=True
+            ),
+            self.apply,
+            failures,
+        )
+        for failure in failures:
+            if isinstance(failure, AdmissionClosedError):
+                raise failure
+        if failures:
+            raise GuardedApplicationError("recovery") from failures[0]
 
     def _run_until_idle(self) -> None:
         with (
