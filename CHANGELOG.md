@@ -1079,6 +1079,10 @@ brackets are GitHub issues.
   unsafe text, in the opening and back pages; and a package identifier
   in non-ASCII digits, such as fullwidth or superscript ones, is never read
   as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- Activity says what it does in plainer words. Writes are on or off, and you
+  give write permission. A change is written, not applied, and ends `Written
+  and checked`. The list is headed `Events`, a write plan has steps, and what
+  is waiting reads `On hold` (#2425).
 - Library and the review screens now use one set of words. A work that waits
   on you reads `Needs you`, and one with nothing left reads `Settled`. You
   make a choice, not a decision. A work is an entry in your library, and a

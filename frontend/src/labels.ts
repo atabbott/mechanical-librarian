@@ -473,10 +473,10 @@ export const writeStateLabels = {
   interrupted: 'Interrupted',
   planned: 'Planned',
   claimed: 'Preparing',
-  applying: 'Applying',
+  applying: 'Writing',
   reconciling: 'Checking',
   retryable: 'Waiting to retry',
-  verified: 'Verified',
+  verified: 'Written and checked',
   // A guarded write that closed for one of several reasons; Activity names the
   // reason beside it, work history does not yet. "stale" is the store's word,
   // not the owner's (#1542).

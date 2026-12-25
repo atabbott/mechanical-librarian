@@ -3382,7 +3382,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Awaiting permission", exact=True)
+                    page.get_by_text("Waiting for permission", exact=True)
                 ).to_have_count(1)
                 expect(page.locator(".activity-consent-library")).to_have_count(0)
                 page.get_by_role("button", name="Review write permissions").click()
@@ -3397,7 +3397,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Awaiting permission", exact=True)
+                    page.get_by_text("Waiting for permission", exact=True)
                 ).to_have_count(1)
                 expect(
                     page.get_by_role("button", name="Confirm write permissions")
@@ -4369,7 +4369,7 @@ def test_activity_checks_open_onto_one_row_per_field() -> None:
                     ":scope > .cm-activity-evidence > ul > li > article"
                 )
                 expect(paired).to_have_count(1)
-                expect(paired.locator(":scope > b")).to_have_text("Automatic decision")
+                expect(paired.locator(":scope > b")).to_have_text("Automatic choice")
                 decision = paired.locator(":scope > button")
                 page.keyboard.press("Tab")
                 expect(decision).to_be_focused()
@@ -16305,7 +16305,7 @@ def test_completed_work_remains_browsable_during_explained_provider_waits(
                     "Prepared synthetic work 0000"
                 )
                 page.goto(origin + "/activity")
-                recovery = page.get_by_role("region", name="Source recovery")
+                recovery = page.get_by_role("region", name="Source retries")
                 expect(recovery).to_contain_text(
                     "Too many requests at once; Request quota used up; Did not answer"
                 )
@@ -16926,11 +16926,9 @@ def test_an_activation_keeps_each_library_write_permission():
         apps[0].state.review_application._field_application.begin_drain()
         _schedule_accepted_title(stored["repository"], Path(stored["path"]).parent)
         page.goto(f"{origin}/library")
-        expect(page.locator(".cm-library-handoff")).to_contain_text(
-            "Writes are enabled."
-        )
+        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on.")
         page.get_by_role("link", name="Activity", exact=True).click()
-        page.locator(".cm-activity-calm").get_by_text("Writes enabled").wait_for()
+        page.locator(".cm-activity-calm").get_by_text("Writes on").wait_for()
         for phrase in ("Writes are off", "lapsed"):
             expect(page.locator("main")).not_to_contain_text(phrase)
 
@@ -16951,8 +16949,8 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         expect(notice).to_contain_text(sentence)
         expect(notice).not_to_contain_text("papers")
         if lapsed == ("papers",):
-            # Writes are enabled only for the library that kept permission.
-            expect(notice).to_contain_text("Writes are enabled for Reading Room.")
+            # Writes are on only for the library that kept permission.
+            expect(notice).to_contain_text("Writes are on for Reading Room.")
             expect(
                 notice.get_by_role("link", name="Review write permissions", exact=True)
             ).to_be_visible()

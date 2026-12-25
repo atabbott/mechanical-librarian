@@ -1117,18 +1117,18 @@ describe('Library review ownership', () => {
     expect(returnToAutomatic).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
-    expect(screen.getByRole('button', { name: 'Requesting fresh checks…' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
+    expect(screen.getByRole('button', { name: 'Requesting a new check…' })).toBeDisabled()
     expect(returnToAutomatic).toHaveBeenCalledOnce()
     settleRequest?.()
-    expect(await screen.findByText('Fresh checks requested.')).toBeVisible()
+    expect(await screen.findByText('New check requested.')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Keep manual handling' }))
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'New check requested' })).toHaveAttribute(
       'aria-disabled',
       'true',
     )
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toHaveFocus()
-    await user.click(screen.getByRole('button', { name: 'Fresh checks requested' }))
+    expect(screen.getByRole('button', { name: 'New check requested' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'New check requested' }))
     expect(returnToAutomatic).toHaveBeenCalledOnce()
   })
 
@@ -1144,10 +1144,10 @@ describe('Library review ownership', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(
       await screen.findByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeVisible()
     expect(returnToAutomatic).toHaveBeenCalledOnce()
@@ -1158,8 +1158,8 @@ describe('Library review ownership', () => {
   // reread after it, and focus stays on the safe button throughout.
   const U1 = 'No answer came back. Reloading this work to check…'
   const U2 =
-    "No answer came back. This work doesn't show fresh checks as requested. Request them again."
-  const S0 = 'Fresh checks requested.'
+    'No answer came back. This work does not show a new check as requested. Request it again.'
+  const S0 = 'New check requested.'
   const unconfirmed = (reload: (held: CaseDetailView) => Promise<CaseDetailView>) => {
     const field = detail.fields[0]
     if (!field) throw new Error('title fixture required')
@@ -1198,14 +1198,14 @@ describe('Library review ownership', () => {
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
     const readsBefore = run.getCaseDetail.mock.calls.length
     run.startReload()
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     const warning = await screen.findByText(U1)
     expect(warning).toHaveAttribute('role', 'status')
     expect(warning).toHaveClass('automatic-handling-result', 'is-uncertain')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(
       screen.queryByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeNull()
     await waitFor(() => expect(run.getCaseDetail.mock.calls.length).toBeGreaterThan(readsBefore))
@@ -1222,7 +1222,7 @@ describe('Library review ownership', () => {
     expect(screen.queryByText(U1)).toBeNull()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toHaveFocus()
     // Requesting again does no harm, so it stays offered.
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeEnabled()
     await user.keyboard('{Escape}')
     expect(screen.getByRole('button', { name: 'Resume automatic handling' })).toHaveFocus()
     expect(run.returnToAutomatic).toHaveBeenCalledOnce()
@@ -1236,14 +1236,14 @@ describe('Library review ownership', () => {
     }))
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
     run.startReload()
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(U1)).toBeVisible()
     run.finishReload()
     const done = await screen.findByText(S0)
     expect(done).toHaveAttribute('role', 'status')
     expect(done).toHaveClass('is-success')
     expect(screen.queryByText(/No answer came back/u)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toHaveFocus()
     expect(run.returnToAutomatic).toHaveBeenCalledOnce()
   })
@@ -1263,7 +1263,7 @@ describe('Library review ownership', () => {
       }))
       await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
       run.startReload()
-      await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+      await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
       expect(await screen.findByText(U1)).toBeVisible()
       run.finishReload()
       expect(await screen.findByText(copy)).toBeVisible()
@@ -1291,7 +1291,7 @@ describe('Library review ownership', () => {
     })
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
     run.startReload()
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(U1)).toBeVisible()
     run.finishReload()
     const retry = await screen.findByRole('button', { name: 'Try again' })
@@ -1303,7 +1303,7 @@ describe('Library review ownership', () => {
     run.finishReload()
     const settled = await screen.findByText(U2)
     expect(settled).toHaveClass('is-uncertain')
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeEnabled()
     expect(run.returnToAutomatic).toHaveBeenCalledOnce()
   })
 
@@ -1320,19 +1320,19 @@ describe('Library review ownership', () => {
       })),
       returnToAutomatic,
     })
-    const trigger = await screen.findByRole('button', { name: 'Fresh checks requested' })
+    const trigger = await screen.findByRole('button', { name: 'New check requested' })
     expect(trigger).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByRole('button', { name: 'Resume automatic handling' })).toBeNull()
     await user.click(trigger)
-    expect(screen.queryByRole('button', { name: 'Resume after fresh checks' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Resume after a new check' })).toBeNull()
     expect(returnToAutomatic).not.toHaveBeenCalled()
   })
 
   // Requested checks that ended with failures keep the hold, and nothing
   // retries them, so the case offers the request again with one short line.
-  const F0 = 'The fresh checks ended with failures.'
-  const F1 = `${F0} Choose Resume automatic handling to request them again.`
-  const F2 = `${F0} Choose Resume after fresh checks to request them again.`
+  const F0 = 'The new check ended with failures.'
+  const F1 = `${F0} Choose Resume automatic handling to request it again.`
+  const F2 = `${F0} Choose Resume after a new check to request it again.`
   const ownDecision = (field: CaseDetailView['fields'][number]) =>
     ({
       actor: 'owner',
@@ -1373,10 +1373,10 @@ describe('Library review ownership', () => {
     expect(line).toHaveClass('automatic-handling-result', 'is-error')
     expect(screen.queryByRole('alert')).toBeNull()
     await user.click(trigger)
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(S0)).toBeVisible()
     expect(returnToAutomatic).toHaveBeenCalledOnce()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeDisabled()
   })
 
   // On a hold from an earlier case, the earlier-decision line already names
@@ -1395,7 +1395,7 @@ describe('Library review ownership', () => {
     // Exact text: the line is the first sentence alone.
     await screen.findByText(F0)
     const panel = screen.getByRole('region', { name: 'Automatic handling' })
-    expect(panel.textContent.match(/to request them again/gu) ?? []).toHaveLength(0)
+    expect(panel.textContent.match(/to request it again/gu) ?? []).toHaveLength(0)
     expect(panel.textContent.match(/choose Resume automatic handling/giu) ?? []).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Resume automatic handling' })).toBeEnabled()
   })
@@ -1403,7 +1403,7 @@ describe('Library review ownership', () => {
   // Outside the Resume offer, for example in Preview, a failed Resume has no
   // control; one status line says it (R1, C2b-21). Where the panel shows, its
   // own failure line says it, so the status line stays away.
-  const R1 = 'Resume automatic handling did not finish. The fresh checks ended with failures.'
+  const R1 = 'Resume automatic handling did not finish. The new check ended with failures.'
   it.each([
     ['outside the offer', false],
     ['beside the panel', true],
@@ -1475,9 +1475,9 @@ describe('Library review ownership', () => {
       }),
     })
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(S0)).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeDisabled()
     phase = 'failed'
     await queryClient.refetchQueries({ queryKey: ['review-case', 'case-1'], exact: true })
     // The panel stays open and says why its button is offered again.
@@ -1485,7 +1485,7 @@ describe('Library review ownership', () => {
     expect(line).toHaveAttribute('role', 'status')
     expect(line).toHaveClass('automatic-handling-result', 'is-error')
     expect(screen.queryByText(S0)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Keep manual handling' }))
     // Closed, the hold here is from an earlier case: the step is said once.
@@ -1506,10 +1506,10 @@ describe('Library review ownership', () => {
       returnToAutomatic: vi.fn(async () => Promise.reject(new ApiError(409, 'stale'))),
     })
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     const error = await screen.findByRole('alert')
     expect(error).toHaveTextContent(
-      'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+      'The new check could not be requested. Choose Resume after a new check to try again.',
     )
     expect(error).toHaveClass('automatic-handling-result', 'is-error')
   })
@@ -1541,17 +1541,17 @@ describe('Library review ownership', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     await user.click(screen.getByRole('button', { name: /^Authors/u }))
     await screen.findByRole('heading', { name: 'Which authors should this work use?' })
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
-    expect(screen.queryByText('Fresh checks requested.')).toBeNull()
+    expect(screen.queryByText('New check requested.')).toBeNull()
     resolveRequest?.()
     await waitFor(() => expect(returnToAutomatic).toHaveBeenCalledOnce())
-    expect(screen.queryByText('Fresh checks requested.')).toBeNull()
+    expect(screen.queryByText('New check requested.')).toBeNull()
     await user.click(screen.getByRole('button', { name: /^Title/u }))
     await screen.findByRole('heading', { name: 'Which title should this work use?' })
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'New check requested' })).toHaveAttribute(
       'aria-disabled',
       'true',
     )
@@ -1584,7 +1584,7 @@ describe('Library review ownership', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     await user.click(screen.getByRole('button', { name: /^Authors/u }))
     await screen.findByRole('heading', { name: 'Which authors should this work use?' })
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
@@ -1592,7 +1592,7 @@ describe('Library review ownership', () => {
     await waitFor(() => expect(returnToAutomatic).toHaveBeenCalledOnce())
     expect(
       screen.queryByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeNull()
     await user.click(screen.getByRole('button', { name: /^Title/u }))
@@ -1600,7 +1600,7 @@ describe('Library review ownership', () => {
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
     expect(
       await screen.findByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toHaveFocus()

@@ -97,7 +97,7 @@ _OWNER_TIMING = """
         library_navigation: () => exact('.library-works-heading>span', '2,300 works'),
         attention_status: () => exact('button', 'Load more attention'),
         preparation_status: () => heading('Background activity'),
-        activity_navigation: () => heading('Ledger') && !!document.querySelector('.cm-activity-events article'),
+        activity_navigation: () => heading('Events') && !!document.querySelector('.cm-activity-events article'),
         activity_negative: () => new URL(location.href).searchParams.get('q') === 'absent-search-term'
             && exact('strong', 'No activity matches these filters'),
         activity_clear: () => !new URL(location.href).searchParams.has('q')
