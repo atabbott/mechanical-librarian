@@ -631,12 +631,12 @@ describe('Activity route', () => {
   it('offers incremental consent from the status section, outside the authority disclosure', async () => {
     const user = userEvent.setup()
     const initial = activity({
-      prepared: { automatic: 1, human: 1, total: 2 },
+      prepared: { automatic: 1, human: 1, total: 2, stale_manifest: 0 },
       configured_libraries: [
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 1, human: 1, total: 2 },
+          prepared: { automatic: 1, human: 1, total: 2, stale_manifest: 0 },
         },
       ],
       enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
@@ -886,7 +886,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 0, human: 0, total: 1 },
+          prepared: { automatic: 0, human: 0, total: 1, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -952,7 +952,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 0, human: 0, total: 1 },
+          prepared: { automatic: 0, human: 0, total: 1, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -997,7 +997,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 1, human: 0, total: 1 },
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
         },
       ],
       enabled_libraries: [],
@@ -1062,7 +1062,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'blocked',
-          prepared: { automatic: 2, human: 0, total: 2 },
+          prepared: { automatic: 2, human: 0, total: 2, stale_manifest: 0 },
         },
       ],
       enabled_libraries: [],
@@ -1156,7 +1156,7 @@ describe('Activity route', () => {
       'prepared',
       {
         enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
-        prepared: { automatic: 1, human: 0, total: 1 },
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
         events: [{ work_label: 'Prepared work', state: 'planned' }],
       },
       'Planned',
@@ -1653,12 +1653,12 @@ describe('Activity route', () => {
   it('retains backup-disabled consent beside existing history', async () => {
     const user = userEvent.setup()
     const initial = activity({
-      prepared: { automatic: 1, human: 0, total: 1 },
+      prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
       configured_libraries: [
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 1, human: 0, total: 1 },
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -1702,7 +1702,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 0, human: 0, total: 0 },
+          prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -2536,6 +2536,219 @@ describe('Activity route', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  // A prepared change an earlier version decided cannot be written, so granting
+  // permission would not apply it: Activity counts it beside Awaiting
+  // permission, per library, instead of inside it (#1261).
+  const earlierVersionLines = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole('term')
+      .map((term) => `${term.textContent}=${term.nextElementSibling?.textContent ?? ''}`)
+  const earlierVersionCapability = (library: string, prepared: number) => ({
+    connection: 'primary',
+    library,
+    state: 'allowed' as const,
+    destinations: [
+      { destination: 'authors' as const, state: 'allowed' as const, consented: false, prepared },
+    ],
+  })
+
+  it('counts the changes an earlier version decided beside Waiting for permission (#1261)', async () => {
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 3, human: 1, total: 4, stale_manifest: 2 },
+        },
+      ],
+      // A destination counts what its permission would carry (#1261).
+      capabilities: [earlierVersionCapability('fiction', 2)],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 2,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    const card = await screen.findByRole('region', { name: 'Writes are off.' })
+    const list = within(card).getByText('Waiting for permission').closest('dl')
+    if (!list) throw new Error('the waiting reasons are missing')
+    expect(earlierVersionLines(list).slice(0, 2)).toEqual([
+      'Waiting for permission=2',
+      'Not written because the rules changed=2',
+    ])
+    expect(screen.getAllByText('Not written because the rules changed')).toHaveLength(1)
+  })
+
+  it('names the library of each earlier-version count when several are configured (#1261)', async () => {
+    // Every prepared change is one an earlier version decided, so nothing
+    // awaits permission and the status list carries the counts.
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 2, human: 0, total: 2, stale_manifest: 2 },
+        },
+        {
+          connection: 'primary',
+          library: 'audio',
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+        },
+        {
+          connection: 'primary',
+          library: 'poetry',
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 1 },
+        },
+      ],
+      capabilities: [
+        earlierVersionCapability('fiction', 2),
+        earlierVersionCapability('audio', 1),
+        earlierVersionCapability('poetry', 1),
+      ],
+    })
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    const reason = await screen.findByText('Waiting for permission')
+    const list = reason.closest('dl')
+    if (!list) throw new Error('the waiting reasons are missing')
+    expect(earlierVersionLines(list).slice(1, 4)).toEqual([
+      'Waiting for permission=0',
+      'Not written in fiction because the rules changed=2',
+      'Not written in poetry because the rules changed=1',
+    ])
+    expect(screen.queryByText('Not written in audio because the rules changed')).toBeNull()
+  })
+
+  it('states no earlier-version count while none is prepared (#1261)', async () => {
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+        },
+      ],
+      capabilities: [earlierVersionCapability('fiction', 1)],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 1,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    expect(await screen.findByText('Waiting for permission')).toBeVisible()
+    expect(screen.queryByText(/because the rules changed/u)).toBeNull()
+  })
+
+  it('offers only the prepared changes permission would write (#1261)', async () => {
+    // Two of the four prepared changes were decided by an earlier version:
+    // the offer's heading, its per-field count and Waiting for permission all
+    // say the two permission would write.
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 3, human: 1, total: 4, stale_manifest: 2 },
+        },
+      ],
+      capabilities: [earlierVersionCapability('fiction', 2)],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 2,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    const user = userEvent.setup()
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+    const heading = await screen.findByRole('heading', {
+      name: '2 prepared changes are ready. Writes are off.',
+    })
+    const card = heading.closest('section')
+    if (!card) throw new Error('the write card is missing')
+    const list = within(card).getByText('Waiting for permission').closest('dl')
+    if (!list) throw new Error('the waiting reasons are missing')
+    expect(earlierVersionLines(list).slice(0, 2)).toEqual([
+      'Waiting for permission=2',
+      'Not written because the rules changed=2',
+    ])
+    expect(screen.queryByText(/4 prepared changes/u)).toBeNull()
+    // The permission review counts the same two, for the library and its field.
+    const fiction = await screen.findByRole('list', { name: 'fiction fields' })
+    expect(fiction).toHaveTextContent('Included · 2 prepared')
+    expect(fiction.previousElementSibling).toHaveTextContent(/^fiction2 prepared · /u)
+  })
+
+  it('offers no library whose only prepared changes an earlier version decided (#1261)', async () => {
+    // Permission for fiction would write nothing, so the review does not offer
+    // it, while audio's one change it would write is offered.
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 2, human: 0, total: 2, stale_manifest: 2 },
+        },
+        {
+          connection: 'primary',
+          library: 'audio',
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+        },
+      ],
+      capabilities: [earlierVersionCapability('fiction', 0), earlierVersionCapability('audio', 1)],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 1,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    const user = userEvent.setup()
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+    const fiction = await screen.findByRole('checkbox', { name: /^fiction0 prepared · /u })
+    expect(fiction).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: /^audio1 prepared · /u })).toBeEnabled()
+  })
+
   it('never says no action is required while its own prepared work awaits consent', async () => {
     const user = userEvent.setup()
     const initial = activity({
@@ -2543,7 +2756,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 2, human: 1, total: 3 },
+          prepared: { automatic: 2, human: 1, total: 3, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -2657,7 +2870,7 @@ describe('Activity route', () => {
             {
               connection: 'primary',
               library: 'fiction',
-              prepared: { automatic: 2, human: 1, total: 3 },
+              prepared: { automatic: 2, human: 1, total: 3, stale_manifest: 0 },
             },
           ],
           capabilities: [
@@ -2705,7 +2918,7 @@ describe('Activity route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 0, human: 0, total: 0 },
+          prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -2757,7 +2970,7 @@ describe('Activity route', () => {
       configured_libraries: ['fiction', 'history'].map((library) => ({
         connection: 'primary',
         library,
-        prepared: { automatic: 0, human: 0, total: 0 },
+        prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
       })),
       capabilities: ['fiction', 'history'].map((library) => ({
         connection: 'primary',
@@ -2797,7 +3010,7 @@ describe('Activity route', () => {
       configured_libraries: ['fiction', 'history'].map((library) => ({
         connection: 'primary',
         library,
-        prepared: { automatic: 0, human: 0, total: 0 },
+        prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
       })),
       capabilities: ['fiction', 'history'].map((library) => ({
         connection: 'primary',
@@ -4017,7 +4230,7 @@ it.each([
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 1, human: 0, total: 1 },
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -4077,7 +4290,11 @@ it.each([
 
 const permissionHistory = activity({
   configured_libraries: [
-    { connection: 'primary', library: 'fiction', prepared: { automatic: 1, human: 0, total: 1 } },
+    {
+      connection: 'primary',
+      library: 'fiction',
+      prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+    },
   ],
   capabilities: [
     {
@@ -5435,7 +5652,7 @@ describe('Activity checks rows and filter notice (#1281)', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 4, human: 0, total: 4 },
+          prepared: { automatic: 4, human: 0, total: 4, stale_manifest: 0 },
         },
       ],
       waiting: {
@@ -5490,7 +5707,7 @@ describe('owner language in Activity (#1286)', () => {
       configured_libraries: ['fiction', 'history'].map((library) => ({
         connection: 'primary',
         library,
-        prepared: { automatic: 1, human: 0, total: 1 },
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
       })),
       capabilities: ['fiction', 'history'].map((library) => ({
         connection: 'primary',
@@ -5564,7 +5781,7 @@ describe('owner language in Activity (#1286)', () => {
         {
           connection: 'primary',
           library: 'research',
-          prepared: { automatic: 1, human: 0, total: 1 },
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -5788,7 +6005,7 @@ describe('owner language in Activity (#1286)', () => {
         {
           connection: 'primary',
           library: 'history',
-          prepared: { automatic: 0, human: 0, total: 0 },
+          prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
         },
       ],
       capabilities: [

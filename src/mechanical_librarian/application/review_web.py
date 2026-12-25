@@ -28,6 +28,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     recording_admission_basis,
     recording_identity_basis,
+    recording_match_basis,
 )
 from mechanical_librarian.application.operations import StageTimer
 from mechanical_librarian.application.review_pipeline import (
@@ -178,9 +179,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # says so in `link_pending` (#2219).
 # v20: Media health names the files beside the audio that were set aside, and
 # why, in `sidecars_set_aside` (#1795).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v20"]
+# v21: a recording a stated runtime admitted says why in
+# `recording_match_basis` (#1300).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v21"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v20"
+    "review-case-detail-v21"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -2216,6 +2219,25 @@ class InspectCurrentReviewCase:
                 "sidecars_set_aside": _sidecars_set_aside(report),
                 "recording_identity_basis": recording_identity_basis(report),
                 "recording_admission_basis": recording_admission_basis(report),
+                # Why the sources admitted the recording, named for the owner
+                # by its source's label (#1300).
+                "recording_match_basis": (
+                    None
+                    if (match := recording_match_basis(report)) is None
+                    else {
+                        "provider": match["provider"],
+                        "candidate": match["candidate"],
+                        "source": provider_label(match["authority"]),
+                        "file_seconds": match["file_seconds"],
+                        "provider_seconds": match["provider_seconds"],
+                        "band_seconds": match["band_seconds"],
+                        "whole_minutes": match["whole_minutes"],
+                        "title_match": match["title_match"],
+                        "series_name": match["series_name"],
+                        "series_numbered": match["series_numbered"],
+                        "series_kept": match["series_kept"],
+                    }
+                ),
                 "audiobook_review_scope": audiobook_review_scope(report),
                 "review_case_id": case.review_case_id,
                 "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
@@ -4025,10 +4047,22 @@ def _lone_candidate_for_empty(field: Mapping[str, Any]) -> bool:
 
 # The comparison condition a withheld reason already states. Library leaves out
 # the notice with that code rather than comparing the two sentences, so either
-# can be reworded alone (#1519, #1802).
+# can be reworded alone (#1519, #1802). A subtitle split's two refusals state
+# the condition of the same code (#1818).
 AutomaticWithheldCondition = Literal[
-    "isbn_title_material_conflict", "competing_evidence"
+    "isbn_title_material_conflict",
+    "competing_evidence",
+    "subtitle_segment_provider_dissent",
+    "subtitle_segment_decorated_consensus",
 ]
+# The refusal reasons that are their own comparison condition, by code.
+_REASON_CONDITIONS: Final[Mapping[str, AutomaticWithheldCondition]] = MappingProxyType(
+    {
+        "isbn_title_material_conflict": "isbn_title_material_conflict",
+        "subtitle_segment_provider_dissent": "subtitle_segment_provider_dissent",
+        "subtitle_segment_decorated_consensus": "subtitle_segment_decorated_consensus",
+    }
+)
 
 
 def _withheld_by_owner_band(
@@ -4115,8 +4149,7 @@ def _automatic_withheld(
             outcome.reason_code,
             "No value was chosen for you, and no more specific reason is known.",
         )
-        if outcome.reason_code == "isbn_title_material_conflict":
-            condition = "isbn_title_material_conflict"
+        condition = _REASON_CONDITIONS.get(outcome.reason_code)
     if paused:
         message = "Changes made for you are paused for this field." + (
             "" if message is None else " " + message
