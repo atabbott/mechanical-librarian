@@ -103,6 +103,99 @@ def test_persisted_decision_requires_exact_canonical_document() -> None:
                 '"origin":"automatic_policy"', '"origin":"human_owner"'
             )
         )
+    # Each digest binds the decision on its own: a document whose decision id
+    # still matches is refused once its idempotency digest is changed.
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision.from_json(
+            value.to_json().replace(value.idempotency_digest, "0" * 64)
+        )
+    # A canonical array naming exactly the document's keys is not a document.
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision.from_json(
+            json.dumps(sorted(value.to_data()), separators=(",", ":"))
+        )
+
+
+_KEEP_CURRENT_LANGUAGE: dict[str, object] = {
+    "review_case_id": "review_case_" + "a" * 64,
+    "report_id": "report_" + "b" * 64,
+    "proposal_set_id": "proposal_set_" + "c" * 64,
+    "proposal_id": "review_proposal_" + "d" * 64,
+    "target_fingerprint": "e" * 64,
+    "destination": "language",
+    "outcome": "keep_current",
+    "candidate_id": None,
+    "resolved_policy_id": "resolved_policy_" + "0" * 64,
+    "policy_generation": 1,
+    "rule_id": "shadow_rule_" + "1" * 64,
+    "policy_category": "language_rendering",
+    "policy_option": "display_name",
+    "qualification_manifest_sha256": F19A_QUALIFICATION_MANIFEST_SHA256,
+    "source_outcome_id": "shadow_outcome_" + "3" * 64,
+    "bundle_id": None,
+    "occurred_at": 1,
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    ({"outcome": "ignore"}, {"occurred_at": 0}),
+    ids=("ignore", "first-instant"),
+)
+def test_an_ignore_or_a_decision_at_the_first_instant_is_admitted(
+    change: dict[str, object],
+) -> None:
+    value = AutomaticDecision.create(**(_KEEP_CURRENT_LANGUAGE | change))
+    assert value == AutomaticDecision.from_json(value.to_json())
+
+
+@pytest.mark.parametrize(
+    "change",
+    (
+        {"review_case_id": "review_case_" + "A" * 64},
+        {"report_id": "report_" + "B" * 64},
+        {"proposal_set_id": "proposal_set_" + "C" * 64},
+        {"proposal_id": "review_proposal_" + "D" * 64},
+        {"source_outcome_id": "shadow_outcome_" + "3" * 63},
+        {"rule_id": "shadow_rule_" + "1" * 65},
+        {"outcome": "accept"},
+        {"policy_generation": 0},
+        {"occurred_at": -1},
+        {"destination": ""},
+        {"target_fingerprint": "E" * 64},
+        {"resolved_policy_id": "resolved_policy_" + "0" * 63},
+        {"bundle_id": "automatic_bundle_" + "4" * 64},
+        {
+            "destination": "subtitle",
+            "policy_category": "subtitle",
+            "policy_option": "fill_empty",
+            "qualification_manifest_sha256": F20_QUALIFICATION_CANDIDATE_SHA256,
+            "bundle_id": "automatic_bundle_" + "4" * 64,
+        },
+    ),
+    ids=(
+        "review-case",
+        "report",
+        "proposal-set",
+        "proposal",
+        "source-outcome",
+        "rule",
+        "outcome",
+        "generation",
+        "occurred-at",
+        "destination",
+        "target-fingerprint",
+        "resolved-policy",
+        "unbundled-field-with-bundle",
+        "subtitle-fill-with-bundle",
+    ),
+)
+def test_any_one_malformed_input_refuses_the_decision(
+    change: dict[str, object],
+) -> None:
+    AutomaticDecision.create(**_KEEP_CURRENT_LANGUAGE)
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision.create(**(_KEEP_CURRENT_LANGUAGE | change))
 
 
 def test_qualified_isbn_decision_binds_the_f20_candidate() -> None:
@@ -411,6 +504,11 @@ def test_safety_state_fails_closed_per_category_and_globally() -> None:
         )
         == "contributor_names"
     )
+    # Every title election shares the title layout's suspension lane.
+    assert (
+        automatic_safety_category("title", "replace_target:decoration_tidy")
+        == "title_layout"
+    )
     assert not AutomaticSafetyState(False, None, (("title_layout", "safety"),)).permits(
         "title_layout"
     )
@@ -699,6 +797,115 @@ def test_scalar_audiobook_title_witness_is_closed_and_evidence_bound(option):
             audiobook_title_candidate_bundle(SimpleNamespace(**(values | change)))
             != bundle
         )
+
+
+def _title_subtitle_pair() -> tuple[dict[str, object], dict[str, object]]:
+    shared: dict[str, object] = dict(
+        policy_destination="automatic",
+        disposition="candidate",
+        combination_ids=("combination-one",),
+    )
+    title = shared | dict(
+        destination="title",
+        policy_category="title_layout",
+        policy_option="title_and_subtitle:audiobook_title_replace",
+        candidate_id="candidate-title",
+        citation_ids=("citation-title",),
+        outcome_id="outcome-title",
+    )
+    subtitle = shared | dict(
+        destination="subtitle",
+        policy_category="subtitle",
+        policy_option="corroborated_split:audiobook_subtitle_fill",
+        candidate_id="candidate-subtitle",
+        citation_ids=("citation-subtitle",),
+        outcome_id="outcome-subtitle",
+    )
+    return title, subtitle
+
+
+def test_title_subtitle_pair_witness_is_closed_and_binds_both_members():
+    from types import SimpleNamespace
+
+    from mechanical_librarian.domain.automatic_decision import (
+        audiobook_title_subtitle_bundle,
+    )
+
+    title, subtitle = _title_subtitle_pair()
+    bundle = audiobook_title_subtitle_bundle(
+        (SimpleNamespace(**title), SimpleNamespace(**subtitle))
+    )
+    assert bundle == "automatic_bundle_" + _digest(
+        {
+            "kind": "audiobook_title_subtitle_pair_v1",
+            "qualification": (
+                audiobook_decision_qualification.F46_TITLE_SUBTITLE_PAIR_IDENTITY
+            ),
+            "members": [
+                {
+                    "outcome_id": "outcome-subtitle",
+                    "candidate_id": "candidate-subtitle",
+                    "citations": ["citation-subtitle"],
+                    "combinations": ["combination-one"],
+                },
+                {
+                    "outcome_id": "outcome-title",
+                    "candidate_id": "candidate-title",
+                    "citations": ["citation-title"],
+                    "combinations": ["combination-one"],
+                },
+            ],
+        }
+    )
+    assert audiobook_title_subtitle_bundle((SimpleNamespace(**title),)) is None
+
+
+@pytest.mark.parametrize(
+    ("member", "change"),
+    [
+        ("title", {"destination": "subtitle"}),
+        ("subtitle", {"policy_category": "title_layout"}),
+        ("subtitle", {"policy_option": "fill_empty:audiobook_subtitle_fill"}),
+        ("title", {"policy_option": "preserve:audiobook_title_replace"}),
+        ("title", {"policy_destination": "ask"}),
+        ("title", {"disposition": "keep_current"}),
+        ("subtitle", {"candidate_id": None}),
+        ("subtitle", {"citation_ids": ()}),
+        ("subtitle", {"combination_ids": ("combination-two",)}),
+    ],
+    ids=[
+        "title_as_subtitle",
+        "subtitle_title_category",
+        "subtitle_fill_empty_option",
+        "title_preserve_option",
+        "title_asks",
+        "title_keeps_current",
+        "subtitle_without_candidate",
+        "subtitle_without_citations",
+        "subtitle_other_combination",
+    ],
+)
+def test_title_subtitle_pair_witness_needs_both_members_as_bound(
+    member: str, change: dict[str, object]
+) -> None:
+    from types import SimpleNamespace
+
+    from mechanical_librarian.domain.automatic_decision import (
+        audiobook_title_subtitle_bundle,
+    )
+
+    title, subtitle = _title_subtitle_pair()
+    members = {"subtitle": subtitle, "title": title}
+    members[member] = members[member] | change
+    assert (
+        audiobook_title_subtitle_bundle(
+            (
+                SimpleNamespace(**members["subtitle"]),
+                SimpleNamespace(**members["title"]),
+            )
+        )
+        is None
+    )
 
 
 def test_actual_predecessor_producer_decisions_are_rejected() -> None:

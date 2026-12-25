@@ -124,6 +124,31 @@ describe('policy impact projections', () => {
     ).toEqual({ effect: 'ask', value: sentence })
   })
 
+  it('sets a held file-stated ISBN sentence under the value it leaves to you (#2253)', () => {
+    for (const [reason, sentence] of [
+      [
+        'file_isbn_unqualified',
+        'The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.',
+      ],
+      [
+        'file_page_isbn_unqualified',
+        'The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.',
+      ],
+    ] as const)
+      expect(
+        policyCell(
+          field({
+            field: 'isbn_form',
+            outcome: 'suggested',
+            desired_value: '9780306406157',
+            reason,
+            refusal: sentence,
+          }),
+          'automatic',
+        ),
+      ).toEqual({ effect: 'ask', value: '9780306406157', note: sentence })
+  })
+
   it('leaves a conflict to the owner in its own sentence, with no value (#1524)', () => {
     const sentence = 'The sources disagree about the work or title. Choose the title yourself.'
     const conflict = field({

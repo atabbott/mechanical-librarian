@@ -251,6 +251,31 @@ def _collection_marked(title: str) -> bool:
     )
 
 
+# A closed cue naming one volume's position: "Book 2", "Vol. 3", "#1", "Book
+# One", "Part II". A range after the cue ("Books 1-3", "#1-3") names no one
+# volume, so the title stays a collection.
+_SINGLE_VOLUME = re.compile(
+    r"(?:\b(?:book|volume|vol|part)\b\.?|#)[\t\n\r\f\v ]*"
+    r"(?:[0-9]{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven"
+    r"|twelve|i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)\b"
+    r"(?![\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9])"
+)
+
+
+def collection_of_volumes(title: str) -> bool:
+    """Whether a title names a collection of volumes and no single one of them.
+
+    The classifier's collection mark, unless a closed volume cue (book,
+    volume, vol., part or #) is followed by one position (digits, a number
+    word from one to twelve or a roman numeral to xii) that does not open a
+    range: "The Example Trilogy" is a collection, "The Example Trilogy, Book 2"
+    is one of its volumes (#2385).
+    """
+    if not text(title):
+        raise ValueError("omnibus classifier input is invalid")
+    return _collection_marked(title) and _SINGLE_VOLUME.search(title.casefold()) is None
+
+
 def omnibus_against_volume(collection_title: str, volume_title: str) -> bool:
     """Whether one title names a collection and the other one of its volumes.
 
@@ -301,6 +326,7 @@ __all__ = [
     "LevelAdmission",
     "WorkIdentityLevel",
     "admitting_level",
+    "collection_of_volumes",
     "level_admission",
     "omnibus_against_volume",
     "title_and_creator",

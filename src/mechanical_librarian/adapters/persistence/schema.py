@@ -144,7 +144,9 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ReportValueError,
     TargetFacts,
+    creator_name_key,
 )
+from mechanical_librarian.domain.name_variants import name_form_digest
 from mechanical_librarian.domain.offer_without_asking import OFFER_RULES, offer_rule
 from mechanical_librarian.domain.owner_settings import OwnerSettingsError
 from mechanical_librarian.domain.proposal_set import (
@@ -216,6 +218,17 @@ _REPORT_VALUE_FLAGS_SQL = (
     + ",".join(f"'{rule}'" for rule in VALUE_FLAG_RULES)
     + ")), CHECK((rule='credit_label')=(destination<>'title')), "
     "PRIMARY KEY(report_id,destination,rule)) WITHOUT ROWID"
+)
+# #1522: each distinct author and narrator form a report's target holds as a
+# value, with its listing key (`creator_name_key`) and its opaque token, so
+# the Names view groups forms in SQL without reading a document.
+_REPORT_NAME_FORMS_SQL = (
+    "CREATE TABLE metadata_report_name_forms ("
+    "report_id TEXT NOT NULL REFERENCES metadata_reports(report_id), "
+    "destination TEXT NOT NULL CHECK(destination IN ('authors','narrators')), "
+    "form TEXT NOT NULL, form_key TEXT NOT NULL, "
+    "form_digest TEXT NOT NULL CHECK(length(form_digest)=64 AND form_digest NOT GLOB '*[^0-9a-f]*'), "
+    "PRIMARY KEY(report_id,destination,form)) WITHOUT ROWID"
 )
 
 
@@ -355,6 +368,21 @@ def _report_value_flag_values_sql(source: str, document: str) -> str:
     )
 
 
+def _report_name_form_values_sql(source: str, document: str) -> str:
+    """A report's author and narrator forms held as a value, with their key
+    and token from the same domain functions the Names view reads (#1522)."""
+    return (
+        "json_extract(field.value,'$.destination'),form.value,"
+        "ml_name_form_key(form.value),ml_name_form_digest(form.value) FROM "
+        + source
+        + "json_each("
+        + document
+        + ",'$.target.fields') field,json_each(field.value,'$.value') form "
+        "WHERE json_extract(field.value,'$.destination') IN ('authors','narrators') "
+        "AND json_extract(field.value,'$.state')='value'"
+    )
+
+
 _REPORT_BROWSE_FACTS_INSERT_SQL = (
     "CREATE TRIGGER metadata_reports_project_browse_facts AFTER INSERT ON metadata_reports "
     "BEGIN INSERT INTO metadata_report_browse_facts("
@@ -367,6 +395,9 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
     + "; INSERT INTO metadata_report_value_flags(report_id,destination,rule) "
     "SELECT NEW.report_id,"
     + _report_value_flag_values_sql("", "NEW.document")
+    + "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+    "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+    + _report_name_form_values_sql("", "NEW.document")
     + "; END"
 )
 
@@ -376,7 +407,8 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 # interpreter's Unicode database, so the facts are bound to the version they
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
-# list they were derived by (#1334).
+# list they were derived by (#1334). The name form keys read the same Unicode
+# database, so the same version binds them (#1522).
 _BROWSE_FACT_IDENTITY_SQL = (
     "CREATE TABLE browse_fact_identity (singleton INTEGER PRIMARY KEY NOT NULL "
     "CHECK(singleton=1), unicode_version TEXT NOT NULL "
@@ -402,6 +434,18 @@ def _review_value_flags(target: object, providers: object) -> str:
             for flag in value_flags(fields, report_source_titles(json.loads(providers)))
         ]
     )
+
+
+def _name_form_key(form: object) -> str:
+    if type(form) is not str:
+        raise ValueError("name form is invalid")
+    return creator_name_key(form)
+
+
+def _name_form_digest(form: object) -> str:
+    if type(form) is not str:
+        raise ValueError("name form is invalid")
+    return name_form_digest(form)
 
 
 def _pin_fingerprint(destination: object, field: object) -> str | None:
@@ -453,14 +497,21 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
 
     Every connection that inserts a report fires the browse-fact trigger, and
     every connection that validates facts recomputes them, through the fold
-    and the value flags (#1334). Every connection that writes an input of the
-    attention facts reads a pin's fingerprint (ADR-0108), and every one that
-    derives a case's field facts reads its offer rule (#2252). One that lacks
-    them fails with `no such function` and writes or accepts nothing.
+    and the value flags (#1334) and the name form key and token (#1522). Every
+    connection that writes an input of the attention facts reads a pin's
+    fingerprint (ADR-0108), and every one that derives a case's field facts
+    reads its offer rule (#2252). One that lacks them fails with `no such
+    function` and writes or accepts nothing.
     """
     connection.create_function("ml_casefold", 1, _review_casefold, deterministic=True)
     connection.create_function(
         "ml_value_flags", 2, _review_value_flags, deterministic=True
+    )
+    connection.create_function(
+        "ml_name_form_key", 1, _name_form_key, deterministic=True
+    )
+    connection.create_function(
+        "ml_name_form_digest", 1, _name_form_digest, deterministic=True
     )
     connection.create_function(
         "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
@@ -2493,7 +2544,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 7
-DERIVED_VERSION = 23
+DERIVED_VERSION = 27
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2647,6 +2698,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REPORT_BROWSE_FACTS_SQL)
     connection.execute(_REPORT_BROWSE_AUTHORS_SQL)
     connection.execute(_REPORT_VALUE_FLAGS_SQL)
+    connection.execute(_REPORT_NAME_FORMS_SQL)
     connection.execute(_REPORT_BROWSE_FACTS_INSERT_SQL)
     connection.execute(_CURRENT_SQL)
     connection.execute(_CURRENT_LINEAGE_SQL)
@@ -3217,6 +3269,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "metadata_report_browse_facts", _REPORT_BROWSE_FACTS_SQL),
         ("table", "metadata_report_browse_authors", _REPORT_BROWSE_AUTHORS_SQL),
         ("table", "metadata_report_value_flags", _REPORT_VALUE_FLAGS_SQL),
+        ("table", "metadata_report_name_forms", _REPORT_NAME_FORMS_SQL),
         ("table", "metadata_policy_drafts", _METADATA_POLICY_DRAFTS_SQL),
         ("table", "metadata_policy_resolutions", _METADATA_POLICY_RESOLUTIONS_SQL),
         ("table", "metadata_policy_state", _METADATA_POLICY_STATE_SQL),
@@ -4645,7 +4698,8 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
 
 
 def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """A report's fact, author and flag pairs, both sides restricted by `key`."""
+    """A report's fact, author, flag and name form pairs, both sides restricted
+    by `key`."""
     return (
         (
             "SELECT mr.report_id,"
@@ -4671,6 +4725,14 @@ def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
             + key,
             "SELECT report_id,destination,rule FROM metadata_report_value_flags "
             "WHERE report_id" + key,
+        ),
+        (
+            "SELECT mr.report_id,"
+            + _report_name_form_values_sql("metadata_reports mr,", "mr.document")
+            + " AND mr.report_id"
+            + key,
+            "SELECT report_id,destination,form,form_key,form_digest FROM "
+            "metadata_report_name_forms WHERE report_id" + key,
         ),
     )
 

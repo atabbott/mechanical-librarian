@@ -105,7 +105,9 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
+    CarriedRecord,
     MetadataReport,
+    ProviderStatus,
 )
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
@@ -113,6 +115,7 @@ from mechanical_librarian.domain.preparation_presentation import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueError,
+    admitted_source_records,
     evaluate_report,
     proposal_set_content_address,
 )
@@ -797,20 +800,73 @@ def _research_mark(work_id: str, completed_at: int, recording_unmatched: bool) -
     return next_research_slot(work_id, completed_at + RESEARCH_INTERVAL_SECONDS)
 
 
-def _report_failed(report: MetadataReport) -> bool:
-    """Whether a provider or lane of this report could not answer.
+# What a scheduled search counts as a source that could not answer: what
+# provider recovery retries, and an answer that could not be read (the
+# automation policy: malformed responses are never evidence of absence).
+# Provider recovery's own set stays as it is (#2357).
+_SEARCH_FAILURES = PROVIDER_RECOVERY_ELIGIBLE_STATUSES | {
+    ProviderStatus.MALFORMED,
+    ProviderStatus.OVERSIZED,
+}
 
-    These are the statuses provider recovery retries, because a later ask may
-    answer differently; any other status is an answer.
+
+def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
+    """Whether a source that answered in `prior` could not answer in `report`.
+
+    The two reports are compared source by source (ADR-0102 decision 5, as
+    amended by #2357). A failure is a status provider recovery retries,
+    because a later ask may answer differently, or an unreadable answer,
+    which is never evidence that a value is absent; any other status, a
+    candidate or query limit among them, is an answer. A source that asked lanes is compared lane by lane, by lane
+    identity, because its own status is an aggregate in which one failing
+    lane can outrank another's `no_match`; a source that asked none is
+    compared by its status. A source fails anew when it answered in `prior`
+    and now fails where it had not failed there: on a lane that was not a
+    failing lane in `prior`, or, without lanes, as a whole. It also fails
+    anew when a lane fails now and a record it matched in `prior`, or that
+    `report` carried, is no longer matched, because a source with a failed
+    lane is not asked for a record its search let go (ADR-0111). A source
+    absent from `prior`, or one that answered nothing there, supported no
+    value in it, so its failure now changes nothing.
     """
-    return any(
-        provider.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
-        or any(
-            lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
-            for lane in provider.lanes
-        )
-        for provider in report.providers
-    )
+    failing = _SEARCH_FAILURES
+    before = {provider.provider: provider for provider in prior.providers}
+    matched_before = admitted_source_records(prior)
+    matched_now = admitted_source_records(report)
+
+    def records(values: tuple[CarriedRecord, ...], name: str) -> set[str]:
+        return {value.identity for value in values if value.provider == name}
+
+    for provider in report.providers:
+        earlier = before.get(provider.provider)
+        if earlier is None or (
+            all(lane.status in failing for lane in earlier.lanes)
+            if earlier.lanes
+            else earlier.status in failing
+        ):
+            continue
+        if not provider.lanes:
+            if provider.status in failing:
+                return True
+            continue
+        failed_lanes = {
+            lane.identity for lane in earlier.lanes if lane.status in failing
+        }
+        now_failing = [lane for lane in provider.lanes if lane.status in failing]
+        if any(lane.identity not in failed_lanes for lane in now_failing):
+            return True
+        # A source with a failed lane is not asked for a record its search
+        # let go (ADR-0111, `record_lookup_permitted`), so a record it matched
+        # in `prior`, or carried into `report`, and no longer matches beside a
+        # failing lane was never checked. Matching is ADR-0111's own
+        # (`admitted_source_records`), not a candidate still being listed: an
+        # edition can stay listed while its book is no longer admitted.
+        name = provider.provider
+        if now_failing and (
+            records(matched_before, name) | records(report.carried_records, name)
+        ) - records(matched_now, name):
+            return True
+    return False
 
 
 _FAILURE_CODES = frozenset(
@@ -2775,7 +2831,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         item's current package and case lineage agree on a report of this file
         that the publication just replaced. Everything stays, and the new report
         is history only, when the search proposes what the package's proposal
-        set proposes, when it failed at a provider over a complete report, when
+        set proposes, when a source that answered in the kept report could not
+        answer now (compared source by source, #2357), when
         a weekly search of an audiobook again admits no recording and a case is
         open (ADR-0089), or when a search that now identifies nothing would
         take a case away. A search that read another book link than the kept
@@ -2829,7 +2886,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         if read != kept:
             return False
-        failed = _report_failed(new_report) and not _report_failed(kept_report)
+        failed = _newly_failed(new_report, kept_report)
         slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies

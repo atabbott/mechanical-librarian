@@ -4,6 +4,7 @@ import re
 import sqlite3
 import tempfile
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     _encode_cursor,
 )
+from mechanical_librarian.domain.name_variants import name_form_digest
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.unit import test_review_read_indexes as support
 
@@ -417,3 +419,58 @@ def test_opening_a_work_reads_no_more_as_the_library_grows(tmp_path: Path) -> No
         finally:
             fixture.close()
     assert steps[1] <= steps[0] * 11 // 10, steps
+
+
+def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
+    """The Names reads (#1522) over 4,100 works: each one statement within
+    the read budget, every group reached through the pages' cursors."""
+    connection = support._representative_database(
+        tmp_path / "application.sqlite3", works=4_100, names=True
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        narrator = support._NAME_FORMS[0].format(support._person(9_000))
+        offset = 0
+        groups = 0
+        while True:
+            page, steps, elapsed = support._call_with_step_limit(
+                connection,
+                support._READ_VM_STEP_BUDGET,
+                partial(
+                    repository.read_name_groups,
+                    "primary",
+                    "books",
+                    "authors",
+                    51,
+                    offset,
+                ),
+            )
+            assert steps <= support._READ_VM_STEP_BUDGET, offset
+            assert elapsed < support._READ_WALL_BUDGET_SECONDS, offset
+            groups += min(len(page.groups), 50)
+            if len(page.groups) <= 50:
+                break
+            offset += 50
+        assert groups == page.total_groups == 1_025
+        for name, call in (
+            ("summary", repository.read_name_variant_counts),
+            (
+                "works",
+                lambda: repository.read_name_works(
+                    "primary",
+                    "books",
+                    "narrators",
+                    name_form_digest(narrator),
+                    21,
+                    0,
+                ),
+            ),
+        ):
+            result, steps, elapsed = support._call_with_step_limit(
+                connection, support._READ_VM_STEP_BUDGET, call
+            )
+            assert result, name
+            assert steps <= support._READ_VM_STEP_BUDGET, name
+            assert elapsed < support._READ_WALL_BUDGET_SECONDS, name
+    finally:
+        repository.close()
