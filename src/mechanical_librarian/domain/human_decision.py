@@ -411,6 +411,18 @@ def owner_text(value: object) -> bool:
     return True
 
 
+def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
+    """Whether the field's proposal is withheld only because its policy
+    setting is Ignore: it offers nothing, yet a choice the owner made before
+    is still written (#2721)."""
+    result = proposal.get("result")
+    return (
+        type(result) is dict
+        and result.get("outcome") == "ineligible"
+        and result.get("reasons") == ["policy_ignored"]
+    )
+
+
 def owner_value_admitted(proposal: Mapping[str, object]) -> bool:
     """Whether this field takes an owner-entered value, subset or names at all."""
     result = proposal.get("result")
@@ -1179,14 +1191,28 @@ class HumanDecision:
         proposal = next(
             (value for value in offer if value["destination"] == destination), None
         )
-        if proposal is None or case_question(case, offer, destination) != expected:
-            raise HumanDecisionError("stale")
         settled = (
             written
             or original.outcome not in VALUE_OUTCOMES
             or original.application == "settled"
         )
-        if not settled:
+        question = (
+            None if proposal is None else case_question(case, offer, destination)
+        )
+        ignored = proposal is not None and policy_ignored_proposal(proposal)
+        if (
+            question is None
+            or question.target_part != expected.target_part
+            or (question.offer_part != expected.offer_part and not ignored)
+            or (ignored and settled)
+        ):
+            raise HumanDecisionError("stale")
+        assert proposal is not None
+        if ignored:
+            # Ignore offers nothing to choose again, so the choice the owner
+            # made in its own offer is written as it stands (#2721).
+            _require_projectable(destination, original.selected_value)
+        elif not settled:
             _require_owner_medium(case, proposal, original.outcome)
             validate_decision_action(
                 proposal, original.outcome, original.selected_value
@@ -1520,6 +1546,13 @@ class HumanDecision:
                 raise HumanDecisionError("invalid")
         elif new_command:
             validate_decision_action(proposal, self.outcome, self.selected_value)
+        elif (
+            self.carried_from is not None
+            and self.outcome in VALUE_OUTCOMES
+            and policy_ignored_proposal(proposal)
+        ):
+            # A waiting choice carried onto a field now on Ignore (#2721).
+            _require_projectable(self.destination, self.selected_value)
         else:
             _validate_retained_decision_action(
                 proposal, self.outcome, self.selected_value
@@ -1667,6 +1700,14 @@ def _decision_id(request_digest: str, occurred_at: int) -> str:
     return "human_decision_" + _sha256(
         _canonical({"request_digest": request_digest, "occurred_at": occurred_at})
     )
+
+
+def _require_projectable(destination: str, selected_value: object) -> None:
+    """Refuse a carried value the field could not be written with."""
+    try:
+        project_decision_value(destination, selected_value)
+    except FieldEffectError as error:
+        raise HumanDecisionError("invalid") from error
 
 
 def _require_owner_medium(

@@ -4228,12 +4228,13 @@ def test_preview_automatic_matrix_preserves_human_policy_and_records_outcomes() 
         )
         recorded.update(value.disposition for value in outcome.outcomes)
         repository.close()
+    # A subtitle the title is not split for follows its own setting, here
+    # Ask me, so none reads as unsupported under Title and subtitle (#2729).
     assert {
         "candidate",
         "keep_current",
         "conflict",
         "abstention",
-        "unsupported",
         "ignore",
         "manual",
     } == recorded
@@ -8055,34 +8056,26 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
                 == title["classification_reason"]
             )
             library = repository.read_review_library(None, 50, 0, "needs_attention")
-            assert 1 == library.total
-            assert 1 == library.attention_total
+            assert 0 == library.attention_total
             attention = repository.read_review_attention(None, 50, 0)
-            # The subtitle has an exact eligible alternative, so a suspended
-            # automatic tuple remains in every Attention projection when an
-            # owner decision is actually available.
+            # The title is not split, so the subtitle stands alone and follows
+            # its own setting, Ask me, whatever Automatic's safety (#2729): the
+            # owner can still choose its value, as under Ask me everywhere.
             subtitle = next(
                 field
                 for field in detail["fields"]
                 if field["destination"] == "subtitle"
             )
             assert subtitle["decision_actions"]
-            assert subtitle["needs_attention"]
-            assert 1 == attention.total
-            assert ("subtitle",) == tuple(row[2] for row in attention.rows)
-            assert "automatic_safety_suspended" == attention.rows[0][5]
+            assert "owner_choosable" == subtitle["classification"]
+            assert not subtitle["needs_attention"]
+            assert 0 == attention.total
             projected = BrowseReviewLibrary(repository).attention(
                 search=None,
                 limit=50,
                 cursor=None,
             )
-            assert attention.total == projected["total"]
-            assert ["subtitle"] == [item["destination"] for item in projected["items"]]
-            assert "Automatic is paused, so this field needs your choice." == next(
-                item["classification_reason"]
-                for item in projected["items"]
-                if item["destination"] == "subtitle"
-            )
+            assert 0 == projected["total"]
             repository.close()
 
 

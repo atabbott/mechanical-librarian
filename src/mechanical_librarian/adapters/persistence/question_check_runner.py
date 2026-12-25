@@ -40,6 +40,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     case_question,
+    policy_ignored_proposal,
 )
 from mechanical_librarian.domain.owner_field_answer import ItemKey
 from mechanical_librarian.domain.question_check import (
@@ -345,7 +346,16 @@ def _check_answer(
         )
         carry, authored = recorders
         question, actionable = _question(connection, case, offer, answer, authored)
-        step = check_question(answer, question, actionable)
+        step = check_question(
+            answer,
+            question,
+            actionable,
+            ignored=any(
+                proposal.get("destination") == destination
+                and policy_ignored_proposal(proposal)
+                for proposal in offer
+            ),
+        )
         outcome = step.outcome
         if outcome is None or outcome == existing:
             connection.execute("RELEASE question_check")

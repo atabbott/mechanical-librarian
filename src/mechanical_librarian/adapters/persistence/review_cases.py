@@ -58,6 +58,9 @@ from mechanical_librarian.adapters.persistence.library_visit import (
     LIBRARY_LISTING_END_SQL,
     LIBRARY_VISIT_BOUNDARY_SQL,
 )
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    answer_written_sql,
+)
 from mechanical_librarian.adapters.persistence.proposal_sets import (
     _validate_proposal_row,
 )
@@ -97,7 +100,11 @@ from mechanical_librarian.application.review_web import (
     LibraryLensFilter,
     ReviewLibraryProgress,
 )
-from mechanical_librarian.domain.human_decision import pinned_field_fingerprint
+from mechanical_librarian.domain.human_decision import (
+    case_target_part,
+    pinned_field_fingerprint,
+    policy_ignored_proposal,
+)
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
@@ -300,6 +307,14 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             pin_changed = not actionable and self._work_pin_changed(
                 ReviewCase.create(proposal_set, report), lineage
             )
+            # So does an owner's choice not yet written on a field now on
+            # Ignore, which the case's question check then writes (#2721).
+            pin_changed = pin_changed or (
+                not actionable
+                and self._ignored_choice_waits(
+                    ReviewCase.create(proposal_set, report), lineage
+                )
+            )
             if prior is not None and prior[0] == proposal_set.proposal_set_id:
                 # ``prior`` is None exactly when ``validated`` is None, so
                 # reaching here proves the pointer was found.
@@ -402,6 +417,31 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 "SELECT destination,pin_fingerprint FROM owner_field_answers "
                 "WHERE connection_name=? AND library_name=? AND item_id=? "
                 "AND pin_fingerprint IS NOT NULL",
+                lineage,
+            )
+        )
+
+    def _ignored_choice_waits(
+        self, case: ReviewCase, lineage: tuple[str, str, str]
+    ) -> bool:
+        """Whether the record holds an owner's choice, not yet written, for
+        a field ``case`` withholds only because it is on Ignore, while the
+        library still holds the value the owner saw (#2721)."""
+        ignored = {
+            str(proposal["destination"])
+            for proposal in case.proposals
+            if policy_ignored_proposal(proposal)
+        }
+        return bool(ignored) and any(
+            destination in ignored and seen == case_target_part(case, destination)
+            for destination, seen in self._connection.execute(
+                "SELECT record.destination,record.seen_target_digest "
+                "FROM owner_field_answers record "
+                "WHERE record.connection_name=? AND record.library_name=? "
+                "AND record.item_id=? AND record.source='human' "
+                "AND record.carry_eligible=1 AND record.pin_fingerprint IS NULL "
+                "AND record.outcome IN ('accept','owner_entered') "
+                f"AND NOT {answer_written_sql('record.answer_id')}",
                 lineage,
             )
         )
@@ -692,8 +732,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
     def review_case_kept(self, review_case_id: str) -> bool:
         """Whether the case is current with nothing in its ProposalSet to decide.
 
-        Such a case is kept only for its work's recent write (#1523) or for a
-        pin whose value changed (ADR-0105).
+        Such a case is kept only for its work's recent write (#1523), for a
+        pin whose value changed (ADR-0105) or for an owner's choice still to
+        be written on a field on Ignore (#2721).
         """
         try:
             row = self._connection.execute(
