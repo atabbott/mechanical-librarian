@@ -524,8 +524,8 @@ fetch time of the held answer that served it, or now when it goes live.
 - A provider title or subtitle with a control or format character is a
   value-free `malformed` claim. Blank space around a value is dropped, any
   inside a line reads as one space, and accents join their letters (NFC). A
-  source's plain-text description may hold line breaks, and they are kept.
-  Other safe Unicode is kept.
+  source's plain-text description keeps its line breaks. Other safe Unicode is
+  kept.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
   never create agreement.
