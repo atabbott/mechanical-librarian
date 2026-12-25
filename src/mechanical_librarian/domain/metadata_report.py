@@ -60,6 +60,10 @@ from mechanical_librarian.domain.cover_evidence import (
     publication_ready,
 )
 from mechanical_librarian.domain.cover_rules import CoverMeasures
+from mechanical_librarian.domain.edition_words import (
+    closing_edition_kind,
+    edition_kind,
+)
 from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
     DatePrecision,
@@ -4043,16 +4047,21 @@ def recording_variant_conflict(
         for e in candidate.evidence
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
+    # A statement in another language counts as the English one (#2784).
+    formats = [edition_kind(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
-    local_variant = re.search(
-        r"\((abridged|unabridged|full cast)\)$", local_title, re.I
+    stated = re.search(r"\((abridged|unabridged|full cast)\)$", local_title, re.I)
+    local_variant = (
+        closing_edition_kind(local_title)
+        if stated is None
+        else stated.group(1).casefold()
     )
     if len(known_formats) > 1 or (
-        local_variant
+        local_variant in {"abridged", "unabridged", "full cast"}
         and known_formats
-        and local_variant.group(1).casefold() not in known_formats
+        and local_variant not in known_formats
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a
@@ -4064,11 +4073,11 @@ def recording_variant_conflict(
     }
     statements = {unicodedata.normalize("NFC", value) for value in formats}
     if (
-        "dramatized" in performances
+        ("dramatized" in performances or local_variant == "dramatized")
         and statements & {"unabridged", "abridged"}
         or (
             performances & {"unabridged", "abridged"}
-            or re.search(r"\((abridged|unabridged)\)$", local_title, re.I)
+            or local_variant in {"unabridged", "abridged"}
         )
         and statements & _DRAMATISED_EDITION_STATEMENTS
     ):
@@ -4087,7 +4096,10 @@ def _matched_audiobook_variant(
 ) -> bool:
     return (
         normalize_title(local_title) == normalize_title(title)
-        and re.search(r"\(abridged\)$", local_title, re.I) is not None
+        and (
+            re.search(r"\(abridged\)$", local_title, re.I) is not None
+            or closing_edition_kind(local_title) == "abridged"
+        )
         and len(local_authors) == len(authors)
         and sorted(creator_comparison_key(value) for value in local_authors)
         == sorted(creator_comparison_key(value) for value in authors)

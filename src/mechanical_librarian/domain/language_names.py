@@ -16,11 +16,13 @@ name; such a class keeps the representation its evidence admitted.
 
 The names are also accepted, without regard to case, as representations of
 their class wherever a language is read, so a written name reads back as the
-class it was written for.
+class it was written for. So is a language's name in the language itself, such
+as "Deutsch" or "日本語" (#2784). Those are only read, never written.
 """
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
@@ -725,6 +727,70 @@ Zsym: Symbols
 Zxxx: Unwritten
 """
 
+# What a language calls itself, for the languages books are most often sold
+# in. A name of two or three plain letters would read as a tag, so none is here.
+_OWN_NAMES_TEXT = """
+ar: العربية, عربي, اللغة العربية
+bg: Български, Български език
+bn: বাংলা
+bs: Bosanski
+ca: Català
+cs: Čeština, Český, Česky
+cy: Cymraeg
+da: Dansk
+de: Deutsch
+el: Ελληνικά
+es: Español, Castellano
+et: Eesti, Eesti keel
+eu: Euskara
+fa: فارسی
+fi: Suomi, Suomen kieli
+fr: Français
+ga: Gaeilge
+gl: Galego
+he: עברית
+hi: हिन्दी, हिंदी
+hr: Hrvatski
+hu: Magyar
+hy: Հայերեն
+id: Bahasa Indonesia
+is: Íslenska
+it: Italiano
+ja: 日本語
+ka: ქართული
+kk: Қазақ тілі
+ko: 한국어
+lb: Lëtzebuergesch
+lt: Lietuvių, Lietuvių kalba
+lv: Latviešu, Latviešu valoda
+mk: Македонски
+mr: मराठी
+ms: Bahasa Melayu
+nb: Norsk bokmål, Bokmål
+nl: Nederlands
+nn: Norsk nynorsk, Nynorsk
+no: Norsk
+pl: Polski, Język polski
+pt: Português
+ro: Română
+ru: Русский, Русский язык
+sk: Slovenčina
+sl: Slovenščina
+sq: Shqip
+sr: Српски, Srpski
+sv: Svenska
+ta: தமிழ்
+te: తెలుగు
+th: ภาษาไทย, ไทย
+tr: Türkçe
+uk: Українська, Українська мова
+ur: اردو
+vi: Tiếng Việt
+zh: 中文, 汉语, 漢語
+zh-Hans: 简体中文, 中文（简体）, 中文(简体)
+zh-Hant: 繁體中文, 繁体中文, 中文（繁體）, 中文(繁體)
+"""
+
 
 def _table(text: str) -> Mapping[str, str]:
     return MappingProxyType(
@@ -747,6 +813,20 @@ _SCRIPTS_BY_NAME: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+def _own_names() -> Mapping[str, tuple[str, str | None]]:
+    return MappingProxyType(
+        {
+            unicodedata.normalize("NFC", name).casefold(): (base, script or None)
+            for tag, names in _table(_OWN_NAMES_TEXT).items()
+            for base, _, script in (tag.partition("-"),)
+            for name in names.split(", ")
+        }
+    )
+
+
+OWN_LANGUAGE_NAMES: Final[Mapping[str, tuple[str, str | None]]] = _own_names()
+
+
 def language_display_name(base: str, script: str | None) -> str | None:
     """Name one equivalence class, or None when the table cannot name it."""
     name = LANGUAGE_BASE_NAMES.get(base)
@@ -757,11 +837,15 @@ def language_display_name(base: str, script: str | None) -> str | None:
 
 
 def language_name_class(value: str) -> tuple[str, str | None] | None:
-    """Read a display name, in any case, back to the class it names."""
+    """Read a display name, or a language's own name for itself, in any case,
+    back to the class it names."""
     folded = value.casefold()
     base = _BASES_BY_NAME.get(folded)
     if base is not None:
         return base, None
+    own = OWN_LANGUAGE_NAMES.get(unicodedata.normalize("NFC", value).casefold())
+    if own is not None:
+        return own
     if not folded.endswith(")") or " (" not in folded:
         return None
     name, script_name = folded[:-1].rsplit(" (", 1)
@@ -775,6 +859,7 @@ def language_name_class(value: str) -> tuple[str, str | None] | None:
 __all__ = [
     "LANGUAGE_BASE_NAMES",
     "LANGUAGE_SCRIPT_NAMES",
+    "OWN_LANGUAGE_NAMES",
     "language_display_name",
     "language_name_class",
 ]

@@ -121,6 +121,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # An ISBN-linked title that would leave a volume with only its series' name
     # is a material conflict (#2768; fixed-conservative-v56).
     41: ("2b39900e950371ecd7716358861132b23f1edeb8748653622d676681461659f8", 2768),
+    # A language's own name is read as that language, and an edition label in
+    # another language refuses what the English one does (#2784;
+    # fixed-conservative-v57).
+    42: ("46a0255428ab53f4f73c21f5b5925965d313baf7a3cb5c3fcc9c7e3d23a328c1", 2784),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

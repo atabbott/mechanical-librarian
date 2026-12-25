@@ -14,6 +14,7 @@ from mechanical_librarian.domain.audio_inspection import (
     MAX_OBSERVED_CHARACTERS,
     AudioPerformanceType,
 )
+from mechanical_librarian.domain.edition_words import ABRIDGED, closing_edition_kind
 from mechanical_librarian.domain.evidence_bounds import (
     _FORBIDDEN_CODEPOINTS,
     EvidenceValueError,
@@ -601,6 +602,15 @@ _RECORDING_FORMAT = re.compile(
     r"|radio)\b",
     re.IGNORECASE,
 )
+
+
+def _states_recording_format(title: str) -> bool:
+    return (
+        _RECORDING_FORMAT.search(title) is not None
+        or closing_edition_kind(title) is not None
+    )
+
+
 # A whitespace token of single letters, each followed by a full stop.
 _DOTTED_INITIALS = re.compile(r"(?:[^\W\d_]\.)+")
 _BRACKET_SOURCE = re.compile(r"[\t\n\r\f\v ]*\[[^\[\]]{1,80}\][\t\n\r\f\v ]*$")
@@ -1272,7 +1282,7 @@ def replay_provider_work_identity_admission(
         and len(dispatch_lineage.transformations) == 1
         and dispatch_lineage.transformations[0] in _BAND_TITLE_FAMILIES
         and not work_title_has_variant_marker(local_title)
-        and _RECORDING_FORMAT.search(local_title) is None
+        and not _states_recording_format(local_title)
         and _band_decoration_corroborated(
             dispatch_lineage.transformations[0],
             local_title,
@@ -1327,7 +1337,7 @@ def replay_provider_work_identity_admission(
         and dispatch_lineage.transformations
         == (WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME,)
         and not work_title_has_variant_marker(local_title)
-        and _RECORDING_FORMAT.search(local_title) is None
+        and not _states_recording_format(local_title)
         and _ebook_series_decoration(
             local_title, provider_series_memberships, provider_series_names
         )
@@ -1541,7 +1551,7 @@ def work_title_has_variant_marker(value: str) -> bool:
     """Return whether the closed work-title variant vocabulary excludes a value."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return _VARIANT.search(value) is not None
+    return _VARIANT.search(value) is not None or closing_edition_kind(value) == ABRIDGED
 
 
 # The producers whose name at the end of a local credit says the recording is

@@ -2196,6 +2196,12 @@ brackets are GitHub issues.
   "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead. A
   title that keeps the book's own name is still tidied: "Stormfall (Stone Saga,
   Book 2)" becomes "Stormfall" (#2768).
+- **Derived regeneration required.** A Language field that holds a language's
+  own name, such as "Deutsch", "Français" or "日本語", is now read as that
+  language. It is respelled as the English name, as codes such as `de` are, and
+  you are no longer asked about it. An audiobook labelled in another language,
+  such as "(Gekürzte Lesung)", "(Hörspiel)" or "(Version abrégée)", no longer
+  matches a recording cut another way (#2784).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

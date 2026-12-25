@@ -14,6 +14,7 @@ from mechanical_librarian.domain.field_outcomes import (
 from mechanical_librarian.domain.language_names import (
     LANGUAGE_BASE_NAMES,
     LANGUAGE_SCRIPT_NAMES,
+    OWN_LANGUAGE_NAMES,
     language_display_name,
     language_name_class,
 )
@@ -128,3 +129,34 @@ def test_a_tag_is_read_before_a_name() -> None:
     assert language_identity("ga") is not None
     assert language_equivalence_class("ga") == ("ga", None)
     assert language_equivalence_class("Ga language") == ("gaa", None)
+
+
+@pytest.mark.parametrize(
+    "value,name",
+    (
+        ("Deutsch", "German"),
+        ("FRANÇAIS", "French"),
+        ("Franc\u0327ais", "French"),
+        ("español", "Spanish"),
+        ("日本語", "Japanese"),
+        ("Русский", "Russian"),
+        ("עברית", "Hebrew"),
+        ("Türkçe", "Turkish"),
+        ("简体中文", "Chinese (Simplified)"),
+        ("繁體中文", "Chinese (Traditional)"),
+        ("Klingonisch", None),
+        ("Deutsch und Englisch", None),
+    ),
+)
+def test_a_languages_own_name_is_read(value: str, name: str | None) -> None:
+    assert language_canonical_name(value) == name
+
+
+def test_no_own_name_reads_as_a_tag_or_an_english_name() -> None:
+    english = {name.casefold() for name in LANGUAGE_BASE_NAMES.values()}
+    for name, language in OWN_LANGUAGE_NAMES.items():
+        assert name not in english
+        assert language_identity(name) is not None
+        assert language_equivalence_class(name) == language
+        assert language_display_name(*language) is not None
+        assert language_canonical_tag(name) is None

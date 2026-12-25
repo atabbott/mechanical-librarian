@@ -265,3 +265,22 @@ persisted readback and ProposalSet replay read the one predicate. A stored
 author whom an audiobook listing credits as translator is never proposed for
 removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.
+
+## Edition words in other languages (#2784)
+
+- Status: accepted (2026-12-25, by the owner)
+
+A closed list of phrases in fifteen languages says that a recording or edition
+is abridged, unabridged or dramatised: "Gekürzte Lesung", "Version intégrale",
+"Hörspiel", "抄訳" (`domain/edition_words.py`). A phrase counts only when it is
+the whole of a title's closing label, a source's edition statement or a file's
+performance tag. The label is in brackets, or follows a last colon, comma or
+spaced dash.
+
+Such a label refuses what the English word refuses. An abridged label carries
+the title-variant veto. A label conflicts with a source record that states
+another cut, and a title with any of them is not admitted through its series
+decoration. Two audiobooks with the same abridged title match as they do for
+"(Abridged)". No label is removed from a title: only the English
+" (Unabridged)" may be ignored in matching. The closing words "translation" and
+"adaptation" are not read in other languages.
