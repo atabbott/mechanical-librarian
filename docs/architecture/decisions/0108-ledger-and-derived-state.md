@@ -1609,7 +1609,7 @@ cannot tell apart.
 
 ## Amendment: a start on an altered ledger exits with one line (#2379)
 
-- Status: proposed (2026-12-24); the owner's acceptance is recorded here.
+- Status: accepted by the owner (2026-12-25).
 
 It amends the Startup table's row "an extra or altered ledger object |
 refuses, as today" and the sentence after the table, "except a clean
