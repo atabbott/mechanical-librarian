@@ -41,6 +41,9 @@ chosen, and one of these settings:
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
   `policy_ignored`, with no Attention row and no automatic decision.
+  When you set the field to Ask me or Automatic and activate the policy, a
+  finished work is prepared again from the evidence already kept, so the
+  field is then asked or decided.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 
@@ -304,7 +307,7 @@ and a title that only adds accents is a replacement. A title withheld for
 either reason still counts as a proposal, so if sources also propose a
 different replacement title, that one is not chosen for you either and you are
 asked to decide. Keeping the current title is unaffected: when sources support
-it, it is still kept automatically, even if one source drops its accents.
+it, it is kept automatically, even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 

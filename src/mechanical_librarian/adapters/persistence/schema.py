@@ -1692,11 +1692,10 @@ def _same_policy_retirement_sql(connection: str, library: str, item: str) -> str
     """Whether the active generation reactivated the unchanged policy over a work.
 
     Reactivating the unchanged policy, as leaving Automatic does, retires each
-    current case only for the same case to return (#1568). An activation adds
-    a cohort item only for work that had a current case, so this holds for a
-    work retired by the active generation, and not for one still retired by an
-    earlier change of policy. The arguments are SQL expressions naming the
-    work.
+    current case only for the same case to return (#1568). It adds a cohort item
+    only for work that had a current case, so this holds for a work retired by
+    the active generation, and not for one still retired by an earlier change of
+    policy. The arguments are SQL expressions naming the work.
     """
     return (
         "EXISTS (SELECT 1 FROM metadata_policy_state policy_state "

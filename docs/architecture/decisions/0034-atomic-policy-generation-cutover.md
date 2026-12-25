@@ -3,7 +3,8 @@
 ## Status
 
 Accepted for F09p #477. Amendment 1 (a work written since its report is read
-again) was accepted by the owner on 2026-12-07.
+again) was accepted by the owner on 2026-12-07, and amendment 3 (turning a
+field back on prepares finished works again) on 2026-12-25.
 
 Amended by [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26:
 the transition header, with its settled counts, is ledger state).
@@ -123,3 +124,16 @@ This has been so since #1374 (2026-10-24). The record changes because issue
 later preview or activation, and the old rule would hold up every later change
 of policy until the owner dismissed the notice. No owner decision was found on
 record before 2026-12-24.
+
+## Amendment 3: turning a field back on prepares finished works again (#2735)
+
+- Status: accepted (accepted by the owner on 2026-12-25)
+
+Activating a changed policy also restarts a finished work, one whose
+preparation ended without a case, when its proposals left a field alone because
+the policy they were made under ignored it and the new one does not. It
+restarts at proposal from its kept report, as a cohort work does. Under
+amendment 1, one whose report predates a verified write is read again. The
+transition's total and the policy preview count these works beside the
+unapplied cohort. Turning on a field a library ignored can restart most of that
+library. A change that only ignores fields restarts none.
