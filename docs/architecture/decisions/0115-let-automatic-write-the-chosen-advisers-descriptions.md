@@ -182,8 +182,8 @@ words. In scripts written without spaces, such as Chinese or Thai, only a
 delegated top-level domain such as `中国` ends a domain, so prose there is
 read as one only when a sentence runs into such a word. An address in ASCII
 with such text straight after it, as in `example.com에서`, is still found; a
-domain named in another script, as in `пример.рф`, needs a space or
-punctuation after it. An invisible character the adviser adds that the
+domain named in another script, as in `пример.рф`, is found only where a
+space, or punctuation other than a hyphen or underscore, follows it. An invisible character the adviser adds that the
 sources do not have, such as a joiner in Persian text, also leaves the
 rewrite to the owner.
 

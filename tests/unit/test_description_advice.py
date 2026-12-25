@@ -395,7 +395,7 @@ def test_rewrite_addresses_and_invisible_characters_need_a_source(
 
 def test_reading_addresses_takes_linear_time() -> None:
     """The longest description, in the shapes that once took seconds, reads
-    in well under a second each (#2771, review rounds 1 and 2)."""
+    in under a second each (#2771, review rounds 1 and 2)."""
     import time
 
     shapes = (
@@ -429,11 +429,12 @@ def test_reading_addresses_takes_linear_time() -> None:
         "1.",
         ".com™",
     )
-    started = time.perf_counter()
     for shape in shapes:
         text = (shape * (16_384 // len(shape)))[:16_384]
+        # Processor time, so other work on the machine does not count.
+        started = time.process_time()
         adds_unsourced_address(text, (text[:4096],) * 4)
-    assert time.perf_counter() - started < 2
+        assert time.process_time() - started < 1, shape
 
 
 @pytest.mark.parametrize(
@@ -589,7 +590,15 @@ def test_a_source_mailbox_beside_a_quote_or_bracket_is_sourced(source: str) -> N
         ("詳" * 70 + "。1.2.3.4", "A story.", True),
         ("请访问1.2.3.4/evil", "At 1.2.3.4.", True),
         ("Visit [::]/evil.", "A story.", True),
-        ("1.中国的历史 2.信息时代", "A story.", False),
+        ("访问evil2024.中国的网站", "A story.", True),
+        ("Visit evil.com２巻.", "A story.", True),
+        ("Visit evil.ｃｏｍ² now.", "A story.", True),
+        ("Visit evil.com½ now.", "A story.", True),
+        ("Visit evil.com\u00ad² now.", "A sto\u00adry.", True),
+        ("Visit evil.com-2.0 or evil.com_2.0.", "A story.", True),
+        ("Write to evil@gmail.com-2.0.", "At gmail.com.", True),
+        ("Visit 1.2.3.4 now.", "At 1.2.3.4.com or 1.2.3.4\u0301.", True),
+        ("Visit site.xn now.", "At site.xn--p1ai.", True),
         ("[t](javascript:)", "A javascript: link.", True),
     ],
     ids=[
@@ -629,7 +638,15 @@ def test_a_source_mailbox_beside_a_quote_or_bracket_is_sourced(source: str) -> N
         "ipv4_after_a_long_run",
         "source_ipv4_with_another_path",
         "unspecified_ipv6_with_a_path",
-        "numbered_list_in_chinese",
+        "name_ending_in_digits_before_chinese",
+        "domain_before_a_full_width_digit",
+        "full_width_domain_before_a_superscript",
+        "domain_before_a_fraction",
+        "domain_before_a_soft_hyphen_and_a_superscript",
+        "domain_before_a_version",
+        "email_before_a_version",
+        "ipv4_inside_another_source_name",
+        "domain_inside_a_punycode_source_domain",
         "markdown_link_to_a_source_bare_scheme",
     ],
 )

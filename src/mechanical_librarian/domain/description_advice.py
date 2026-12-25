@@ -223,7 +223,8 @@ _BARE_SCHEMES = re.compile(
 _LINK_OPENINGS = ("](", "]:")
 # Four numbers that may be an IPv4 address with other text beside it.
 _IPV4 = re.compile(
-    r"(?<![a-z0-9])(?<![0-9]\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![a-z0-9]|\.[0-9])"
+    r"(?<![a-z0-9])(?<![0-9]\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}"
+    rf"(?![a-z0-9{_MARKS}]|\.[a-z0-9])"
 )
 # What may be an IPv6 address, in brackets or not; it is checked before it
 # counts.
@@ -272,19 +273,20 @@ _UNSPACED_TOP_LEVELS = frozenset(
 
 # A top-level domain that other text runs straight on from: another script, as
 # Korean, Japanese and Chinese are written (`example.com에서`); a hyphen or
-# underscore, where no further label follows (`example.com-the`); or, where the
-# name before it ends as an ASCII name does, `example.中国的`, so neither a
-# sentence nor a numbered list there counts.
+# underscore, where no further label follows (`example.com-the`, but not
+# `example.co-op.net`); or, where the name before it ends as an ASCII name
+# does, `example.中国的`, so a sentence there does not count.
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
-    rf"|\.[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[\w\-]))"
-    r"|(?:(?<=[a-z])|(?<=[a-z][0-9])|(?<=[a-z][0-9]{2}))"
-    rf"\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
+    rf"|\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]))"
+    rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
 )
-# The same with a sign after it that NFKC turns into letters or digits, such as
-# a trade mark or footnote number, read before it does.
-_SIGN_ON = re.compile(r"\.[A-Za-z]{2,}+(?=[^\x00-\x7f])")
-_SIGNS = ("<super>", "<sub>", "<circle>", "<square>", "<compat>")
+# The same with a character after it that NFKC turns into an ASCII letter or
+# digit, such as a trade mark, a footnote number or a full-width digit, read
+# before it does.
+_SIGN_ON = re.compile(
+    "[.\u3002\uff0e\uff61][A-Za-z\uff21-\uff3a\uff41-\uff5a]{2,}+(?=[^\\x00-\\x7f])"
+)
 
 
 def _readings(text: str) -> tuple[str, ...]:
@@ -319,11 +321,14 @@ def _mark(character: str) -> bool:
 
 
 def _signs_parted(text: str) -> str:
+    visible = "".join(c for c in text if not invisible_character(c))
+
     def part(match: re.Match[str]) -> str:
-        sign = unicodedata.decomposition(text[match.end()]).startswith(_SIGNS)
+        read = unicodedata.normalize("NFKC", visible[match.end()])[:1]
+        sign = read.isascii() and read.isalnum()
         return match.group() + (" " if sign else "")
 
-    return _SIGN_ON.sub(part, text)
+    return _SIGN_ON.sub(part, visible)
 
 
 def _parted(shown: str) -> str:
