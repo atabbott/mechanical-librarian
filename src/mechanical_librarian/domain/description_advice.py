@@ -260,15 +260,18 @@ def _readings(text: str) -> tuple[str, ...]:
     return (text,) if decoded == text else (text, decoded)
 
 
-def _shown(text: str) -> str:
+def _shown(text: str, *, decoded: bool) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
     left out, so none can split an address the text still shows. A backslash
-    reads as the slash a browser takes it for, and a percent-encoded letter,
-    digit, dot, hyphen or underscore as itself. Combining marks stay, as parts
-    of the name they are in."""
+    reads as the slash a browser takes it for and, when `decoded`, a
+    percent-encoded letter, digit, dot, hyphen or underscore as the character
+    a browser decodes in a host. Combining marks stay, as parts of the name
+    they are in."""
     normal = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS)
-    folded = _PERCENT.sub(lambda code: chr(int(code[1], 16)), normal).casefold()
+    if decoded:
+        normal = _PERCENT.sub(lambda code: chr(int(code[1], 16)), normal)
+    folded = normal.casefold()
     return "".join(
         character for character in folded if not invisible_character(character)
     )
@@ -456,8 +459,14 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
     address's host alone and the address without its scheme, so a rewrite
     may name the site, or the page without `https://`."""
     found: set[str] = set()
-    for reading in _readings(text):
-        shown = _shown(reading)
+    # A linkifier reads percent-encoded characters as written and a browser
+    # decodes them in a host, so the addresses of both readings count.
+    shown_readings = {
+        _shown(reading, decoded=decoded)
+        for reading in _readings(text)
+        for decoded in (False, True)
+    }
+    for shown in shown_readings:
         for word in _WORDS.finditer(shown):
             address = _word_addresses(word.group(), found)
             if as_source and address is not None:

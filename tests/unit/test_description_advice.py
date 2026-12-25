@@ -473,6 +473,9 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         ("Shop evil%2ecom/x or evil.c%6Fm/x.", True),
         ("Shop web2book.com%2e/evil or web2book%2Ecom/evil.", True),
         ("Shop web2book%2ecom/sale.", False),
+        ("Shop evil.com%30, evil.com%5fx or evil%2d.com.", True),
+        ("Write to jane@evil.com%30.", True),
+        ("Write to jane%2edoe@gmail.com.", True),
     ],
     ids=[
         "source_hosts",
@@ -500,6 +503,9 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         "percent_encoded_host",
         "percent_encoded_dot_before_a_path",
         "source_address_with_a_percent_encoded_dot",
+        "host_read_as_written_before_percent_encoding",
+        "email_domain_read_as_written_before_percent_encoding",
+        "percent_encoded_dot_in_a_local_part",
     ],
 )
 def test_a_mark_or_quote_inside_a_name_makes_another_name(
