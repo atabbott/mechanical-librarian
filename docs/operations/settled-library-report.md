@@ -87,7 +87,12 @@ write waits for the owner. While writes are
 paused, the automatic-off, safety and refusal holds count under
 `writes_paused`. A report-only
 install, one with no consent given, plans no write: its decisions wait for
-permission, so it can be quiet but not settled.
+permission, so it can be quiet but not settled. A value the owner changed
+in Audiobookshelf after the product last set it adds no write: Automatic
+decides nothing for that field until the owner answers it, so it counts
+only as a question in `headline`, and the install can be settled with it
+asked ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
+Amendment 7).
 
 Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready

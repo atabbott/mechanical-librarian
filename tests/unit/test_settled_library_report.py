@@ -85,7 +85,11 @@ from mechanical_librarian.domain.provider_recovery import (
     ProviderRecoveryJob,
 )
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS, ReviewCase
-from tests.support.automatic_title import queued_write, title_store
+from tests.support.automatic_title import (
+    automatic_writes_first,
+    queued_write,
+    title_store,
+)
 from tests.support.cold_start_stores import STORE_SECRETS as _STORE_SECRETS
 from tests.support.cold_start_stores import admit_report as _admit_report
 from tests.support.cold_start_stores import cold_start_configuration as _configuration
@@ -102,7 +106,8 @@ from tests.support.cold_start_stores import (
 from tests.support.cold_start_stores import write_bootstrap as _write_bootstrap
 from tests.support.kept_cases import read_back as _read_back_kept
 from tests.support.kept_cases import write_owner_title as _write_kept_title
-from tests.support.owner_values import CAPABILITY, OwnerStore
+from tests.support.owner_field_record import resume
+from tests.support.owner_values import CAPABILITY, OwnerStore, rewritten
 from tests.support.proposal_evidence import (
     bibliographic_report as _bibliographic_report,
 )
@@ -1565,6 +1570,51 @@ def test_a_pending_automatic_write_is_not_settled(tmp_path: Path) -> None:
         flags = cast("dict[str, object]", written["quiescence"])
         assert (flags["quiescent"], flags["settled"]) == (True, True)
         assert _write_queue(written) == {}
+    finally:
+        store.close()
+
+
+def test_a_title_changed_in_audiobookshelf_adds_no_write(tmp_path: Path) -> None:
+    """A value the owner typed in Audiobookshelf over Automatic's write holds
+    the field (ADR-0085, Amendment 7): Automatic decides nothing for it, so
+    the scheduler plans nothing and the report counts no write, quiet and
+    settled. Each answer is the scheduler's own.
+
+    Negative control: the owner's answer, then Resume, hands the field back,
+    and the same reading of the report counts the write Automatic queues."""
+    store, report, _ = title_store(tmp_path)
+    try:
+        database = tmp_path / "owner.sqlite"
+        recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+        automatic_writes_first(store, report)
+        edited = rewritten(report, title="Typed In Audiobookshelf")
+        store.publish(edited)
+        held = store.repository._connection.execute(
+            "SELECT destination FROM owner_library_edits"
+        ).fetchall()
+        assert held == [("title",)]
+        assert queued_write(store) is None
+        assert _write_scheduler(store).schedule() == 0
+
+        quiet = _assemble(database, recovery)
+
+        flags = cast("dict[str, object]", quiet["quiescence"])
+        assert (flags["quiescent"], flags["settled"]) == (True, True)
+        assert _write_queue(quiet) == {}
+
+        store.decide("keep_current")
+        store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+        assert resume(
+            store.repository, store.case.review_case_id, "title", store.clock()
+        )
+        assert queued_write(store) is not None
+
+        handed_back = _assemble(database, recovery)
+
+        flags = cast("dict[str, object]", handed_back["quiescence"])
+        assert (flags["quiescent"], flags["settled"]) == (False, False)
+        assert _write_queue(handed_back) == {"will_run.writes_pending": 1}
+        assert _write_scheduler(store).schedule() == 1
     finally:
         store.close()
 
