@@ -1758,6 +1758,10 @@ brackets are GitHub issues.
   on a large library a normal start was reported unhealthy part-way through. A
   container that shows the waiting page is `starting` for those 10 minutes
   (#2492).
+- With a long history, an idle server no longer reads every stored write on
+  each pass of its write loop to look for one waiting on a lost connection
+  when none is lost, nor every choice you made to look for one waiting to be
+  checked again (#2467).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

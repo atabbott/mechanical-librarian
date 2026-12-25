@@ -410,10 +410,10 @@ class _Transient(Exception):
 # The book's published current case, where the record's answer of a field
 # was given on another case or episode, or is a cover answer, which its own
 # case checks once its comparison is replaced (#2289), and the check has no
-# final outcome there; `{scope}` narrows it.
+# final outcome there; `{answers}` joins the record to the case, `{scope}`
+# narrows it.
 _RETRY_CASES_SQL = (
-    "SELECT DISTINCT lineage.review_case_id FROM owner_field_answers record "
-    "JOIN current_review_case_lineages lineage "
+    "SELECT DISTINCT lineage.review_case_id FROM {answers} "
     "ON lineage.connection_name=record.connection_name "
     "AND lineage.library_name=record.library_name AND lineage.item_id=record.item_id "
     "JOIN current_review_packages package ON package.connection_name=lineage.connection_name "
@@ -451,17 +451,26 @@ def retry_cases(
     is listed only for a provisional outcome, and not once it is written:
     its comparison runs its check otherwise (#2240)."""
     provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
+    answers = "owner_field_answers record JOIN current_review_case_lineages lineage"
     scope = ""
     parameters: tuple[str, ...] = ()
     if library is not None:
         scope += "AND record.connection_name=? AND record.library_name=? "
         parameters = library
     if provisional_only:
+        # Each pass of the write loop asks this and mostly nothing waits, so
+        # it starts from the waiting outcomes, each with its one case. SQLite
+        # would walk every answer, or a library's every work, instead: CROSS
+        # JOIN and INDEXED BY keep it from that (#2467).
+        answers = (
+            "carry_outcomes waiting CROSS JOIN current_review_case_lineages lineage "
+            "INDEXED BY current_review_case_lineages_case "
+            "CROSS JOIN owner_field_answers record"
+        )
         scope += (
-            "AND EXISTS (SELECT 1 FROM carry_outcomes waiting "
-            "WHERE waiting.answer_id=record.answer_id "
+            "AND waiting.answer_id=record.answer_id "
             "AND waiting.review_case_id=lineage.review_case_id "
-            f"AND waiting.outcome IN ({provisional})) "
+            f"AND waiting.outcome IN ({provisional}) "
             "AND (record.destination<>'cover' OR NOT "
             + answer_written_sql("record.answer_id")
             + ")"
@@ -471,7 +480,10 @@ def retry_cases(
     return tuple(
         str(row[0])
         for row in connection.execute(
-            _RETRY_CASES_SQL.format(provisional=provisional, scope=scope), parameters
+            _RETRY_CASES_SQL.format(
+                answers=answers, provisional=provisional, scope=scope
+            ),
+            parameters,
         )
     )
 
