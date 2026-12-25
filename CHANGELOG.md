@@ -166,6 +166,10 @@ brackets are GitHub issues.
   while its work, read again since, is not prepared yet. The change read
   "Planned" with no reason, or "Waiting to retry" although it was not tried
   again, for days where preparation failed (#2346).
+- When Library's counts could not be loaded, Try again now stays on screen,
+  with its keyboard focus, while the page reads them again on its own. It
+  disappeared until that read answered, in the finished run's box and in
+  Activity's Library progress (#2330).
 
 ## 0.39.0 — Owner trust (in progress)
 

@@ -30,6 +30,7 @@ import type {
   DecisionCommand,
   FieldCause,
   LibrarySearch,
+  LibraryProgressView,
   LibraryView,
   LibraryWorkView,
   PreparationView,
@@ -19486,6 +19487,43 @@ describe('Library progress in the finished run box', () => {
     await waitFor(() => expect(line).toHaveTextContent('2 of 3 works settled · 1 needs you'))
     expect(http.getLibraryProgress).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(line).toHaveFocus())
+  })
+
+  it('keeps Try again and its focus while the page reads the counts again (#2330)', async () => {
+    const http = createHttp()
+    http.getPreparation = vi.fn(async () => finished('completed_with_failures'))
+    let answer: ((view: LibraryProgressView) => void) | undefined
+    http.getLibraryProgress = vi
+      .fn<ReviewHttp['getLibraryProgress']>()
+      .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve
+          }),
+      )
+    const { queryClient } = renderRoute('/library?lens=all', http)
+    await waitFor(() =>
+      expect(progressLine()).toHaveTextContent('Library counts could not be loaded. Try again'),
+    )
+    const line = progressLine()
+    if (!line) throw new Error('no progress line')
+    const retry = within(line).getByRole('button', { name: 'Try again' })
+    retry.focus()
+    void queryClient.invalidateQueries({ queryKey: ['library', 'progress'] })
+    await waitFor(() => expect(answer).toBeDefined())
+    await new Promise((settled) => setTimeout(settled, 20))
+    expect(retry).toHaveFocus()
+    expect(line).toHaveTextContent('Library counts could not be loaded. Try again')
+    act(() => {
+      answer?.({
+        totals: { all: 3, attention: 1, clear: 2, notMatched: 0, failed: 0, flagged: 0, new: 0 },
+        libraries: [],
+        fields: [],
+      })
+    })
+    await waitFor(() => expect(line).toHaveTextContent('2 of 3 works settled · 1 needs you'))
+    expect(line).toHaveFocus()
   })
 
   it('leaves the line out on an earlier build, where the page offers Reload', async () => {
