@@ -36,6 +36,7 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.metadata_report import (
     GenerateMetadataReport,
     InspectionResult,
+    ReportRepository,
     TargetFile,
     TargetSnapshot,
 )
@@ -182,7 +183,7 @@ def test_a_library_author_with_a_mark_is_prepared(spelled: str, plain: str) -> N
     GenerateMetadataReport(
         target=FakeTarget([snapshot, snapshot]),
         inspector=FakeInspector(InspectionResult("c" * 64, ())),
-        repository_factory=lambda: reports,
+        repository_factory=lambda: cast("ReportRepository", reports),
         providers=(),
         connection=TargetConnectionConfiguration(
             "primary", "https://example.invalid", "/private/target"
@@ -328,7 +329,7 @@ def test_a_marked_library_title_still_backs_its_work_lookup(title: str) -> None:
         basis="target_metadata",
     )
     lane = metadata_discovery_plan(
-        TargetSnapshot("ebook", title, authors, fields=fields), (local_title,)
+        TargetSnapshot("ebook", title, (), fields=fields), (local_title,)
     ).lanes[0]
     candidate = ProviderCandidate(
         "edition",
