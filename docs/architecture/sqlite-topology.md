@@ -50,9 +50,9 @@ tables stay separate is recorded in
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
   also moves every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-response and
-  catalogue databases are created `0600` and must be owned by the runtime
-  user. The application and catalogue databases refuse a parent directory
+- **Owner-only files.** The application, session, provider-response,
+  provider-recovery and catalogue databases are created `0600` and must be
+  owned by the runtime user. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and
@@ -90,15 +90,21 @@ hold as much again before it spills to `/tmp`. Each generation has its own
 such connection, closed when its requests drain. Every other connection keeps
 SQLite's 2 MiB default.
 
+A sort is not the only use of `/tmp`. In a large library every Covers list
+read, in any of its views, builds its list of works there and frees it when it
+ends. The space grows with the number of works and with how many of them have
+a listed switch: about 3 MiB at 10,000 works with no cover writes, 7 MiB with
+a cover write for each, and 61 MiB at 50,000 works with one for each, against
+the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
+
 The Activity reader and the shadow preview use their own settings, described
 below.
 
-Three Python SQL functions are registered on every connection: `ml_casefold`,
-which folds case and spacing for search and browse keys,
-`ml_cover_consideration_current`, which decides cover currentness inside SQL,
-and `ml_value_flags`, which applies the Looks wrong rules to one report. The
-report browse-fact trigger calls `ml_casefold` and `ml_value_flags`, so a
-connection that has not registered them cannot insert a report.
+Connections register SQL functions: `ml_casefold` folds search and browse
+keys, `ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
+`ml_name_form_digest` key a name form, `ml_cover_consideration_current`
+decides cover currentness and `ml_pin_fingerprint` fingerprints a pin. A
+report insert needs the first four.
 
 ### Opening and file binding
 
@@ -135,7 +141,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Canonical immutable documents | Insert only; triggers refuse `UPDATE` and `DELETE` | `metadata_reports`, `metadata_report_cover_references`, `proposal_sets`, `level_proposal_sets`, `review_cases`, `review_case_level_offers`, `metadata_policy_drafts`, `description_advice_candidates` |
 | Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events` |
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
-| Derived facts | Written only by triggers, in the same statement or transaction as their source | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `proposal_set_browse_facts`, `review_attention_facts` |
+| Derived facts | Written only by triggers, in the same statement or transaction as their source | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control` |
 | Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_hold_steps`, `field_effect_authorities`, `field_effect_consents`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
 
@@ -234,7 +240,9 @@ canonical documents, not a cache and not an alternate authority.
   report (folded title, format, provider-limited flag and provider match
   state), one row per distinct folded author, and one
   `metadata_report_value_flags` row per Looks wrong finding (destination and
-  rule) on the report's title, authors or narrators.
+  rule) on the report's title, authors or narrators, and one
+  `metadata_report_name_forms` row per author or narrator form held as a
+  value, with its key and token.
 - `proposal_sets_project_browse_facts` records each proposal's resolved
   policy id.
 - `review_attention_facts` holds one row per current package, report and field
@@ -245,11 +253,11 @@ canonical documents, not a cache and not an alternate authority.
   currentness check
   ([ADR-0084](decisions/0084-persisted-attention-facts.md)).
 
-`browse_fact_identity` records the Unicode version the facts were folded
-under and the Looks wrong rule list the flags were derived by. Its one row is
-derived: open refuses any other version of either as another build's derived
-partition and names `regenerate-derived`, whether a Python upgrade changed
-Unicode data or a build changed the rule list.
+`browse_fact_identity` records the Unicode version the facts and name keys
+were folded under and the Looks wrong rule list the flags were derived by.
+Its one row is derived: open refuses any other version of either as another
+build's derived partition and names `regenerate-derived`, whether a Python
+upgrade changed Unicode data or a build changed the rule list.
 
 Open compares every derived relation with its canonical documents. A partial
 write, manual edit or interrupted projection refuses the database rather than
@@ -299,6 +307,10 @@ All application persistence goes through one re-entrant transaction scope
 - A consistent read uses a deferred `BEGIN`, so one response reads one
   snapshot. Library, Attention, Activity, policy preview and shadow preview
   read this way.
+- Any exception that ends the work rolls its scope back, not only the ones a
+  handler translates. An architecture test refuses a handler that rolls back
+  for some exceptions and lets others past. The other stores follow the same
+  rule.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
   proven. A full disk or an I/O fault makes SQLite end the whole transaction
@@ -381,7 +393,8 @@ rendered from. It grants no authority and feeds no write.
   a lower mark, a reused key or an unexplained count re-witnesses the table.
 - Each read re-verifies the next 256 insert-only rows in a rolling sweep,
   finding an in-place edit that keeps mark and count; a clean step also
-  renders 16 stored events again.
+  renders the next 16 events its witnesses or order rows name again, so an
+  event changed or removed in the file is found.
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
@@ -404,9 +417,16 @@ rendered from. It grants no authority and feeds no write.
 Trigger classification reads the live schema with `pragma_table_list`
 (SQLite 3.37 or later).
 
-Activity also keeps its last prepared counts and the permission check's plan
-examples (a read of at most 100 rows) on that connection and serves them only
-while the revision and file identity are unchanged. A refusal is never kept.
+Activity also keeps its last prepared counts, its count of stopped writes to
+retry and the permission check's plan examples (a read of at most 100 rows) on
+that connection. It serves them while the revision and file identity are
+unchanged, or when only Library visits have committed since (#2517): a visit
+writes `library_visit` alone, which none of the three reads. The visit reads the
+file's change counter and identity under its write lock and, once committed,
+records on the root binding that its commit alone followed. The reader compares
+the state it reads under its own shared lock. Any other commit, a file whose
+identity moved or a reader with no binding counts again. A refusal is never
+kept.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A
@@ -473,6 +493,9 @@ lock:
    journal sync leaves: an empty journal, an unsynced (zeroed) header, and one
    record torn at a write boundary at the end of an unsynced segment
    ([ADR-0078 Amendment 1](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-1-admit-what-a-killed-write-leaves-before-its-journal-sync-2026-11-26)).
+   It also admits the synced header without records that a commit's final
+   journal sync can leave, only as the last of two or more segments
+   ([Amendment 2](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-2-admit-a-synced-last-header-with-no-records-2026-12-25)).
 3. It copies the database and journal into an owner-only scratch directory,
    verifies the copies by digest, lets SQLite roll the copy back, and runs full
    read-only schema validation on the result.
@@ -636,15 +659,15 @@ See [Current book catalogue](../operations/catalogue.md).
 
 ## Changing the topology
 
-Every apparent duplication in the application database has a current consumer
-and a distinct authority, key, lifecycle or restart rule
+Every apparent duplication in the application database has a consumer and
+a distinct authority, key, lifecycle or restart rule
 ([ADR-0057](decisions/0057-sustain-explicit-sqlite-aggregate-topology.md)). A
 proposal to merge or remove tables must name the tables removed, the single
 transaction that keeps results equal, and how rollback, restart, stale
 currentness, idempotency, audit retention and exact-schema rejection still
-hold. A schema change to derived state only is a derived regeneration; a
-ledger change is a ledger migration, or a clean rebuild when it cannot keep
-its meaning ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
+hold. A derived change regenerates; a ledger change migrates, or rebuilds
+clean when it cannot keep its meaning
+([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
 To see which tables a bounded set of public tests writes, run:
 
@@ -652,8 +675,8 @@ To see which tables a bounded set of public tests writes, run:
 .venv/bin/python scripts/audit_sqlite_row_deltas.py
 ```
 
-It reports committed row-count deltas per table against a fresh schema. It
-cannot see update-only changes or rolled-back work.
+It reports committed row-count deltas per table against a fresh schema, so
+misses update-only changes and rolled-back work.
 
 ### Ledger and derived state
 
@@ -681,7 +704,9 @@ cannot see update-only changes or rolled-back work.
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
   again; since ledger format 4 a cover's row too, checked at the later case's
-  first complete comparison.
+  first complete comparison. `owner_library_edits` (format 8) holds an
+  unanswered field changed in the library after the product's last write or
+  keep, until answered (ADR-0085).
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a

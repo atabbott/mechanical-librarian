@@ -53,6 +53,7 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.name_variants import NameVariants
 from mechanical_librarian.application.operation_admission import (
     AdmissionClosedError,
     OperationAdmission,
@@ -761,6 +762,7 @@ class ReviewApplication:
         identifier_import: IdentifierImportService | None = None,
         duplicates: DuplicateWorks | None = None,
         restore_point_lapse: RestorePointLapse | None = None,
+        name_variants: NameVariants | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -770,6 +772,9 @@ class ReviewApplication:
         self._browse = browse
         self._browse_observation = browse_observation
         self._admission = admission or OperationAdmission()
+        # Draining ends the files still being produced. Reads already accepted
+        # are answered until the application stops (#2627).
+        self._browse_draining = False
         self._browse_closed = False
         self._browse_lifetime = Condition()
         self._active_browses = 0
@@ -808,6 +813,7 @@ class ReviewApplication:
         self._identifier_import = identifier_import
         self._duplicates = duplicates
         self._restore_point_lapse = restore_point_lapse
+        self._name_variants = name_variants
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1375,6 +1381,12 @@ class ReviewApplication:
                 )
             )
             raise ReviewApplicationError(code) from error
+        except CoverConsiderationError as error:
+            # Another save published its cover rules after this one read them,
+            # so its revision is out of date too (#2628).
+            raise ReviewApplicationError(
+                "settings_stale" if error.code == "stale" else "settings_unavailable"
+            ) from error
         except Exception as error:
             raise ReviewApplicationError("settings_unavailable") from error
 
@@ -1461,7 +1473,7 @@ class ReviewApplication:
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
         with self._browse_lifetime:
-            self._browse_closed = True
+            self._browse_draining = True
         self._updates.close()
         if isinstance(self._field_application, ContinuousGuardedApplication):
             self._field_application.close_admission()
@@ -1479,7 +1491,7 @@ class ReviewApplication:
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
         with self._browse_lifetime:
-            self._browse_closed = True
+            self._browse_draining = self._browse_closed = True
         # Every shutdown step below must be attempted even after an earlier one
         # fails, or a background lane keeps running past the point the owner
         # asked it to stop. The five collectors are broad because the steps are
@@ -1837,6 +1849,55 @@ class ReviewApplication:
             check_active,
         )
 
+    def _require_name_variants(self) -> NameVariants:
+        if self._name_variants is None:
+            raise ReviewApplicationError("unavailable")
+        return self._name_variants
+
+    def name_variants(
+        self, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        """Each library's names held under several forms, read-only (#1522)."""
+        names = self._require_name_variants()
+        return self._browse_serialized(
+            lambda: names.summary(self._library_labels()), check_active
+        )
+
+    def name_groups(
+        self,
+        connection: str,
+        library: str,
+        role: str,
+        cursor: str | None,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        names = self._require_name_variants()
+        return self._browse_serialized(
+            lambda: names.groups(
+                self._library_labels(), connection, library, role, cursor
+            ),
+            check_active,
+        )
+
+    def name_works(
+        self,
+        connection: str,
+        library: str,
+        role: str,
+        form: str,
+        cursor: str | None,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        names = self._require_name_variants()
+        return self._browse_serialized(
+            lambda: names.works(
+                self._library_labels(), connection, library, role, form, cursor
+            ),
+            check_active,
+        )
+
     def library_progress(
         self, *, check_active: Callable[[], None] | None = None
     ) -> dict[str, object]:
@@ -2191,7 +2252,7 @@ class ReviewApplication:
         or nobody has read for a minute, whatever the response does.
         """
         with self._browse_lifetime:
-            if self._browse_closed:
+            if self._browse_draining:
                 raise ReviewApplicationError("unavailable")
             self._active_browses += 1
 
@@ -2210,7 +2271,7 @@ class ReviewApplication:
             if reader is None:
                 raise ReviewApplicationError("unavailable")
             stream = reader.activity_write_plan_file(
-                format, lambda: self._browse_closed, labels
+                format, lambda: self._browse_draining, labels
             )
         except BaseException:
             release()
@@ -2304,9 +2365,14 @@ class ReviewApplication:
         application = self._field_application
         if operation == "status":
             return self.serialized(lambda: application.status(plan_id).to_data())
-        if operation == "apply":
-            return application.apply(plan_id).to_data()
-        return application.reconcile(plan_id).to_data()
+        with (
+            application.write_turn()
+            if isinstance(application, ContinuousGuardedApplication)
+            else nullcontext()
+        ):
+            if operation == "apply":
+                return application.apply(plan_id).to_data()
+            return application.reconcile(plan_id).to_data()
 
     def _set_field_effect_paused(self, paused: bool) -> None:
         if self._field_application is None:
@@ -3004,6 +3070,7 @@ def compose_review_application(
         # Each mount's service path, so a copy's path reads as the service
         # names it (#1342).
         duplicates=DuplicateWorks(library_store, mount_paths or {}),
+        name_variants=NameVariants(library_store),
         identifier_import=None
         if owner_search is None
         else IdentifierImportService(

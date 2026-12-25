@@ -359,9 +359,18 @@ SHA-256, the projector file, the context size and the slot count. When no
 request goes to OpenRouter it also prints "Nothing goes to OpenRouter: every
 request goes to your own server."
 
-All of this goes into `plan.json`, `result.json` and the confirmation code,
-with file names only and no paths. A different model file, projector file or
-server setting needs a new preflight.
+The preflight also records the server's chat template, the text llama.cpp
+uses to turn each request into the model's prompt. It does not print the
+template, and it records only the template's SHA-256. A server that reports
+no chat template is refused as one this tool cannot read. A model or
+projector file that changes while the preflight reads it is refused too.
+Wait until any download or copy of the file has finished, then run the
+preflight again.
+
+What the preflight prints and the template's SHA-256 go into `plan.json`,
+`result.json` and the confirmation code, with file names only and no paths.
+A different model file, projector file, chat template or server setting
+needs a new preflight.
 
 Requests to the server cost nothing, and the spending cap counts only
 OpenRouter requests. Each request to the server uses temperature 0 and seed 0
@@ -371,10 +380,13 @@ app's own checks then admit or refuse each reply, as for any other model.
 ### If the server changes
 
 Before every request to it, the run checks that the server still reports the
-same model, build and settings, and that both files have the same size and
-modification time. Any change stops the run with `server_changed`. Start the
-server again as it was, or run the preflight again to qualify what it serves
-now.
+same model, build, settings and chat template. It also checks that the model
+and projector files are the files the preflight read, with nothing changed
+since. A file that was replaced or edited stops the run even if it has the
+same size and modification time. So does a file that was moved, or one whose
+permissions changed. Any change stops the run with `server_changed`. If the
+server changed, start it again as it was. If a file changed, run the
+preflight again to qualify what the server serves now.
 
 ### One sitting
 

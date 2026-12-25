@@ -8059,7 +8059,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert title["decision_actions"] == []
             assert not title["needs_attention"]
             assert (
-                "Automatic is paused, so this field is waiting for you."
+                "Automatic is paused, so this field needs your choice."
                 == title["classification_reason"]
             )
             library = repository.read_review_library(None, 50, 0, "needs_attention")
@@ -8086,7 +8086,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             )
             assert attention.total == projected["total"]
             assert ["subtitle"] == [item["destination"] for item in projected["items"]]
-            assert "Automatic is paused, so this field is waiting for you." == next(
+            assert "Automatic is paused, so this field needs your choice." == next(
                 item["classification_reason"]
                 for item in projected["items"]
                 if item["destination"] == "subtitle"
@@ -10396,6 +10396,16 @@ def test_image_unavailable_isbn_persists_exact_owner_authority(
             "target_work_contradicted",
             "The sources suggest this value belongs to a different work.",
         ),
+        (
+            "file_source",
+            "file_isbn_unqualified",
+            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+        (
+            "file_page",
+            "file_page_isbn_unqualified",
+            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        ),
     ],
 )
 def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
@@ -10410,6 +10420,7 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         _claim,
         _target_work_candidate,
         _target_work_report,
+        file_stated_isbn_report,
     )
     from tests.support.provider_recovery_rail import provider_failure_report
 
@@ -10440,6 +10451,11 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         category, option, destination = "series", "primary_narrative", "series"
     elif scenario == "edition":
         report = synopsis_report()
+        category, option, destination = "isbn_form", "preserve_exact", "isbn"
+    elif scenario in {"file_source", "file_page"}:
+        # A file-stated ISBN is held until its own qualification record
+        # exists (#2253).
+        report = file_stated_isbn_report(scenario.removeprefix("file_"))
         category, option, destination = "isbn_form", "preserve_exact", "isbn"
     elif scenario == "unqualified":
         report = corroborated_audiobook_report()
@@ -10567,6 +10583,94 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         assert field["automatic_decision"] is None
         assert repository._connection.total_changes == changes
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
+@pytest.mark.parametrize("recorded", ("source", "page"))
+def test_each_file_isbn_case_is_qualified_by_its_own_record(
+    tmp_path, monkeypatch, recorded, option
+):
+    """A record for one case decides its fills and leaves the other held (#2253)."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.automatic_decisions import _automatic_decisions
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    monkeypatch.setattr(
+        rich_metadata_qualification,
+        "FILE_STATED_ISBN_QUALIFICATION_SHA256"
+        if recorded == "source"
+        else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+        "7" * 64,
+    )
+    held = {"source": "file_isbn_unqualified", "page": "file_page_isbn_unqualified"}
+    for case in ("source", "page"):
+        path = tmp_path / f"{case}.sqlite"
+        with closing(open_repository(path)) as repository:
+            decisions = _automatic_decisions(
+                SimpleNamespace(repository=repository),
+                file_stated_isbn_report(case),
+                "isbn_form",
+                option,
+                qualified=True,
+            )
+            case_id = repository._connection.execute(
+                "SELECT review_case_id FROM review_cases"
+            ).fetchone()[0]
+            document = repository.read_current_review_case(
+                case_id, None
+            ).final_outcome_document
+            assert document is not None
+            field = next(
+                value
+                for value in ShadowOutcomeSet.from_json(document).outcomes
+                if value.destination == "isbn"
+            )
+            isbn = [value for value in decisions if value.destination == "isbn"]
+            if case == recorded:
+                assert ("candidate", "unique_supported_candidate") == (
+                    field.disposition,
+                    field.reason_code,
+                )
+                (decision,) = isbn
+                authority = repository.field_effect_authority_source(decision)
+                assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
+                    "decision_value"
+                ]
+            else:
+                assert ("abstention", held[case], None) == (
+                    field.disposition,
+                    field.reason_code,
+                    field.candidate_id,
+                )
+                assert [] == isbn
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_a_held_file_isbn_under_ask_is_the_owners_as_before(tmp_path, case):
+    """Ask still leaves the field to the owner with no held reason (#2253)."""
+    from contextlib import closing
+
+    from tests.support.audiobook_reports import publish_audiobook_preview
+    from tests.support.proposal_evidence import file_stated_isbn_report
+
+    with closing(open_repository(tmp_path / "ask.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository, file_stated_isbn_report(case), (), preview=True
+        )
+        outcome = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+        field = next(value for value in outcome.outcomes if value.destination == "isbn")
+        assert ("manual", "no_eligible_action") == (
+            field.disposition,
+            field.reason_code,
+        )
+        assert field.candidate_id is not None
 
 
 @pytest.mark.parametrize(

@@ -146,6 +146,67 @@ def test_qualification_compares_rank_to_an_independent_expected_order() -> None:
     assert summary["passed"] is False
 
 
+def test_qualification_counts_every_uncollapsed_or_unready_packet() -> None:
+    candidate = _candidate("candidate_a", "verified_work_match", 0)
+    case = CoverQualificationCase(
+        candidates=(candidate,),
+        expected_identity=((candidate.reference, candidate.identity),),
+        expected_order=(candidate.reference,),
+        expected_recommendation=None,
+        provider_fetching=True,
+        expected_ready=True,
+        duplicates_collapsed=False,
+    )
+
+    summary = qualify_cover_election("holdout_a", (case,) * 10)
+
+    assert summary["duplicate_collapse_failures"] == 10
+    assert summary["readiness_disagreements"] == 10
+    assert summary["passed"] is False
+
+
+def _expectation(**change: Any) -> CoverQualificationCase:
+    candidate = _candidate("candidate_a", "verified_work_match", 0)
+    values: dict[str, Any] = dict(
+        candidates=(candidate,),
+        expected_identity=((candidate.reference, candidate.identity),),
+        expected_order=(candidate.reference,),
+        expected_recommendation=candidate.reference,
+        provider_fetching=False,
+        expected_ready=True,
+        duplicates_collapsed=True,
+    )
+    return CoverQualificationCase(**(values | change))
+
+
+@pytest.mark.parametrize(
+    ("cohort", "cases"),
+    (
+        ("holdout_c", ()),
+        ("development", [_expectation()]),
+        ("development", (_expectation(expected_order=("candidate_a",) * 2),)),
+        (
+            "development",
+            (_expectation(expected_order=(), expected_recommendation=None),),
+        ),
+        ("development", (_expectation(expected_ready=False),)),
+    ),
+    ids=(
+        "unknown-cohort",
+        "cases-not-a-tuple",
+        "order-repeats-a-cover",
+        "order-omits-a-confirmed-cover",
+        "unready-with-a-recommendation",
+    ),
+)
+def test_qualification_refuses_malformed_input_and_expectations(
+    cohort: str, cases: Any
+) -> None:
+    qualify_cover_election("development", (_expectation(),))
+    with pytest.raises(ValueError):
+        qualify_cover_election(cohort, cases)
+
+
 def test_prospective_target_states_separate_owner_readiness_from_automatic_choice() -> (
     None
 ):

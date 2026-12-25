@@ -15,7 +15,10 @@ from typing import Any, cast
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.application.catalogue import UNTITLED_CATALOGUE_TITLE
+from mechanical_librarian.application.catalogue import (
+    UNTITLED_CATALOGUE_TITLE,
+    UNTITLED_CATALOGUE_TITLES,
+)
 from mechanical_librarian.application.duplicate_works import DuplicateWorks
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
@@ -185,10 +188,12 @@ def test_without_a_catalogue_nothing_is_compared(tmp_path: Path) -> None:
     assert (body["groups"], body["pairs"], body["left_out"]) == ([], [], 0)
 
 
+@pytest.mark.parametrize("untitled", sorted(UNTITLED_CATALOGUE_TITLES))
 def test_items_the_service_gave_no_title_are_never_one_work(
-    library: DuplicateLibrary,
+    library: DuplicateLibrary, untitled: str
 ) -> None:
-    untitled = UNTITLED_CATALOGUE_TITLE
+    # The former placeholder stays in rows catalogued before it was reworded.
+    assert UNTITLED_CATALOGUE_TITLE in UNTITLED_CATALOGUE_TITLES
     library.scan(
         Copy("first", title=untitled, classification="needs-attention"),
         Copy("second", title=untitled, classification="needs-attention"),

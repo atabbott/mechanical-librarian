@@ -242,8 +242,8 @@ def test_untrimmed_title_is_retained_as_attention_without_hiding_valid_sibling()
     assert [
         (entry.item_id, entry.title, entry.classification) for entry in entries
     ] == [
-        ("invalid", "Untitled item requiring attention", "needs-attention"),
-        ("surrogate", "Untitled item requiring attention", "needs-attention"),
+        ("invalid", "Untitled work", "needs-attention"),
+        ("surrogate", "Untitled work", "needs-attention"),
         ("untrimmed", "Needs attention", "needs-attention"),
         ("valid", "Title", "singular-supported"),
     ]
@@ -821,7 +821,7 @@ def test_an_unread_item_is_named_from_the_detail_then_the_listing() -> None:
     ] == [
         ("detail", "Detail title", ("Ada",), 4, "no_media"),
         ("listing", "Listing title", (), 0, "changed"),
-        ("unnamed", "Untitled item requiring attention", (), 1, "changed"),
+        ("unnamed", "Untitled work", (), 1, "changed"),
     ]
 
 
@@ -946,6 +946,95 @@ def test_library_conditions_are_named_for_the_whole_library(
     with pytest.raises(CatalogueLibraryError) as raised:
         reader.read_library("primary", _library(), 10)
     assert raised.value.code == code
+
+
+def _paged_reader(
+    listed: list[str], total: int
+) -> tuple[AudiobookshelfCatalogueReader, list[int]]:
+    """A reader over a library that lists `listed` and counts `total`."""
+    pages: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/libraries":
+            return httpx.Response(
+                200, json={"libraries": [{"id": "library-1", "mediaType": "book"}]}
+            )
+        if request.url.path.endswith("/items"):
+            page = int(request.url.params["page"])
+            limit = int(request.url.params["limit"])
+            pages.append(page)
+            return httpx.Response(
+                200,
+                json={
+                    "total": total,
+                    "results": [
+                        {"id": value, "libraryId": "library-1", "updatedAt": 1}
+                        for value in listed[page * limit : (page + 1) * limit]
+                    ],
+                },
+            )
+        return httpx.Response(200, json=_item(request.url.path.rsplit("/", 1)[1]))
+
+    return (
+        AudiobookshelfCatalogueReader(
+            client_factory=lambda _: httpx.Client(
+                transport=httpx.MockTransport(handler), base_url="https://abs.invalid"
+            ),
+            mounts={},
+            maximum_bytes=65_536,
+            timeout_seconds=1,
+        ),
+        pages,
+    )
+
+
+@pytest.mark.parametrize(
+    ("listed", "total", "pages"),
+    (
+        (18, 17, [0]),
+        (18, 0, [0]),
+        (100, 99, [0, 1]),
+        (101, 100, [0, 1]),
+        (205, 100, [0, 1, 2]),
+        (100, 100, [0, 1]),
+        (0, 0, [0]),
+    ),
+)
+def test_a_count_at_or_below_the_list_reads_every_listed_book(
+    listed: int, total: int, pages: list[int]
+) -> None:
+    names = [f"item-{value}" for value in range(listed)]
+    reader, asked = _paged_reader(names, total)
+
+    entries = reader.read_library("primary", _library(), 10_000)
+
+    assert names == [entry.item_id for entry in entries]
+    assert pages == asked
+
+
+@pytest.mark.parametrize(
+    ("listed", "total", "remaining", "code"),
+    (
+        ([f"item-{value}" for value in range(17)], 18, 10_000, "response_unreadable"),
+        ([f"item-{value}" for value in range(100)], 101, 10_000, "response_unreadable"),
+        ([f"item-{value}" for value in range(18)], 17, 17, "library_too_large"),
+        (
+            [*(f"item-{value}" for value in range(100)), "item-99"],
+            101,
+            10_000,
+            "response_unreadable",
+        ),
+    ),
+    ids=("short_list", "short_second_page", "over_capacity", "repeated_book"),
+)
+def test_an_incomplete_or_repeated_list_is_refused_whole(
+    listed: list[str], total: int, remaining: int, code: str
+) -> None:
+    reader, _ = _paged_reader(listed, total)
+
+    with pytest.raises(CatalogueLibraryError) as raised:
+        reader.read_library("primary", _library(), remaining)
+    assert code == raised.value.code
 
 
 def test_path_only_mapping_matches_item_identity_and_enforces_relative_bounds() -> None:

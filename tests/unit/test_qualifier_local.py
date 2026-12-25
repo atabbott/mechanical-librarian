@@ -6,8 +6,11 @@ No test reaches a model: the llama.cpp server and OpenRouter are both
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -47,6 +50,7 @@ class Server:
             "model_path": str(model),
             "model_ftype": "Q4_K_M",
             "build_info": "b7000-abcdef0",
+            "chat_template": "{{ messages }}",
             "total_slots": 1,
             "modalities": {"vision": True, "audio": False},
             "default_generation_settings": {"n_ctx": 65536},
@@ -184,6 +188,7 @@ def test_a_local_candidate_is_scored_on_every_task_with_its_identity(
     expected = {
         "alias": ALIAS,
         "build": "b7000-abcdef0",
+        "chat_template_sha256": hashlib.sha256(b"{{ messages }}").hexdigest(),
         "context": 65536,
         "deadline_seconds": 600,
         "model_file": {
@@ -351,6 +356,103 @@ def test_a_model_file_that_changes_mid_run_stops_it(
     assert result["stopped"] == "server_changed"
 
 
+def test_a_replaced_file_with_the_same_size_and_time_stops_the_run(
+    sealed: Path,
+    key_file: Path,
+    files: tuple[Path, Path],
+    server: Server,
+    tmp_path: Path,
+) -> None:
+    model = files[0]
+    before = model.stat()
+
+    def replace_file(count: int) -> None:
+        if count == 1:
+            other = model.with_suffix(".new")
+            other.write_bytes(b"GGUF synthetic model weightz")  # same size
+            os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+            other.replace(model)
+
+    server.on_post = replace_file
+    _code_, _text, result, _preflight = _run(
+        _options(sealed, files[1], key_file=key_file),
+        tmp_path / "run",
+        Both(server, Fake()),
+    )
+    assert (model.stat().st_size, model.stat().st_mtime_ns) == (
+        before.st_size,
+        before.st_mtime_ns,
+    )
+    assert result["stopped"] == "server_changed"
+
+
+def test_a_file_edited_in_place_with_its_time_put_back_stops_the_run(
+    sealed: Path,
+    key_file: Path,
+    files: tuple[Path, Path],
+    server: Server,
+    tmp_path: Path,
+) -> None:
+    model = files[0]
+    seen: list[os.stat_result] = []
+
+    def edit_in_place(count: int) -> None:
+        if count == 1:
+            before = model.stat()
+            seen.append(before)
+            time.sleep(0.01)
+            with model.open("r+b") as stream:
+                stream.write(b"g")
+            os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    server.on_post = edit_in_place
+    _code_, _text, result, _preflight = _run(
+        _options(sealed, files[1], key_file=key_file),
+        tmp_path / "run",
+        Both(server, Fake()),
+    )
+    after = model.stat()
+    (before,) = seen
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+    assert after.st_ctime_ns != before.st_ctime_ns
+    assert result["stopped"] == "server_changed"
+
+
+def test_another_chat_template_mid_run_stops_it(
+    sealed: Path,
+    key_file: Path,
+    files: tuple[Path, Path],
+    server: Server,
+    tmp_path: Path,
+) -> None:
+    def change_template(count: int) -> None:
+        if count == 1:
+            server.props = {**server.props, "chat_template": "{{ other }}"}
+
+    server.on_post = change_template
+    _code_, _text, result, _preflight = _run(
+        _options(sealed, files[1], key_file=key_file),
+        tmp_path / "run",
+        Both(server, Fake()),
+    )
+    assert result["stopped"] == "server_changed"
+    template = result["candidate"]["server"]["chat_template_sha256"]
+    assert template == hashlib.sha256(b"{{ messages }}").hexdigest()
+
+
+def test_a_file_that_changes_while_it_is_read_is_refused(
+    files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = files[1].stat()
+    monkeypatch.setattr(ql.os, "stat", lambda _path: other)
+    with pytest.raises(ql.LocalRefused, match="changed while the preflight read it"):
+        ql.read_model_file(files[0], "model file")
+
+
 def test_the_code_covers_the_model_file(
     sealed: Path, key_file: Path, files: tuple[Path, Path], server: Server
 ) -> None:
@@ -359,7 +461,9 @@ def test_the_code_covers_the_model_file(
     _status, first = _main(["preflight", *options], both)
     files[0].write_bytes(b"GGUF synthetic model weightz")  # same size
     _status, second = _main(["preflight", *options], both)
-    assert _code(first) != _code(second)
+    server.props = {**server.props, "chat_template": "{{ other }}"}
+    _status, third = _main(["preflight", *options], both)
+    assert len({_code(first), _code(second), _code(third)}) == 3
 
 
 # -------------------------------------------------------------- the replies
@@ -598,6 +702,8 @@ def test_the_preflight_refuses_a_server_it_cannot_use(
     no_projector = _options(sealed, None, key_file=key_file)
     assert "--local-projector-file" in _refused(["preflight", *no_projector], both)
     server.props = {"build_info": "b1"}
+    assert "not a llama.cpp server" in _refused(["preflight", *options], both)
+    server.props = {**Server(files[0]).props, "chat_template": ""}
     assert "not a llama.cpp server" in _refused(["preflight", *options], both)
     server.props = {**Server(files[0]).props, "model_path": str(files[0]) + ".gone"}
     assert "could not be read" in _refused(["preflight", *options], both)

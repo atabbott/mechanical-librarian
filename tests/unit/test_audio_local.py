@@ -429,6 +429,55 @@ def test_embedded_cover_is_a_presence_fact_with_its_surface() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("title", "kept"),
+    (
+        ("a" * 290, "a" * 280),
+        ("a" * 279 + " " + "b" * 10, "a" * 279),
+        ("a" * 278 + " b " + "c" * 10, "a" * 278 + " b"),
+    ),
+    ids=("inside_a_word", "after_a_space", "before_a_space"),
+)
+def test_a_chapter_title_past_its_width_is_cut_and_its_row_kept(
+    title: str, kept: str
+) -> None:
+    """Where the cut lands must not decide whether the chapter exists."""
+    interpretation = _read(
+        _probe(
+            chapters=[
+                {"start_time": "0.000", "end_time": "2.000", "tags": {"title": title}},
+                {"start_time": "2.000", "end_time": "4.000", "tags": {"title": "Two"}},
+            ]
+        )
+    )
+
+    assert [value.title for value in interpretation.chapters] == [kept, "Two"]
+    assert interpretation.chapter_rows_omitted is False
+
+
+@pytest.mark.parametrize(
+    "stated",
+    ("x" * 281, "mp4a\x01", "\u202emp4a"),
+    ids=("past_the_width", "control", "direction_override"),
+)
+@pytest.mark.parametrize(
+    "header", ("codec_name", "codec_tag_string"), ids=("codec", "codec_tag")
+)
+def test_a_header_value_the_container_facts_cannot_hold_is_absent(
+    header: str, stated: str
+) -> None:
+    """One unprojectable header is one absent fact, never a failed child."""
+    stream = {"codec_type": "audio", "codec_name": "aac", "codec_tag_string": "mp4a"}
+    interpretation = _read(_probe(streams=[{**stream, header: stated}]))
+
+    assert interpretation.outcome is AudioInspectionOutcome.SUCCESS
+    facts = interpretation.container_facts
+    assert facts is not None
+    assert (facts.codec, facts.codec_tag) == (
+        (None, "mp4a") if header == "codec_name" else ("aac", None)
+    )
+
+
 def test_absent_cover_carries_no_surface() -> None:
     interpretation = _read(_probe())
 
@@ -769,6 +818,43 @@ def test_oversized_tag_values_are_dropped_rather_than_truncated() -> None:
     )
 
     assert _values(interpretation, AudioInspectionField.CONTRIBUTOR) == set()
+
+
+@pytest.mark.parametrize(
+    "marker",
+    (
+        "unsafe-source-text-sha256:" + "0" * 64,
+        "oversized-source-text-sha256:" + "f" * 64,
+    ),
+    ids=("unsafe", "oversized"),
+)
+def test_a_value_shaped_like_a_withheld_text_marker_is_not_a_fact(marker: str) -> None:
+    """A claim reads that shape as its own marker, never as what a file said."""
+    interpretation = _read(
+        _probe(tags={"narrator": marker, "series": marker, "comment": marker}),
+        sidecars=(
+            AudioSidecar(
+                AudioEvidenceSurface.SIDECAR_NFO,
+                "book.nfo",
+                f"Narrator: {marker}\nSeries: Synthetic Series\n",
+            ),
+        ),
+    )
+
+    assert interpretation.outcome is AudioInspectionOutcome.SUCCESS
+    observed = {value.observed_value for value in _all_facts(interpretation)}
+    assert marker not in observed
+    assert "Synthetic Series" in observed
+    with pytest.raises(ValueError, match="malformed"):
+        AudioInspectionFact(
+            AudioInspectionField.CONTRIBUTOR,
+            _SOURCE,
+            marker,
+            marker,
+            marker,
+            AudioEvidenceSurface.MP4_ILST,
+            role="narrator",
+        )
 
 
 @pytest.mark.parametrize("width", (270, 271, 279, 280))

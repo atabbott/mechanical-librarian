@@ -35,7 +35,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_role_projection,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
-from mechanical_librarian.domain.metadata_report import normalize_title
+from mechanical_librarian.domain.metadata_report import normalize_file_title
 
 _PACKAGE_FIELDS = {
     EpubPackageField.TITLE: EpubInspectionField.TITLE,
@@ -271,7 +271,7 @@ def package_facts(
             EpubInspectionField.TITLE,
             EpubInspectionField.SUBTITLE,
         }:
-            canonical = normalize_title(observed)
+            canonical = normalize_file_title(observed)
         if canonical is not None and field is EpubInspectionField.DESCRIPTION:
             # Read once, as every description is (#1424).
             shown = stated_description(canonical)
@@ -596,16 +596,28 @@ def rear_facts(
             eligible_ordinals,
         )
         bibliographic_owners: list[tuple[int, EpubInspectionField, str]] = []
+        # The whole line read before this one, for a format label above an
+        # ISBN anywhere on it.
+        previous_line = ""
         for element in projection.elements:
             if element.ordinal in promotion_exclusions:
                 continue
             is_ancestor = element.ordinal in parents
             value = " ".join(element.exact_text.split())
+            line_before, previous_line = (
+                (previous_line, previous_line)
+                if is_ancestor
+                else (previous_line, value)
+            )
             if not value or len(value) > 280:
                 continue
             try:
                 value = validate_projection_text(value, "rear-spine cue", 280)
             except EvidenceValueError:
+                continue
+            if _SENTINEL.search(value) is not None:
+                # Text holding the withheld-text marker is skipped like
+                # other unsafe text, so no value is mistaken for one.
                 continue
             field = canonical = None
             role = None
@@ -635,10 +647,9 @@ def rear_facts(
             if is_ancestor and not admitted_cue:
                 continue
             if element.semantics & {"title", "fulltitle"} and not bibliographic_label:
-                field, canonical = (
-                    EpubInspectionField.TITLE,
-                    normalize_title(value),
-                )
+                # A title this product cannot keep is left out (#2522).
+                canonical = normalize_file_title(value)
+                field = None if canonical is None else EpubInspectionField.TITLE
             elif element.semantics & {"contributor"} and not any(
                 credit[0] is opening.OpeningField.CONTRIBUTOR for credit in credits
             ):
@@ -714,12 +725,20 @@ def rear_facts(
                     )
                 except EvidenceValueError:
                     continue
+                indicia_canonical = (
+                    # A subtitle this product cannot keep is left out (#2522).
+                    normalize_file_title(indicia_value)
+                    if inspection_field is EpubInspectionField.SUBTITLE
+                    else opening._normal(indicia_value, indicia.field)
+                )
+                if indicia_canonical is None:
+                    continue
                 facts.append(
                     EpubInspectionFact(
                         inspection_field,
                         report.source_fingerprint,
                         indicia_value,
-                        opening._normal(indicia_value, indicia.field),
+                        indicia_canonical,
                         supporting_context,
                         "not_applicable",
                         "not_applicable",
@@ -822,6 +841,14 @@ def rear_facts(
                     continue
                 isbn = opening._normal(match.group(0), opening.OpeningField.IDENTIFIER)
                 if len(isbn) in {10, 13} and opening._isbn_valid(isbn):
+                    # The back is not read for which edition a label names, so
+                    # any format named on the line or the one before leaves the
+                    # ISBN ambiguous rather than unlabelled (#2253).
+                    labelled = any(
+                        label.search(text)
+                        for label in (opening._EBOOK_LABEL, opening._PRINT_LABEL)
+                        for text in (value, line_before)
+                    )
                     facts.append(
                         EpubInspectionFact(
                             EpubInspectionField.ISBN,
@@ -830,8 +857,8 @@ def rear_facts(
                             isbn,
                             value,
                             f"valid_isbn_{len(isbn)}",
-                            "unknown",
-                            "unlabelled",
+                            "ambiguous" if labelled else "unknown",
+                            "ambiguous" if labelled else "unlabelled",
                             "opening_matter",
                             rear_provenance=provenance,
                         )

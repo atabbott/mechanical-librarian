@@ -57,8 +57,14 @@ disabled and reports how to recover.
 
 ## Release qualification
 
-All CI gates pass; upgrades from every supported prior release pass; a backup
-and restore drill passes; container security and secret-isolation tests pass;
+All CI gates pass; upgrades from every supported prior release pass
+(`scripts/upgrade_rehearsal.py`, once per release, with that release as
+`--previous-source-sha`); a backup
+and restore drill passes (`scripts/backup_restore_drill.py`, with the previous
+release as `--previous-source-sha`; when that release has the candidate's
+`DERIVED_VERSION` and `LEDGER_FORMAT_VERSION` its rollback case reports not
+applicable, so run it again with the newest earlier release where either
+differs, to roll back through a restore point); container security and secret-isolation tests pass;
 synthetic end-to-end curation passes; documentation matches the artifacts; and
 the release candidate has run in report-only mode before production writes are
 recommended.

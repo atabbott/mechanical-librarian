@@ -45,6 +45,7 @@ from mechanical_librarian.application import regenerate_derived
 from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -63,6 +64,7 @@ from mechanical_librarian.application.regenerate_derived import (
     wait_for_upgrade,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.infrastructure.first_boot import FirstBootError
 from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain
@@ -174,9 +176,9 @@ _RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "title")
 
 
 class _Session:
-    """An admitted database; `fail` names the step that raises `error`. A
-    run reads the store's libraries, inspects and regenerates, always with
-    the flag."""
+    """An admitted database; `fail` names the step that raises `error`, and
+    `unreleased` is what its release raises after it. A run reads the
+    store's libraries, inspects and regenerates, always with the flag."""
 
     def __init__(
         self,
@@ -188,6 +190,7 @@ class _Session:
         fail: str | None = None,
         error: BaseException | None = None,
         reset: ResetPending | None = None,
+        unreleased: BaseException | None = None,
     ) -> None:
         self.current = current
         self.free = free
@@ -196,6 +199,7 @@ class _Session:
         self.inspection = Inspection((_RESUME,), (), False, reset)
         self.fail = fail
         self.error = error
+        self.unreleased = unreleased
         self.calls: list[str] = []
 
     def _call(self, step: str) -> None:
@@ -235,8 +239,14 @@ class _Session:
         assert inspection is self.inspection
         self._call("regenerate")
 
+    def rebuilt_at_start(self) -> bool:
+        self._call("rebuilt_at_start")
+        return False
+
     def close(self) -> None:
         self._call("close")
+        if self.unreleased is not None:
+            raise self.unreleased
 
 
 class _Store:
@@ -247,7 +257,8 @@ class _Store:
         self.refusals = list(refusals)
         self.admitted = 0
 
-    def admit(self) -> _Session:
+    def admit(self, *, refused: bool = False) -> _Session:
+        assert refused is False
         self.admitted += 1
         if self.refusals:
             raise self.refusals.pop(0)
@@ -320,7 +331,7 @@ def test_the_report_never_stops_a_start(
     """With the flag the run never stops at its report; were it to, the
     start would show `stopped` rather than serve what it did not do."""
     monkeypatch.setattr(
-        regenerate_derived, "_run", lambda *_arguments: Outcome("report")
+        regenerate_derived, "_run", lambda *_arguments, **_keywords: Outcome("report")
     )
     session = _Session()
     assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
@@ -331,17 +342,18 @@ def test_the_run_is_the_commands_own_with_the_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The start calls `_run` once, with `retire_pending` True and the
-    configuration it was given; it has no step of its own."""
+    configuration it was given, as for a database the open has not refused;
+    it has no step of its own."""
     seen: list[tuple[object, ...]] = []
 
-    def run(*arguments: object) -> Outcome:
-        seen.append(arguments)
+    def run(*arguments: object, **keywords: object) -> Outcome:
+        seen.append((*arguments, keywords))
         return Outcome("nothing_to_do")
 
     monkeypatch.setattr(regenerate_derived, "_run", run)
     session = _Session()
     assert _upgrade(_Store(session), grace_seconds=0) is None
-    assert seen == [(session, True, _store_mode, None)]
+    assert seen == [(session, True, _store_mode, None, {"refused": False})]
 
 
 @pytest.mark.parametrize(
@@ -351,7 +363,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         (RegenerationRefusal(Refusal.INTEGRITY), Waiting.INTEGRITY),
         (RegenerationRefusal(Refusal.BACKUP_UNSAFE), Waiting.BACKUP_UNSAFE),
         (RegenerationRefusal(Refusal.NO_DATABASE), None),
-        (RegenerationRefusal(Refusal.LEDGER_ALTERED), None),
         (RegenerationRefusal(Refusal.BACKUP_MISMATCH), Waiting.STOPPED),
         (LedgerFromNewerBuild(), Waiting.NEWER_BUILD),
         (LedgerRebuildRequired(), None),
@@ -367,7 +378,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         "integrity",
         "backup_unsafe",
         "no_database",
-        "ledger_altered",
         "another_refusal",
         "newer_build",
         "clean_rebuild",
@@ -381,15 +391,30 @@ def test_admission_refusals_map_by_exact_type(
     error: BaseException,
     expected: Waiting | None,
 ) -> None:
-    """A missing database is created and a clean rebuild or altered ledger
-    refused by today's path; a newer build's ledger and the refusals a start
-    names wait, and any other failure is `stopped`, never today's exit."""
+    """A missing database is created and a clean rebuild refused by today's
+    path; a newer build's ledger and the refusals a start names wait, and any
+    other failure is `stopped`, never today's exit."""
     session = _Session()
     store = _Store(session, error)
     assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == []
     assert store.admitted == 1
     assert _events(capsys) == ([] if expected is None else [_waiting(expected)])
+
+
+def test_an_altered_ledger_at_admission_ends_the_start(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An altered ledger object stops the start at admission, before the
+    start would move any companion store aside (#2379)."""
+    session = _Session()
+    store = _Store(session, RegenerationRefusal(Refusal.LEDGER_ALTERED))
+    with pytest.raises(LedgerAltered) as raised:
+        _upgrade(store, grace_seconds=0)
+    assert raised.value.__suppress_context__
+    assert session.calls == []
+    assert store.admitted == 1
+    assert _events(capsys) == []
 
 
 _REGENERATE = {"plain_only": False}
@@ -488,14 +513,21 @@ def test_a_failure_after_admission_waits(
     [
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
         _Session(free=0, fail="close", error=OSError("cleanup failed")),
+        _Session(
+            plain_only=False,
+            fail="regenerate",
+            error=InsufficientSpace(1, 2, True),
+            unreleased=OSError("cleanup failed"),
+        ),
     ],
-    ids=["current_store", "no_space"],
+    ids=["current_store", "no_space", "regeneration_failed"],
 )
 def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
 ) -> None:
     """Releasing the database can fail; when the start saved nothing, it
-    shows `stopped`, which is then true, rather than going on to the server."""
+    shows `stopped`, which is then true, rather than going on to the server,
+    also after a run that failed for its own reason."""
     assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
     assert session.calls[-1] == "close"
     assert _events(capsys)[-1] == _waiting("stopped")
@@ -1528,3 +1560,322 @@ def test_a_reset_of_the_record_sets_no_answer_aside_to_ask_again(
             path, "SELECT kind FROM regeneration_set_aside ORDER BY position"
         )
     ] == listed
+
+
+# --- Derived state the server's open refuses (#2462) --------------------------
+
+
+def _refused(path: Path) -> None:
+    """Leave this build's derived state in a form its open refuses and its
+    ledger-only admission does not: a run row with no library, as a start
+    once found after a requeue the presentation did not follow."""
+    assert (
+        rewrite(
+            path,
+            "INSERT INTO review_preparation_presentation(row_id,row_kind,run_id,"
+            "state,started_at,updated_at,total,active_count,read,"
+            "searches_finished,compared,checked,ready,failed,completion_count) "
+            "VALUES('run','run','preparation_run_'||printf('%064d',0),'running',"
+            "1,1,0,0,0,0,0,0,0,0,0)",
+        )
+        == 1
+    )
+    assert not opens(path)
+
+
+def _rebuild(path: Path) -> Waiting | bool:
+    return regenerate_derived.rebuild_refused_on_start(
+        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+        configuration=_store_mode,
+    )
+
+
+def test_a_start_regenerates_derived_state_its_open_refuses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command's admission accepts the ledger and finds the database this
+    build's, so `upgrade_on_start` has nothing to do; once the open refuses
+    it, the derived state is regenerated with the flag and a restore point,
+    the owner's ledger kept, and the database opens."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    (epoch,) = _rows(path, "SELECT derived_epoch FROM ledger_meta")[0]
+    ledger = _ledger(path)
+    assert _start(path) is None
+    capsys.readouterr()
+    assert _rebuild(path) is True
+    assert _events(capsys) == [
+        {"event": "derived_regeneration", "outcome": "refused"},
+        *_REGENERATED,
+    ]
+    assert opens(path)
+    assert _ledger(path, but={"derived_regenerations", "ledger_meta"}) == {
+        table: rows
+        for table, rows in ledger.items()
+        if table not in {"derived_regenerations", "ledger_meta"}
+    }
+    assert sorted(os.listdir(path.parent / _BACKUP)) == [
+        f"epoch-{epoch}.files",
+        f"epoch-{epoch}.sqlite3",
+    ]
+
+
+def test_a_refused_database_the_command_cannot_admit_keeps_its_refusal(
+    tmp_path: Path,
+) -> None:
+    """A ledger a newer build wrote refuses at admission too: nothing changes
+    and the open's own refusal stands, as before."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert (
+        rewrite(
+            path,
+            "UPDATE ledger_meta SET ledger_format_version=?",
+            (schema.LEDGER_FORMAT_VERSION + 1,),
+        )
+        == 1
+    )
+    before = _volume(path)
+    assert _rebuild(path) is False
+    assert _volume(path) == before
+
+
+def _container(path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The container's start over `path`, recording what it served."""
+    from mechanical_librarian.bootstrap import container
+
+    served: dict[str, Any] = {}
+    monkeypatch.setattr(container, "DATA", path.parent)
+    monkeypatch.setattr(container, "DATABASE", path)
+    monkeypatch.setattr(container, "CONFIG", path.parent / "config.json")
+    monkeypatch.setattr(container, "set_aside_stores", lambda *_a, **_k: None)
+
+    def run_review_server(*_arguments: Any, first_boot_mode: Any) -> None:
+        served["mode"] = first_boot_mode
+        served["opens"] = opens(path)
+
+    def serve_upgrade_waiting(
+        _config: Path, _host: str, _port: int, reason: Waiting
+    ) -> None:
+        served["waiting"] = reason
+
+    monkeypatch.setattr(container, "run_review_server", run_review_server)
+    monkeypatch.setattr(container, "serve_upgrade_waiting", serve_upgrade_waiting)
+    monkeypatch.setattr(container.signal, "signal", lambda *_a: None)
+    return served
+
+
+def test_the_container_regenerates_a_refused_database_then_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    served = _container(path, monkeypatch)
+    container._serve()
+    assert served.get("opens") is True
+    assert "waiting" not in served
+
+
+def _restore_points(path: Path) -> list[str]:
+    return sorted(os.listdir(path.parent / _BACKUP))
+
+
+def test_a_ledger_the_command_refuses_keeps_its_refusal_and_restore_point(
+    tmp_path: Path,
+) -> None:
+    """Admission checks a refused database as for any regeneration, the
+    dry run included: a ledger whose content the command refuses changes
+    nothing, the last upgrade's restore point stays, and the open's refusal
+    stands."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    points = _restore_points(path)
+    assert points
+    assert rewrite(path, "UPDATE metadata_policy_drafts SET document='{}'") >= 1
+    assert not opens(path)
+    before = _volume(path)
+    assert _rebuild(path) is False
+    assert _volume(path) == before
+    assert _restore_points(path) == points
+
+
+def test_a_refused_database_on_a_full_volume_waits_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Admission's reserve applies to a refused database too: a volume too
+    full for the rebuild shows the page that says so, and nothing changes."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    before = _volume(path)
+    monkeypatch.setattr(regeneration, "_space", lambda *_arguments: (0, 1))
+    capsys.readouterr()
+    assert _rebuild(path) is Waiting.NO_SPACE
+    assert _volume(path) == before
+    assert not (path.parent / _BACKUP).exists()
+    assert _events(capsys) == [_waiting("no_space")]
+
+
+def test_a_second_rebuild_by_the_same_build_waits_and_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Derived state this build's own rebuild left, refused again with no
+    regeneration since, is not rebuilt again: the start waits."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert _rebuild(path) is True
+    _refused(path)
+    before = _volume(path)
+    points = _restore_points(path)
+    capsys.readouterr()
+    assert _rebuild(path) is Waiting.STOPPED
+    assert _volume(path) == before
+    assert _restore_points(path) == points
+    assert _events(capsys) == [_waiting("stopped")]
+
+
+def test_a_newer_build_rebuilds_what_an_earlier_builds_rebuild_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark holds for the build that wrote it: a newer build tries once
+    more."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert _rebuild(path) is True
+    _refused(path)
+    monkeypatch.setattr(regeneration, "__version__", "9999.0.0")
+    assert _rebuild(path) is True
+    assert opens(path)
+
+
+def test_a_refusal_after_an_ordinary_regeneration_is_rebuilt(
+    tmp_path: Path,
+) -> None:
+    """Only a start's own rebuild counts: derived state this build's
+    ordinary upgrade made, refused later, is rebuilt once."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    _refused(path)
+    assert _rebuild(path) is True
+    assert opens(path)
+
+
+def test_a_database_the_open_accepts_is_never_regenerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    served = _container(path, monkeypatch)
+    monkeypatch.setattr(
+        container,
+        "rebuild_refused_on_start",
+        lambda *_a, **_k: pytest.fail("regenerated"),
+    )
+    container._serve()
+    assert "waiting" not in served
+
+
+def test_the_container_keeps_a_refusal_the_command_shares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ledger the command's admission refuses: the start stops with the
+    open's own error, as before, and nothing changes."""
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    assert rewrite(path, "UPDATE metadata_policy_drafts SET document='{}'") >= 1
+    before = _volume(path), _restore_points(path)
+    served = _container(path, monkeypatch)
+    with pytest.raises((MetadataReportError, FirstBootError)):
+        container._serve()
+    assert served == {}
+    assert (_volume(path), _restore_points(path)) == before
+
+
+def test_the_container_rebuilds_once_then_waits_on_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild the open still refuses stops that start with the open's
+    error; the next start waits and changes nothing, rather than rebuild on
+    every restart."""
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    served = _container(path, monkeypatch)
+    rebuild = container.rebuild_refused_on_start
+
+    def still_refused(*arguments: Any, **keywords: Any) -> Waiting | bool:
+        rebuilt = rebuild(*arguments, **keywords)
+        _refused(path)
+        return rebuilt
+
+    monkeypatch.setattr(container, "rebuild_refused_on_start", still_refused)
+    with pytest.raises((MetadataReportError, FirstBootError)):
+        container._serve()
+    assert served == {}
+    monkeypatch.setattr(container, "rebuild_refused_on_start", rebuild)
+    before = _volume(path), _restore_points(path)
+    container._serve()
+    assert served == {"waiting": Waiting.STOPPED}
+    assert (_volume(path), _restore_points(path)) == before
+
+
+def _never_rebuilt(*_arguments: Any, **_keywords: Any) -> bool:
+    pytest.fail("regenerated")
+
+
+def test_a_start_failure_whose_database_opens_is_never_regenerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+
+    def run_review_server(*_arguments: Any, **_keywords: Any) -> None:
+        raise FirstBootError("/data is unavailable")
+
+    monkeypatch.setattr(container, "run_review_server", run_review_server)
+    monkeypatch.setattr(container, "rebuild_refused_on_start", _never_rebuilt)
+    with pytest.raises(FirstBootError, match="/data is unavailable"):
+        container._serve()
+
+
+def test_a_persisted_state_refusal_is_never_regenerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+
+    def run_review_server(*_arguments: Any, **_keywords: Any) -> None:
+        raise LedgerFromNewerBuild()
+
+    monkeypatch.setattr(container, "run_review_server", run_review_server)
+    monkeypatch.setattr(SQLiteRegenerationStore, "open_refuses", lambda _store: True)
+    monkeypatch.setattr(container, "rebuild_refused_on_start", _never_rebuilt)
+    with pytest.raises(LedgerFromNewerBuild):
+        container._serve()
+
+
+def test_a_database_another_process_holds_is_not_read_as_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _fresh(tmp_path / "data")
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    server = open_repository(path)
+    try:
+        assert store.open_refuses() is False
+    finally:
+        server.close()
+    assert store.open_refuses() is False
+    _refused(path)
+    assert store.open_refuses() is True

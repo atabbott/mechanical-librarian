@@ -13,7 +13,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -47,6 +47,12 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.name_variants import (
+    NameGroupsPage,
+    NameRole,
+    NameVariantCount,
+    NameWorksPage,
+)
 from mechanical_librarian.application.owner_search import OwnerSearchRefused
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
@@ -261,6 +267,10 @@ class FakeReviewRepository:
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
         self.duplicate_candidates = DuplicateCandidates((), (), ())
+        self.name_variant_counts: tuple[NameVariantCount, ...] = ()
+        self.name_groups = NameGroupsPage(0, 0, ())
+        self.name_works = NameWorksPage(None, 0, ())
+        self.name_reads: list[tuple[object, ...]] = []
         # The durable safety posture a fresh store starts with (#780). The
         # double previously had none, so every safety read through it was
         # "automatic safety is unavailable" whether or not a test meant it.
@@ -318,7 +328,11 @@ class FakeReviewRepository:
         raise MetadataReportError("automatic posture qualification is unavailable")
 
     def previous_field_values(
-        self, _connection: str, _library: str, _work_id: str
+        self,
+        _connection: str,
+        _library: str,
+        _work_id: str,
+        _reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self.previous_values
 
@@ -1248,6 +1262,30 @@ class FakeReviewRepository:
     def read_duplicate_candidates(self) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates
+
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
+        # The counts a test sets; a fresh double holds none (#1522).
+        return self.name_variant_counts
+
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage:
+        self.name_reads.append(("groups", connection, library, role, limit, offset))
+        return self.name_groups
+
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage:
+        self.name_reads.append(
+            ("works", connection, library, role, form_digest, limit, offset)
+        )
+        return self.name_works
 
 
 class FakePreparation:
