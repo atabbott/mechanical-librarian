@@ -119,8 +119,8 @@ PINNED: dict[int, tuple[str, int]] = {
     # writing systems, is never automatic (#2555; decision policy v31).
     40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
     # Activity's change numbers: triggers stamp each changed row of a table
-    # that changes in place, so a refresh reads only those rows (#2108).
-    41: ("458fd15996fdcb28eaff261cae364400d912668117361d6992fe07b0f1f4e0f4", 2108),
+    # that changes in place, so a refresh reads only those rows (#2756).
+    41: ("458fd15996fdcb28eaff261cae364400d912668117361d6992fe07b0f1f4e0f4", 2756),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
