@@ -37,6 +37,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
     trimmed_text,
@@ -717,12 +718,11 @@ def _candidate(
         identifier_value = _text(identifier["identifier"])
         if identifier_type not in {"ISBN_10", "ISBN_13"}:
             continue
-        compact = "".join(
-            value for value in identifier_value if value.isdigit() or value in "Xx"
-        ).upper()
-        if isbn_family(compact) is None:
-            raise ValueError("provider ISBN is malformed")
-        isbns.append(compact)
+        isbns.append(
+            "".join(
+                value for value in identifier_value if value.isdigit() or value in "Xx"
+            ).upper()
+        )
     returned_families = {
         value for isbn in isbns if (value := isbn_family(isbn)) is not None
     }
@@ -766,6 +766,7 @@ def _candidate(
             )
         )
 
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for isbn in sorted(set(isbns)):
         add(
             ClaimKind.ISBN,
@@ -957,9 +958,11 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (

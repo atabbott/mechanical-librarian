@@ -27,7 +27,7 @@ permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for
 no more tries, a description whose formatting
-can't be written, or a cover whose write failed. A book, connection, field or write that is tried
+can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field or write that is tried
 again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers
@@ -37,7 +37,7 @@ once. The word says nothing else
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v4`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v5`:
 readiness, aggregate counts, bounded stage timing and typed incidents. The
 counts cover every incident, including any past the 64 listed, and
 `summary.needs_owner` follows the same rule as `/health/owner`. An
@@ -52,7 +52,7 @@ is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
-retried, it is `write_stopped`, which needs you (#2245). A source waiting for Retry now is `provider_recovery`.
+retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
@@ -65,7 +65,7 @@ only the inputs Library's write-ready notice needs. Neither exposes internal
 identifiers, credentials, cover bytes, evidence excerpts or paths.
 Reconciliation shows as indeterminate, never as a completion estimate. An
 automatic decision that matched the current value appears as **No change
-required** and is not pending work.
+required** and is not pending work. Activity says when writes have failed for 30 minutes with nothing written.
 
 A ledger row's result is history and never changes. A row can carry a note
 from current state under it, read for the returned page only and never
@@ -147,7 +147,7 @@ failed pass left half done by the rules a start uses: a change claimed but not
 sent goes back to wait its turn, and one sent whose outcome was not recorded is
 read back from Audiobookshelf rather than sent again. A failure the worker does
 not expect logs `field_application_pass_failed` once, and again only if the
-next failure is of another kind. Only a closing database ends the worker.
+next failure is of another kind. `field_application_pass_failed` also names a storage failure that counts, with the first unexpected exception type under the store's own errors in `error`. After 30 minutes in which every pass failed this way with nothing written, `/health/owner` answers `needs_owner` and Activity says writes are failing. A pass that applies or settles a write before it fails shows the store works, so the 30 minutes start over from that failure. The first pass that completes, or that applies or settles a write even if it then fails, clears both. The report is held in memory: a restart clears it, and the 30 minutes start again if the fault is still there. An Audiobookshelf outage does not count. Only a closing database ends the worker.
 
 ## Log lines
 
@@ -176,7 +176,7 @@ exception text, credential or path; a traceback can.
 | `owner_sign_out_others` | Sign out other browsers reached the session store. `outcome` is `signed_out`, `csrf`, `unauthorized` or `persistence`; `sessions_ended` counts the other session rows removed, or is null for a refusal or a failure. Info, or WARNING for `persistence`. |
 | `identifier_import` | An identifiers file preview, import or withdrawal finished. `action` is `preview`, `import` or `withdraw`; `outcome` is `previewed`, `recorded`, `replayed`, a refusal code or `failed`; `rows` counts the file's rows and `linked` the links made or withdrawn. Never a path, row, title or item ID. |
 | `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one, which a start logs as `upgrade_waiting`. Never a table or index name. |
-| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `refused`, when a container start found the server's open refusing this build's database for its content and is about to regenerate it; `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it); or `regenerated`, once the run is saved. `refused` comes before `started`, and only on such a start. An interrupted run logs only `started`, after `refused` where that began it. Never a count, title or path. |
+| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `checking`, as soon as the database is known to need a regeneration, a ledger migration or an index update and before the whole database is checked; `refused`, when a container start found the server's open refusing this build's database for its content and is about to regenerate it; `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it); or `regenerated`, once the run is saved. The check changes nothing in the database. It can take minutes on a large library and is where a start uses the most memory. A database that is up to date logs no line. After `checking`, an index update logs its `derived_index_update` line, a regeneration logs `started`, and a start that waits logs `upgrade_waiting`. `refused` comes after `checking` and before `started`, and only on such a start. A start stopped during the check logs only `checking`. An interrupted run logs `started` and no `regenerated`. Never a count, title or path. |
 | `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped`, `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`) or `reset` (the upgrade resets records it cannot keep and waits for the owner password on the page). |
 | `store_set_aside` | A container start found a database other than the application database in another build's schema, and moved it to `/data/set-aside/`; the server creates a fresh one when it next opens that store. `store` is `catalogue`, `provider_recovery`, `review_sessions`, `provider_responses`, `reviewer_answers` or `cover_downloads`. |
 | `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier. `store` is one of the `store_set_aside` values. Never a path or a date. |

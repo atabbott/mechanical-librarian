@@ -21,6 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A new install needs only `compose.yaml`: the address, trusted proxies, TLS
+  files and media folders are `ML_` variables there, read when
+  `review-bootstrap.json` is not mounted. The file still works alone. The file
+  with a variable, or a variable with an unknown name, stops startup. An
+  install that mounts the file moves its values or keeps it, as
+  [Upgrades](docs/operations/upgrades.md) says. The release bundle is now
+  `compose.yaml`, `INSTALL.md` and the licences (#2370).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;
@@ -582,7 +589,7 @@ brackets are GitHub issues.
   each other. When the titles matched only once something was removed or
   ignored, such as a series name in brackets, it says what. A Title choice
   that removes that series name when the case offers no Series choice says so,
-  and says whether Series already has the name (#1300).
+  and says whether Series already has the name (#1300, #2746).
 
 ## 0.33.0 — First library (in progress)
 
@@ -969,6 +976,12 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A rights notice above an ISBN at the back
+  of a book, such as "by any means, electronic, mechanical, photocopying",
+  no longer names a format, so it no longer stops the file's ISBN being
+  taken. A format named elsewhere on the ISBN's line or the line before,
+  such as "Hardcover" or "Electronic edition ISBN", still does. Automatic
+  still writes none of these until your sample is checked (#2525).
 - **Derived regeneration required.** Four kinds of field no longer ask you and
   stay choosable on the work's page: an empty ebook ISBN with two or more
   editions offered, an audiobook ASIN a source confirms (also under Ask me),
@@ -1160,6 +1173,10 @@ brackets are GitHub issues.
   The control used to stay partly covered, as with "Save cover settings" and
   the Audiobook operations choices on Policy, Curation. Chrome already did
   this and is unchanged (#2672).
+- In Safari, a cover choice grows with its cover when a phone is turned or the
+  window is widened. The cover was drawn over its details and the Evidence
+  button until the page was opened again. The "Switching by taste" row in
+  Policy, Curation no longer has empty space under its link (#2727).
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
@@ -1178,6 +1195,11 @@ brackets are GitHub issues.
   was checking that field before writing it, the earlier answer could still be
   written. An automatic write you answer over in that moment is dropped too,
   so Activity no longer counts it as retrying (#2663, #2664).
+- A language that Audiobookshelf holds as a code or another spelling, such as
+  "eng", "english" or "EN", is now rewritten as Automatic decides it, for
+  example "English", on ebooks and audiobooks, as the policy says. "en-GB" is
+  rewritten on ebooks; on an audiobook a regional spelling still waits for
+  you. A language already spelled exactly as decided is not written (#2714).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
@@ -1562,6 +1584,18 @@ brackets are GitHub issues.
   build, holds saved choices the check itself refuses, or is held by another
   container, nothing is changed, the earlier restore point stays and the
   start stops as before (#2462).
+- A container start that finds the database needs a regeneration, a ledger
+  migration or an index update now logs
+  `{"event":"derived_regeneration","outcome":"checking"}` before it checks
+  the whole database. Before, nothing was logged until the run itself
+  started. On a large library that is minutes later, and the check is where
+  a start uses the most memory, about 650 MiB on a library of 10,000 works.
+  A container stopped for lack of memory, for example under a 512 MiB limit,
+  restarted for ever with an empty `docker logs`. Now a start that keeps
+  restarting with only the `checking` line is most likely running out of
+  memory, so check the container's memory limit. The supplied `compose.yaml`
+  sets 2 GiB. `regenerate-derived` logs the same line, and a database that
+  is up to date logs nothing (#2574).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1946,6 +1980,10 @@ brackets are GitHub issues.
   check digit that do not start 978 or 979, such as `1234567890128`, now reads
   "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
   audiobook needs an ASIN" (#2411).
+- In Import identifiers, an ebook row whose ISBN-10 ends in a lower-case x,
+  such as `080442957x` or `0-8044-2957-x`, is now linked as that ISBN, like
+  one ending in a capital X. It used to be refused with "This is an ASIN,
+  and an ebook needs an ISBN" (#2452).
 - `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
   `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
   such as a mount's `read_only` or a disabled source's `enabled`. They were
@@ -2000,6 +2038,12 @@ brackets are GitHub issues.
 - A library is read in full when Audiobookshelf's own count of its books is too
   low. Until now none of it was read until Audiobookshelf restarted or a book
   was added or removed (#2621).
+- An ISBN that Hardcover lists in digits other than 0 to 9 is left out, like
+  any other ISBN that isn't valid, and the rest of the answer is read. Until
+  now it made the whole answer unreadable (#2717).
+- One ISBN that isn't valid no longer makes a whole Google Books, Open Library
+  or Inventaire answer unreadable. That ISBN is left out and the rest of the
+  answer is read, as Hardcover's already is (#2734).
 - An answer to a choice now stays with the work you made it on. When you
   opened another work before the answer arrived, that work could say your
   choice was recorded or had failed, or show as complete, while the first
@@ -2071,6 +2115,21 @@ brackets are GitHub issues.
   miss a series, or write a title, author or genre that is otherwise left to
   you. A source that repeats a name is counted the same in whatever order it
   lists them (#2670).
+- **Derived regeneration required.** A title or an author's name that differs
+  from the library's only by a straight or curly apostrophe is the same, and the
+  library's form is kept. Before, Automatic could swap the apostrophe, drop a
+  title's "The" with it, and swap it back at the next check (#2638).
+- **Derived regeneration required.** A library date that agrees with the sources
+  and is more exact is kept. Before, one source that gave only the year could
+  replace a full date with it (#2674).
+- **Derived regeneration required.** A source's plain-text description may hold
+  line breaks, and they are kept. Before, such a description was refused whole
+  as unreadable, so it could neither fill nor support a description (#2637).
+- **Derived regeneration required.** A library title that carries a label, such
+  as "An Orchard of Bells (epub)", keeps its "The", "A" or "An" when Automatic
+  takes the label off. Before, a source without the article could take the
+  article away too. A series label on such a title is now left to you when the
+  series itself is not filled, as on any other title (#2724).
 - One audiobook record no longer counts as two sources that agree on the
   narrators when the same source is connected twice. The narrators stay your
   choice, as with one connection (#2697).
@@ -2083,6 +2142,12 @@ brackets are GitHub issues.
   reached again. It is read back once Audiobookshelf answers, recorded as
   written when it landed, and never sent again, so you are not asked the same
   question about a value Audiobookshelf already holds (#2566).
+- Writes that keep failing are now reported. After 30 minutes of failed write
+  passes with nothing written, on a fault that is not an Audiobookshelf outage,
+  such as a full disk or a locked database, Activity says "Writes are failing"
+  and `/health/owner` answers `503 needs_owner`. Nothing is lost: the worker
+  keeps trying, and a pass that completes or a write that lands ends the report.
+  After a restart, a fault still there is reported again in 30 minutes (#2711).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count

@@ -37,6 +37,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
     StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
     trimmed_text,
@@ -769,7 +770,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             # This provider transports day-valued releases at UTC midnight.
             # Other timestamps do not silently lose their stated precision.

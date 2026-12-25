@@ -104,6 +104,9 @@ from tests.support.cold_start_stores import (
     seed_store_with_one_work as _seed_store_with_one_work,
 )
 from tests.support.cold_start_stores import write_bootstrap as _write_bootstrap
+from tests.support.cold_start_stores import (
+    write_environment as _write_environment,
+)
 from tests.support.kept_cases import read_back as _read_back_kept
 from tests.support.kept_cases import write_owner_title as _write_kept_title
 from tests.support.owner_field_record import resume
@@ -2988,16 +2991,21 @@ def test_audiobook_discovery_repeats_the_cold_start_figures() -> None:
     )
 
 
+@pytest.mark.parametrize("source", ["--bootstrap", "--environment"])
 def test_main_embeds_the_cold_start_report_and_redacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     database = tmp_path / "application.sqlite3"
     _seed_store_with_one_work(database)
-    bootstrap = _write_bootstrap(tmp_path / "review-bootstrap.json")
+    bootstrap = (
+        _write_bootstrap(tmp_path / "review-bootstrap.json")
+        if source == "--bootstrap"
+        else _write_environment(tmp_path / "environment.txt")
+    )
     recovery = _rule_store(tmp_path / "provider-recovery.sqlite")
     copies = {path: path.read_bytes() for path in (database, bootstrap, recovery)}
     arguments = [
-        "--bootstrap",
+        source,
         str(bootstrap),
         "--database",
         str(database),
@@ -3069,8 +3077,15 @@ def test_the_document_is_deterministic_and_holds_no_identity_of_the_store(
 
 @pytest.mark.parametrize(
     "case",
-    ("C1", "C3", "C8"),
-    ids=("config-and-bootstrap", "no-database-file", "no-saved-settings"),
+    ("C1", "C3", "C8", "C11", "C12", "C14"),
+    ids=(
+        "config-and-bootstrap",
+        "no-database-file",
+        "no-saved-settings",
+        "no-environment-file",
+        "refused-environment-setting",
+        "environment-and-bootstrap",
+    ),
 )
 def test_main_refuses_what_the_cold_start_report_refuses(
     tmp_path: Path, case: str

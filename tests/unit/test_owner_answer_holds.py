@@ -198,6 +198,37 @@ def test_genres_kept_in_preview_stay_after_automatic_is_turned_on(
     store.close()
 
 
+# Kept in Preview beside another automatic field, then Automatic is turned on.
+def test_a_kept_series_leaves_the_genres_to_automatic(tmp_path: Path) -> None:
+    """The owner's answer keeps Automatic off its own field only: the fields
+    the case lists after it are still decided."""
+    store = OwnerStore(tmp_path, None)
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    store.repository.enter_shadow_preview(1, ())
+    _activate(
+        store,
+        MetadataPolicyProfile.create(
+            "Series and genres automatic",
+            {**DEFAULT_OPTIONS, "genres": "replace"},
+            {**destinations, "series": "automatic", "genres": "automatic"},
+        ),
+        MetadataPolicyProfile.builtin(),
+        GENRES.target.library,
+    )
+    case = store.publish(GENRES)
+    listed = [str(proposal["destination"]) for proposal in case.proposals]
+    assert listed.index("series") < listed.index("genres")
+    store.decide("keep_current", destination="series")
+    store.repository.activate_qualified_automatic(store.clock())
+    store.repository.persist_shadow_outcome(case.review_case_id, store.clock())
+    assert _automatic(store, "series") == []
+    assert _queued(store, "genres") is not None
+    store.close()
+
+
 # Kept green from the audit: genres chosen after Automatic's write stay.
 def test_genres_chosen_after_an_automatic_change_stay(tmp_path: Path) -> None:
     store = OwnerStore(tmp_path, None)

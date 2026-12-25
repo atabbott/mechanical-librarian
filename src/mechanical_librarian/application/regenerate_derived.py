@@ -251,9 +251,12 @@ class RegenerationSession(Protocol):
 
 
 class RegenerationStore(Protocol):
-    def admit(self, *, refused: bool = False) -> RegenerationSession:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = ...
+    ) -> RegenerationSession:
         """With `refused`, admit as for a run that regenerates, though the
-        database is this build's (#2462)."""
+        database is this build's (#2462). `checking` is called once, when
+        a run is needed, before the long part of admission (#2574)."""
         ...
 
 
@@ -321,7 +324,7 @@ def regenerate_derived(
     database says so in `closed`, and any other run that could not is
     `failed` (#2180)."""
     try:
-        session = store.admit()
+        session = store.admit(checking=_checking)
     except (MetadataReportError, OSError) as error:
         return _stopped(error)
     closed = True
@@ -481,7 +484,7 @@ def upgrade_on_start(
     deadline = clock() + grace_seconds
     while True:
         try:
-            session = store.admit()
+            session = store.admit(checking=_checking)
         except (MetadataReportError, OSError) as error:
             in_use = (
                 type(error) is RegenerationRefusal and error.refusal is Refusal.IN_USE
@@ -543,7 +546,7 @@ def rebuild_refused_on_start(
     with `--retire-pending`, its backup included.
     """
     try:
-        session = store.admit(refused=True)
+        session = store.admit(refused=True, checking=_checking)
     except (MetadataReportError, OSError) as error:
         # A full volume is the one admission refusal the owner can clear
         # without the earlier build: it waits, as an upgrade on start does.
@@ -605,6 +608,13 @@ def _start_run(
             if not saved:
                 reason = Waiting.STOPPED
     return reason
+
+
+def _checking() -> None:
+    """A database that needs a run is checked first, for minutes on a large
+    library and at admission's memory peak, so a start stopped there from
+    outside still leaves a line (#2574)."""
+    emit_derived_regeneration("checking")
 
 
 def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:

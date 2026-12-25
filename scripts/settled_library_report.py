@@ -31,7 +31,8 @@ time.
 
 Usage:
     uv run python scripts/settled_library_report.py \
-        (--config /copy/config.json | --bootstrap /copy/review-bootstrap.json) \
+        (--config /copy/config.json | --environment /copy/environment.txt \
+         | --bootstrap /copy/review-bootstrap.json) \
         --database /copy/application.sqlite3 \
         --catalogue /copy/catalogue.sqlite3 \
         [--mount-root books=/host/path/to/mount ...] \

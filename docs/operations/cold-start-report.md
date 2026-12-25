@@ -15,23 +15,33 @@ uv run python scripts/cold_start_report.py \
     --recovery-database /copy/provider-recovery.sqlite
 ```
 
-If the settings are saved in the app, give a copy of the `review-bootstrap.json`
-beside `compose.yaml` with `--bootstrap` instead. The report reads the saved
-settings from the `--database` copy and the media mounts from the bootstrap:
+If the settings are saved in the app, give `--environment` a file of the
+container's variables instead. Save it while the app is running, from the
+folder that holds `compose.yaml`:
+
+```
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^ML_' > /copy/environment.txt
+```
+
+The report reads the saved settings from the `--database` copy and the media
+mounts from the file's `ML_` lines, and no other line:
 
 ```
 uv run python scripts/cold_start_report.py \
-    --bootstrap /copy/review-bootstrap.json \
+    --environment /copy/environment.txt \
     --database /copy/application.sqlite3 \
     --catalogue /copy/catalogue.sqlite3
 ```
 
+An install that mounts `review-bootstrap.json` gives a copy of that file with
+`--bootstrap` in place of `--environment`.
+
 It changes none of the copies, can run at any time, and prints one
 `cold-start-report-v11` JSON document. Reading a catalogue copy can leave
-`catalogue.sqlite3-shm` and `catalogue.sqlite3-wal` beside it. Give `--config`
-or `--bootstrap`, not both. With `--bootstrap`, a copy that holds no finished
-setup, or a library whose media mount the bootstrap does not list, stops the
-report.
+`catalogue.sqlite3-shm` and `catalogue.sqlite3-wal` beside it. Give only one
+of `--config`, `--environment` and `--bootstrap`. With either of the last two,
+a copy that holds no finished setup, a library whose media mount the file
+does not list, or a variable the install would refuse stops the report.
 
 [Rebuild checks](rebuild-checks.md) runs this report and the other read-only
 checks over one folder of copies. The
@@ -39,7 +49,7 @@ checks over one folder of copies. The
 says whether the install has finished its work.
 
 - `--mount-root NAME=PATH` (optional, repeatable) maps a configured mount to a
-  host path, because the configuration or bootstrap records container paths;
+  host path, because the install's settings record container paths;
   without it the container path is walked.
 - `--stage-timings` (optional) is a copy of the diagnostic stage-timing file,
   mode 0600 in a 0700 directory owned by the user running the report.
@@ -56,8 +66,8 @@ file extensions and counts. It never holds a title, author, filename, media
 path or item identifier. Attention reuses the Attention surface's own SQL, so
 the report agrees with the interface.
 
-With `--bootstrap`, the application database copy also holds the keys saved in
-the app. The report never prints them. Keep the copy owner-only and delete it
+With `--environment` or `--bootstrap`, the application database copy also
+holds the keys saved in the app. The report never prints them. Keep the copy owner-only and delete it
 after the run.
 
 ## Per-library blocks

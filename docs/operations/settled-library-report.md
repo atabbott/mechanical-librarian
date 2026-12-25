@@ -8,18 +8,23 @@ files, with the [cold-start report](cold-start-report.md)'s arguments:
 
 ```
 uv run python scripts/settled_library_report.py \
-    --bootstrap /copy/review-bootstrap.json \
+    --environment /copy/environment.txt \
     --database /copy/application.sqlite3 \
     --catalogue /copy/catalogue.sqlite3 \
     --recovery-database /copy/provider-recovery.sqlite
 ```
 
-Give `--config /copy/config.json` instead of `--bootstrap` when the install
-has one. It refuses what the cold-start report refuses, changes none of the
+`environment.txt` is a file of the container's variables. The
+[cold-start report](cold-start-report.md)'s page shows how to save it, while
+the app is running. Give `--bootstrap /copy/review-bootstrap.json` in its
+place when the install mounts that file, or `--config /copy/config.json` when
+the install has `config.json`.
+
+The report refuses what the cold-start report refuses, changes none of the
 copies, and prints one `settled-library-report-v1` JSON document. The
 cold-start report built from the same reads is under `cold_start`, unchanged,
 with the same `generated_at`. [Rebuild checks](rebuild-checks.md) saves it as
-`settled-library-report.json`. Take the copies with the app stopped, as
+`settled-library-report.json`. Take the other copies with the app stopped, as
 rebuild checks describes.
 
 ## What it answers

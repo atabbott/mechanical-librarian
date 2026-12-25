@@ -74,6 +74,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_incumbent_description,
     validate_projection_text,
     validate_role_projection,
+    validate_source_description,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -2121,13 +2122,14 @@ class ProviderClaim:
         if self.state is FieldState.VALID:
             if self.value is None:
                 raise ReportValueError("valid provider claim has no value")
-            _projection_text(
-                self.value,
-                "provider claim value",
-                MAX_DESCRIPTION_CHARACTERS
-                if self.kind is ClaimKind.DESCRIPTION
-                else MAX_SCALAR_CHARACTERS,
-            )
+            if self.kind is ClaimKind.DESCRIPTION:
+                _description_text(
+                    self.value, "provider claim value", MAX_DESCRIPTION_CHARACTERS
+                )
+            else:
+                _projection_text(
+                    self.value, "provider claim value", MAX_SCALAR_CHARACTERS
+                )
         elif self.value is not None:
             raise ReportValueError("nonvalid provider claim has a value")
         if (
@@ -2408,9 +2410,14 @@ class ProviderEvidence:
             )
         ):
             raise ReportValueError("provider rich evidence source ordinal is invalid")
-        _projection_text(
-            self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
-        )
+        if self.kind is ProviderEvidenceKind.EDITION_DESCRIPTION:
+            _description_text(
+                self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
+            )
+        else:
+            _projection_text(
+                self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
+            )
         if self.kind is ProviderEvidenceKind.TAXONOMY:
             _projection_text(
                 self.taxonomy_type, "provider taxonomy type", MAX_SCALAR_CHARACTERS
@@ -9471,7 +9478,7 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
             return instant.astimezone(timezone.utc).isoformat()
         return normalized
     if kind is ClaimKind.DESCRIPTION:
-        _projection_text(value, "comparison description", MAX_DESCRIPTION_CHARACTERS)
+        _description_text(value, "comparison description", MAX_DESCRIPTION_CHARACTERS)
         return " ".join(unicodedata.normalize("NFC", value).split()).casefold()
     if kind in {ClaimKind.DURATION, ClaimKind.PERFORMANCE_TYPE}:
         # Both already arrive in exactly one canonical spelling -- a
@@ -10507,6 +10514,14 @@ def _text(value: object, label: str, maximum: int) -> None:
 def _projection_text(value: object, label: str, maximum: int) -> None:
     try:
         validate_projection_text(value, label, maximum)
+    except EvidenceValueError as error:
+        raise ReportValueError(f"{label} is invalid") from error
+
+
+def _description_text(value: object, label: str, maximum: int) -> None:
+    """Admit a source's plain-text description with its line breaks (#2637)."""
+    try:
+        validate_source_description(value, label, maximum)
     except EvidenceValueError as error:
         raise ReportValueError(f"{label} is invalid") from error
 
