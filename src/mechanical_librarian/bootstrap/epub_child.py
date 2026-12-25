@@ -87,16 +87,19 @@ _STDOUT_LIMIT = 1_048_576
 
 
 def _apply_limits() -> None:
-    for limit, value in (
-        (resource.RLIMIT_CORE, 0),
-        (resource.RLIMIT_NOFILE, _OPEN_FILES),
-        (resource.RLIMIT_CPU, _CPU_SECONDS),
+    # The kernel answers the soft CPU limit with SIGXCPU, which `main` turns
+    # into exit 71, and the hard one with SIGKILL, so the hard CPU limit sits
+    # two seconds above the soft one for that answer to be written.
+    for limit, value, grace in (
+        (resource.RLIMIT_CORE, 0, 0),
+        (resource.RLIMIT_NOFILE, _OPEN_FILES, 0),
+        (resource.RLIMIT_CPU, _CPU_SECONDS, 2),
     ):
         current_soft, current_hard = resource.getrlimit(limit)
         hard = (
-            value
+            value + grace
             if current_hard == resource.RLIM_INFINITY
-            else min(value, current_hard)
+            else min(value + grace, current_hard)
         )
         resource.setrlimit(limit, (min(value, hard), hard))
     try:
@@ -581,7 +584,11 @@ def _inspection(
     )
 
 
-def _snapshot_source(descriptor: int, maximum: int) -> bytes:
+# The archive is held once, in one buffer filled in place and handed out as a
+# read-only view: a buffer grown read by read and then copied would hold it
+# twice, and the address-space limit would refuse a book far inside the
+# archive limit (#2572).
+def _snapshot_source(descriptor: int, maximum: int) -> memoryview:
     information = os.fstat(descriptor)
     if (
         type(maximum) is not int
@@ -590,14 +597,13 @@ def _snapshot_source(descriptor: int, maximum: int) -> bytes:
         or information.st_size > maximum
     ):
         raise ValueError("source snapshot exceeds its limit")
-    snapshot = bytearray()
-    while len(snapshot) < information.st_size:
-        amount = min(1_048_576, information.st_size - len(snapshot))
-        value = os.pread(descriptor, amount, len(snapshot))
-        if len(value) != amount:
+    view, offset = memoryview(bytearray(information.st_size)), 0
+    while offset < information.st_size:
+        amount = min(1_048_576, information.st_size - offset)
+        if os.preadv(descriptor, [view[offset : offset + amount]], offset) != amount:
             raise ValueError("source changed while snapshotting")
-        snapshot.extend(value)
-    return bytes(snapshot)
+        offset += amount
+    return view.toreadonly()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -653,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
             FileReference("local", f"{logical_identity}.epub"),
             EpubPackageSource(
                 len(snapshot),
-                lambda offset, size: snapshot[offset : offset + size],
+                lambda offset, size: bytes(snapshot[offset : offset + size]),
             ),
             expected,
             EpubPackageCapability.OPENING_MATTER,
