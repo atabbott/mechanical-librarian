@@ -3971,24 +3971,11 @@ def _audiobook_report(sources: tuple[CoverSource, ...]) -> MetadataReport:
     )
 
 
-def _audiobook_identity_reasons(
-    left_hash: str | None,
-    right_hash: str | None,
-    *,
-    right_provider: str = "store",
-    right_kind: CoverSourceKind = CoverSourceKind.ITUNES_SEARCH,
-    build=_audiobook_report,
-) -> dict[str, list[str]]:
-    payloads = (_preview(31), _preview(32))
-    sources = (
-        _audiobook_cover_source(
-            31, payloads[0], CoverSourceKind.AUDIBLE_CATALOG, "audible", left_hash
-        ),
-        _audiobook_cover_source(
-            32, payloads[1], right_kind, right_provider, right_hash
-        ),
-    )
-    report = build(sources)
+def _audiobook_identity_rows(
+    report: MetadataReport,
+    sources: tuple[CoverSource, ...],
+    payloads: tuple[bytes, ...],
+) -> list[dict[str, Any]]:
     by_artifact = {
         source.artifact.artifact_id: payload
         for source, payload in zip(sources, payloads, strict=True)
@@ -4011,8 +3998,29 @@ def _audiobook_identity_reasons(
             work_identity_level=WorkIdentityLevel.IDENTIFIER,
         ).document
     )
+    return cast("list[dict[str, Any]]", document["candidates"])
+
+
+def _audiobook_identity_reasons(
+    left_hash: str | None,
+    right_hash: str | None,
+    *,
+    right_provider: str = "store",
+    right_kind: CoverSourceKind = CoverSourceKind.ITUNES_SEARCH,
+    build=_audiobook_report,
+) -> dict[str, list[str]]:
+    payloads = (_preview(31), _preview(32))
+    sources = (
+        _audiobook_cover_source(
+            31, payloads[0], CoverSourceKind.AUDIBLE_CATALOG, "audible", left_hash
+        ),
+        _audiobook_cover_source(
+            32, payloads[1], right_kind, right_provider, right_hash
+        ),
+    )
     return {
-        row["candidate_reference"]: row["reasons"] for row in document["candidates"]
+        row["candidate_reference"]: row["reasons"]
+        for row in _audiobook_identity_rows(build(sources), sources, payloads)
     }
 
 
@@ -4032,17 +4040,77 @@ def test_two_audiobook_authorities_picturing_different_art_contradict() -> None:
         assert "cover_hash_outside_distance" in value
 
 
-def test_one_authority_alone_states_no_cover_corroboration() -> None:
-    """The rule compares two independent authorities, never one with itself."""
+@pytest.mark.parametrize(
+    ("provider", "kind"),
+    [
+        ("audible", CoverSourceKind.AUDIBLE_CATALOG),
+        ("hardcover", CoverSourceKind.HARDCOVER),
+    ],
+    ids=["same_authority", "book_source"],
+)
+def test_one_audiobook_authority_alone_states_no_cover_corroboration(
+    provider: str, kind: CoverSourceKind
+) -> None:
+    """The rule compares two independent audiobook authorities, never one with
+    itself and never one with a source whose cover is a book's."""
     reasons = _audiobook_identity_reasons(
         "0f1e2d3c4b5a6978",
         "0f1e2d3c4b5a6979",
-        right_provider="audible",
-        right_kind=CoverSourceKind.AUDIBLE_CATALOG,
+        right_provider=provider,
+        right_kind=kind,
     )
 
+    assert 2 == len(reasons)
     for value in reasons.values():
         assert not any(item.startswith("cover_hash_") for item in value)
+
+
+def test_each_verified_cover_names_the_evidence_that_verified_it() -> None:
+    """Two sources each state the recording's ASIN in a claim of their own."""
+    from tests.support.audiobook_reports import (
+        admitted_audiobook_report,
+        audio_local_claims,
+        qualified_audiobook,
+    )
+
+    base = admitted_audiobook_report(
+        additional_providers=(
+            qualified_audiobook(audio_local_claims(), provider="registry"),
+        )
+    )
+    payloads = (_preview(33), _preview(34))
+    sources = tuple(
+        replace(
+            _audiobook_cover_source(
+                index, payload, CoverSourceKind.AUDIBLE_CATALOG, provider.provider, None
+            ),
+            provenance=CoverProvenance(
+                provider.provider,
+                CoverDesignation.RELATED_EDITION,
+                provider.candidates[0].work_identity,
+                provider.candidates[0].identity,
+            ),
+        )
+        for index, payload, provider in zip(
+            (33, 34), payloads, base.providers, strict=True
+        )
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=tuple(sorted(sources, key=lambda value: value.source_id)),
+    )
+
+    first, second = _audiobook_identity_rows(report, sources, payloads)
+
+    for row in (first, second):
+        assert ["retained_recording_admission"] == row["reasons"]
+        assert 1 == len(row["evidence_references"])
+    assert first["evidence_references"] != second["evidence_references"]
 
 
 def test_a_cover_without_a_perceptual_hash_forms_no_pair() -> None:

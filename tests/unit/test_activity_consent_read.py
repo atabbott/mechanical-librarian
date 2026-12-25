@@ -325,64 +325,90 @@ def test_the_consent_read_counts_every_waiting_state(
             assert value.permissions.activity_consent() != consent, name
 
 
-def test_a_damaged_stopped_write_refuses_activity_but_not_the_consent_read(
+@pytest.mark.parametrize("subtitle", ("none", "current", "replaced", "unrecorded"))
+@pytest.mark.parametrize("case_current", (True, False))
+@pytest.mark.parametrize("decision_current", (True, False))
+def test_a_damaged_stopped_write_refuses_activity_and_the_consent_read(
     readers: tuple[sqlite3.Connection, list[str], _Readers],
+    subtitle: str,
+    case_current: bool,
+    decision_current: bool,
 ) -> None:
-    """Only the owner-action count reads the event history of a stopped write
-    whose subtitle decision was replaced, and the consent read, which never
-    states that count, leaves it out (#2517)."""
+    """Activity's owner-action count reads the rounds of every write stopped on
+    a retried failure, current or not. The consent read never states that count,
+    but refuses the same damaged history (#2517)."""
     writer, _, value = readers
     connection, library, item, case = writer.execute(
         "SELECT connection_name,library_name,item_id,review_case_id "
         "FROM current_review_case_lineages WHERE review_case_id IS NOT NULL LIMIT 1"
     ).fetchone()
-    title, subtitle = (
+    title, companion = (
         "human_decision_" + _digest(f"damaged-{field}") for field in ("title", "sub")
     )
+    plan: dict[str, object] = {
+        "authority": {
+            "origin": "owner",
+            "review_case_id": case if case_current else "replaced",
+        }
+    }
+    if subtitle != "none":
+        plan["subtitle_companion"] = {"authority": {"decision_id": companion}}
     _effect(
         writer,
         "damaged",
         title,
-        json.dumps(
-            {
-                "failure": "circuit_open",
-                "plan": {
-                    "authority": {"origin": "owner", "review_case_id": case},
-                    "subtitle_companion": {"authority": {"decision_id": subtitle}},
-                },
-            }
-        ),
+        json.dumps({"failure": "circuit_open", "plan": plan}),
         "stale",
         target=(connection, library, item, "title"),
     )
-    writer.execute("INSERT INTO field_effect_authorities VALUES(?,1,1,'{}')", (title,))
-    writer.execute(
-        "INSERT INTO field_effect_authorities VALUES(?,0,1,'{}')", (subtitle,)
+    authorities = [(title, int(decision_current))]
+    if subtitle in ("current", "replaced"):
+        authorities.append((companion, int(subtitle == "current")))
+    writer.executemany(
+        "INSERT INTO field_effect_authorities VALUES(?,?,1,'{}')", authorities
     )
-    writer.commit()
-    expected = _assert_oracle(value.permissions, value.history)
-    # No constraint refuses this document: only damage to the file leaves it.
-    writer.execute(
-        "INSERT INTO field_effect_events(event_id,plan_id,sequence,kind,occurred_at,"
-        "document) VALUES(?,?,1,'stale',1,'{not json')",
-        ("effect_event_" + _digest("damaged"), "effect_plan_" + _digest("damaged")),
-    )
-    writer.commit()
-    with pytest.raises(FieldEffectError, match="persistence"):
-        value.history.activity()
+
+    def event(sequence: int, kind: str, document: str) -> None:
+        # No constraint refuses these documents: only damage to the file leaves
+        # a malformed one.
+        writer.execute(
+            "INSERT INTO field_effect_events(event_id,plan_id,sequence,kind,"
+            "occurred_at,document) VALUES(?,?,?,?,1,?)",
+            (
+                "effect_event_" + _digest(f"damaged-{sequence}"),
+                "effect_plan_" + _digest("damaged"),
+                sequence,
+                kind,
+                document,
+            ),
+        )
+        writer.commit()
+
     repository = cast("SQLiteMetadataReportRepository", value.permissions._repository)
-    with pytest.raises(FieldEffectError, match="persistence"):
-        repository.field_effect_activity_summary()
-    assert value.permissions.activity_consent() == expected
-    # With the subtitle's decision current, the count of stopped writes to
-    # retry reads that history too, and the consent read refuses as before.
-    writer.execute(
-        "UPDATE field_effect_authorities SET current=1 WHERE decision_id=?", (subtitle,)
-    )
-    writer.commit()
+    # Neither reads what is no stop, so its damage refuses neither.
+    event(1, "planned", "{not json")
+    expected = value.permissions.activity_consent()
+    whole = repository.field_effect_activity_summary()
+    retries = case_current and decision_current and subtitle in ("none", "current")
+    assert whole["retry_waiting"] == int(retries)
+    assert cast("dict[str, int]", expected["waiting"])["retrying"] == int(retries)
+    event(2, "stale", "{not json")
     for application in (value.permissions, value.history):
         with pytest.raises(FieldEffectError, match="persistence"):
             application.activity_consent()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        value.history.activity()
+    for read in (
+        repository.field_effect_activity_summary,
+        repository.field_effect_consent_summary,
+    ):
+        with pytest.raises(FieldEffectError, match="persistence"):
+            read()
+    # A write that no longer stands stopped is read by neither.
+    writer.execute("UPDATE field_effects SET state='superseded'")
+    writer.commit()
+    value.permissions.activity_consent()
+    repository.field_effect_activity_summary()
 
 
 def test_the_consent_read_takes_no_activity_history_step(

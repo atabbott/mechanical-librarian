@@ -56,7 +56,7 @@ import json
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -362,6 +362,7 @@ def request_matching_check(
     *,
     updated_at: int,
     review_case_id: str | None = None,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> None:
     """Check current cover comparisons against Book matching (#1355).
 
@@ -383,7 +384,13 @@ def request_matching_check(
     fields were reconciled at another level waits for this check, which
     reconciles it (#1355, amendment 5). ``review_case_id`` checks only that
     case: a refused decision asks for its own case's check again, ahead of
-    nothing (amendment 4).
+    nothing (amendment 4). ``libraries``, the (connection, library) pairs
+    Settings lists, leaves the works of any other library alone: checking a
+    removed library's works reopens its closed scan, which stays open until
+    preparation recovers in the generation that save starts, and the
+    library's addition, if it is added back before then, conflicts with it
+    (#2657). A library added back is checked when it is enrolled: when the
+    save that adds it takes effect, or at Resume while preparation is paused.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
@@ -392,7 +399,8 @@ def request_matching_check(
     rows = connection.execute(
         "SELECT DISTINCT w.work_id,w.scan_id,w.stage,w.state,"
         "w.review_case_id=c.review_case_id AND w.proposal_set_id=c.proposal_set_id "
-        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id "
+        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id,"
+        "w.connection_name,w.library_name "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
         # A library added back while preparation is paused is enrolled at
@@ -409,7 +417,20 @@ def request_matching_check(
     ).fetchall()
     projections: list[tuple[str, str]] = []
     retried_scans: set[str] = set()
-    for work_id, scan_id, stage, state, same_case, case_id, proposal, report in rows:
+    if libraries is not None:
+        listed = frozenset(libraries)
+        rows = [row for row in rows if (row[8], row[9]) in listed]
+    for (
+        work_id,
+        scan_id,
+        stage,
+        state,
+        same_case,
+        case_id,
+        proposal,
+        report,
+        *_,
+    ) in rows:
         if same_case and (
             (stage, state) == ("complete", "complete")
             or (stage == "projection" and state in {"failed", "stale"})
@@ -753,20 +774,23 @@ def matching_check_counts(
             sorted([list(pair) for pair in libraries]), separators=(",", ":")
         )
     )
-    in_configured = (
-        "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
-        "WHERE json_extract(configured.value,'$[0]')=c.connection_name "
-        "AND json_extract(configured.value,'$[1]')=c.library_name))"
-    )
+
+    def in_configured(lineage: str) -> str:
+        return (
+            "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+            f"WHERE json_extract(configured.value,'$[0]')={lineage}connection_name "
+            f"AND json_extract(configured.value,'$[1]')={lineage}library_name))"
+        )
+
     current = connection.execute(
-        "SELECT count(*) FROM current_review_case_lineages c "
-        "WHERE review_case_id IS NOT NULL " + in_configured,
+        "SELECT count(*) FROM current_review_case_lineages "
+        "WHERE review_case_id IS NOT NULL " + in_configured(""),
         (configured, configured),
     ).fetchone()[0]
     unchecked, checking = connection.execute(
         "SELECT count(*),coalesce(sum(w.state IN ('queued','delayed','running')),0) "
         + _MATCHING_UNCHECKED_SQL
-        + in_configured,
+        + in_configured("c."),
         (work_identity_level, work_identity_level, configured, configured),
     ).fetchone()
     return int(current), int(checking), int(unchecked) - int(checking)
