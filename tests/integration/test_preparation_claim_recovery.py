@@ -2601,8 +2601,8 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
     # An earlier process claimed the work and stopped before settling it.
     assert root.claim_review_pipeline_action(4) is not None
     # A second library was added while preparation was paused, and its addition
-    # is still to be taken in. Each is at the work's own last time, since
-    # recovery refreshes the run from the latest scan or work time.
+    # is still to be taken in. Each is at the work's own last time; an
+    # addition stamped later is covered by the #2471 tests.
     root.set_review_pipeline_paused(True, 4)
     assert (
         root.request_library_addition("primary", "nonfiction", "lib-2", _PRODUCER, 4)

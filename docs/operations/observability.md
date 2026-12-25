@@ -133,11 +133,13 @@ only a plain busy database whose attempt was fully rolled back. Any other
 failure of a scheduled scan request reports **Preparation stopped**. An owner's
 **Scan now** behaves as before.
 
-At start, preparation first recovers work an earlier run left unfinished and
-takes in libraries added while it was paused. If another connection holds the
-database then, the step changes nothing and is tried again about a second
-later, before anything is claimed; each retry logs `preparation_start_contended`.
-Any other failure of those steps reports **Preparation stopped**.
+When preparation starts, it first recovers work that an earlier run left
+unfinished. Then, unless preparation is paused, it takes in libraries added
+while it was paused; during a pause those libraries keep waiting. If another
+task holds the database at that moment, the step changes nothing and is tried
+again about a second later, before any book is worked on. Each retry logs
+`preparation_start_contended`. Any other failure of those steps shows
+**Preparation stopped**.
 
 ## Log lines
 
