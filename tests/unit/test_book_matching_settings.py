@@ -140,9 +140,12 @@ def test_file_authority_reads_the_matching_check_for_its_level(tmp_path: Path) -
     repository, _store = _seed_full_store(tmp_path / "file.sqlite3")
     asked: list[str] = []
 
-    def counted(level: str) -> MatchingCheck:
+    def counted(level: str, libraries: tuple[tuple[str, str], ...]) -> MatchingCheck:
         asked.append(level)
-        return repository.matching_check(level)
+        assert libraries == tuple(
+            (library.connection, library.name) for library in view.document.libraries
+        )
+        return repository.matching_check(level, libraries)
 
     operations = OwnerSettingsOperations(FileOwnerSettingsRepository.of(view, counted))
     try:

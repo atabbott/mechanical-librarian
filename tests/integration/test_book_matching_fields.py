@@ -1012,6 +1012,29 @@ def test_the_check_and_self_refresh_announce_the_case(
     assert matching_check_counts(library.root._connection, _WIDE.value) == (1, 0, 0)
 
 
+def test_a_removed_librarys_works_are_not_said_to_be_checked(
+    recheck_library: _Library,
+) -> None:
+    """Settings says "Works are being checked against the new setting." while
+    a configured library's work is checked; a removed library's case stays
+    in the store but no scan of it will check it, so it is not counted
+    (#2647)."""
+    library = recheck_library
+    connection = library.root._connection
+    _save(library, _WIDE.value, at=40)
+    pair = connection.execute(
+        "SELECT connection_name,library_name FROM current_review_case_lineages "
+        "WHERE review_case_id IS NOT NULL"
+    ).fetchone()
+    assert matching_check_counts(connection, _WIDE.value, (tuple(pair),)) == (1, 1, 0)
+    assert matching_check_counts(connection, _WIDE.value, ()) == (0, 0, 0)
+    assert matching_check_counts(connection, _WIDE.value, ((pair[0], "another"),)) == (
+        0,
+        0,
+        0,
+    )
+
+
 def test_a_refused_choice_requests_its_case_check_again(
     recheck_library: _Library,
 ) -> None:

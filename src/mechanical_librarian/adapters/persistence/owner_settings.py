@@ -382,7 +382,9 @@ class OwnerSettingsStore(ConnectionScoped):
         if not self._book_matching:
             return None
         current, checking, failed = matching_check_counts(
-            self._connection, document.matching.work_identity
+            self._connection,
+            document.matching.work_identity,
+            tuple((library.connection, library.name) for library in document.libraries),
         )
         return MatchingCheck(current_works=current, checking=checking, failed=failed)
 

@@ -2342,14 +2342,18 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
         self._decisions.require_reconciled_case(review_case_id, refused_at)
 
-    def matching_check(self, work_identity_level: str) -> MatchingCheck:
+    def matching_check(
+        self,
+        work_identity_level: str,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> MatchingCheck:
         """How far current works follow ``work_identity_level`` (Policy's counts).
 
         File mode reads it here; a store reads it with its settings (#1355).
         """
         try:
             current, checking, failed = matching_check_counts(
-                self._connection, work_identity_level
+                self._connection, work_identity_level, libraries
             )
         except sqlite3.Error as error:
             raise MetadataReportError("matching check is unavailable") from error

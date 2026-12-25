@@ -1664,7 +1664,8 @@ brackets are GitHub issues.
   prepared changes are no longer "Awaiting permission" beside "Nothing else is
   written until you give permission" (#2605). `regenerate-derived`'s "Writes
   stopped for your decision" now also counts a write that used all its
-  retries (#2617).
+  retries (#2617). Settings no longer says "Works are being checked against
+  the new setting." for good about books of a removed library (#2647).
 - Status lines that were not true in some states are no longer shown then. A
   linked work is told "Options will appear when preparation resumes." only
   while its own preparation is held, not while another connection is checked
