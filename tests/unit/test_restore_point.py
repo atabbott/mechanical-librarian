@@ -1032,20 +1032,27 @@ def test_a_restamp_counts_the_day_from_now_and_keeps_the_revision(
 
 
 def test_a_restamp_that_cannot_renew_a_copy_raises(
-    root: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A copy the renewal could not renew raises, so the check that asked
-    deletes nothing and renews again first (#2769)."""
+    deletes nothing and renews again first; the newer copy is renewed all the
+    same, so the day still moves (#2769)."""
     folder = _seed(root, "empty_folder")
-    _copy(folder, 0, _LONG_AGO)
-    _list(folder, 0, taken_at=_LONG_AGO)
+    oldest = _copy(folder, 0, _LONG_AGO)
+    newest = _copy(folder, 1, _LONG_AGO)
+    since = _tick(tmp_path)
+    changed = os.fchmod
+    refusals = [PermissionError(errno.EPERM, "refused")]
 
-    def refused(descriptor: int, mode: int) -> None:
-        raise PermissionError(errno.EPERM, "refused")
+    def refused_once(descriptor: int, mode: int) -> None:
+        if refusals:
+            raise refusals.pop()
+        changed(descriptor, mode)
 
-    monkeypatch.setattr(regeneration_backup.os, "fchmod", refused)
+    monkeypatch.setattr(regeneration_backup.os, "fchmod", refused_once)
     with _parent(root) as parent, pytest.raises(PermissionError):
         restamp_restore_point(parent)
+    assert oldest.lstat().st_ctime_ns < since <= newest.lstat().st_ctime_ns
 
 
 def test_a_restamp_never_moves_the_day_earlier(root: Path, tmp_path: Path) -> None:

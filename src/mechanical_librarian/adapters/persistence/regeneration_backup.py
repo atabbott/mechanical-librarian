@@ -398,7 +398,8 @@ def restamp_restore_point(
     status-change time is already now or later, as after the clock stepped
     back, is left as it is, so a renewal never moves the day earlier. No
     folder, or an unsafe one, which the delete refuses too, is left as it
-    is. Any other failure raises, so the caller deletes nothing."""
+    is. Any other failure raises once every other file is renewed, so the
+    caller deletes nothing."""
     now = clock()
     try:
         entry = os.stat(
@@ -411,8 +412,14 @@ def restamp_restore_point(
     try:
         with _opened_folder(parent_descriptor) as directory:
             copies, lists = _held(directory)
+            failure: OSError | None = None
             for name in (*copies, *sorted(lists)):
-                _restamp(directory, name, now)
+                try:
+                    _restamp(directory, name, now)
+                except OSError as error:
+                    failure = error
+            if failure is not None:
+                raise failure
     except (FileNotFoundError, RegenerationRefusal):
         return
 
