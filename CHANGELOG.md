@@ -2012,6 +2012,11 @@ brackets are GitHub issues.
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could
   not be saved is read back from Audiobookshelf, never sent twice (#2623).
+- A change sent to Audiobookshelf whose answer was lost is no longer dropped
+  when you activate a policy or leave Automatic before Audiobookshelf can be
+  reached again. It is read back once Audiobookshelf answers, recorded as
+  written when it landed, and never sent again, so you are not asked the same
+  question about a value Audiobookshelf already holds (#2566).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count

@@ -169,7 +169,9 @@ as evidence only, preparation retires the work's case in the same transaction,
 as an absence retirement does: a `retired` transition by
 `review-preparation-v1` with reason `unidentified`, from the case, keeping the
 lineage's proposal set and report. Every write still waiting on a case closes
-with it ([ADR-0039](0039-continuous-guarded-application.md), #1658). A
+with it ([ADR-0039](0039-continuous-guarded-application.md), #1658), except
+one that may already have reached Audiobookshelf, which is read back and
+never sent again (#2566). A
 scheduled search that identifies nothing still keeps the case
 ([ADR-0102](0102-search-every-finished-book-again.md)). Because preparation
 retired it, a later preparation that identifies the book again admits its case
