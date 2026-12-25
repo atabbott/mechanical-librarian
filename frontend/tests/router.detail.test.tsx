@@ -299,6 +299,31 @@ describe('Library review ownership', () => {
     expect(screen.queryByText('local_abc123')).toBeNull()
   })
 
+  it('names the files set aside on a case whose media has nothing else wrong (#1795)', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn(async () => ({
+        ...detail,
+        sidecarsSetAside: [
+          { code: 'collection' as const, field: null, files: ['Box set.opf'] },
+          {
+            code: 'sidecars_disagree' as const,
+            field: 'contributor' as const,
+            files: ['Book.nfo', 'Book.opf'],
+          },
+        ],
+      })),
+    }
+    renderRoute('/review/case-1?subview=evidence', http)
+
+    const section = await screen.findByRole('region', { name: 'Media health' })
+    const items = within(section).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Box set.opfNot used because it describes a collection that includes this audiobook.',
+      'Book.nfo and Book.opfThe two files disagree on the narrators, so neither file’s value was used.',
+    ])
+  })
+
   it('states no media-health section on a case with nothing wrong with its media', async () => {
     renderRoute('/review/case-1?subview=evidence')
 

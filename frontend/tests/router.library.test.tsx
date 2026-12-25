@@ -2904,6 +2904,7 @@ describe('Library route', () => {
             tracks: [],
           },
         ],
+        sidecarsSetAside: [],
         mediaKind: 'm4b' as const,
         providerSources: [
           {
@@ -3082,6 +3083,7 @@ describe('Library route', () => {
         item: 'item-5',
         library: 'ebooks',
         mediaHealth: [],
+        sidecarsSetAside: [],
         mediaKind: 'epub' as const,
         providerSources: [],
         providerEvidence: [],
@@ -3149,6 +3151,7 @@ describe('Library route', () => {
             item: 'item-6',
             library: 'ebooks',
             mediaHealth: [],
+            sidecarsSetAside: [],
             mediaKind: 'epub' as const,
             providerSources: [],
             providerEvidence: [],

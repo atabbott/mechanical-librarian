@@ -129,6 +129,11 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.application.write_plan import PLAN_SOURCE_LABELS
 from mechanical_librarian.domain.audio_health import MAX_HEALTH_OBSERVATIONS
+from mechanical_librarian.domain.audio_inspection import (
+    MAX_SIDECAR_NAME_CHARACTERS,
+    SIDECAR_FIELDS,
+    AudioSidecarRefusal,
+)
 from mechanical_librarian.domain.cover_taste import (
     MAX_TASTE_RULE_CODE_POINTS,
     MAX_TASTE_RULE_NUMBER,
@@ -154,6 +159,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import HumanDecisionEventSchemaVersion
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyError
+from mechanical_librarian.domain.metadata_report import MAX_AUDIO_SIDECARS
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
@@ -1402,6 +1408,8 @@ class _CaseDetailResponse(_ClosedModel):
     media_health: list[_MediaHealthObservation] = Field(
         max_length=MAX_HEALTH_OBSERVATIONS
     )
+    # The files beside the audio that were set aside, and why (#1795).
+    sidecars_set_aside: _SidecarsSetAside
     review_case_id: str
     schema_version: ReviewCaseDetailSchemaVersion
     target: _TargetIdentity
@@ -1796,6 +1804,59 @@ class _MediaHealthObservation(_ClosedModel):
     ]
     observed: str | None = Field(default=None, max_length=256)
     tracks: list[_Count] = Field(max_length=512)
+
+
+# The files of one set-aside entry: bare names in manifest order, never
+# empty, and never more than a manifest holds (#1795).
+_SidecarFiles: TypeAlias = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=MAX_SIDECAR_NAME_CHARACTERS)]],
+    Field(min_length=1, max_length=MAX_AUDIO_SIDECARS),
+]
+
+
+class _SidecarSetAside(_ClosedModel):
+    """Files beside the audio set aside for one reason, named in Media health.
+
+    The codes are `AudioSidecarRefusal` but `sidecars_disagree`, transcribed
+    for the strict-mode reason `_MediaHealthObservation.kind` gives;
+    `tests/unit/test_review_web_read_models.py` pins the two sets equal.
+    """
+
+    code: Literal[
+        "target_record",
+        "shared_folder",
+        "other_file",
+        "other_book",
+        "initials_spelling",
+        "collection",
+        "other_edition",
+    ]
+    field: None
+    files: _SidecarFiles
+
+
+class _SidecarsDisagree(_ClosedModel):
+    """Files that gave different values for one field, so none was taken."""
+
+    code: Literal["sidecars_disagree"]
+    # `SIDECAR_FIELDS`, in `AudioInspectionField` order, pinned like the codes.
+    field: Literal[
+        "asin",
+        "contributor",
+        "series",
+        "series_sequence",
+        "performance_type",
+        "language",
+        "description",
+    ]
+    files: _SidecarFiles
+
+
+# One entry per terminal or withholding code, and one per disputed field.
+_SidecarsSetAside: TypeAlias = Annotated[
+    list[Annotated[_SidecarSetAside | _SidecarsDisagree, Field(discriminator="code")]],
+    Field(max_length=len(AudioSidecarRefusal) - 1 + len(SIDECAR_FIELDS)),
+]
 
 
 class _PreparationFailure(_ClosedModel):
@@ -2490,6 +2551,8 @@ class _ReportDetailResponse(_ClosedModel):
     media_health: list[_MediaHealthObservation] = Field(
         max_length=MAX_HEALTH_OBSERVATIONS
     )
+    # The files beside the audio that were set aside, and why (#1795).
+    sidecars_set_aside: _SidecarsSetAside
     # The two provider surfaces: what every configured provider was asked and
     # how it ended, and what the admitted candidates stated. Both are bounded
     # exactly as the local evidence above is.

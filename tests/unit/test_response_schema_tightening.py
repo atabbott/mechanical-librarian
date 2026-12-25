@@ -43,12 +43,18 @@ from mechanical_librarian.domain import (
     shadow_outcome,
     value_flags,
 )
-from mechanical_librarian.domain.audio_inspection import AudioEvidenceSurface
+from mechanical_librarian.domain.audio_inspection import (
+    MAX_SIDECAR_NAME_CHARACTERS,
+    SIDECAR_FIELDS,
+    AudioEvidenceSurface,
+    AudioSidecarRefusal,
+)
 from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.metadata_report import (
     CLAIM_BASES,
+    MAX_AUDIO_SIDECARS,
     SUPPORTED_FILE_FORMATS,
     ClaimKind,
     FieldState,
@@ -555,6 +561,43 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         r"&consideration=cover_consideration_[0-9a-f]{64}"
         r"&decision=(human|automatic)_decision_[0-9a-f]{64}$",
     ),
+    # The files beside the audio Media health names as set aside (#1795).
+    (
+        "S105",
+        "_SidecarSetAside",
+        "/properties/code",
+        "enum",
+        _values(AudioSidecarRefusal) - {AudioSidecarRefusal.SIDECARS_DISAGREE},
+    ),
+    ("S105", "_SidecarsDisagree", "/properties/code", "const", "sidecars_disagree"),
+    (
+        "S105",
+        "_SidecarsDisagree",
+        "/properties/field",
+        "enum",
+        {field.value for field in SIDECAR_FIELDS},
+    ),
+    *(
+        ("S105", component, pointer, keyword, bound)
+        for component in ("_SidecarSetAside", "_SidecarsDisagree")
+        for pointer, keyword, bound in (
+            ("/properties/files", "minItems", 1),
+            ("/properties/files", "maxItems", MAX_AUDIO_SIDECARS),
+            ("/properties/files/items", "minLength", 1),
+            ("/properties/files/items", "maxLength", MAX_SIDECAR_NAME_CHARACTERS),
+        )
+    ),
+    # One entry per code but `sidecars_disagree`, and one per disputed field.
+    *(
+        (
+            "S105",
+            component,
+            "/properties/sidecars_set_aside",
+            "maxItems",
+            len(AudioSidecarRefusal) - 1 + len(SIDECAR_FIELDS),
+        )
+        for component in ("_ReportDetailResponse", "_CaseDetailResponse")
+    ),
 )
 
 
@@ -710,6 +753,10 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
     (app._EvidenceItem, "language", "x" * 1025, "string_too_long"),
     (app._ProviderOutcome, "lane_kind", "identity", "literal_error"),
     (app._MediaHealthObservation, "tracks", [-1], "greater_than_equal"),
+    (app._SidecarSetAside, "code", "sidecars_disagree", "literal_error"),
+    (app._SidecarSetAside, "field", "series", "none_required"),
+    (app._SidecarsDisagree, "field", "duration", "literal_error"),
+    (app._SidecarsDisagree, "files", ["f" * 256], "string_too_long"),
     (app._HistoryTransitionItem, "kind", "invented", "literal_error"),
     (app._HistoryPreviewItem, "dispositions", {"approve": 1}, "literal_error"),
     (app._HistoryDecisionItem, "occurred_at", 8_640_000_000_001, "less_than_equal"),

@@ -520,6 +520,12 @@ brackets are GitHub issues.
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
 
+## 0.35.0 — Library health findings (in progress)
+
+- An audiobook's Media health, in Recorded evidence and on its case, names
+  each metadata file beside the audio that was not fully used, and says why
+  (#1795).
+
 ## 0.33.0 — First library (in progress)
 
 - **Clean rebuild required** only for an install whose setup was interrupted.

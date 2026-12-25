@@ -141,6 +141,7 @@ export const detail: CaseDetailView = {
   authors: [],
   comparisonNotices: [],
   mediaHealth: [],
+  sidecarsSetAside: [],
   writesConsented: false,
   fields: [
     {

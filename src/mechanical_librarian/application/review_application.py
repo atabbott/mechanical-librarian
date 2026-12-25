@@ -290,6 +290,8 @@ class CaseDetailView:
     # than inside one: no target field states it, and nothing here is a
     # proposal or a decision.
     media_health: tuple[dict[str, object], ...]
+    # The files beside the audio that were set aside, and why (#1795).
+    sidecars_set_aside: tuple[dict[str, object], ...]
     review_case_id: str
     schema_version: str
     target: dict[str, object]
@@ -319,6 +321,10 @@ class CaseDetailView:
                 dict(item)
                 for item in cast("list[dict[str, object]]", value["media_health"])
             ),
+            tuple(
+                dict(item)
+                for item in cast("list[dict[str, object]]", value["sidecars_set_aside"])
+            ),
             str(value["review_case_id"]),
             str(value["schema_version"]),
             dict(cast("dict[str, object]", value["target"])),
@@ -341,6 +347,7 @@ class CaseDetailView:
             "current": self.current,
             "fields": [dict(item) for item in self.fields],
             "media_health": [dict(item) for item in self.media_health],
+            "sidecars_set_aside": [dict(item) for item in self.sidecars_set_aside],
             "review_case_id": self.review_case_id,
             "schema_version": self.schema_version,
             "target": dict(self.target),
