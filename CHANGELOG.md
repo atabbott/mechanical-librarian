@@ -1496,6 +1496,18 @@ brackets are GitHub issues.
   build, holds saved choices the check itself refuses, or is held by another
   container, nothing is changed, the earlier restore point stays and the
   start stops as before (#2462).
+- A container start that finds the database needs a regeneration, a ledger
+  migration or an index update now logs
+  `{"event":"derived_regeneration","outcome":"checking"}` before it checks
+  the whole database. Before, nothing was logged until the run itself
+  started. On a large library that is minutes later, and the check is where
+  a start uses the most memory, about 650 MiB on a library of 10,000 works.
+  A container stopped for lack of memory, for example under a 512 MiB limit,
+  restarted for ever with an empty `docker logs`. Now a start that keeps
+  restarting with only the `checking` line is most likely running out of
+  memory, so check the container's memory limit. The supplied `compose.yaml`
+  sets 2 GiB. `regenerate-derived` logs the same line, and a database that
+  is up to date logs nothing (#2574).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as

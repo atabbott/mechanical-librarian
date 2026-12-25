@@ -376,11 +376,14 @@ def test_the_start_matrix(
         {*before, "application.sqlite3"}
         | ({"regeneration-backup"} if updated or regenerated else set())
     )
-    # An update and a regeneration log; a start that needs neither does not.
+    # An update and a regeneration log, after the line admission logs
+    # before its check (#2574); a start that needs neither does not.
+    checking = {"event": "derived_regeneration", "outcome": "checking"}
     assert events == (
-        [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
+        [checking, {"event": "derived_index_update", "outcome": "updated", "tables": 1}]
         if updated
         else [
+            checking,
             {"event": "derived_regeneration", "outcome": "started"},
             {"event": "derived_regeneration", "outcome": "regenerated"},
         ]
@@ -2018,14 +2021,17 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
     assert pending.words == ("the test shelf and its labels",)
     events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     waiting = {"event": "upgrade_waiting", "reason": "reset"}
+    checking = {"event": "derived_regeneration", "outcome": "checking"}
     if not confirmed:
         serve.assert_not_called()
         assert database.read_bytes() == digest
-        assert events == [waiting]
+        assert events == [checking, waiting]
         return
     assert serve.call_args.kwargs == {"first_boot_mode": FirstBootMode.NORMAL}
     assert events == [
+        checking,
         waiting,
+        checking,
         {"event": "derived_regeneration", "outcome": "started"},
         {"event": "derived_regeneration", "outcome": "regenerated"},
     ]

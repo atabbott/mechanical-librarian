@@ -457,10 +457,14 @@ class SQLiteRegenerationStore:
         repository.close()
         return False
 
-    def admit(self, *, refused: bool = False) -> SQLiteRegenerationSession:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> SQLiteRegenerationSession:
         """With `refused`, the server's open refused this build's database:
         admission checks it as for a run that regenerates, and the run's
-        audit row says it was the start's own rebuild (#2462)."""
+        audit row says it was the start's own rebuild (#2462). `checking` is
+        called once admission knows a run is needed, before the reserve and
+        the dry run, its long and memory-hungry part (#2574)."""
         path = self._database
         if not os.path.lexists(path):
             raise RegenerationRefusal(Refusal.NO_DATABASE)
@@ -499,7 +503,9 @@ class SQLiteRegenerationStore:
         connection: sqlite3.Connection | None = None
         try:
             with _named_failures(binding.parent_descriptor, binding.descriptor):
-                connection, held = self._admitted(binding, refused=refused)
+                connection, held = self._admitted(
+                    binding, refused=refused, checking=checking
+                )
             # Admission is never lent to a dependent: no schema attestation.
             session = SQLiteRegenerationSession(
                 connection,
@@ -519,7 +525,10 @@ class SQLiteRegenerationStore:
 
     @staticmethod
     def _admitted(
-        binding: _LinuxDatabaseBinding, *, refused: bool
+        binding: _LinuxDatabaseBinding,
+        *,
+        refused: bool,
+        checking: Callable[[], None],
     ) -> tuple[sqlite3.Connection, _HeldCopy | None]:
         """Validation points 2 and 3 over the bound database; the connection
         they admit, ready for the run, and the held restore point the
@@ -544,6 +553,7 @@ class SQLiteRegenerationStore:
             # writes nothing, so it needs neither the reserve nor the copy.
             # One the open refused is regenerated, so it needs both.
             if refused or not _up_to_date(connection):
+                checking()
                 # The scratch copy is the run's first write: the free-space
                 # refusal comes before it, never a full volume met while copying.
                 free, needed = _space(binding.parent_descriptor, binding.descriptor)
