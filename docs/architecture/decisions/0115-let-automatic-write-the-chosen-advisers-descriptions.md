@@ -175,7 +175,9 @@ digit, dot, hyphen or underscore decoded, as a browser reads a host. The
 check reads the text as stated and as it is written, after markup spelled in
 character references is read.
 
-An address spelled out in words, such as "example dot com", is not found.
+The check reads addresses as browsers and common link finders do. It is not
+a proof against every disguise: an address spelled out in words, such as
+"example dot com", or in signs that only resemble letters, is not found.
 Two sentences run together without a space, such as "end.next", read as an
 address and leave that rewrite to the owner unless a source has the same
 words. In scripts written without spaces, such as Chinese or Thai, only a

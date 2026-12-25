@@ -223,8 +223,8 @@ _BARE_SCHEMES = re.compile(
 _LINK_OPENINGS = ("](", "]:")
 # Four numbers that may be an IPv4 address with other text beside it.
 _IPV4 = re.compile(
-    r"(?<![a-z0-9])(?<![0-9]\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}"
-    rf"(?![a-z0-9{_MARKS}]|\.[a-z0-9])"
+    rf"(?<![a-z0-9])(?<![0-9]\.)((?:[0-9]{{1,3}}\.){{3}}[0-9]{{1,3}}+)[{_MARKS}]*+"
+    r"(?![a-z0-9]|\.(?:[0-9]|[a-z]{2}))"
 )
 # What may be an IPv6 address, in brackets or not; it is checked before it
 # counts.
@@ -278,14 +278,9 @@ _UNSPACED_TOP_LEVELS = frozenset(
 # does, `example.中国的`, so a sentence there does not count.
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
-    rf"|\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]))"
+    rf"|\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]{{2}}))"
+    r"|\.xn--[a-z0-9\-]*+(?=_)"
     rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
-)
-# The same with a character after it that NFKC turns into an ASCII letter or
-# digit, such as a trade mark, a footnote number or a full-width digit, read
-# before it does.
-_SIGN_ON = re.compile(
-    "[.\u3002\uff0e\uff61][A-Za-z\uff21-\uff3a\uff41-\uff5a]{2,}+(?=[^\\x00-\\x7f])"
 )
 
 
@@ -321,14 +316,32 @@ def _mark(character: str) -> bool:
 
 
 def _signs_parted(text: str) -> str:
-    visible = "".join(c for c in text if not invisible_character(c))
-
-    def part(match: re.Match[str]) -> str:
-        read = unicodedata.normalize("NFKC", visible[match.end()])[:1]
-        sign = read.isascii() and read.isalnum()
-        return match.group() + (" " if sign else "")
-
-    return _SIGN_ON.sub(part, visible)
+    """`text` with a space before a sign that NFKC would join to the name or
+    number after a dot: a digit after letters, or a character written in
+    another style, such as a trade mark, a footnote number or a full-width
+    digit. Invisible characters are left out, so none hides the sign."""
+    parted: list[str] = []
+    style = ""
+    after_dot = was_digit = False
+    for character in text:
+        if invisible_character(character):
+            continue
+        read, this_style = character, ""
+        if not character.isascii():
+            read = unicodedata.normalize("NFKC", character)
+            this_style = unicodedata.decomposition(character).partition(" ")[0]
+        if read in {".", "\u3002"}:
+            after_dot, style = True, ""
+        elif not (read[:1].isascii() and read[:1].isalnum()):
+            after_dot = False
+        elif after_dot:
+            digit = read[0].isdigit()
+            if this_style and style and (style != this_style or digit > was_digit):
+                parted.append(" ")
+                after_dot = False
+            style, was_digit = this_style or "ascii", digit
+        parted.append(character)
+    return "".join(parted)
 
 
 def _parted(shown: str) -> str:
@@ -505,7 +518,7 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
             start += match.start()
             whole = start if whole is None else min(whole, start)
     for match in _IPV4.finditer(word):
-        if any(int(number) > 255 for number in match.group().split(".")):
+        if any(int(number) > 255 for number in match[1].split(".")):
             continue
         found.add(match.group())
         trail = _HOST_TRAIL.match(word, match.end())
