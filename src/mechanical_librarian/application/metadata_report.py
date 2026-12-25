@@ -5484,15 +5484,15 @@ class GenerateMetadataReport:
             return persisted
         except TargetConnectionError:
             raise
-        except MetadataReportError as error:
-            if str(error) in {"target or media changed", "current report changed"}:
-                raise CurrentnessError("target or media changed") from error
+        except CurrentnessError as error:
+            raise CurrentnessError("target or media changed") from error
+        except MetadataReportError:
             raise
         except Exception as error:
             # Publication runs the currentness guard, the injected receipt, and
             # the durable write and read-back through one undeclared repository
-            # seam. The typed outcomes callers act on -- a lost connection and
-            # the two currentness messages -- are already re-raised above, so
+            # seam. The typed outcomes callers act on -- a lost connection and a
+            # source that is no longer current -- are already re-raised above, so
             # what remains is a publication that did not complete, whatever
             # stopped it, and the cause is chained.
             raise MetadataReportError("report publication failed") from error
