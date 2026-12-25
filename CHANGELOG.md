@@ -1104,6 +1104,13 @@ brackets are GitHub issues.
   changed while its answer was being saved ends as out of date, not as a
   failure (#2316). A Not matched work no longer says it will be checked again
   once its retries are given up (#2343).
+- A write stopped because the Audiobookshelf account lacked permission for a
+  field goes ahead within about ten minutes of the permission being given, or
+  at once on Try again. Before, it waited for the field's next change (#2454).
+- The support bundle keeps its preparation failures however many other
+  problems are listed. Before, a long list could leave them out (#2540).
+- When the database cannot be read, the support preview and export say the
+  bundle is unavailable instead of failing with a server error (#2542).
 - iTunes Search and Hardcover are now paced inside their published limits:
   iTunes starts at most one search every 3 seconds, and Hardcover requests
   are spaced by the fields each one holds, counted against its 60 a minute.
