@@ -431,7 +431,9 @@ file's change counter and identity under its write lock and, once committed,
 records on the root binding that its commit alone followed. The reader compares
 the state it reads under its own shared lock. Any other commit, a file whose
 identity moved or a reader with no binding counts again. A refusal is never
-kept.
+kept. Settings keeps Book matching's counts by the same rule, for one level at
+a time, in a read transaction of their own on the connection that also records
+the visits. A save counts its own uncommitted rows and keeps nothing.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A

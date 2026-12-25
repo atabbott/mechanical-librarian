@@ -677,7 +677,7 @@ def _names(
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
             names.add(_UNPROJECTABLE, _UNPROJECTABLE)
-    return tuple(names.values)
+    return names.values
 
 
 def _series(

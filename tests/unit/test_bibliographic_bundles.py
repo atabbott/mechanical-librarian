@@ -19,7 +19,6 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
-    ClaimScope,
     FileFacts,
     MetadataReport,
     TargetDestination,
@@ -58,113 +57,15 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.proposal_evidence import (
-    _claim,
-    _fields,
-    _provider,
     _report,
     consensus_local_title,
     consensus_provider_title,
     retained_decoration_report,
 )
-
-
-def _bibliographic_report(
-    *,
-    current_title: str | None,
-    providers: tuple,
-    local_claims: tuple = (),
-):
-    return _report(
-        fields=_fields(
-            current_title,
-            subtitle=TargetField(
-                TargetDestination.SUBTITLE,
-                TargetFieldState.MISSING,
-            ),
-            series=TargetField(
-                TargetDestination.SERIES,
-                TargetFieldState.MISSING,
-            ),
-        ),
-        local_claims=local_claims,
-        providers=providers,
-    )
-
-
-def _source(
-    name: str,
-    candidate: str,
-    *,
-    titles: tuple[str, ...],
-    edition_title: str | None = None,
-    subtitle: str | None = None,
-    series: str | None = None,
-    sequence: str | None = None,
-):
-    claims = [
-        _claim(
-            name,
-            candidate,
-            ClaimKind.TITLE,
-            title,
-            scope=ClaimScope.WORK,
-            order=index,
-        )
-        for index, title in enumerate(titles)
-    ]
-    if edition_title is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.TITLE,
-                edition_title,
-                scope=ClaimScope.EDITION,
-                order=len(claims),
-            )
-        )
-    if subtitle is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SUBTITLE,
-                subtitle,
-                scope=ClaimScope.EDITION,
-                order=len(claims),
-                applicability="ebook",
-            )
-        )
-    if series is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SERIES,
-                series,
-                scope=ClaimScope.WORK,
-                order=len(claims),
-            )
-        )
-    if sequence is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SERIES_SEQUENCE,
-                sequence,
-                scope=ClaimScope.WORK,
-                order=len(claims),
-            )
-        )
-    return _provider(
-        name,
-        candidate,
-        tuple(claims),
-        authority=(
-            name if name in {"google_books", "hardcover", "open_library"} else None
-        ),
-    )
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 
 
 def _selections(proposal) -> list[dict[str, object]]:
