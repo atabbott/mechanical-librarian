@@ -475,10 +475,13 @@ class Owner:
         payload = decision_payload(found, outcome)
         answer = self.client.post(
             f"/api/v1/review-cases/{case_id}/decisions",
-            headers={"idempotency-key": f"{case_id}-{destination}"[-100:]},
+            headers={"idempotency-key": f"{case_id[-60:]}-{destination}-{outcome}"},
             json=payload,
         )
-        if answer.status_code != 200:
+        if outcome == "owner_entered" and "owner_value_unchanged" in answer.text:
+            # The library holds the title already, so the owner keeps it.
+            self._answer(case_id, destination, "keep_current")
+        elif answer.status_code != 200:
             raise Broken("answer_refused", f"{destination} {outcome} {answer.text}")
 
     def give_permission(self) -> None:

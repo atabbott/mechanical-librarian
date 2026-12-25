@@ -64,7 +64,8 @@ KILLED = "killed"
 # A book is prepared again when its turn comes round while a case runs. That
 # records again what stayed and the cover the owner chose, and closes changes
 # prepared but not sent. So more of these rows are no failure. Of the first
-# two, none may be missing.
+# two, none may be missing, save what only a second look at a book writes: that
+# a value stayed.
 _REPEATED_ROWS = {"recorded", "selected"}
 _TIMING_ROWS = {"no_change_required", "superseded", "stale"}
 CRASHES = (KILLED, *(how.value for how in PowerCut))
@@ -315,7 +316,11 @@ class Bench:
             sorted(
                 row for state, row in rows if state not in _REPEATED_ROWS | _TIMING_ROWS
             ),
-            frozenset(row for state, row in rows if state in _REPEATED_ROWS),
+            frozenset(
+                row
+                for state, row in rows
+                if state in _REPEATED_ROWS and not row[2].startswith("Kept ")
+            ),
         )
 
     # ------------------------------------------------------------- crashes
