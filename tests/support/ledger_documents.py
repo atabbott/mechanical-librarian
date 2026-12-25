@@ -281,6 +281,9 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
         (human_decision.COVER_SELECTION_AUTHORITY_SCHEMA,),
     ),
     ("owner_field_answers", "value_document"): LedgerDocument(_json, _canonical_json),
+    ("owner_library_edits", "observed_value_document"): LedgerDocument(
+        _json, _canonical_json
+    ),
     ("owner_links", "display_creators"): _NAMES,
     ("owner_settings", "document"): LedgerDocument(
         _settings,

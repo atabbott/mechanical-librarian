@@ -62,6 +62,7 @@ from tests.support.audiobook_synopsis import synopsis_report
 from tests.support.description_advice import _description_candidate
 from tests.support.genre_reports import audiobook_genre_report
 from tests.support.proposal_evidence import (
+    FILE_STATED_ISBN,
     _claim,
     _exact_edition_cover,
     _fields,
@@ -73,6 +74,7 @@ from tests.support.proposal_evidence import (
     _result,
     _target_work_candidate,
     _target_work_report,
+    file_stated_isbn_report,
 )
 from tests.support.provider_recovery_rail import (
     _automatic_series_fields,
@@ -3444,6 +3446,37 @@ def test_isbn_options_preserve_or_select_only_exact_admitted_forms() -> None:
         preferred.reason,
         preferred.desired_value,
     )
+
+
+@pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    (("source", "file_stated_isbn"), ("page", "file_page_isbn")),
+)
+def test_isbn_preview_projects_an_isbn_the_file_states(
+    case: str, reason: str, option: str
+) -> None:
+    """The preview offers a file-stated ISBN under its own reason (#2253)."""
+    field = _preview_field(file_stated_isbn_report(case), "isbn_form", option)
+
+    assert ("projected", FILE_STATED_ISBN, reason) == (
+        field.outcome,
+        field.desired_value,
+        field.reason,
+    )
+    assert field.source_candidate_id is not None
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_isbn_preview_keeps_a_current_isbn_beside_a_file_stated_one(
+    case: str,
+) -> None:
+    field = _preview_field(
+        file_stated_isbn_report(case, populated=True), "isbn_form", "preserve_exact"
+    )
+
+    assert field.outcome != "projected"
+    assert field.reason not in {"file_stated_isbn", "file_page_isbn"}
 
 
 @pytest.mark.parametrize(

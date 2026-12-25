@@ -54,6 +54,10 @@ _READERS: dict[str, str] = {
     "domain/audiobook_corroboration.py::candidate_narrator_disjoint": "refusal",
     "domain/audiobook_corroboration.py::_corroborated_distance": "recording_signal",
     "domain/audiobook_corroboration.py::band_first_candidate": "recording_signal",
+    # Reads the recording's narrators beside the target's own (#1878).
+    "domain/audiobook_corroboration.py::listed_translation_admissible": (
+        "recording_signal"
+    ),
     "domain/metadata_report.py::recording_variant_conflict": "refusal",
     "domain/metadata_report.py::local_identifier_asins": "asin_by_basis",
     "domain/metadata_report.py::_validate_sidecar_claims": "invariant",
@@ -80,6 +84,9 @@ _READERS: dict[str, str] = {
     "application/metadata_report.py::audiobook_discovery_plan": "asin_by_basis",
     "application/metadata_report.py::_asserted_asin_references": "asin_by_basis",
     "application/metadata_report.py::audiobook_asin_feed_plan": "asin_by_basis",
+    # Any local single series position makes the book one volume, as the
+    # library's own series position does, which it reads directly (#2385).
+    "application/cover_policy.py::_omnibus": "per_source",
     "application/review_web.py::_review_unselectable_evidence": "display",
 }
 # Helpers that hand their caller sidecar-carried local values as they are,

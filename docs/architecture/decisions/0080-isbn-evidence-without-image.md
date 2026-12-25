@@ -28,3 +28,43 @@ consent, backup, currentness, optimistic concurrency, read-back and audit remain
 No provider call or new write capability is introduced. Bounded exposed-development
 qualification and synthetic persisted/guarded-effect proofs validate the change;
 no new holdout or population accuracy claim is made.
+
+## Amendment: an ISBN the file states (2026-12-24, #2253)
+
+Status: accepted (accepted by the owner on 2026-12-24)
+
+An empty ebook ISBN may also be elected from the file's own statement. Every
+condition must hold:
+
+1. The file states the ISBN as accepted local identifier evidence: the
+   package's unique identifier, an ISBN the copyright page labels as the
+   ebook's, or the same unlabelled ISBN in both the package and the copyright
+   page.
+2. A second witness states the same ISBN family: a source record whose claim
+   is accepted or associated for this work, or else the package and the
+   copyright page together. The second case is one file, so it is weaker and is
+   qualified apart.
+3. Once ISBN-10 and ISBN-13 forms are joined, it is the only ISBN family on
+   offer.
+4. No ISBN of that family in the file is labelled print, hardcover, paperback
+   or ambiguous. Catalogue form words such as `pbk.`, `hbk.`, `cloth` and
+   `alk. paper` are print labels, and another format named beside the ISBN,
+   such as an audiobook or Kindle, makes it ambiguous.
+5. No source record of that family is unrelated to this work or names another
+   book.
+6. The back of the book, which is read without telling which edition a label
+   names, states no other ISBN, and an ISBN there with any format named on its
+   line or the line before counts as ambiguous.
+7. The ISBN is not a placeholder: a repeated digit, the counting sequence, or
+   an ISBN-13 outside the 978 and 979 prefixes.
+
+Each case records its own reason, apart from `verified_manifestation_isbn`,
+and has its own qualification identity. Neither is written automatically until
+an owner qualification record names it: a private random sample of about 40,
+split between the two cases, checked by the owner. Until then the value is
+offered and the field is left to the owner with a sentence saying why. The
+rule fills an empty field only, never an audiobook or an ASIN, and filling an
+ISBN does not by itself confirm which work a source record belongs to.
+Derived regeneration required; no provider call or write capability is added.
+Proposal policy `fixed-conservative-v54` and derived version 25 carry the
+change.

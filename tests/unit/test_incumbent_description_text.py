@@ -533,3 +533,56 @@ def test_no_reading_of_a_description_carries_a_tag_or_decodes_again(
             assert reading == shown
             assert re.search(r"<[A-Za-z/!?]", reading) is None
             assert decoded_description(reading) == reading
+
+
+_UNDECODABLE = "A story. &#" + "1" * 5000 + ";"
+
+
+def test_a_description_whose_reference_cannot_be_decoded_is_refused() -> None:
+    """Every reading refuses it rather than raising (#2491)."""
+    from mechanical_librarian.adapters.providers.visible_text import (
+        UNPROJECTABLE_DESCRIPTION,
+        decoded_description,
+        projected_description,
+        read_description,
+        shown_description,
+    )
+
+    assert read_description(_UNDECODABLE) == (None, False, None, False)
+    assert shown_description(_UNDECODABLE) == (None, False)
+    assert decoded_description(_UNDECODABLE) is None
+    assert projected_description(_UNDECODABLE) == (
+        UNPROJECTABLE_DESCRIPTION,
+        False,
+        None,
+    )
+    # Encoded once more, it is refused when the reader checks the decoded text.
+    assert read_description(_UNDECODABLE.replace("&#", "&amp;#"))[0] is None
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param(_UNDECODABLE, id="plain"),
+        pytest.param(_UNDECODABLE.removesuffix(";"), id="plain_without_semicolon"),
+        pytest.param(_UNDECODABLE.replace("&#", "&amp;#"), id="plain_escaped_again"),
+        pytest.param(
+            f"<p>{_UNDECODABLE.replace('&#', '&amp;#')}</p>",
+            id="markup_escaped_again",
+        ),
+        pytest.param(
+            _UNDECODABLE.replace("A story.", "2 &lt; 3").replace("&#", "&amp;#"),
+            id="escaped_beside_an_escaped_bracket",
+        ),
+    ],
+)
+def test_a_stored_description_whose_reference_cannot_be_decoded_stays_malformed(
+    stored: str,
+) -> None:
+    snapshot = target_snapshot({"title": "Title", "description": stored})
+    field = next(
+        field
+        for field in snapshot.fields
+        if field.destination is TargetDestination.DESCRIPTION
+    )
+    assert (field.state, field.value) == (TargetFieldState.MALFORMED, None)

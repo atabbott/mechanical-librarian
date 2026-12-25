@@ -50,9 +50,9 @@ tables stay separate is recorded in
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
   also moves every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-response and
-  catalogue databases are created `0600` and must be owned by the runtime
-  user. The application and catalogue databases refuse a parent directory
+- **Owner-only files.** The application, session, provider-response,
+  provider-recovery and catalogue databases are created `0600` and must be
+  owned by the runtime user. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and
@@ -300,6 +300,10 @@ All application persistence goes through one re-entrant transaction scope
 - A consistent read uses a deferred `BEGIN`, so one response reads one
   snapshot. Library, Attention, Activity, policy preview and shadow preview
   read this way.
+- Any exception that ends the work rolls its scope back, not only the ones a
+  handler translates. An architecture test refuses a handler that rolls back
+  for some exceptions and lets others past. The other stores follow the same
+  rule.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
   proven. A full disk or an I/O fault makes SQLite end the whole transaction
@@ -474,6 +478,9 @@ lock:
    journal sync leaves: an empty journal, an unsynced (zeroed) header, and one
    record torn at a write boundary at the end of an unsynced segment
    ([ADR-0078 Amendment 1](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-1-admit-what-a-killed-write-leaves-before-its-journal-sync-2026-11-26)).
+   It also admits the synced header without records that a commit's final
+   journal sync can leave, only as the last of two or more segments
+   ([Amendment 2](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-2-admit-a-synced-last-header-with-no-records-2026-12-25)).
 3. It copies the database and journal into an owner-only scratch directory,
    verifies the copies by digest, lets SQLite roll the copy back, and runs full
    read-only schema validation on the result.
@@ -637,15 +644,15 @@ See [Current book catalogue](../operations/catalogue.md).
 
 ## Changing the topology
 
-Every apparent duplication in the application database has a current consumer
-and a distinct authority, key, lifecycle or restart rule
+Every apparent duplication in the application database has a consumer and
+a distinct authority, key, lifecycle or restart rule
 ([ADR-0057](decisions/0057-sustain-explicit-sqlite-aggregate-topology.md)). A
 proposal to merge or remove tables must name the tables removed, the single
 transaction that keeps results equal, and how rollback, restart, stale
 currentness, idempotency, audit retention and exact-schema rejection still
-hold. A schema change to derived state only is a derived regeneration; a
-ledger change is a ledger migration, or a clean rebuild when it cannot keep
-its meaning ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
+hold. A derived change regenerates; a ledger change migrates, or rebuilds
+clean when it cannot keep its meaning
+([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
 To see which tables a bounded set of public tests writes, run:
 
@@ -653,8 +660,8 @@ To see which tables a bounded set of public tests writes, run:
 .venv/bin/python scripts/audit_sqlite_row_deltas.py
 ```
 
-It reports committed row-count deltas per table against a fresh schema. It
-cannot see update-only changes or rolled-back work.
+It reports committed row-count deltas per table against a fresh schema, so
+misses update-only changes and rolled-back work.
 
 ### Ledger and derived state
 
@@ -682,7 +689,9 @@ cannot see update-only changes or rolled-back work.
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
   again; since ledger format 4 a cover's row too, checked at the later case's
-  first complete comparison.
+  first complete comparison. `owner_library_edits` (format 8) holds an
+  unanswered field changed in the library after the product's last write or
+  keep, until answered (ADR-0085).
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a

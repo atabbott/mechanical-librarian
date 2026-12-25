@@ -408,7 +408,7 @@ class SQLiteCatalogueRepository:
                     "INSERT INTO catalogue_schema VALUES (?)", (CATALOGUE_SCHEMA,)
                 )
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 self._connection.execute("ROLLBACK")
                 raise
             return
@@ -480,7 +480,7 @@ class SQLiteCatalogueRepository:
             self._require_bound_name(self._identity)
             self._connection.execute("COMMIT")
             return generation
-        except Exception:
+        except BaseException:
             self._connection.execute("ROLLBACK")
             raise
 
@@ -516,7 +516,7 @@ class SQLiteCatalogueRepository:
             entries = self.inspect(fingerprint)
             self._connection.execute("COMMIT")
             return CatalogueSnapshot(row[0], row[1], entries)
-        except Exception:
+        except BaseException:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
@@ -541,7 +541,7 @@ class SQLiteCatalogueRepository:
             if len(entries) != 1:
                 return None
             return _entry(entries[0])
-        except Exception:
+        except BaseException:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
@@ -566,7 +566,7 @@ class SQLiteCatalogueRepository:
                     (current[0], *key),
                 ).fetchall()
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
