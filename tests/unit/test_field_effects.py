@@ -3028,11 +3028,15 @@ def test_every_supported_shape_plans_and_no_ops_do_not_mutate(
 @pytest.mark.parametrize(
     "guard", (None, "backup", "target", "readback", "consent", "authority")
 )
-@pytest.mark.parametrize("destination", ("title", "isbn", "audiobook_title"))
+@pytest.mark.parametrize(
+    "destination",
+    ("title", "isbn", "audiobook_title", "file_stated_isbn", "file_page_isbn"),
+)
 def test_isbn_uses_persisted_guarded_effect_authority(
     effects: _EffectEnvironment,
     guard: str | None,
     destination: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.support.audiobook_reports import publish_audiobook_preview
     from tests.support.proposal_evidence import _image_unavailable_isbn_report
@@ -3076,6 +3080,28 @@ def test_isbn_uses_persisted_guarded_effect_authority(
         case_id, _ = publish_audiobook_preview(
             effects.repository,
             _image_unavailable_isbn_report(),
+            ("isbn_form",),
+            selected_options={"isbn_form": "prefer_isbn13"},
+        )
+        effects.repository.persist_shadow_outcome(case_id, 4)
+    elif destination in {"file_stated_isbn", "file_page_isbn"}:
+        # A file-stated ISBN is written once its own record exists, through
+        # the same guarded path and the unchanged write authority (#2253).
+        from mechanical_librarian.domain import rich_metadata_qualification
+        from tests.support.proposal_evidence import file_stated_isbn_report
+
+        case = "source" if destination == "file_stated_isbn" else "page"
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "FILE_STATED_ISBN_QUALIFICATION_SHA256"
+            if case == "source"
+            else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+            "7" * 64,
+        )
+        destination = "isbn"
+        case_id, _ = publish_audiobook_preview(
+            effects.repository,
+            file_stated_isbn_report(case),
             ("isbn_form",),
             selected_options={"isbn_form": "prefer_isbn13"},
         )

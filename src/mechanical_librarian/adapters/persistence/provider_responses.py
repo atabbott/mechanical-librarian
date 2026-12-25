@@ -177,6 +177,9 @@ class SQLiteProviderResponseStore:
                 self._rollback()
                 _fault("read_failed", adapter)
                 return None
+            except BaseException:
+                self._rollback()
+                raise
         _fault("row_corrupt", adapter)
         return None
 
@@ -223,6 +226,9 @@ class SQLiteProviderResponseStore:
             except sqlite3.Error:
                 self._rollback()
                 _fault("write_failed", adapter)
+            except BaseException:
+                self._rollback()
+                raise
 
     def discard(self, adapter: str, digest: str) -> None:
         """Remove one held answer its adapter no longer reads."""
@@ -237,6 +243,9 @@ class SQLiteProviderResponseStore:
             except sqlite3.Error:
                 self._rollback()
                 _fault("write_failed", adapter)
+            except BaseException:
+                self._rollback()
+                raise
 
     def _rollback(self) -> None:
         try:
