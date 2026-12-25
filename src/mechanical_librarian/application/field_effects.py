@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Callable, Literal, Protocol, cast
 
@@ -759,9 +760,16 @@ class GuardedFieldApplication:
             # unchanged so a pause, revocation, suspension, or storage fault is
             # never reported to callers or history as a lost race.
             self._discard_cover_capture(plan)
-            raise GuardedApplicationError(
-                error.code if isinstance(error, FieldEffectError) else "claim_failed"
-            ) from error
+            code = error.code if isinstance(error, FieldEffectError) else "claim_failed"
+            # Automatic paused or suspended since the guards ran: the claim
+            # refused its authority (a description's as its binding), and the
+            # plan waits unclaimed, as selection now passes it by. A fault
+            # reading that leaves the claim's own refusal standing.
+            if code in {"authority", "authority_binding"}:
+                with suppress(FieldEffectError):
+                    if self._repository.field_effect_deferred(plan.plan_id):
+                        code = "deferred"
+            raise GuardedApplicationError(code) from error
         return self._execute_claimed(operation, affected_review_case_ids)
 
     def _discard_cover_capture(self, plan: FieldEffectPlan) -> None:
