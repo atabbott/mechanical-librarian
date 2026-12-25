@@ -836,9 +836,10 @@ def rear_facts(
                 if len(isbn) in {10, 13} and opening._isbn_valid(isbn):
                     # The back is not read for which edition a label names, so
                     # any format named on the line or the one before leaves the
-                    # ISBN ambiguous rather than unlabelled (#2253).
+                    # ISBN ambiguous rather than unlabelled (#2253). A
+                    # reproduction notice's "electronic" names none (#2525).
                     labelled = any(
-                        label.search(text)
+                        label.search(opening._REPRODUCTION_NOTICE.sub(" ", text))
                         for label in (opening._EBOOK_LABEL, opening._PRINT_LABEL)
                         for text in (value, line_before)
                     )

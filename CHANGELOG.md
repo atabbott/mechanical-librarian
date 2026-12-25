@@ -929,6 +929,12 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A rights notice above an ISBN at the back
+  of a book, such as "by any means, electronic, mechanical, photocopying",
+  no longer names a format, so it no longer stops the file's ISBN being
+  taken. A format named elsewhere on the ISBN's line or the line before,
+  such as "Hardcover" or "Electronic edition ISBN", still does. Automatic
+  still writes none of these until your sample is checked (#2525).
 - **Derived regeneration required.** Four kinds of field no longer ask you and
   stay choosable on the work's page: an empty ebook ISBN with two or more
   editions offered, an audiobook ASIN a source confirms (also under Ask me),
@@ -1684,6 +1690,10 @@ brackets are GitHub issues.
   check digit that do not start 978 or 979, such as `1234567890128`, now reads
   "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
   audiobook needs an ASIN" (#2411).
+- In Import identifiers, an ebook row whose ISBN-10 ends in a lower-case x,
+  such as `080442957x` or `0-8044-2957-x`, is now linked as that ISBN, like
+  one ending in a capital X. It used to be refused with "This is an ASIN,
+  and an ebook needs an ISBN" (#2452).
 - `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
   `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
   such as a mount's `read_only` or a disabled source's `enabled`. They were

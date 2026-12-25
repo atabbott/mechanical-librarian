@@ -462,6 +462,20 @@ _EBOOK_LABEL = re.compile(
     r"(?<![\w])(?:e[\s-]?book|epub|electronic|digital)(?![\w])",
     re.I,
 )
+# The words of a reproduction notice, such as "by any means, electronic,
+# mechanical, photocopying" or "electronic sharing", which name no edition
+# (#2525).
+_NOTICE_MEDIUM = (
+    r"electronic|digital|mechanical|photocopying|photocopy|recording|optical|magnetic"
+)
+_REPRODUCTION_NOTICE = re.compile(
+    rf"(?<![\w])(?:{_NOTICE_MEDIUM})"
+    rf"(?:\s*(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+|/\s*)"
+    rf"(?:{_NOTICE_MEDIUM}|scanning|otherwise)(?![\w]))+"
+    r"|(?<![\w])electronic\s+(?:sharing|piracy|means|retrieval|storage|systems?)(?![\w])"
+    r"|(?<![\w])authori[sz]ed\s+electronic\s+editions?(?![\w])",
+    re.I,
+)
 # A print form, including the Library of Congress CIP forms such as
 # "(pbk. : alk. paper)" (#2253).
 _PRINT_FORM = (
