@@ -7150,7 +7150,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         Status reads them inside `operational_snapshot`, and the anonymous
         owner word's refresh reads them alone, so both answer from one
-        definition. Each read is bounded to 64 rows. `libraries` names the
+        definition. Each read is bounded to 64 rows, and that of libraries to
+        the 128 that can be configured. `libraries` names the
         configured (connection, library) pairs; a failed book outside them
         is left out before the limit. None leaves nothing out.
         """

@@ -62,9 +62,9 @@ code as its cause: `library_too_large`, `library_unavailable` and
 `response_too_large` need you, because the scan fails the same way until you
 act, while `response_unreadable`, `catalogue_unavailable`, `persistence` and
 `unknown` are automatic recovery, since the next scan can succeed (#2688).
-Either clears when a scan of that library succeeds: each failed library is
-scanned again by itself after an hour, then less often, down to once a day,
-and Scan now scans it at once.
+Either clears when a scan of that library succeeds, and neither is listed
+while a new scan of it runs. Each failed library is scanned again by itself,
+less and less often, down to once a day, and Scan now scans it at once.
 
 ## Activity
 

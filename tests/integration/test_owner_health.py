@@ -189,8 +189,9 @@ def test_a_library_check_only_the_owner_can_clear_waits_on_the_owner(
     served: _Served,
     code: str,
 ) -> None:
-    """Past 10,000 books every check of every library fails and nothing new is
-    prepared, which the monitor and status called healthy (#2688)."""
+    """A library that would pass the 10,000-book limit fails every check and
+    has nothing new prepared, which the monitor and status called healthy
+    (#2688)."""
     client, application, repository = served
     assert _refreshed_word(client, application) == "ok"
     for at, library in ((10, "fiction"), (20, "nonfiction")):

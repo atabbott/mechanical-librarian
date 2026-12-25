@@ -148,7 +148,7 @@ brackets are GitHub issues.
   `503 needs_owner` and shows in the status as owner action needed: the
   libraries together pass 10,000 books, Audiobookshelf no longer has the
   library, or an answer was over the Audiobookshelf response limit. Before,
-  both said all was well, although no new book was prepared (#2688).
+  both said all was well (#2688).
 
 ## 0.39.0 — Owner trust (in progress)
 
