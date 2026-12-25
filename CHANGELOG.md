@@ -2191,13 +2191,11 @@ brackets are GitHub issues.
   sources support the current title, it is still kept automatically, even if
   one source drops its accents (#2555).
 - **Derived regeneration required.** Automatically apply ready description
-  advice no longer writes a rewrite that holds a web address, an email
-  address, a Markdown link or an invisible character, such as a zero-width
-  space, that none of the source descriptions has. You can still choose such
-  a rewrite in Library. A rewrite that keeps a source's link is written as
-  before. Such a rewrite that an earlier version decided to write, and had
-  not yet written, is asked in Attention again. One already written is not
-  touched (#2771).
+  advice no longer writes a rewrite holding a link, an email address or an
+  invisible character, such as a zero-width space, that no source description
+  has; you can still choose it in Library. A rewrite keeping a source's link is
+  written as before. One decided but not yet written by an earlier version is
+  asked in Attention again; one already written is not touched (#2771).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

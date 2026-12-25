@@ -159,27 +159,35 @@ elsewhere, or hides characters, could be written without anyone reading it.
    product still does not judge what the text says.
 
 A rewrite that keeps a source's link can still be written, and so can one
-that names only that link's site or leaves out its `https://`. A web address
-counts whole, with its path, so a source's site with another page does not
-come from the source. A backslash reads as the slash a browser takes it for,
-and an address counts both as written and with any percent-encoded letter,
-digit, dot, hyphen or underscore decoded, as a browser reads a host. Letters
-are compared regardless of case and width, in paths too, but an accent or other mark is part of a letter, so a name that
-gains or loses one is another name, in a mailbox or path too; only a mark
-at the start of a domain's label, which no browser accepts, is left out of
-the domain. A link inside a source's address, such as a
-redirect's target, also comes from that source, from its scheme to that
-address's end, for the first few. The check reads the text
-as stated and as it is written, after markup spelled in character
-references is read. An address spelled out in words, such as "example dot
-com", is not found. Two sentences run together without a space, such as
-"end.next", read as an address and leave that rewrite to the owner unless a
-source has the same words. So does an invisible character the adviser adds
-that the sources do not have, such as a joiner in Persian text.
+that names only that link's site or leaves out its `https://`. A Markdown
+link needs a source with a link to the same place: an address a source only
+states does not cover it, since the link's text is the adviser's. A web
+address counts whole, with its path, so a
+source's site with another page does not come from the source; a link
+inside a source's address, such as a redirect's target, does, from its
+scheme to that address's end, for the first few. Letters are compared
+regardless of case and width, in paths too. An accent or other mark is part
+of a letter, so a name that gains or loses one is another name, in a mailbox
+or path too; only a mark at the start of a domain's label, which no browser
+accepts, is left out of the domain. A backslash reads as the slash a browser
+takes it for, and an address counts both as written and with any
+percent-encoded letter, digit, dot, hyphen or underscore decoded, as a
+browser reads a host. The check reads the text as stated and as it is
+written, after markup spelled in character references is read.
+
+An address spelled out in words, such as "example dot com", is not found.
+Two sentences run together without a space, such as "end.next", read as an
+address and leave that rewrite to the owner unless a source has the same
+words. In scripts written without spaces, such as Chinese or Thai, only a
+delegated top-level domain such as `中国` ends a domain, so prose there is
+read as one only when a sentence runs into such a word. An invisible
+character the adviser adds that the sources do not have, such as a joiner in
+Persian text, also leaves the rewrite to the owner.
 
 `tests/unit/test_description_advice.py` proves which pieces need a source and
 how they are compared: case and full-width letters aside, character
-references decoded, and an address found only whole, in linear time.
+references decoded, and an address found only whole; it also bounds the time
+to read the longest description in the shapes that once read slowly.
 `tests/unit/test_automatic_description_adviser.py` proves that such a
 rewrite is neither admitted nor written, that the owner can choose it, and
 that one keeping a source's address is written.

@@ -416,6 +416,9 @@ def test_reading_addresses_takes_linear_time() -> None:
         "-\u0301",
         '"@',
         "(@",
+        "[::1]",
+        "[",
+        "](\n",
     )
     started = time.perf_counter()
     for shape in shapes:
@@ -532,6 +535,48 @@ def test_a_mark_or_quote_inside_a_name_makes_another_name(
 def test_a_source_mailbox_beside_a_quote_or_bracket_is_sourced(source: str) -> None:
     assert adds_unsourced_address("Write to jane@gmail.com.", (source,)) is False
     assert adds_unsourced_address("Write to evil@gmail.com.", (source,)) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "source", "adds"),
+    [
+        ("[site](\n/other)", "[site](\n/safe)", True),
+        ("[site](\n/safe)", "[site](\n/safe)", False),
+        ("A story. Visit example.\u4e2d\u56fd today.", "A story.", True),
+        ("Write to reader@example.\u4e2d\u56fd.", "A story.", True),
+        ("Visit example.\u4e2d\u56fd.", "Visit example.\u4e2d\u56fd now.", False),
+        ("A story. More at [2001:db8::1]/book.", "A story.", True),
+        ("A story, chapters [1:2] and [a].", "A story.", False),
+        ("A story in volume \u1369.2.3.4.", "A story.", False),
+        (
+            "[t](https://example.com/page?x=1)",
+            "At https://example.com/page?x=1.",
+            True,
+        ),
+        ("[t](https://new.example.com)", "At https://example.com/page?x=1.", True),
+        ("[t](/path)", "See /path here.", True),
+        ("[t](javascript:)", "A javascript: link.", True),
+    ],
+    ids=[
+        "link_destination_after_a_line_break",
+        "source_link_destination_after_a_line_break",
+        "cjk_top_level_domain",
+        "cjk_top_level_domain_in_an_email",
+        "source_cjk_domain",
+        "bare_ipv6_host",
+        "bracketed_numbers",
+        "non_ascii_digit_beside_numbers",
+        "markdown_link_to_an_address_a_source_only_states",
+        "markdown_link_to_another_host",
+        "markdown_link_to_a_path_in_source_text",
+        "markdown_link_to_a_source_bare_scheme",
+    ],
+)
+def test_connector_review_cases(text: str, source: str, adds: bool) -> None:
+    """#2771 CodeRabbit review: line breaks before a destination, delegated
+    top-level domains in unspaced scripts, bare IPv6 hosts, digits only an
+    IP address can hold, and a Markdown link, which needs a source's link."""
+    assert adds_unsourced_address(text, (source,)) is adds
 
 
 def test_no_sources_hold_nothing() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import ipaddress
 import json
 import re
 import unicodedata
@@ -220,10 +221,13 @@ _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
 )
 _LINK_OPENINGS = ("](", "]:")
+# An IPv6 address in brackets, as a host is written; the address is checked
+# before it counts.
+_IPV6 = re.compile(r"\[([0-9a-f:.]{2,45})\]")
 # How many web addresses inside a source's address count as its own links:
 # enough for a redirect's target, few enough that no source reads long.
 _INNER_ADDRESSES = 4
-_DESTINATION = re.compile(r"[ \t]*(\S*)")
+_DESTINATION = re.compile(r"\s*(\S*)")
 # Punctuation that ends the sentence or link a destination stands in.
 _DESTINATION_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
 # Full stops a browser reads as the dot between a domain's labels (NFKC has
@@ -231,7 +235,7 @@ _DESTINATION_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
 # backslash it reads as a slash after a host.
 _LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\\": "/"})
 # A percent-encoded letter, digit, dot, hyphen or underscore, which a browser
-# decodes in a host; it is read decoded everywhere, in sources too.
+# decodes in a host; text and sources are read both with it and decoded.
 _PERCENT = re.compile(r"%(2[de]|3[0-9]|[46][1-9a-f]|[57][0-9a]|5f)", re.IGNORECASE)
 _LABEL = re.compile(rf"[^\W_](?:[\w\-{_MARKS}]{{0,61}}(?:[^\W_]|[{_MARKS}]))?")
 # Scripts written without spaces between words: a domain never ends in their
@@ -247,6 +251,18 @@ _UNSPACED_SCRIPTS = (
     "MYANMAR",
     "TIBETAN",
     "YI ",
+)
+# The top-level domains delegated in those scripts (the ICANN section of the
+# public suffix list, May 2026): only these end a domain there, so prose in
+# them is not read as one while `example.中国` is.
+_UNSPACED_TOP_LEVELS = frozenset(
+    (
+        "คอม ไทย ລາວ みんな アマゾン クラウド グーグル コム ストア セール ファッション ポイント 世界 中信 "
+        "中国 中國 中文网 亚马逊 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 "
+        "在线 大拿 天主教 娱乐 家電 广东 微博 慈善 我爱你 手机 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 "
+        "游戏 澳門 澳门 点看 移动 组织机构 网址 网店 网站 网络 联通 臺灣 谷歌 购物 通販 集团 電訊盈科 飞利浦 "
+        "食品 餐厅 香格里拉 香港 닷넷 닷컴 삼성 한국"
+    ).split()
 )
 
 
@@ -299,9 +315,12 @@ def _top_level(label: str) -> bool:
             character.isalpha() or unicodedata.category(character).startswith("M")
             for character in label
         )
-        and not any(
-            unicodedata.name(character, "").startswith(_UNSPACED_SCRIPTS)
-            for character in label
+        and (
+            label in _UNSPACED_TOP_LEVELS
+            or not any(
+                unicodedata.name(character, "").startswith(_UNSPACED_SCRIPTS)
+                for character in label
+            )
         )
     )
 
@@ -344,7 +363,10 @@ def _hosts(run: str) -> tuple[list[tuple[str, int, int]], bool]:
         # address; the host keeps it, so no source's address is that host.
         numbers = [_UNMARKED.sub("", label) for label in labels]
         if len(chain) == 4 and all(
-            number.isdigit() and len(number) <= 3 and int(number) <= 255
+            number.isascii()
+            and number.isdigit()
+            and len(number) <= 3
+            and int(number) <= 255
             for number in numbers
         ):
             ends = 3
@@ -429,6 +451,14 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
         if _HOST_TRAIL.fullmatch(match.group(), end):
             start += match.start()
             whole = start if whole is None else min(whole, start)
+    for bracket in _IPV6.finditer(word):
+        try:
+            ipaddress.IPv6Address(bracket[1])
+        except ValueError:
+            continue
+        found.add(bracket.group())
+        if word[bracket.end() : bracket.end() + 1] in _ADDRESS_TAILS:
+            whole = bracket.start() if whole is None else min(whole, bracket.start())
     found.update(_BARE_SCHEMES.findall(word))
     if whole is None:
         return None
@@ -489,10 +519,12 @@ def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
 
     Automatic never writes such a rewrite; the owner can still choose it.
     Addresses are read by `_addresses`, regardless of case, width and the
-    invisible characters around them, and a web address must appear whole; an invisible character is a format
-    character or another that shows nothing, such as a zero-width space or
-    joiner, compared exactly. Text and sources are read as stated and with
-    references decoded.
+    invisible characters around them, and a web address must appear whole;
+    a Markdown link needs a source with a link to the same destination, not
+    only the address in its text. An invisible character is a format character
+    or another that shows nothing, such as a zero-width space or joiner, and
+    needs a source holding the same character. Text and sources are read as
+    stated and with references decoded.
     """
     stated = tuple(sources)
     invisible = {
