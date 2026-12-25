@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -593,14 +594,24 @@ _EDGE_SPACE = (
 )
 
 
-def trimmed_text(value: object) -> object:
-    """Read one stated value without the blank space around it (#2637).
+# Two or more spaces inside one line; a line end is never folded into them.
+_DOUBLED_SPACE = re.compile(
+    f"[{_EDGE_SPACE.replace(chr(13), '').replace(chr(10), '')}]{{2,}}"
+)
 
-    A stray space at a source says nothing about the book, so it neither
-    loses the value nor hides that the value disagrees with another source.
-    Anything but text, and every character inside it, is returned as stated.
+
+def trimmed_text(value: object) -> object:
+    """Read one stated value in the one form every comparison expects.
+
+    A stray or doubled space at a source, and an accent it sends as a separate
+    character, say nothing about the book, so they neither lose the value nor
+    change what it agrees with (#2637, #2670). Anything but text is returned as
+    stated, and so is every other character inside it.
     """
-    return value.strip(_EDGE_SPACE) if type(value) is str else value
+    if type(value) is not str:
+        return value
+    composed = unicodedata.normalize("NFC", value.strip(_EDGE_SPACE))
+    return _DOUBLED_SPACE.sub(" ", composed)
 
 
 class StatedMembers[Member: Hashable]:

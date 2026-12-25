@@ -1208,6 +1208,12 @@ def _apply_policy_destination(
     )
 
 
+def _stored_as(stored: object, value: str) -> bool:
+    """Whether the library holds exactly this text, reading an accent it stores
+    as a separate character as the same letter (#2670)."""
+    return type(stored) is str and unicodedata.normalize("NFC", stored) == value
+
+
 def canonical_target_fields(
     fields: tuple[TargetField, ...],
 ) -> dict[TargetDestination, TargetField]:
@@ -2965,7 +2971,7 @@ def _provider_consensus_title_election(
     if len(local_titles) != 1:
         return result
     local_title = next(iter(local_titles))
-    if target.value != local_title:
+    if not _stored_as(target.value, local_title):
         return result
     matches = work_title_election_matches(local_title, ())
     if len(matches) != 1:
@@ -3078,7 +3084,7 @@ def _decoration_equivalence_election(
     )
     if len(preserving) != 1:
         return result, {}
-    if target.value != preserving[0].value.value:
+    if not _stored_as(target.value, cast(str, preserving[0].value.value)):
         # Preservation folds case and whitespace; the class does not. A current
         # value that is not literally a class member is neither kept as
         # equivalent nor tidied, since the write would recase the owner's title.
@@ -3209,7 +3215,9 @@ def _provider_consensus_contributor_display_election(
         return result
     local_claims = local_displays[0]
     local_value = tuple(cast("str", claim.canonical) for claim in local_claims)
-    if target.value != local_value:
+    if len(target.value) != len(local_value) or not all(
+        map(_stored_as, target.value, local_value)
+    ):
         return result
     provider_displays = _provider_contributor_displays(
         report, destination, observations
@@ -3312,7 +3320,7 @@ def _plausible_narrator_candidates(
         if recording_variant_conflict(
             candidate,
             report.local_claims,
-            report.target.current_title or "",
+            report.target.work_title,
             report.library_languages,
             _echoed_languages(report),
         )
@@ -3562,7 +3570,7 @@ def _subtitle_component_is_preserved(
     if component is None:
         return False
     target = targets[TargetDestination.SUBTITLE]
-    if target.state is TargetFieldState.VALUE and target.value == component:
+    if target.state is TargetFieldState.VALUE and _stored_as(target.value, component):
         return True
     alternatives = _alternatives(
         TargetDestination.SUBTITLE,
@@ -3843,7 +3851,7 @@ def _provider_list_observations(
                     recording_variant_conflict(
                         candidate,
                         report.local_claims,
-                        report.target.current_title or "",
+                        report.target.work_title,
                         report.library_languages,
                         _echoed_languages(report),
                     )
@@ -4642,8 +4650,8 @@ def _level_work_claims(candidate: ProviderCandidate, kind: ClaimKind) -> list[st
 class LevelIdentityInputs:
     """The target and record a wider level compares (#1355, S5).
 
-    The target is the report's stored title and AUTHORS, never a query
-    spelling. The record is its single valid work title (``None`` unless it
+    The target is the report's stored title and AUTHORS in one Unicode form
+    and spacing (#2670), never a query spelling. The record is its single valid work title (``None`` unless it
     states exactly one) and its valid work author creators in raw order,
     each once; on an audiobook, a translator its source listed among the
     authors is one of them, as listed (#1878). The level seam reads exactly
@@ -4674,7 +4682,7 @@ def level_identity_inputs(
     listed = listed_credit_authors(candidate) if report.audio is not None else ()
     link = report.owner_link
     target_title, target_authors = (
-        (report.target.current_title, _target_stored_authors(report))
+        (report.target.work_title or None, _target_stored_authors(report))
         if link is None or not link.stands
         else (None, ())
         if link.anchor is None
@@ -5127,7 +5135,7 @@ def provider_candidate_represents_target_recording(
         and recording_variant_conflict(
             candidate,
             report.local_claims,
-            report.target.current_title or "",
+            report.target.work_title,
             report.library_languages,
             _echoed_languages(report),
         )

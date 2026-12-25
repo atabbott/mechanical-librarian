@@ -1547,7 +1547,9 @@ def comparison_author(value: str) -> str:
     every other credit is compared as it stands.
     """
     split = split_credit_suffix(value, PRODUCER_CREDIT_SUFFIXES)
-    return value if split is None else split[0]
+    return " ".join(
+        unicodedata.normalize("NFC", value if split is None else split[0]).split()
+    )
 
 
 # The words a source puts after a name in its authors to say the name is the
@@ -2012,7 +2014,7 @@ def _normalized_query_text(value: str) -> str:
 
 
 def _clean(value: str) -> str:
-    return _ASCII_SPACE.sub(" ", value).strip(" -,:;")
+    return " ".join(unicodedata.normalize("NFC", value).split()).strip(" -,:;")
 
 
 def _closed_equal(left: str, right: str) -> bool:

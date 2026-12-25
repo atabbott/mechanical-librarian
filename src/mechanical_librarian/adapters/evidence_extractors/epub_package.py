@@ -1047,7 +1047,11 @@ def _observation(
     raw = node.text
     safe_raw, raw_redacted = _public_text(raw, request.limits.MAX_RAW_VALUE_CHARACTERS)
     normalized_value = (
-        None if preserve_only else raw.strip() if normalized is None else normalized
+        None
+        if preserve_only
+        else unicodedata.normalize("NFC", raw.strip())
+        if normalized is None
+        else normalized
     )
     safe_normalized = None
     if normalized_value is not None:

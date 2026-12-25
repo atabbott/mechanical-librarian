@@ -10,8 +10,9 @@ from __future__ import annotations
 from mechanical_librarian.domain.audiobook_corroboration import admitted_audiobook_identity
 
 import re
+import unicodedata
 from dataclasses import dataclass
-from typing import Final, TypeGuard, cast
+from typing import Any, Final, TypeGuard, cast
 
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
@@ -1008,6 +1009,11 @@ def _selected_verified_manifestation_isbn_candidate(
     return None
 
 
+def _one_form(member: dict[str, Any]) -> tuple[str, object]:
+    """One series membership with its name in one Unicode form and spacing."""
+    return " ".join(unicodedata.normalize("NFC", member["name"]).split()), member["sequence"]
+
+
 def _series_candidate(result: ProposalResult, *, audiobook: bool = False, current: object = None, option: str | None = None, destination: str | None = None) -> ProposalAlternative | None:
     """Series projection may narrow an admitted target-preserving alternative."""
     if len(result.alternatives) != 1:
@@ -1038,7 +1044,9 @@ def _series_candidate(result: ProposalResult, *, audiobook: bool = False, curren
         audiobook
         and result.reasons == ("insufficient_independent_corroboration",)
         and type(current) in {list, tuple}
-        and all(member in _data_value(alternative.value.value) for member in current)
+        and {_one_form(member) for member in current}.issubset(
+            _one_form(member) for member in _data_value(alternative.value.value)
+        )
     ):
         return alternative
     if (
@@ -1999,8 +2007,8 @@ def _subtitle_bundle(
         current_title.state is not TargetFieldState.VALUE
         or type(current_title.value) is not str
         or not any(
-            current_title.value
-            == title_candidate.value.value + separator + candidate.value.value
+            report.target.work_title
+            == normalize_title(title_candidate.value.value + separator + candidate.value.value)
             for separator in _SUBTITLE_SEPARATORS
         )
     ):

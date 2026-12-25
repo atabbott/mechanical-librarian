@@ -17,6 +17,7 @@ place (ADR-0064).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -1210,7 +1211,7 @@ def _stated_runtime_admitted(report: MetadataReport) -> bool:
     return stated_runtime_admission(
         field_evidence_providers(report),
         report.local_claims,
-        report.target.current_title or "",
+        report.target.work_title,
         report.library_languages,
         _echoed_languages(report),
     )
@@ -1278,7 +1279,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     )
     # Every route below needs exact work admission against the target's title,
     # so a target with none has no chapter basis (#1468).
-    if not report.target.current_title:
+    if not report.target.work_title:
         return None
     support: list[tuple[str, str, str]] = []
     vetoed: set[str] = set()
@@ -1291,7 +1292,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
         ):
             if not provider_candidate_exact_work_identity_admission(
                 candidate,
-                report.target.current_title or "",
+                report.target.work_title,
                 authors,
                 audiobook=report.audio is not None,
             ).admitted:
@@ -1318,7 +1319,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
                     candidate,
                     audio,
                     report.local_claims,
-                    report.target.current_title,
+                    report.target.work_title,
                     authors,
                     asin,
                     report.library_languages,
@@ -1375,7 +1376,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
                 candidate,
                 audio,
                 report.local_claims,
-                report.target.current_title,
+                report.target.work_title,
                 authors,
                 asin,
                 report.library_languages,
@@ -1569,7 +1570,7 @@ _SEQUENCE_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
 def _series_key(value: str) -> str:
-    folded = re.sub(r"[^\w\s]|_", " ", value.casefold())
+    folded = re.sub(r"[^\w\s]|_", " ", unicodedata.normalize("NFC", value).casefold())
     return " ".join(token for token in folded.split() if token not in _SERIES_NOISE)
 
 
