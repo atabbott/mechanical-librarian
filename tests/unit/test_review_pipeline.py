@@ -14960,7 +14960,7 @@ def test_unread_items_become_named_works_that_could_not_finish(
         "Oversized work": "item_oversized",
     }
     assert (rows["Missing work"]["reason"], rows["Missing work"]["recovery"]) == (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     )
 

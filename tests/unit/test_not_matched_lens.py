@@ -1,7 +1,7 @@
 """The Not matched lens: works no provider matched, and why (#1407).
 
 A work with no review case, nothing to decide and no admitted provider
-evidence leaves No attention needed for a fourth lens. Each row names one
+evidence leaves Settled for a fourth lens. Each row names one
 reason, and only a scheduled recovery job lets that reason promise a retry.
 """
 
@@ -375,7 +375,7 @@ def test_an_adapter_fault_reads_as_its_own_reason_never_as_unavailable(
                 "list[dict[str, object]]", items["fault"]["preparation_outcomes"]
             )
         }
-        assert ("Provider (name unavailable)", "adapter_fault") in statuses
+        assert ("Unnamed source", "adapter_fault") in statuses
         assert all(status != "unavailable" for _, status in statuses)
     finally:
         repository.close()
@@ -906,7 +906,7 @@ def test_a_later_terminal_failure_over_an_unmatched_report_is_counted_as_failed(
     """The latest preparation failed, so the retained report is not Not matched.
 
     The row carries that failure, so it reads as the failure and is counted
-    as one (#1413), never under Not matched (#1407) or No attention needed.
+    as one (#1413), never under Not matched (#1407) or Settled.
     """
     repository = open_repository(tmp_path / "application.sqlite3")
     try:
@@ -1213,7 +1213,7 @@ def test_a_disabled_or_ebook_itunes_lane_keeps_its_own_reason() -> None:
     )
     (off,) = _provider_outcomes(provider_lane_facts(disabled))
     assert off["cover_only"] is True
-    assert off["reason"] == "Not enabled, so this source was never asked."
+    assert off["reason"] == "Turned off, so this source was never asked."
     (corroborating,) = _provider_outcomes(provider_lane_facts(ebook))
     assert corroborating["cover_only"] is False
     assert corroborating["reason"] == "Returned no matching metadata."

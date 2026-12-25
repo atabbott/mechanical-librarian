@@ -15,10 +15,12 @@ from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION,
     F38_QUALIFICATION_MANIFEST_SHA256,
 )
+from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_OPTION_DISPOSITIONS,
     F20_PASSING_AUTOMATIC_OPTIONS,
     F20_QUALIFICATION_CANDIDATE_SHA256,
+    disposition,
     public_summary,
 )
 
@@ -79,6 +81,9 @@ def test_all_dispositions_and_public_summary_keep_exact_authority():
     }
     with pytest.raises(TypeError):
         F20_OPTION_DISPOSITIONS["tags:off"] = "passing_automatic"
+    # A field is named by its exact text, never by a value that spells it.
+    with pytest.raises(ValueError):
+        disposition(TargetDestination.TAGS, "off")
 
 
 def test_evidence_references_are_not_authority():
