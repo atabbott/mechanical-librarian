@@ -287,7 +287,11 @@ evidence. A title that differs only by a dropped leading `The`, `A` or `An` is
 the same title. The form with the article is kept or chosen, and the bare form
 is never offered. "The" and "A" still make different titles. Subtitle and
 series are decided in their own fields. Material conflicts over the work,
-authors or title go to you.
+authors or title go to you. A proposed title that drops accents or other marks
+from the current title is never automatic. Neither is one that uses none of the
+current title's writing systems, such as "Chaika" or "The Seagull" for
+"Чайка". A title with no letters, such as "1984", is unaffected, and a title
+that only adds accents is a replacement.
 
 Ebook automatic title replacement has three qualified operations:
 
@@ -336,7 +340,9 @@ from that record.
 
 On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
-accents is never automatic, and one that adds accents is a replacement. A
+accents is never automatic, and one that adds accents is a replacement. The
+letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
+replaces "Peter Weiß" automatically. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.

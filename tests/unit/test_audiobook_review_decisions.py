@@ -2975,8 +2975,8 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             },
             "narrators",
             "contributor_names",
-            "The proposed value drops accents from a name you already have, so "
-            "it is never written for you.",
+            "The proposed value drops accents or other marks from the one you "
+            "already have, so it is never written for you.",
         ),
         (
             {
@@ -2986,8 +2986,8 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             },
             "narrators",
             "contributor_names",
-            "The proposed value drops accents from a name you already have, so "
-            "it is never written for you.",
+            "The proposed value drops accents or other marks from the one you "
+            "already have, so it is never written for you.",
         ),
         (
             {

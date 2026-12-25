@@ -1474,12 +1474,32 @@ _STRAIGHT_QUOTES = str.maketrans(
 )
 
 
+# Letters that carry a mark no decomposition separates: each reads as its
+# plain letter with itself as the mark, so "Chlopi" drops a mark "Chłopi"
+# carries, and "Weiss" one "Weiß" carries (#2555).
+_UNDECOMPOSED_MARKS: Final = {
+    "ł": "l",
+    "ø": "o",
+    "đ": "d",
+    "ı": "i",
+    "ħ": "h",
+    "ŧ": "t",
+    "ß": "ss",
+    "ẞ": "ss",
+}
+
+
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     """Each NFD base character with the combining marks that follow it."""
     clusters: list[tuple[str, list[str]]] = []
     for character in unicodedata.normalize("NFD", text):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
+            plain = _UNDECOMPOSED_MARKS.get(lower)
+            if plain is not None:
+                clusters.append((plain[0], [lower]))
+                clusters.extend((letter, []) for letter in plain[1:])
+                continue
             clusters.append((lower if len(lower) == 1 else character, []))
         elif clusters:
             clusters[-1][1].append(character)
@@ -1540,6 +1560,31 @@ def mark_stripped_member(current: str, candidate: str) -> bool:
     return _folded_bases(current) == _folded_bases(candidate) and not (
         _keeps_every_mark(current, candidate)
     )
+
+
+def _letter_scripts(text: str) -> frozenset[str]:
+    """The scripts a text's letters are written in, by their Unicode names;
+    Han, Hiragana and Katakana read as one, since Japanese mixes them."""
+    scripts: set[str] = set()
+    for character in unicodedata.normalize("NFC", text):
+        if not character.isalpha():
+            continue
+        words = unicodedata.name(character, "").split()
+        if words[:1] in (["FULLWIDTH"], ["HALFWIDTH"]):
+            words = words[1:]
+        if not words:
+            continue
+        script = words[0]
+        scripts.add("CJK" if script in {"HIRAGANA", "KATAKANA"} else script)
+    return frozenset(scripts)
+
+
+def script_changed_title(current: str, candidate: str) -> bool:
+    """Whether a candidate title is written in none of the current title's
+    scripts: "Chaika" for "Чайка", "The Seagull" for "Чайка" (#2555). A title
+    with no letters, such as "1984", changes no script."""
+    ours, theirs = _letter_scripts(current), _letter_scripts(candidate)
+    return bool(ours) and bool(theirs) and ours.isdisjoint(theirs)
 
 
 def _incumbent_spellings(
@@ -8120,6 +8165,7 @@ __all__ = [
     "case_series_names",
     "evaluate_report",
     "mark_stripped_member",
+    "script_changed_title",
     "provider_candidate_represents_target_work",
     "segment_corroboration",
     "strip_series_names",

@@ -21,6 +21,7 @@ from mechanical_librarian.domain.proposal_set import (
     EVIDENCE_LED_TITLE_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_member,
+    script_changed_title,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.shadow_review_actions import (
@@ -32,7 +33,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v29"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v30"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -48,6 +49,7 @@ _REASON_CODES = frozenset(
     {
         "ambiguous_eligible_actions",
         "bibliographic_combination_unresolved",
+        "candidate_changes_script",
         "candidate_credit_prefixed",
         "candidate_promotional_title",
         "candidate_strips_marks",
@@ -287,7 +289,10 @@ _RULE_TABLE = {
         "credit_prefixed_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
+        "mark_stripping_title_refused": True,
+        "script_changing_title": "candidate_letters_in_none_of_the_current_title_scripts",
         "degraded_candidate_reasons": [
+            "candidate_changes_script",
             "candidate_credit_prefixed",
             "candidate_promotional_title",
             "candidate_strips_marks",
@@ -790,6 +795,13 @@ def _degraded_candidate_reason(
         )
     ):
         return "candidate_promotional_title"
+    # A title that drops the current title's accents, or is written in none
+    # of its scripts, is never automatic either (#2555).
+    if destination == "title" and type(value) is str and type(current) is str:
+        if mark_stripped_member(current, value):
+            return "candidate_strips_marks"
+        if script_changed_title(current, value):
+            return "candidate_changes_script"
     return None
 
 

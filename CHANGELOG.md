@@ -1648,6 +1648,17 @@ brackets are GitHub issues.
   "(Tome 2)", "(Tom 2)", "(Том 2)" and "(第2巻)" are now refused the same way.
   A bracketed series name, such as "(Turmsaga)" or "(Turmsaga, #2)", is
   matched as before. This only makes matching stricter (#2562).
+- **Derived regeneration required.** With Title set to Automatic, a proposed
+  title that drops accents or other marks from the current title is never
+  written for you. Neither is one that uses none of the current title's
+  writing systems. Until now, one source found by ISBN could turn "Die Räuber"
+  into "Die Rauber", "Chłopi" into "Chlopi", "ガラスの塔" into "カラスの塔" or
+  "Чайка" into "Chaika". A translation such as "The Seagull" for "Чайка" is
+  refused the same way. Authors and narrators already had this protection.
+  The letters ł, ø, đ, ı, ħ, ŧ and ß now count as carrying marks, in names as
+  well as titles, so "Peter Weiss" no longer replaces "Peter Weiß"
+  automatically. A title with no letters, such as "1984", is unaffected, and
+  a title that only adds accents is still treated as a replacement (#2555).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

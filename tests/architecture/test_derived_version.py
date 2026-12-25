@@ -75,6 +75,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: a series label or bracketed volume written in another
     # language asks or refuses, as an English one does (#2557, #2562).
     24: ("a1e82018f0e875cd455d5c9a0ecd42ea80bd9b0e970992bb124622a0356d8a3d", 2557),
+    25: ("10c11351d45cdffb8c04c6647434dbbfc3a4643ce1b959ce300904eadfdc9d0d", 2555),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
