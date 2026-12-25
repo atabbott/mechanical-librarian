@@ -185,6 +185,20 @@ def values_match(
     return current == candidate
 
 
+def value_already_written(
+    destination: TargetDestination,
+    current: object,
+    candidate: object,
+) -> bool:
+    """Whether the field already holds ``candidate``, so writing it changes
+    nothing. As `values_match`, except a language: another spelling of the
+    same language is the respelling the policy writes, not the same value
+    (#1496, #2714)."""
+    if destination is TargetDestination.LANGUAGE:
+        return type(current) is str and type(candidate) is str and current == candidate
+    return values_match(destination, current, candidate)
+
+
 def creator_list_reordered(current: object, candidate: object) -> bool:
     """Whether two creator lists name the same members in another order.
 

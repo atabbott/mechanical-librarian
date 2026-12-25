@@ -125,7 +125,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
-from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.field_value_comparison import value_already_written
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import TargetDestination
 
@@ -317,7 +317,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 and source["pre_value"] is None
                 and source["decision_value"] is None
             )
-            if not explicit_absence_preservation and not values_match(
+            if not explicit_absence_preservation and not value_already_written(
                 TargetDestination(decision.destination), source["pre_value"], desired
             ):
                 transaction.commit()

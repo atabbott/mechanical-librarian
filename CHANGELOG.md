@@ -1140,6 +1140,14 @@ brackets are GitHub issues.
   was checking that field before writing it, the earlier answer could still be
   written. An automatic write you answer over in that moment is dropped too,
   so Activity no longer counts it as retrying (#2663, #2664).
+- A language that Audiobookshelf holds as a code or another spelling, such as
+  "eng", "en-GB", "english" or "EN", is now rewritten as Automatic decides it,
+  for example "English", on ebooks and audiobooks. Before, the write step saw
+  the two as the same language and settled the decision as needing no change,
+  so Audiobookshelf kept the old spelling. This is what the policy says
+  ("respelled automatically, as a fill is") and what a respelling you accept
+  already did. A language already spelled exactly as decided is still not
+  written (#2714).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is

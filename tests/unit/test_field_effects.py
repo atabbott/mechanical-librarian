@@ -9791,6 +9791,85 @@ def test_owner_accepted_language_respelling_writes_the_display_name(
     )
 
 
+# A regional audiobook language is not respelled automatically: the case
+# offers no automatic decision for it, so it is left out here.
+@pytest.mark.parametrize(
+    ("current", "audio"),
+    [
+        (current, audio)
+        for current in ("eng", "en-GB", "english", "EN")
+        for audio in (False, True)
+        if (current, audio) != ("en-GB", True)
+    ],
+)
+def test_automatic_language_respelling_writes_the_display_name(effects, audio, current):
+    """Automatic respells a language as a fill is written, not settled as no
+    change because the two spellings mean the same language (#1496, #2714)."""
+    from tests.support.language_reports import language_report, publish_language_case
+
+    report = language_report(("English", "en"), current, audio=audio)
+    case_id, _ = publish_language_case(effects.repository, report)
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    (decision,) = (
+        AutomaticDecision.from_json(value)
+        for value in effects.repository.get_review_case_decisions(case_id)
+        if json.loads(value)["destination"] == "language"
+    )
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.pre_value == current
+    assert snapshot.decision_value == {"kind": "text", "value": "English"}
+    assert not effects.repository.record_current_field_effect_no_change(decision, 5)
+    assert (
+        effects.repository._connection.execute(
+            "SELECT COUNT(*) FROM field_effect_no_changes"
+        ).fetchone()[0]
+        == 0
+    )
+    effects.repository.grant_field_effect_consents(
+        "primary", (report.target.library,), ("language",), 6
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        desired_value=snapshot.decision_value,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="language",
+        pre_value=snapshot.pre_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    assert service.apply(operation.plan.plan_id).state == "verified"
+    assert (
+        effects.target._values[("primary", report.target.library, "item-1", "language")]
+        == "English"
+    )
+
+
+def test_automatic_language_already_spelled_so_is_no_change(effects):
+    """A language already spelled as decided needs no write (#2714)."""
+    from tests.support.language_reports import language_report, publish_language_case
+
+    report = language_report(("English", "en"), "English", audio=False)
+    case_id, _ = publish_language_case(effects.repository, report)
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    decisions = [
+        AutomaticDecision.from_json(value)
+        for value in effects.repository.get_review_case_decisions(case_id)
+        if json.loads(value)["destination"] == "language"
+    ]
+    assert all(
+        effects.repository.record_current_field_effect_no_change(decision, 5)
+        for decision in decisions
+    )
+
+
 def _current_cover_report(
     root: Path,
     target: TargetField,
