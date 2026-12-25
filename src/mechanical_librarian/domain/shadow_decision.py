@@ -14,7 +14,10 @@ from mechanical_librarian.domain.field_value_comparison import (
     contributor_credit_prefixed,
     promotional_announcement,
 )
-from mechanical_librarian.domain.metadata_report import AUDIOBOOK_MARKETPLACE_LANGUAGES
+from mechanical_librarian.domain.metadata_report import (
+    AUDIOBOOK_MARKETPLACE_LANGUAGES,
+    comma_inverted_name,
+)
 from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
     DECORATION_TIDY_TITLE_REASONS,
@@ -290,6 +293,7 @@ _RULE_TABLE = {
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
         "mark_stripping_title_refused": True,
+        "mark_or_script_withheld_title_abstains_for_the_field": True,
         "script_changing_title": "candidate_letters_in_none_of_the_current_title_scripts",
         "degraded_candidate_reasons": [
             "candidate_changes_script",
@@ -764,6 +768,16 @@ def _current_value(proposal: dict[str, object]) -> object:
     )
 
 
+def _incumbent_orders(incumbent: str) -> tuple[str, ...]:
+    """A current name as written and, when it is one person's `Family, Given`,
+    in display order with its own letters, so "Peter Weiss" strips the ß of
+    "Weiß, Peter" as it does of "Peter Weiß" (#2555)."""
+    if comma_inverted_name(incumbent) is None:
+        return (incumbent,)
+    family, given = incumbent.split(",", 1)
+    return (incumbent, f"{given.strip()} {family.strip()}")
+
+
 def _degraded_candidate_reason(
     proposal: dict[str, object], candidate: dict[str, object]
 ) -> str | None:
@@ -782,7 +796,10 @@ def _degraded_candidate_reason(
         if type(current) is list and any(
             type(member) is str
             and type(incumbent) is str
-            and mark_stripped_member(incumbent, member)
+            and any(
+                mark_stripped_member(spelling, member)
+                for spelling in _incumbent_orders(incumbent)
+            )
             for member in value
             for incumbent in current
         ):
@@ -803,6 +820,26 @@ def _degraded_candidate_reason(
         if script_changed_title(current, value):
             return "candidate_changes_script"
     return None
+
+
+_TITLE_RIVAL_REASONS = frozenset({"candidate_strips_marks", "candidate_changes_script"})
+
+
+def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
+    """Name why a changing title candidate was withheld for its marks or
+    script, if one was: it abstains for the whole field rather than leave
+    another candidate unopposed (#2555)."""
+    current = _current_value(proposal)
+    return min(
+        (
+            reason
+            for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+            if _packet_value(candidate["value"]) != current
+            and (reason := _degraded_candidate_reason(proposal, candidate))
+            in _TITLE_RIVAL_REASONS
+        ),
+        default=None,
+    )
 
 
 def _degraded_reason(proposal: dict[str, object]) -> str | None:
@@ -1342,6 +1379,15 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
         ):
             action = _manual_action(catalogue, proposal_id)
             reason = "isbn_title_material_conflict"
+        elif (
+            destination == "title"
+            and eligible
+            and (rival := _title_rival_withheld(proposal)) is not None
+        ):
+            # A title withheld for its marks or script still counts against
+            # the others: refusing it never elects the one left (#2555).
+            action = _manual_action(catalogue, proposal_id)
+            reason = rival
         elif (
             destination == "title"
             and proposal["reasons"] == [EVIDENCE_LED_TITLE_REASON]

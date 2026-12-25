@@ -99,6 +99,7 @@ def test_undecomposed_letters_carry_a_mark(
         ("1984", "Nineteen Eighty-Four", False),
         ("Die Räuber", "Die Rauber", False),
         ("Ｔｏｗｅｒ", "Tower", False),
+        ("𝐓𝐨𝐰𝐞𝐫", "Tower", False),
     ),
 )
 def test_a_title_in_none_of_the_current_scripts_changes_script(
@@ -113,6 +114,13 @@ def test_a_title_in_none_of_the_current_scripts_changes_script(
         (
             "authors",
             ["Peter Weiß"],
+            ["Peter Weiss"],
+            "manual",
+            "candidate_strips_marks",
+        ),
+        (
+            "authors",
+            ["Weiß, Peter"],
             ["Peter Weiss"],
             "manual",
             "candidate_strips_marks",
@@ -134,7 +142,14 @@ def test_a_title_in_none_of_the_current_scripts_changes_script(
             "unique_supported_candidate",
         ),
     ),
-    ids=("sharp_s", "stroked_l", "title_marks", "title_script", "title_adds_marks"),
+    ids=(
+        "sharp_s",
+        "sharp_s_family_name_first",
+        "stroked_l",
+        "title_marks",
+        "title_script",
+        "title_adds_marks",
+    ),
 )
 def test_the_decision_names_why_a_degraded_candidate_is_left_to_you(
     destination, current, candidate, recommendation, reason
@@ -146,3 +161,27 @@ def test_the_decision_names_why_a_degraded_candidate_is_left_to_you(
     proposal["candidates"][0]["value"] = {"kind": kind, "value": candidate}
     decision = decide_shadow_packet(_rebuild(data)).decisions[0]
     assert (decision.recommendation, decision.reason_code) == (recommendation, reason)
+
+
+@pytest.mark.parametrize(
+    "current,withheld,other",
+    (
+        ("Die Räuber", "Die Rauber", "The Robbers"),
+        ("Чайка", "Chaika", "Чайка (пьеса)"),
+    ),
+)
+def test_a_withheld_title_never_leaves_another_unopposed(
+    current: str, withheld: str, other: str
+) -> None:
+    data = json.loads(_packet("title", candidate_count=2).to_json())
+    proposal = data["proposals"][0]
+    proposal["current"]["value"] = current
+    first, second = proposal["candidates"]
+    first["value"] = {"kind": "text", "value": withheld}
+    second["value"] = {"kind": "text", "value": other}
+    decision = decide_shadow_packet(_rebuild(data)).decisions[0]
+    assert decision.recommendation == "manual"
+    assert decision.reason_code in {
+        "candidate_strips_marks",
+        "candidate_changes_script",
+    }

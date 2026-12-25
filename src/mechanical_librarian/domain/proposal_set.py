@@ -1566,7 +1566,9 @@ def _letter_scripts(text: str) -> frozenset[str]:
     """The scripts a text's letters are written in, by their Unicode names;
     Han, Hiragana and Katakana read as one, since Japanese mixes them."""
     scripts: set[str] = set()
-    for character in unicodedata.normalize("NFC", text):
+    # NFKC first, so mathematical and other compatibility letters read as
+    # the letters they stand for.
+    for character in unicodedata.normalize("NFKC", text):
         if not character.isalpha():
             continue
         words = unicodedata.name(character, "").split()
