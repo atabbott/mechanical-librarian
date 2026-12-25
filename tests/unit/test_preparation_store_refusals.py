@@ -180,6 +180,74 @@ def test_scan_now_twice_while_the_clock_is_behind_counts_both_presses(
     repository.close()
 
 
+@pytest.mark.parametrize("later", (0, 6), ids=("same_second", "later_second"))
+def test_scan_now_again_after_the_clock_steps_back_counts_the_press(
+    tmp_path: Path, later: int
+) -> None:
+    """A Scan now that finished, then the clock steps back and the owner
+    presses Scan now again, maybe in the second the first press was asked
+    for: the second press is a new request."""
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(
+        path, (("fiction", "lib-1", 1), ("history", "lib-2", 1))
+    )
+    at = 30
+    while (action := repository.claim_review_pipeline_action(at)) is not None:
+        if action.library != "fiction":
+            break
+        repository.fail_review_pipeline_action(action, "failed", False, at)
+        at += 1
+    assert repository.claim_review_pipeline_action(at) is None
+    accepted = []
+    for press_at, finish_at in ((at, at + 5), (at + later, at + 6 + later)):
+        repository.request_review_scan(
+            "primary",
+            "fiction",
+            "lib-1",
+            PRODUCER,
+            press_at,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+        repository.close()
+        repository = open_repository(path, create=False)
+        accepted.append(
+            repository._connection.execute(
+                "SELECT SUM(accepted_count) FROM review_preparation_presentation "
+                "WHERE row_kind='trigger'"
+            ).fetchone()[0]
+        )
+        claim_at = press_at
+        while (
+            discovery := repository.claim_review_pipeline_action(claim_at)
+        ) is None and claim_at < press_at + 20:
+            claim_at += 1
+        assert discovery is not None
+        assert discovery.stage == "discovery"
+        repository.complete_review_discovery(
+            discovery,
+            2,
+            f"{press_at:064x}",
+            (
+                replace(
+                    entry("fiction-00000", f"{0:032x}{0:032x}"),
+                    library="fiction",
+                    library_id="lib-1",
+                ),
+            ),
+            press_at,
+        )
+        repository.close()
+        repository = open_repository(path, create=False)
+        while (
+            work := repository.claim_review_pipeline_action(finish_at)
+        ) is not None and work.library == "fiction":
+            repository.fail_review_pipeline_action(work, "failed", False, finish_at)
+        repository.close()
+        repository = open_repository(path, create=False)
+    assert accepted[1] == accepted[0] + 1
+    repository.close()
+
+
 # --- #2480: a stale book past the run's three rediscoveries -------------------
 
 
@@ -405,6 +473,26 @@ def _run_plan(library: _Library, plan: tuple[tuple[int, str], ...]) -> None:
         library.reopen()
 
 
+# The clock steps back while a read book's row is removed and the book is
+# read again under a newer scan.
+_READ_AGAIN = (
+    (23, "scan_now"),
+    (23, "discovery:fails"),
+    (22, "poll"),
+    (20, "discovery"),
+    (19, "item-2/extraction:stale"),
+    (19, "nothing"),
+    (19, "matching"),
+    (20, "discovery_drops_item_2"),
+    (19, "discovery_drops_item_2"),
+    (19, "scan_now"),
+    (19, "item-1/projection:stale"),
+    (14, "nothing"),
+    (15, "discovery_drops_item_2"),
+    (16, "item-1/extraction:advances"),
+)
+
+
 @pytest.mark.parametrize(
     ("item_2_code", "plan"),
     (
@@ -484,22 +572,7 @@ def _run_plan(library: _Library, plan: tuple[tuple[int, str], ...]) -> None:
         ),
         pytest.param(
             "failed",
-            (
-                (23, "scan_now"),
-                (23, "discovery:fails"),
-                (22, "poll"),
-                (20, "discovery"),
-                (19, "item-2/extraction:stale"),
-                (19, "nothing"),
-                (19, "matching"),
-                (20, "discovery_drops_item_2"),
-                (19, "discovery_drops_item_2"),
-                (19, "scan_now"),
-                (19, "item-1/projection:stale"),
-                (14, "nothing"),
-                (15, "discovery_drops_item_2"),
-                (16, "item-1/extraction:advances"),
-            ),
+            _READ_AGAIN,
             id="clock_back_then_a_read_book_is_read_again",
         ),
     ),
@@ -517,4 +590,64 @@ def test_a_found_sequence_leaves_a_store_that_opens_after_every_step(
     )
     assert total >= read >= searches >= compared >= checked >= ready
     assert failed <= total
+    library.repository.close()
+
+
+def test_a_library_joining_after_a_capped_count_keeps_the_counts_in_order(
+    tmp_path: Path,
+) -> None:
+    """After the clock steps back and a read book is read again, the run's
+    counts stop at its one book; then a Scan now of a second library joins
+    the run and raises its total, and the first book moves on."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3", "failed")
+    _run_plan(library, _READ_AGAIN)
+    library.repository.request_review_scan(
+        "primary",
+        "other",
+        "lib-9",
+        PRODUCER,
+        17,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    library.reopen()
+    proposal = evaluate_report(library.report)
+    outputs = {
+        "extraction": library.report.report_id,
+        "provider": None,
+        "proposal": proposal.proposal_set_id,
+        "admission": library.case_id,
+        "projection": None,
+    }
+    for at in range(18, 26):
+        repository = library.repository
+        action = repository.claim_review_pipeline_action(at)
+        if action is None:
+            break
+        if action.stage == "discovery":
+            repository.complete_review_discovery(
+                action,
+                1,
+                "e" * 64,
+                (
+                    replace(
+                        entry("other-1", "e" * 64),
+                        library=action.library,
+                        library_id="lib-9",
+                    ),
+                ),
+                at,
+            )
+        elif action.library == "other":
+            repository.fail_review_pipeline_action(action, "failed", False, at)
+        else:
+            repository.advance_review_pipeline_action(action, outputs[action.stage], at)
+        library.reopen()
+        read, searches, compared, checked, ready, failed, total = (
+            library.repository._connection.execute(
+                "SELECT read,searches_finished,compared,checked,ready,failed,total "
+                "FROM review_preparation_presentation WHERE row_kind='run'"
+            ).fetchone()
+        )
+        assert total >= read >= searches >= compared >= checked >= ready
+        assert failed <= total
     library.repository.close()

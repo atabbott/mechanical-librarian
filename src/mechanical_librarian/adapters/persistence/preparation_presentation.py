@@ -475,10 +475,14 @@ def accept_preparation_trigger(
         )
     )
     if not repeated:
-        # The cycle is named by the second it was asked for, not the second
-        # it records: while the clock is behind the run, two requests in
-        # different seconds record the same one (#2479).
-        material = f"preparation-cycle-v1\0{run_id}\0{scan_id}\0{requested_at}\0{previous_scan_state or 'new'}"
+        # The cycle is named by the second it was asked for and the second it
+        # records: while the clock is behind the run, two requests in
+        # different seconds record the same one, and after a step back a
+        # request can be asked for in a second an earlier one was (#2479).
+        material = (
+            f"preparation-cycle-v1\0{run_id}\0{scan_id}\0{requested_at}\0{accepted_at}"
+            f"\0{previous_scan_state or 'new'}"
+        )
         cycle_id = "preparation_cycle_" + hashlib.sha256(material.encode()).hexdigest()
         if enrollment is not None and enrollment[0] == cycle_id:
             # The same request again within the second: its cycle, accepted
@@ -1111,24 +1115,26 @@ def refresh_preparation_work(
     )
     old_active = presentation[4] == "running"
     new_active = authoritative[1] == "running"
-    # No run passes more books than it has, and only a checked book can be
-    # ready. A book this run already counted can come back as a new row, when
-    # a newer scan took its work over and its projection was requeued, so
-    # every passage stops at the total and ready at checked (#2482).
+    # No run passes more books than it has, and no book passes a stage it
+    # did not reach first. A book this run already counted can come back as
+    # a new row, when a newer scan took its work over and its projection was
+    # requeued, so every passage stops at the total and at the new value of
+    # the passage before it; each SET reads the old row, so the earlier
+    # passages' sums are written out again (#2482).
     connection.execute(
-        "UPDATE review_preparation_presentation SET updated_at=?,active_count=active_count+?,"
-        "read=MIN(total,read+?),searches_finished=MIN(total,searches_finished+?),"
-        "compared=MIN(total,compared+?),checked=MIN(total,checked+?),"
-        "ready=MIN(total,checked+?,ready+?),failed=MIN(total,failed+?),completion_count=completion_count+? "
-        "WHERE row_id='run' AND run_id=?",
+        "UPDATE review_preparation_presentation SET updated_at=?9,active_count=active_count+?10,"
+        "read=MIN(total,read+?1),searches_finished=MIN(total,read+?1,searches_finished+?2),"
+        "compared=MIN(total,read+?1,searches_finished+?2,compared+?3),"
+        "checked=MIN(total,read+?1,searches_finished+?2,compared+?3,checked+?4),"
+        "ready=MIN(total,read+?1,searches_finished+?2,compared+?3,checked+?4,ready+?5),"
+        "failed=MIN(total,failed+?6),completion_count=completion_count+?7 "
+        "WHERE row_id='run' AND run_id=?8",
         (
-            updated_at,
-            int(new_active) - int(old_active),
-            *increments[:4],
-            increments[3],
-            *increments[4:],
+            *increments,
             int(old_outcome is None and outcome is not None),
             presentation[0],
+            updated_at,
+            int(new_active) - int(old_active),
         ),
     )
     _refresh_run_state(connection, cast(str, presentation[0]), updated_at)
