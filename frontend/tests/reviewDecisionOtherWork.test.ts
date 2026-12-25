@@ -137,32 +137,58 @@ describe('a choice answered after the owner opened another work', () => {
     expect(works.controller().phase('title')?.phase).toBe('confirmed')
   })
 
-  it.each([
+  const refusals = [
     {
-      case: 'unanswered',
+      name: 'unanswered',
       failure: new AmbiguousMutationError(),
       said: 'No answer came back. Check whether your choice was recorded before choosing again.',
+      alert: true,
       retry: false,
     },
-    { case: 'failed', failure: new ApiError(503, 'persistence'), said: /./u, retry: true },
-    { case: 'stale', failure: new ApiError(409, 'stale'), said: '', retry: false },
-  ])('says $case on its own work and moves nobody', async ({ failure, said, retry }) => {
-    const works = await twoWorks()
-    await works.submit('one')
-    works.open('second')
-    await works.answer('one', failure)
+    {
+      name: 'failed',
+      failure: new ApiError(503, 'persistence'),
+      said: 'Your choice could not be confirmed. Choose Try the same decision again to send it once more.',
+      alert: true,
+      retry: true,
+    },
+    {
+      name: 'already decided',
+      failure: new ApiError(409, 'already_decided'),
+      said: 'This field was already decided. The page shows that decision.',
+      alert: true,
+      retry: false,
+    },
+    { name: 'stale', failure: new ApiError(409, 'stale'), said: '', alert: false, retry: false },
+  ]
+  const orders = [
+    { order: 'before a choice on the other', steps: ['open', 'answer', 'choose'] },
+    { order: 'after a choice on the other', steps: ['open', 'choose', 'answer'] },
+    { order: 'before the other is opened', steps: ['answer', 'open', 'choose'] },
+  ]
+  it.each(refusals.flatMap((refusal) => orders.map((order) => ({ ...refusal, ...order }))))(
+    'says $name on its own work, answered $order',
+    async ({ failure, said, alert, retry, steps }) => {
+      const works = await twoWorks()
+      await works.submit('one')
+      for (const step of steps) {
+        if (step === 'open') works.open('second')
+        else if (step === 'choose') await works.submit('two')
+        else await works.answer('one', failure)
+      }
+      expect(works.controller().statusFor('title')).toBe('Recording your choice…')
+      expect(works.controller().alertFor('title')).toBe(false)
+      expect(works.controller().canRetry).toBe(false)
+      expect(works.controller().failed).toBe(false)
+      expect(works.moved.filter((item) => item.startsWith('second'))).toEqual([])
 
-    expect(works.controller().statusFor('title')).toBe('')
-    expect(works.controller().canRetry).toBe(false)
-    expect(works.controller().failed).toBe(false)
-    expect(works.moved).toEqual([])
-
-    works.open('first')
-    expect(works.controller().statusFor('title')).toEqual(
-      typeof said === 'string' ? said : expect.stringMatching(said),
-    )
-    expect(works.controller().canRetry).toBe(retry)
-  })
+      works.open('first')
+      expect(works.controller().statusFor('title')).toBe(said)
+      expect(works.controller().alertFor('title')).toBe(alert)
+      expect(works.controller().canRetry).toBe(retry)
+      expect(works.controller().failed).toBe(true)
+    },
+  )
 
   it('keeps a second press from being sent on either work', async () => {
     const works = await twoWorks()

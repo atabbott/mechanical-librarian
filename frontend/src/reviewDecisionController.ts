@@ -244,17 +244,12 @@ const sameCommand = (left: DecisionCommand, right: DecisionCommand) =>
 export const useReviewDecisionController = (page: ControllerPage) => {
   const { reviewCaseId, fields, checking = false, linkPending = false } = page
   const { http, queryClient } = useReviewContext()
-  const [status, setStatus] = useState<{
-    caseId: string
-    destination: string | null
-    text: string | null
-    alert: boolean
-  }>({
-    caseId: reviewCaseId,
-    destination: null,
-    text: null,
-    alert: false,
-  })
+  // What each case last said here, and whether it says a refusal.
+  const [statuses, setStatuses] = useState<
+    Readonly<Record<string, DecisionStatus & { alert: boolean }>>
+  >({})
+  // The last command sent on each case, and whether it failed.
+  const [last, setLast] = useState<Readonly<Record<string, { key: string; failed: boolean }>>>({})
   // Every choice the owner has made on each case that the server has not yet
   // confirmed or refused. It is what makes a choice readable in place the
   // instant it is made, and what a later field's arrival must not erase.
@@ -358,9 +353,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     })
   const announce = (caseId: string, destination: string, text: string, alert = false) => {
     queryClient.setQueryData(decisionStatusKey(caseId), { destination, text })
-    setStatus((current) =>
-      current.caseId === caseId || pageOf(caseId) ? { caseId, destination, text, alert } : current,
-    )
+    setStatuses((current) => ({ ...current, [caseId]: { destination, text, alert } }))
   }
   // The pin that follows a value command, by the value command's key. It
   // stays with that command through a retry and goes when the command does.
@@ -403,7 +396,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         halt(caseId)
         forget(caseId, command)
         // The pin that was to follow is named once the case can be read again.
-        unsent.current = pin ? { caseId, destination: command.destination } : null
+        if (pin) unsent.current = { caseId, destination: command.destination }
         lock(
           caseId,
           command.destination,
@@ -539,15 +532,11 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (error instanceof ApiError && error.code === 'already_decided') {
         forget(caseId, command)
         await returnTo(caseId, command.destination)
-        setStatus((current) =>
-          current.caseId === caseId
-            ? {
-                ...current,
-                destination: command.destination,
-                text: 'This field was already decided. The page shows that decision.',
-                alert: true,
-              }
-            : current,
+        announce(
+          caseId,
+          command.destination,
+          'This field was already decided. The page shows that decision.',
+          true,
         )
         return
       }
@@ -571,6 +560,14 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       // not make truthful failure feedback wait on a no-op same-field route
       // transition; only return from another field when the owner moved away.
       await returnUnlessActive(caseId, command.destination)
+    },
+    onSettled: (_result, error, { caseId, command }) => {
+      if (error)
+        setLast((current) =>
+          current[caseId]?.key === command.idempotencyKey
+            ? { ...current, [caseId]: { key: command.idempotencyKey, failed: true } }
+            : current,
+        )
     },
   })
   // Leaving the case -- for another case, for the Library, or for another route
@@ -610,6 +607,10 @@ export const useReviewDecisionController = (page: ControllerPage) => {
   }
   const send = (command: DecisionCommand) => {
     guard(reviewCaseId, command.destination)
+    setLast((current) => ({
+      ...current,
+      [reviewCaseId]: { key: command.idempotencyKey, failed: false },
+    }))
     void decision
       .mutateAsync({
         caseId: reviewCaseId,
@@ -655,14 +656,13 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     following.current.set(idempotencyKey, pinFollowing(value))
     announce(reviewCaseId, value.destination, progressWords('pin'))
   }
+  const status = statuses[reviewCaseId]
   const statusFor = (destination: string) => {
-    const local =
-      status.caseId === reviewCaseId && status.destination === destination ? status.text : null
+    const local = status?.destination === destination ? status.text : null
     const durable = durableStatus.data?.destination === destination ? durableStatus.data.text : null
     return local ?? durable ?? ''
   }
-  const alertFor = (destination: string) =>
-    status.caseId === reviewCaseId && status.destination === destination && status.alert
+  const alertFor = (destination: string) => status?.destination === destination && status.alert
   const messageFor = (destination: string) =>
     held?.destination === destination ? held.message : undefined
   return {
@@ -688,8 +688,8 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     // Every decision control of the case is disabled while it is checked.
     checking,
     messageFor,
-    // Whether the last command sent failed, on the work it was made on.
-    failed: decision.isError && decision.variables.caseId === reviewCaseId,
+    // Whether the last command sent on this case failed.
+    failed: last[reviewCaseId]?.failed === true,
     settle,
     // A notice for this case, or for the case the owner is being moved to.
     announce: (destination: string, text: string, caseId = reviewCaseId) =>
