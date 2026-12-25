@@ -80,18 +80,21 @@ def _decode(data: bytes) -> dict[str, object]:
                 image.load()
             except (Image.DecompressionBombError, Image.DecompressionBombWarning):
                 return {"state": "oversized"}
-            oriented = ImageOps.exif_transpose(image)
+            # Turned in place: an upright image keeps its one copy of the
+            # decoded pixels, which an image inside the pixel bound needs to
+            # stay inside the address-space limit.
+            ImageOps.exif_transpose(image, in_place=True)
             # The reported size is the oriented one, as the preview, the hash
             # and the measures read it, so shape facts follow what is shown
             # (#1363, ADR-0093 Amendment 4).
-            width, height = oriented.width, oriented.height
+            width, height = image.width, image.height
             # The hash and the same-art measures are computed here because
             # this is the one place the untrusted bytes are ever decoded, and
             # nowhere else may decode them again to get them. The hash reads
             # the same orientation the preview does, so a rotated original and
             # its upright twin hash alike.
-            perceptual_hash = difference_hash(oriented)
-            preview = oriented.convert("RGBA")
+            perceptual_hash = difference_hash(image)
+            preview = image.convert("RGBA")
             preview.thumbnail(PREVIEW_BOX, Image.Resampling.LANCZOS)
             measures = measure_preview(preview)
             output = io.BytesIO()
@@ -121,7 +124,12 @@ def main() -> int:
         if not data or len(data) > _MAX_ORIGINAL_BYTES:
             os.write(sys.stdout.fileno(), b'{"state":"oversized"}')
             return 0
-        result = _decode(data)
+        try:
+            result = _decode(data)
+        except MemoryError:
+            # The pixels did not fit the address-space limit: too large, not
+            # unreadable.
+            result = {"state": "oversized"}
         os.write(
             sys.stdout.fileno(),
             json.dumps(result, separators=(",", ":")).encode("ascii"),

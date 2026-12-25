@@ -177,7 +177,7 @@ class AudiobookshelfItemReader:
                 )
         except MetadataReportError:
             raise
-        except (httpx.HTTPError, OSError) as error:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError, OSError) as error:
             raise TargetConnectionError(target_connection_code(error)) from None
         try:
             source = json.loads(
@@ -226,7 +226,7 @@ class AudiobookshelfItemReader:
             return value
         except MetadataReportError:
             raise
-        except (httpx.HTTPError, OSError, ValueError) as error:
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
             raise MetadataReportError("target cover is unavailable") from error
 
     def _read_raw_cover(
@@ -348,7 +348,7 @@ def _snapshot(
     if cover_state is TargetFieldState.VALUE and cover_path is not None:
         # Metadata declares presence, never the acquisition URL.
         cover = TargetCover(
-            hashlib.sha256(cover_path.encode()).hexdigest(),
+            hashlib.sha256(cover_path.encode("utf-8", "surrogatepass")).hexdigest(),
             f"/api/items/{quote(item, safe='')}/cover?raw=1",
             item,
         )

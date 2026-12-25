@@ -640,6 +640,8 @@ automatic subtitle split keeps the removed text. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
 "Saga, Book 4" counts as one this book states.
+A label in a language other than English counts, whether a volume word with a
+number ("Band 3", "Книга 3", "3. kötet") or a counted volume ("第3巻").
 
 When the recording stays unresolved but each source fully identifies the work,
 some work fields are still yours to choose. They are description, genres,
