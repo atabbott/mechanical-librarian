@@ -19,6 +19,7 @@ from mechanical_librarian.domain.decision_question import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_effect import (
     CLEARABLE_DESTINATIONS,
@@ -411,6 +412,28 @@ def owner_text(value: object) -> bool:
     return True
 
 
+def owner_name(value: object) -> bool:
+    """One name of the list an owner enters: owner text, or a name that is
+    owner text but for its invisible spelling marks (ADR-0018).
+
+    The owner types no mark. The form opens with the field's names, though, so
+    a name the library or a source spells with one comes back as spelled;
+    `validate_owner_value` admits it only where the field lists that name.
+    """
+    if type(value) is not str:
+        return False
+    plain = without_spelling_marks(value)
+    if plain == value:
+        return owner_text(value)
+    if value != " ".join(unicodedata.normalize("NFC", value).split()):
+        return False
+    try:
+        validate_projection_text(value, "owner value", OWNER_TEXT_MAXIMUM)
+    except EvidenceValueError:
+        return False
+    return owner_text(" ".join(unicodedata.normalize("NFC", plain).split()))
+
+
 def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
     """Whether the field's proposal is withheld only because its policy
     setting is Ignore: it offers nothing, yet a choice the owner made before
@@ -504,8 +527,10 @@ def genre_subset_available(
 
 
 def _name_key(name: str) -> str:
-    """The form two names compare in: composed and case-folded."""
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+    """The form two names compare in: composed, case-folded and without the
+    spelling marks nobody sees (ADR-0018)."""
+    plain = " ".join(without_spelling_marks(name).split())
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", plain).casefold())
 
 
 def _validate_owner_command(
@@ -546,9 +571,10 @@ def _validate_owner_command(
         )
     elif destination in OWNER_NAMES_DESTINATIONS:
         valid = (
-            list_of(owner_text, OWNER_NAMES_MAXIMUM)(value)
+            list_of(owner_name, OWNER_NAMES_MAXIMUM)(value)
             and bool(value)
-            # Names that differ only by case or composition are one (#1523).
+            # Names that differ only by case, composition or an invisible
+            # mark are one (#1523).
             and len({_name_key(item) for item in items}) == len(items)
         )
     else:
@@ -688,6 +714,12 @@ def validate_owner_value(
             or len(positions) != len(value)
             or positions != sorted(positions)
         ):
+            raise HumanDecisionError("owner_value_invalid")
+    if destination in OWNER_NAMES_DESTINATIONS and value is not None:
+        # An invisible mark is written back only as the field lists the name.
+        assert type(value) is list
+        listed = {item for item, *_ in list_union(proposal, current, previous)}
+        if any(not owner_text(item) and item not in listed for item in value):
             raise HumanDecisionError("owner_value_invalid")
     if field_value_version(destination, value) == field_value_version(
         destination, current

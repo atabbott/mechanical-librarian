@@ -27,7 +27,8 @@ from mechanical_librarian.application.review_web import (
     RecordHumanDecision,
     ReviewWebError,
 )
-from mechanical_librarian.domain.human_decision import HumanDecisionError
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
+from mechanical_librarian.domain.human_decision import HumanDecisionError, owner_name
 from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import hold_token
 from tests.support.owner_values import OwnerStore, rewritten
@@ -296,3 +297,89 @@ def test_a_store_built_before_the_empty_kind_is_refused(
     with pytest.raises(LedgerAltered):
         open_repository(path, create=False)
     assert path.read_bytes() == before
+
+
+# One name for each invisible spelling mark (ADR-0018), as a library lists it.
+_MARKED_NAMES = {
+    "soft-hyphen": "Don\u00adau Writer",
+    "non-joiner": "\u0639\u0644\u06cc\u200c\u0631\u0636\u0627",
+    "joiner": "\u0915\u094d\u200d\u0937",
+    "word-joiner": "Ada\u2060Example",
+    "byte-order-mark": "Ada\ufeff Example",
+    "left-to-right": "Ada Example\u200e",
+    "right-to-left": "\u05e1\u05e4\u05e8\u200f",
+    "arabic-letter": "\u0633\u0641\u0631\u061c",
+}
+
+
+@pytest.fixture(params=list(_MARKED_NAMES.values()), ids=list(_MARKED_NAMES))
+def marked(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[OwnerStore]:
+    value = OwnerStore(
+        tmp_path,
+        rewritten(genre_report(current=("Drama",)), authors=(request.param,)),
+    )
+    yield value
+    value.close()
+
+
+def _names(*names: str) -> dict[str, object]:
+    return {"kind": "list", "value": list(names)}
+
+
+def test_a_name_is_added_beside_one_with_an_invisible_mark(marked: OwnerStore) -> None:
+    (listed,) = _field(marked, "authors")["owner_control"]["current"]
+    names = _names(listed, "Bo Writer")
+    written = marked.write(marked.decide("owner_entered", names, destination="authors"))
+    # The mark goes back exactly as the library spelled it.
+    assert written.plan.desired_value == [listed, "Bo Writer"]
+    assert marked.target.read(written.plan).value == [listed, "Bo Writer"]
+    # The case now holds what it wrote, so the next change starts from there.
+    marked.decide(
+        "owner_entered", _names("Cy Writer", listed, "Bo Writer"), destination="authors"
+    )
+
+
+def test_a_mark_the_field_does_not_list_is_still_refused(marked: OwnerStore) -> None:
+    (listed,) = _field(marked, "authors")["owner_control"]["current"]
+    for refused in (
+        ["Bo\u200c Writer"],
+        [listed, "Bo Writer\u200f"],
+        # The listed name, changed: that is a typed name now.
+        [f"{listed} Jr"],
+        # The same name twice, to anyone reading it.
+        [listed, without_spelling_marks(listed)],
+    ):
+        _refused(
+            marked,
+            "owner_value_invalid",
+            "owner_entered",
+            _names(*refused),
+            destination="authors",
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "Ada\u200b Example",
+        "Ada\u202e Example",
+        "\u200d",
+        "https:\u200d//example.test",
+        " Ada\u200d Example",
+        "Ada \u200d" + "e" * 512,
+    ),
+    ids=("zero-width-space", "override", "mark-alone", "address", "blank", "long"),
+)
+def test_a_mark_admits_nothing_else(name: str) -> None:
+    assert not owner_name(name)
+
+
+def test_previous_names_with_a_mark_are_offered_and_taken(marked: OwnerStore) -> None:
+    (listed,) = _field(marked, "authors")["owner_control"]["current"]
+    marked.write(
+        marked.decide("owner_entered", _names("Bo Writer"), destination="authors")
+    )
+    marked.publish(rewritten(genre_report(current=("Drama",)), authors=("Bo Writer",)))
+    names = _field(marked, "authors")["owner_control"]["names"]
+    assert names["previous"] == [listed]
+    marked.decide("owner_entered", _names(listed), destination="authors")
