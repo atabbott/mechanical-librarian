@@ -1898,11 +1898,13 @@ class ContinuousGuardedApplication:
         # other connection's commit. So each read below is a snapshot of its
         # own that has ended before anything is emitted.
         snapshot = self._repository.field_effect_write_plan_snapshot
+        # Like the panel beside it, the file lists configured libraries only
+        # (#2605).
         listing = snapshot(
             lambda: {
                 "total": sum(
                     int(cast(int, row["count"]))
-                    for row in self._repository.pending_field_effect_decision_counts()
+                    for row in self._configured_prepared_counts()
                 ),
                 "entries": self._repository.pending_field_effect_plan_entries(
                     None, FILE_ROWS, tuple(name for _, name in self._libraries)
@@ -1911,8 +1913,12 @@ class ContinuousGuardedApplication:
             cancelled,
         )
         made_at = self._clock()
-        entries = cast(
-            "tuple[tuple[str, str, str, str, str, str], ...]", listing["entries"]
+        entries = tuple(
+            entry
+            for entry in cast(
+                "tuple[tuple[str, str, str, str, str, str], ...]", listing["entries"]
+            )
+            if (entry[0], entry[1]) in self._libraries
         )
         encoder = PlanFileEncoder(format, library_labels)
         emit(encoder.head)

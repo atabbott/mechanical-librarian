@@ -378,6 +378,7 @@ class _PagedRepository:
         }
 
     def field_effect_activity_summary(self, configured=None):
+        self.summary_configured = configured
         return self.field_effect_activity_data(50)
 
     def grant_field_effect_consent_matrix(self, *arguments):

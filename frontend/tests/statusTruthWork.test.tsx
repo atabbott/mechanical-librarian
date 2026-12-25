@@ -58,6 +58,19 @@ describe('Review complete: "Each started applying when you chose it."', () => {
       />,
     )
 
+  it('is said when every listed field is written and may start', () => {
+    renderCompletion([
+      {
+        ...base,
+        effectCapability: 'allowed',
+        humanDecision: decision('accept', { kind: 'text', value: 'New title' }),
+      },
+    ])
+    expect(
+      screen.getByText(/1 field recorded\. Each started applying when you chose it\./u),
+    ).toBeVisible()
+  })
+
   it('is not said over a field whose write is paused', () => {
     // The field's own box reads "Change recorded · Paused" (effectSummary).
     renderCompletion([

@@ -108,8 +108,9 @@ def test_a_removed_librarys_prepared_work_is_not_awaiting_permission() -> None:
                 "suspensions": [],
             }
 
+    repository = Repository([])
     service = ContinuousGuardedApplication(
-        cast("ContinuousFieldEffectRepository", Repository([])),
+        cast("ContinuousFieldEffectRepository", repository),
         cast(
             "dict[tuple[str, str], GuardedFieldApplication]",
             {("primary", "alpha"): _Planner()},
@@ -123,6 +124,8 @@ def test_a_removed_librarys_prepared_work_is_not_awaiting_permission() -> None:
     activity = service.activity()
     assert [item["library"] for item in activity["configured_libraries"]] == ["alpha"]
     assert activity["waiting"]["awaiting_permission"] == 0
+    # Activity's stopped-change count is read for the same libraries (#2604).
+    assert repository.summary_configured == (("primary", "alpha"),)
 
 
 def test_the_regeneration_report_counts_the_stopped_writes_activity_counts(
