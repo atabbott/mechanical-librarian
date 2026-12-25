@@ -1,33 +1,30 @@
-"""Two screens never count the same thing differently (status-truth, st-server).
+"""Screens that show the same count show the same number (#2563).
 
-One synthetic store, read through every surface that counts the same works:
-Library's page counts (`/api/v1/library`), Library progress
-(`/api/v1/library/progress`, also Activity's Library progress card and the
-Attention rail's count line), the Attention queue (`/api/v1/attention`), the
-signed-in status (`/api/v1/operations/status`), the anonymous owner word
-(`/health/owner`), the support bundle (`/api/v1/operations/support/export`)
-and Activity's stopped-change count (`owner_action_required`).
-
-Each test builds one store state and asserts that every surface showing the
-same count shows the same number.
+Each test builds one synthetic store state and reads it over HTTP through the
+composed application: Library's page counts (`/api/v1/library`), Library
+progress (`/api/v1/library/progress`, also Activity's Library progress card and
+the Attention rail's count line), the Attention queue (`/api/v1/attention`),
+the signed-in status (`/api/v1/operations/status`), the anonymous owner word
+(`/health/owner`), the support bundle's preparation section
+(`/api/v1/operations/support/export`) and Activity (`/api/v1/activity`).
 """
 
 from __future__ import annotations
 
 import json
 import os
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
-from unittest.mock import Mock
 
-import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
 from mechanical_librarian.adapters.operational_evidence import (
     LocalTimingStore,
     SupportBundle,
@@ -35,13 +32,11 @@ from mechanical_librarian.adapters.operational_evidence import (
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
-from mechanical_librarian.application import operations
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
-from mechanical_librarian.application.operations import (
-    OperationalStatus,
-    support_preparation_incidents,
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
 )
-from mechanical_librarian.application.review_pipeline import ReviewPreparationSupervisor
+from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.domain.field_effect import FIELD_EFFECT_RETRY_ROUNDS
 from tests.support.field_effects import (
     _current_case,
@@ -51,14 +46,18 @@ from tests.support.field_effects import (
 )
 from tests.support.field_effects import effects as effects  # noqa: F401
 from tests.support.preparation_pipeline import PRODUCER, entry
-from tests.support.prepared_library import Library
+from tests.support.prepared_library import Library, current_proposal
 from tests.support.prepared_library import (
     preview_library as preview_library,  # noqa: F401
 )
+from tests.support.proposal_evidence import _report, consensus_provider_title
+from tests.support.review_cases import _report as _unmatched_report
+from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
+from tests.unit.test_library_progress import _at
 
 _ORIGIN = "https://review.test"
 _PASSWORD = "correct horse"
@@ -92,9 +91,9 @@ def _fail(
 
 
 def _support(repository: SQLiteMetadataReportRepository) -> SupportBundle:
-    """The served bundle's preparation section, as
-    `bootstrap/composition.py` composes it (`support_bundle`, the
-    `operational_incidents` producer): read with no configured libraries."""
+    """The bundle's preparation section, built as `bootstrap/composition.py`
+    builds its `operational_incidents` producer, with no configured libraries
+    and no recovery incidents."""
     return SupportBundle(
         (
             (
@@ -107,63 +106,15 @@ def _support(repository: SQLiteMetadataReportRepository) -> SupportBundle:
     )
 
 
-class _Preparation:
-    """The preparation supervisor's read side over the real store, for the
-    configured `libraries`: what `/api/v1/review-preparation` and status's
-    configured-library filter read. It runs no worker, so the test drives
-    the store itself."""
-
-    recovery_required = False
-    recovery_incidents = ()
-
-    def __init__(
-        self,
-        repository: SQLiteMetadataReportRepository,
-        libraries: tuple[tuple[str, str], ...],
-    ) -> None:
-        self._repository = repository
-        self.libraries = tuple(
-            (connection, library, library) for connection, library in sorted(libraries)
-        )
-
-    def status(self):  # noqa: ANN201 - the supervisor's own return type
-        return self._repository.review_pipeline_status(
-            tuple((connection, library) for connection, library, _ in self.libraries)
-        )
-
-    def paused(self) -> bool:
-        return self._repository.review_pipeline_paused()
-
-    def connection_conditions(self):  # noqa: ANN201
-        return self._repository.target_connection_conditions()
-
-    def next_scan_at(self, *_: object) -> None:
-        return None
-
-    def next_connection_check_at(self, *_: object) -> None:
-        return None
-
-    def attach_updates(self, *_: object) -> None: ...
-    def start(self) -> None: ...
-    def start_dormant(self) -> None: ...
-    def admit(self) -> None: ...
-    def suspend_admission(self) -> None: ...
-    def resume_admission(self) -> None: ...
-    def begin_drain(self) -> None: ...
-    def stop(self, *_: object) -> None: ...
-    def wait_for_drain(self, *_: object) -> None: ...
-
-
 @contextmanager
 def _served(
     repository: SQLiteMetadataReportRepository,
     root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    libraries: tuple[tuple[str, str], ...] | None = None,
+    configured: tuple[str, str] | None = None,
 ) -> Iterator[TestClient]:
     """A signed-in client over the real store and the composed application.
-    With `libraries`, those are the configured ones, as Settings names them."""
-    monkeypatch.setattr(operations, "OWNER_WORD_REFRESH_SECONDS", 0.02)
+    With `configured`, that (connection, library) is the one library Settings
+    names, and Activity reads through its activity projection."""
     os.chmod(root, 0o700)
     password = root / "owner.hash"
     password.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
@@ -181,8 +132,20 @@ def _served(
         operational_timings=LocalTimingStore(root / "timings.json"),
         operational_support=_support(repository),
         review_preparation=None
-        if libraries is None
-        else cast("ReviewPreparationSupervisor", _Preparation(repository, libraries)),
+        if configured is None
+        else idle_preparation(*configured),
+        activity_projection=None
+        if configured is None
+        else ContinuousGuardedApplication(
+            repository,
+            {},
+            {},
+            PersistedFieldEffectAuthority(repository),
+            (configured,),
+            lambda: 5_000,
+            lambda *_: None,
+            activity_only=True,
+        ),
     )
     with TestClient(app, base_url=_ORIGIN) as client:
         login = client.post(
@@ -203,17 +166,6 @@ def _get(client: TestClient, path: str, **params: str | int) -> dict[str, object
     return cast("dict[str, object]", answer.json())
 
 
-def _word(client: TestClient, expected: str) -> str:
-    """The owner word once its background refresh has had time to reach
-    `expected` (as `tests/integration/test_owner_health.py` reads it)."""
-    deadline = time.monotonic() + 10
-    answer = client.get("/health/owner")
-    while answer.text != expected + "\n" and time.monotonic() < deadline:
-        time.sleep(0.02)
-        answer = client.get("/health/owner")
-    return answer.text.removesuffix("\n")
-
-
 def _preparation_references(incidents: object) -> list[str]:
     return sorted(
         str(item["diagnostic_reference"])
@@ -223,36 +175,37 @@ def _preparation_references(incidents: object) -> list[str]:
     )
 
 
-def _status(
-    repository: SQLiteMetadataReportRepository,
-    configured: list[tuple[str, str]] | None,
-) -> OperationalStatus:
-    """Status and the owner word as `compose_review_application` wires them
-    for these configured libraries (`configured_libraries`, `owner_stops`)."""
-    status = OperationalStatus(
-        snapshot=lambda: repository.operational_snapshot(configured),
-        timings=Mock(list=lambda: ()),
-        owner_stops=lambda: repository.owner_stop_snapshot(configured),
-    )
-    status.start()
-    return status
-
-
-# --- Equalities that hold today -------------------------------------------
-
-
 def test_library_progress_attention_and_rail_count_the_same_works(
-    preview_library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    preview_library: Library, tmp_path: Path
 ) -> None:
-    """One work with two fields to decide in `ebooks`, a book that failed
+    """In `ebooks` one work with two fields to decide, one a provider matched
+    with nothing to decide and one no provider matched; a book that failed
     for a temporary reason in `fiction` and one refused on a setting in
     `history`. Library's line ("{clear} of {all} works settled · {n} need
     you · {f} could not finish"), the rail's "{n} need a decision", Activity's
     Library progress card, the Attention queue and each lens agree."""
     repository = preview_library.root
+    for report in (
+        _at(
+            _report(
+                providers=(consensus_provider_title("hardcover", "Current title"),)
+            ),
+            "ebooks",
+            "settled",
+        ),
+        _at(
+            _unmatched_report("Unmatched", "c", "d", actionable=False),
+            "ebooks",
+            "unmatched",
+        ),
+    ):
+        repository.publish(report, lambda: True)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
     _fail(repository, "fiction", "fiction-book", "transient", 1_000)
     _fail(repository, "history", "history-book", "configuration", 2_000)
-    with _served(repository, tmp_path, monkeypatch) as client:
+    with _served(repository, tmp_path) as client:
         page = _get(client, "/api/v1/library", lens="all", limit=50)
         progress = _get(client, "/api/v1/library/progress")
         attention = _get(client, "/api/v1/attention", limit=50)
@@ -275,8 +228,10 @@ def test_library_progress_attention_and_rail_count_the_same_works(
 
     # Library's page and Library progress: one candidate relation (#1335).
     assert counts == totals
-    assert counts["all"] == 3
+    assert counts["all"] == 5
     assert counts["needs_attention"] == 1
+    assert counts["no_attention_needed"] == 1
+    assert counts["not_matched"] == 1
     assert counts["preparation_failed"] == 2
     # Every lens's own page holds as many works as its count says.
     for lens, read in lenses.items():
@@ -291,15 +246,19 @@ def test_library_progress_attention_and_rail_count_the_same_works(
             == counts[key]
         )
     # Attention lists fields; its works are Library's "need you" works.
-    assert len({item["review_case_id"] for item in items}) == counts["needs_attention"]
+    needing_you = cast("list[dict[str, object]]", lenses["needs_attention"]["items"])
+    assert {item["review_case_id"] for item in items} == {
+        row["review_case_id"] for row in needing_you
+    }
     # "Fields that need you" on Activity sums to Attention's total.
     assert sum(cast("int", field["need_you"]) for field in fields) == attention["total"]
     assert attention["total"] == len(items) == 2
     # A Library row's "{n} fields need attention" is the rail's "{n} fields".
     by_case = {item["review_case_id"]: item["work_attention_count"] for item in items}
-    for row in rows:
-        if row.get("review_case_id") in by_case:
-            assert row["attention_count"] == by_case[row["review_case_id"]]
+    matched = [row for row in rows if row.get("review_case_id") in by_case]
+    assert {row["review_case_id"] for row in matched} == set(by_case)
+    for row in matched:
+        assert row["attention_count"] == by_case[row["review_case_id"]]
     # The work page's "Needs you" counts the case's fields that need the
     # owner (Python classification, `review_web.py`), the same fields.
     for case_id, detail in details.items():
@@ -317,22 +276,27 @@ def test_library_progress_attention_and_rail_count_the_same_works(
 
 
 def test_failed_books_agree_between_library_status_word_and_bundle(
-    preview_library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    preview_library: Library, tmp_path: Path
 ) -> None:
-    """With every library configured, Library's "{f} could not finish", the
-    signed-in status's preparation incidents and the support bundle's list
-    name the same books, and the owner word says one waits on the owner."""
+    """With no library configured, Library's "{f} could not finish", the
+    signed-in status's preparation incidents and the support bundle's
+    preparation section name the same books, and the owner word says one
+    waits on the owner. The bundle section is built here as the composition
+    builds it, so this pins what status and the bundle project from one
+    snapshot, not the bundle's own wiring."""
     repository = preview_library.root
     _fail(repository, "fiction", "fiction-book", "transient", 1_000)
     _fail(repository, "history", "history-book", "configuration", 2_000)
-    with _served(repository, tmp_path, monkeypatch) as client:
+    with _served(repository, tmp_path) as client:
         counts = cast(
             "dict[str, int]", _get(client, "/api/v1/library", lens="all")["counts"]
         )
         status = _get(client, "/api/v1/operations/status")
         exported = client.post("/api/v1/operations/support/export")
         assert exported.status_code == 200, exported.text
-        word = _word(client, "needs_owner")
+        # Every change is in the store before the application starts, and
+        # its start computes the word, so the first read is final.
+        word = client.get("/health/owner")
     bundle = json.loads(exported.content)["sections"]["operational_incidents"]
     in_status = _preparation_references(status["incidents"])
     assert counts["preparation_failed"] == len(in_status) == 2
@@ -340,27 +304,27 @@ def test_failed_books_agree_between_library_status_word_and_bundle(
     summary = cast("dict[str, object]", status["summary"])
     # The refused book waits on the owner; the temporary one retries itself.
     assert summary["needs_owner"] is True
-    assert word == "needs_owner"
+    assert word.status_code == 503
+    assert word.text == "needs_owner\n"
     assert summary["automatic_recovery"] == 1
 
 
 def test_a_stopped_write_counts_in_activity_status_and_the_word(
-    effects: _EffectEnvironment,
+    effects: _EffectEnvironment, tmp_path: Path
 ) -> None:
-    """A write tried every round waits on the owner (#2245): Activity's
-    "A stopped change needs you", status's write_stopped and the owner word
-    agree while its library is configured."""
+    """A write tried every round waits on the owner (#2245): with its
+    library configured, Activity's "A stopped change needs you", status's
+    write_stopped incident and the owner word agree."""
     exhausted = _plan(effects, destination="language", suffix="f")
     _current_case(effects, exhausted)
     _stop_rounds(effects, exhausted, "retry_exhausted", FIELD_EFFECT_RETRY_ROUNDS)
-    repository = effects.repository
-    activity = repository.field_effect_activity_data(1, include_events=False)
-    status = _status(repository, [("primary", "books")])
-    incidents = cast("list[dict[str, object]]", status.status()["incidents"])
+    with _served(effects.repository, tmp_path, ("primary", "books")) as client:
+        activity = _get(client, "/api/v1/activity")
+        status = _get(client, "/api/v1/operations/status")
+        word = client.get("/health/owner")
+    incidents = cast("list[dict[str, object]]", status["incidents"])
     stopped = [item for item in incidents if item["cause"] == "write_stopped"]
     assert activity["owner_action_required"] == 1
     assert len(stopped) == 1
-    assert status.owner_word() == "needs_owner"
-
-
-# --- Disagreements found on 25 December 2026 (each fails today) -----------
+    assert word.status_code == 503
+    assert word.text == "needs_owner\n"
