@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -567,6 +568,36 @@ def test_container_stop_handler_exits_successfully() -> None:
     with pytest.raises(SystemExit) as raised:
         container._exit_on_container_stop(container.signal.SIGTERM, None)
     assert raised.value.code == 0
+
+
+def test_image_and_compose_health_checks_allow_a_long_start_alike() -> None:
+    """A start checks the whole database before it binds (#2492).
+
+    The start period is what keeps a large library's start from being reported
+    unhealthy, and the image and the Compose file each declare one: a container
+    run either way must be given the same allowance.
+    """
+
+    root = Path(__file__).parents[2]
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    compose = (root / "compose.yaml").read_text(encoding="utf-8")
+    declared = dockerfile[dockerfile.index("\nHEALTHCHECK ") :]
+    image = dict(re.findall(r"--([a-z-]+)=(\S+)", declared[: declared.index("CMD")]))
+    block = compose[compose.index("    healthcheck:\n") :]
+    composed = {
+        name.replace("_", "-"): value
+        for name, value in re.findall(
+            r"^      ([a-z_]+): (\S+)$", block[: block.index("    #")], re.MULTILINE
+        )
+    }
+    assert image == {
+        "interval": "30s",
+        "timeout": "10s",
+        "start-period": "600s",
+        "start-interval": "5s",
+        "retries": "3",
+    }
+    assert composed == image
 
 
 def test_container_definition_keeps_one_non_root_process_volume_and_port() -> None:
