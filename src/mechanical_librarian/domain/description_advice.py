@@ -178,12 +178,38 @@ def automatic_description_floor_met(text: str) -> bool:
 # Markdown link's or link definition's destination. The text is read word by
 # word, each word's runs of word characters, dots and hyphens once, so no
 # input takes longer than linear time to read.
+
+
+def _mark_class() -> str:
+    """The combining marks of the first two planes, as ranges for a regular
+    expression's character class: they are letters' parts inside a name."""
+    category = unicodedata.category
+    ranges: list[tuple[int, int]] = []
+    for point in range(0x20000):
+        if category(chr(point))[0] == "M":
+            if ranges and ranges[-1][1] == point - 1:
+                ranges[-1] = (ranges[-1][0], point)
+            else:
+                ranges.append((point, point))
+    return "".join(
+        re.escape(chr(low)) + ("-" + re.escape(chr(high)) if high > low else "")
+        for low, high in ranges
+    )
+
+
+_MARKS = _mark_class()
 _WORDS = re.compile(r"\S+")
-_RUNS = re.compile(r"[\w.\-]+")
+_RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
 # What may follow a host in a web address: a path, port, query or fragment.
 _ADDRESS_TAILS = frozenset("/:?#")
 # The characters of an email address's local part (RFC 5322 atext and dots).
 _LOCAL_PART = frozenset("!#$%&'*+/=?^`{|}~.-")
+# What quotes or emphasises an email address in text, not part of it.
+_QUOTING = "'*`{|~"
+# Where a source's web address ends when markup or text in another script
+# runs straight on from it: a source may be HTML (`book</p>`) or have no
+# space before the next word (`book\u3078`).
+_SOURCE_ADDRESS_END = re.compile(r"""[<>"]|[^\x00-\x7f]""")
 _SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*(?=://)")
 _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
@@ -195,7 +221,7 @@ _DESTINATION_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
 # Full stops a browser reads as the dot between a domain's labels; NFKC has
 # already turned the full-width and half-width ones into these two.
 _LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": "."})
-_LABEL = re.compile(r"[^\W_](?:[\w\-]{0,61}[^\W_])?")
+_LABEL = re.compile(rf"[^\W_](?:[\w\-{_MARKS}]{{0,61}}(?:[^\W_]|[{_MARKS}]))?")
 # Scripts written without spaces between words: a domain never ends in their
 # letters, so a sentence that ends in one and runs on is not read as one.
 _UNSPACED_SCRIPTS = (
@@ -225,14 +251,11 @@ def _readings(text: str) -> tuple[str, ...]:
 def _shown(text: str) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
-    and combining mark left out, so none can split an address the text still
-    shows. Sources are read the same way, so a mark never tells two apart."""
+    left out, so none can split an address the text still shows. Combining
+    marks stay, as parts of the letters of a name."""
     folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
     return "".join(
-        character
-        for character in folded
-        if not invisible_character(character)
-        and unicodedata.category(character) not in {"Mn", "Mc", "Me"}
+        character for character in folded if not invisible_character(character)
     )
 
 
@@ -241,7 +264,11 @@ def _top_level(label: str) -> bool:
         return len(label) <= 63 and label.isascii()
     return (
         2 <= len(label) <= 63
-        and label.isalpha()
+        and label[0].isalpha()
+        and all(
+            character.isalpha() or unicodedata.category(character).startswith("M")
+            for character in label
+        )
         and not any(
             unicodedata.name(character, "").startswith(_UNSPACED_SCRIPTS)
             for character in label
@@ -294,8 +321,8 @@ def _hosts(run: str) -> tuple[list[str], bool]:
 
 def _word_addresses(word: str, found: set[str]) -> str | None:
     """Add the addresses in one word to `found`, and return its web address,
-    whole, if it holds one: from its first scheme, or from a host that a
-    path, port, query or fragment follows, to the word's end."""
+    whole, if it holds one: from its first scheme or host that a path, port,
+    query or fragment follows, whichever comes first, to the word's end."""
     whole: int | None = None
     scheme = _SCHEMES.search(word)
     if scheme is not None:
@@ -319,22 +346,37 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
                     word[local - 1] in _LOCAL_PART or word[local - 1].isalnum()
                 ):
                     local -= 1
-                found.add(word[local : match.end()].strip(".-") + "@" + domains[0])
+                mailbox = word[local : match.end()].lstrip(_QUOTING)
+                found.add(mailbox + "@" + domains[0])
                 continue
         found.update(hosts)
         if (
-            whole is None
-            and hosts
+            hosts
             and match.group().endswith(hosts[-1])
             and word[match.end() : match.end() + 1] in _ADDRESS_TAILS
         ):
-            whole = match.end() - len(hosts[-1])
+            start = match.end() - len(hosts[-1])
+            whole = start if whole is None else min(whole, start)
     found.update(_BARE_SCHEMES.findall(word))
     if whole is None:
         return None
     address = word[whole:].rstrip(_DESTINATION_TRAIL)
     found.add(address)
     return address
+
+
+def _source_forms(address: str) -> set[str]:
+    """A source's web address as a rewrite may also give it: without its
+    scheme, and ended where markup or text in another script runs on from
+    its path."""
+    forms = {address}
+    path = address.find("/", address.find("://") + 3 if "://" in address else 0)
+    if path != -1:
+        end = _SOURCE_ADDRESS_END.search(address, path)
+        if end is not None:
+            forms.add(address[: end.start()].rstrip(_DESTINATION_TRAIL))
+    forms.update(form.split("://", 1)[1] for form in list(forms) if "://" in form)
+    return forms
 
 
 def _addresses(text: str, *, as_source: bool = False) -> set[str]:
@@ -346,8 +388,8 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
         shown = _shown(reading)
         for word in _WORDS.finditer(shown):
             address = _word_addresses(word.group(), found)
-            if as_source and address is not None and "://" in address:
-                found.add(address.split("://", 1)[1])
+            if as_source and address is not None:
+                found.update(_source_forms(address))
         for opening in _LINK_OPENINGS:
             at = shown.find(opening)
             while at != -1:

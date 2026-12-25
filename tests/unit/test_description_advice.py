@@ -181,6 +181,7 @@ def test_description_advice_never_reads_a_level_admitted_synopsis() -> None:
 
 _SOURCES = (
     "A story set in Paris. More at https://example.com/book (the publisher).",
+    "\u0909\u0926\u093e\u0939\u0930\u0923.\u092d\u093e\u0930\u0924",
     "Ein wunder\u00adbares Buch \u2764\ufe0f.",
     "Write to Jane.Doe@example.org, or see [the site](https://example.com/).",
     "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u062a\u0627\u0628",
@@ -263,6 +264,18 @@ _SOURCES = (
         ("A story. More at evil.xn--p1ai today.", True),
         ("Write to x+jane.doe@example.org.", True),
         ("A story. More at example.com/book.", False),
+        ("A story. More at https://exampl\u0332e.com/book.", True),
+        ("Write to jane.doe@exampl\u0336e.org.", True),
+        ("A story. More at https://example.com/book\u0332.", True),
+        ("\u0909\u0926\u093e\u0939\u0930\u0923.\u092d\u093e\u0930\u0924", False),
+        ("\u0909\u0926\u0939\u0930\u0923.\u092d\u0930\u0924", True),
+        ("example.com/evil?u=https://example.com/book", True),
+        ("example.com:8080/https://example.com/book", True),
+        ("example.com/evil#https://example.com/", True),
+        ("Write to 'jane.doe@example.org' or *jane.doe@example.org*.", False),
+        ("Write to -jane.doe@example.org.", True),
+        ("Write to jane.doe-@example.org.", True),
+        ("caf\u00e9 cre\u0300me, Ελλάδα. Москва. Ñandú.", False),
     ],
     ids=[
         "plain",
@@ -338,6 +351,18 @@ _SOURCES = (
         "punycode_domain",
         "email_with_another_local_part",
         "source_address_without_its_scheme",
+        "mark_inside_a_source_host",
+        "mark_inside_a_source_email_domain",
+        "mark_inside_a_source_path",
+        "source_indic_domain",
+        "source_indic_domain_without_its_vowel_signs",
+        "host_with_a_path_before_a_source_address",
+        "host_with_a_port_before_a_source_address",
+        "host_with_a_fragment_before_a_source_address",
+        "source_email_quoted_or_emphasised",
+        "email_with_a_leading_hyphen",
+        "email_with_a_trailing_hyphen",
+        "accented_words",
     ],
 )
 def test_rewrite_addresses_and_invisible_characters_need_a_source(
@@ -359,6 +384,23 @@ def test_reading_addresses_takes_linear_time() -> None:
         text = (shape * (16_384 // len(shape)))[:16_384]
         adds_unsourced_address(text, (text[:4096],) * 4)
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '<a href="https://example.com/book">the publisher</a>',
+        "<p>More at https://example.com/book</p>",
+        "More at https://example.com/book<br/>",
+        "More at https://example.com/book\u2014the publisher.",
+        "\u8a73\u3057\u304f\u306fhttps://example.com/book\u3078",
+    ],
+    ids=["attribute", "paragraph", "line_break", "dash", "japanese"],
+)
+def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) -> None:
+    for text in ("More at https://example.com/book.", "More at example.com/book."):
+        assert adds_unsourced_address(text, (source,)) is False
+    assert adds_unsourced_address("More at example.com/other.", (source,)) is True
 
 
 def test_no_sources_hold_nothing() -> None:

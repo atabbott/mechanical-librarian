@@ -161,7 +161,9 @@ elsewhere, or hides characters, could be written without anyone reading it.
 A rewrite that keeps a source's link can still be written, and so can one
 that names only that link's site or leaves out its `https://`. A web address
 counts whole, with its path, so a source's site with another page does not
-come from the source. The check reads
+come from the source. Letters are compared regardless of case and width, in
+paths too, but an accent or other mark is part of a letter, so a name that
+gains or loses one is another name. The check reads
 the text as stated and as it is written, after markup spelled in character
 references is read. An address spelled out in words, such as "example dot
 com", is not found. Two sentences run together without a space, such as
