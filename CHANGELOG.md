@@ -2120,6 +2120,9 @@ brackets are GitHub issues.
   matching has come each time they are opened. The count is kept until another
   change is saved; recording that Library was opened does not discard it
   (#2517).
+- While no write permission is given, a library check that finds nothing new no
+  longer makes the server evaluate every waiting change again. On 10,000 books
+  that took over two minutes of CPU after each check (#2653).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
