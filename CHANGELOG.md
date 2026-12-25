@@ -526,6 +526,11 @@ brackets are GitHub issues.
   `/data/private/activity-facts.sqlite`, checked against the database at each
   start. It needs no backup and no rebuild; a damaged or outdated file is
   written again in the background while Activity answers as before (#2108).
+- An Activity page that is not already held in memory no longer takes several
+  seconds on a large library while the Activity facts file is being built
+  after a start or upgrade, or is switched off. It now reads only what the
+  page needs. Pages show what they showed before, and no rebuild is needed
+  (#2507).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1143,6 +1148,15 @@ brackets are GitHub issues.
   on a store-mode install, each now says it needs a configuration file,
   names the path, says it runs only in file mode, and exits 3. They printed
   "Review server failed safely." and exited 1 (#2386).
+- **Derived regeneration required.** The audiobook and EPUB readers now finish
+  or refuse an unusual file within their limits. Such a file ends with its own
+  outcome, for example too large to read, and the rest of the book still reads.
+  A chapter whose long title is shortened is kept, not dropped. Some audiobook
+  files that could not be read before now are. Cover readers' answers are
+  checked and bounded. A JPEG or PNG cover up to the stated limit of 4096 by
+  4096 pixels is now read, not refused as unreadable. A WebP cover is read up
+  to about 10 million pixels, such as 3100 by 3100; a larger one is still not
+  read and is now reported as too large, not unreadable (#2406).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
@@ -1739,6 +1753,30 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- **Derived regeneration required.** Three kinds of title and number now match
+  as they should. "Example (Example Trilogy, #1)" is read as that volume, not
+  as the whole trilogy, in Duplicates, Book matching and the sidecar check
+  (#2545). A curly apostrophe after an accented letter matches however the
+  accent is stored (#2543). Duplicates counts an ISBN-10 and its ISBN-13 as
+  one ISBN, so such copies are the same edition (#2544).
+- When a new search finds that a source no longer has a record, the answer held
+  from before is removed. Until now it was kept, and the next ordinary reading
+  of the book used it again and brought the record's values back (#2529).
+- An Inventaire work listed in more than one series no longer has its number
+  given to one of them. Inventaire doesn't say which series the number counts
+  in, so the number is left out and no series is proposed from it. The names
+  still help to match the book (#2530).
+- One Audiobookshelf item whose details hold broken text, such as half of an
+  emoji, no longer stops the scan of its whole library. Its broken values are
+  left out, and it needs attention if its title, an author, a file or its
+  folder is broken. A field that now holds a value Mechanical Librarian can't
+  write is treated as changed, not as a write with an unknown outcome (#2582).
+- A redirect to an address that can't be used is now an ordinary failed answer
+  from a source, a reviewer or Audiobookshelf, and a source that gave one is
+  tried again. Until now it ended in an unexpected error (#2583).
+- An OpenAI, Anthropic or OpenRouter reply that is nested too deeply, has a
+  part of no named type or holds broken text is recorded as a reply that could
+  not be used, instead of as a fault or an unavailable reviewer (#2584).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
@@ -1747,6 +1785,32 @@ brackets are GitHub issues.
   on a large library a normal start was reported unhealthy part-way through. A
   container that shows the waiting page is `starting` for those 10 minutes
   (#2492).
+- With a long history, an idle server no longer reads every stored write on
+  each pass of its write loop to look for one waiting on a lost connection
+  when none is lost, nor every choice you made to look for one waiting to be
+  checked again (#2467).
+- Covers opens To decide, Kept and Switched faster in a large library. Each
+  request built the list of works two or three times, once for the page and
+  again for the counts, and read every stored write to find the cover writes.
+  It now builds the list once and reads only the cover writes. On a synthetic
+  library of 10,000 works, reading each of these tabs took about a third of
+  the time or less. What they show is unchanged (#2493).
+- **Derived regeneration required.** A title replacement that deletes a series
+  label now asks you when the label is in a language other than English. Until
+  now only English labels such as "Book 3" and "Vol. 2" counted, so "Salzwiese
+  (Marschsaga, Band 3)" could become "Salzwiese" automatically when nothing
+  else kept the series. A volume word with a number now counts ("Band 3",
+  "Tome 3", "Libro 3", "Книга 3", "3. kötet"), and so does a counted volume
+  ("第3巻", "제3권"). This only asks you more often: nothing new is matched or
+  written (#2557).
+- **Derived regeneration required.** An ebook whose title carries a bracketed
+  volume in a language other than English is no longer matched to a source
+  record for the bare title that states no series. "Turmsaga (Band 2)" used to
+  be matched to the record for "Turmsaga", which is the first book. The
+  English "(Volume 2)" was already refused. "(Band 2)", "(Teil 2)",
+  "(Tome 2)", "(Tom 2)", "(Том 2)" and "(第2巻)" are now refused the same way.
+  A bracketed series name, such as "(Turmsaga)" or "(Turmsaga, #2)", is
+  matched as before. This only makes matching stricter (#2562).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
