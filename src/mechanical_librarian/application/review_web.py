@@ -4764,7 +4764,7 @@ def _review_unselectable_evidence(
                         recording_variant_conflict(
                             candidate,
                             report.local_claims,
-                            report.target.current_title or "",
+                            report.target.work_title,
                             report.library_languages,
                             echoed_target_values(
                                 report.audio,
@@ -4795,7 +4795,7 @@ def _review_unselectable_evidence(
                     recording_variant_conflict(
                         candidate,
                         report.local_claims,
-                        report.target.current_title or "",
+                        report.target.work_title,
                         report.library_languages,
                         echoed_target_values(
                             report.audio,

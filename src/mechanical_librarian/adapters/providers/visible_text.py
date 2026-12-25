@@ -544,7 +544,15 @@ def projected_description(
             continue
         shown, rendered, formatted, _ = read_description(value)
         if type(shown) is str:
-            return shown, rendered, formatted
+            composed = unicodedata.normalize("NFC", shown)
+            if formatted is not None and composed != shown:
+                # The field projection composes the text, so the copy is read
+                # again from its own composed form, or not kept (#2670).
+                again, _, formatted, _ = read_description(
+                    unicodedata.normalize("NFC", formatted)
+                )
+                formatted = formatted if again == composed else None
+            return composed, rendered, formatted
         if shown is DESCRIPTION_OVERSIZED:
             return "x" * (MAX_DESCRIPTION_CHARACTERS + 1), False, None
         return UNPROJECTABLE_DESCRIPTION, False, None
@@ -594,43 +602,41 @@ _EDGE_SPACE = (
 )
 
 
-# Two or more spaces inside one line; a line end is never folded into them.
-_DOUBLED_SPACE = re.compile(
-    f"[{_EDGE_SPACE.replace(chr(13), '').replace(chr(10), '')}]{{2,}}"
+# Blank space inside one line; a line end is never folded into it.
+_INLINE_SPACE = re.compile(
+    f"[{_EDGE_SPACE.replace(chr(13), '').replace(chr(10), '')}]+"
 )
 
 
 def trimmed_text(value: object) -> object:
     """Read one stated value in the one form every comparison expects.
 
-    A stray or doubled space at a source, and an accent it sends as a separate
-    character, say nothing about the book, so they neither lose the value nor
+    A stray, doubled or no-break space at a source, and an accent it sends as a
+    separate character, say nothing about the book, so they neither lose the value nor
     change what it agrees with (#2637, #2670). Anything but text is returned as
     stated, and so is every other character inside it.
     """
     if type(value) is not str:
         return value
     composed = unicodedata.normalize("NFC", value.strip(_EDGE_SPACE))
-    return _DOUBLED_SPACE.sub(" ", composed)
+    return _INLINE_SPACE.sub(" ", composed)
 
 
 class StatedMembers[Member: Hashable]:
     """One stated list's members, each counted once however it is spaced.
 
-    A member stated more than once is one member when the blank space or accent
-    form of any statement of it had to be read. When every statement is already
-    in the form read, each repeat is kept, as stated. The order they are stated
-    in changes neither.
+    Statements of one member that differ only in blank space or accent form are
+    that member once. A member repeated exactly as it stands is kept each time,
+    as stated. The order they are stated in changes neither.
     """
 
     def __init__(self) -> None:
         self._read: list[Member] = []
-        self._respelt: set[Member] = set()
+        self._forms: dict[Member, set[object]] = {}
 
     def add(self, stated: object, read: Member) -> None:
         self._read.append(read)
-        if stated != read:
-            self._respelt.add(read)
+        self._forms.setdefault(read, set()).add(stated)
 
     @property
     def positions(self) -> tuple[int, ...]:
@@ -638,7 +644,7 @@ class StatedMembers[Member: Hashable]:
         return tuple(
             index
             for index, member in enumerate(self._read)
-            if member not in self._respelt or self._read.index(member) == index
+            if len(self._forms[member]) == 1 or self._read.index(member) == index
         )
 
     @property

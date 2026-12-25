@@ -2437,6 +2437,9 @@ _SERIES_STRIP: dict[str, Any] = {
             "Saltmarsh Chronicles, Book 1",
         ),
         ("Saltmarsh_ Rising Tide", "Saltmarsh", ("Saltmarsh Chronicles",), None),
+        # The library may hold a spaced dash as no-break or doubled spaces (#2670).
+        ("Saltmarsh\u00a0-\u00a0Book 1", "Saltmarsh", (), "Book 1"),
+        ("01  -  Saltmarsh", "Saltmarsh", (), "01"),
         ("Salt_marsh: Book 1", "Salt_marsh", (), "Book 1"),
     ),
 )

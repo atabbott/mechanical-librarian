@@ -38,7 +38,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_role_projection,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
-from mechanical_librarian.domain.metadata_report import normalize_title
+from mechanical_librarian.domain.metadata_report import normalize_file_title
 
 _PACKAGE_FIELDS = {
     EpubPackageField.TITLE: EpubInspectionField.TITLE,
@@ -274,7 +274,7 @@ def package_facts(
             EpubInspectionField.TITLE,
             EpubInspectionField.SUBTITLE,
         }:
-            canonical = normalize_title(observed)
+            canonical = normalize_file_title(observed)
         elif canonical is not None:
             canonical = cast("str", trimmed_text(canonical))
         if canonical is not None and field is EpubInspectionField.DESCRIPTION:
@@ -652,10 +652,9 @@ def rear_facts(
             if is_ancestor and not admitted_cue:
                 continue
             if element.semantics & {"title", "fulltitle"} and not bibliographic_label:
-                field, canonical = (
-                    EpubInspectionField.TITLE,
-                    normalize_title(value),
-                )
+                # A title this product cannot keep is left out (#2522).
+                canonical = normalize_file_title(value)
+                field = None if canonical is None else EpubInspectionField.TITLE
             elif element.semantics & {"contributor"} and not any(
                 credit[0] is opening.OpeningField.CONTRIBUTOR for credit in credits
             ):
@@ -731,12 +730,20 @@ def rear_facts(
                     )
                 except EvidenceValueError:
                     continue
+                indicia_canonical = (
+                    # A subtitle this product cannot keep is left out (#2522).
+                    normalize_file_title(indicia_value)
+                    if inspection_field is EpubInspectionField.SUBTITLE
+                    else opening._normal(indicia_value, indicia.field)
+                )
+                if indicia_canonical is None:
+                    continue
                 facts.append(
                     EpubInspectionFact(
                         inspection_field,
                         report.source_fingerprint,
                         indicia_value,
-                        opening._normal(indicia_value, indicia.field),
+                        indicia_canonical,
                         supporting_context,
                         "not_applicable",
                         "not_applicable",

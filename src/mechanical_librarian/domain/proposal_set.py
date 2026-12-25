@@ -50,6 +50,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     creator_list_reordered,
     description_alternative_immaterial,
     genre_alternative_immaterial,
+    one_text_form,
     plain_audiobook_synopsis,
     recognized_synopsis_placeholder,
     title_article_key,
@@ -1211,9 +1212,8 @@ def _apply_policy_destination(
 
 
 def _stored_as(stored: object, value: str) -> bool:
-    """Whether the library holds exactly this text, reading an accent it stores
-    as a separate character as the same letter (#2670)."""
-    return type(stored) is str and unicodedata.normalize("NFC", stored) == value
+    """Whether the library holds exactly this text, letter case included."""
+    return type(stored) is str and one_text_form(stored) == one_text_form(value)
 
 
 def canonical_target_fields(
@@ -1491,9 +1491,12 @@ _STRAIGHT_QUOTES = str.maketrans(
 
 
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
-    """Each NFD base character with the combining marks that follow it."""
+    """Each NFD base character with the combining marks that follow it.
+
+    Blank space reads as single spaces, so it never hides a dropped mark (#2670).
+    """
     clusters: list[tuple[str, list[str]]] = []
-    for character in unicodedata.normalize("NFD", text):
+    for character in unicodedata.normalize("NFD", " ".join(text.split())):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
             clusters.append((lower if len(lower) == 1 else character, []))
@@ -3087,7 +3090,7 @@ def _decoration_equivalence_election(
     if len(preserving) != 1:
         return result, {}
     if not _stored_as(target.value, cast(str, preserving[0].value.value)):
-        # Preservation folds case and whitespace; the class does not. A current
+        # Preservation folds letter case; the class does not. A current
         # value that is not literally a class member is neither kept as
         # equivalent nor tidied, since the write would recase the owner's title.
         return result, {}
@@ -6584,7 +6587,9 @@ def _alternatives(
             # spelling preserves a current value; another spelling of the
             # same class is a respelling, decided like a fill (#1496).
             proposal_value = ProposalValue(ProposalValueKind.TEXT, name)
-            preserves = target.state is TargetFieldState.VALUE and target.value == name
+            preserves = target.state is TargetFieldState.VALUE and _stored_as(
+                target.value, name
+            )
         elif (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str
@@ -6593,7 +6598,9 @@ def _alternatives(
             # A class with no display name states its tag in canonical case,
             # whichever case the evidence used (#2251).
             proposal_value = ProposalValue(ProposalValueKind.TEXT, tag)
-            preserves = target.state is TargetFieldState.VALUE and target.value == tag
+            preserves = target.state is TargetFieldState.VALUE and _stored_as(
+                target.value, tag
+            )
         else:
             preserves = target.state is TargetFieldState.VALUE and _matches(
                 destination, target.value, proposal_value
@@ -6983,6 +6990,8 @@ def title_strip_series_label(
     """
     if type(current) is not str or type(desired) is not str:
         return None
+    # Read with single spaces, so the separators are found as spelled (#2670).
+    current = " ".join(current.split())
     wanted = _part_key(desired, title_identity_key)
     if not wanted:
         return None

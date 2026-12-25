@@ -19,6 +19,7 @@ from mechanical_librarian.adapters.providers import (
     itunes_search_metadata,
     open_library_metadata,
 )
+from mechanical_librarian.adapters.providers.visible_text import projected_description
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -79,13 +80,37 @@ def test_blank_space_around_a_stated_value_is_not_part_of_it(
     field: Callable[[ClaimKind, object], tuple[FieldState, str | None]],
     kind: ClaimKind,
 ) -> None:
-    """A stray or doubled space at a source loses nothing (#2637, #2670)."""
+    """A stray, doubled or no-break space loses nothing (#2637, #2670)."""
     for stated in (" Lucy Ng ", "Lucy Ng\r\n", "\u00a0Lucy Ng\u2009\t"):
         assert field(kind, stated) == (FieldState.VALID, "Lucy Ng")
-    for stated in ("Lucy  Ng ", "Lucy\u00a0 Ng", "Lucy \t Ng"):
+    for stated in ("Lucy  Ng ", "Lucy\u00a0 Ng", "Lucy \t Ng", "Lucy\u00a0Ng"):
         assert field(kind, stated) == (FieldState.VALID, "Lucy Ng")
     assert field(kind, "  ") == (FieldState.MALFORMED, None)
     assert field(kind, "Lucy Ng\x1f") == (FieldState.MALFORMED, None)
+
+
+@pytest.mark.parametrize("field", ADAPTER_FIELDS)
+def test_a_formatted_description_keeps_its_copy_however_its_accents_are_stored(
+    field: Callable[[ClaimKind, object], tuple[FieldState, str | None]],
+) -> None:
+    """The copy is kept only beside exactly the text the claim holds (#2670)."""
+    composed = projected_description("<p>Café <b>été</b>.</p><p>Second part.</p>")
+    assert composed[2] is not None
+    for stated in (
+        "<p>Cafe\u0301 <b>e\u0301te\u0301</b>.</p><p>Second part.</p>",
+        "<p>Cafe&#x301;&nbsp; <b>e&#x301;te&#x301;</b>.</p><p>Second part.</p>",
+    ):
+        read = projected_description(stated)
+        assert read == composed
+        assert field(ClaimKind.DESCRIPTION, read[0]) == (FieldState.VALID, read[0])
+
+
+def test_a_mark_that_would_join_a_tag_costs_only_the_formatted_copy() -> None:
+    shown, rendered, formatted = projected_description(
+        "<p>One<b>two</b>\u0338 three</p><p>Cafe\u0301</p>"
+    )
+    assert (shown, rendered) == ("Onetwo\u0338 three • Café", True)
+    assert formatted is None
 
 
 def test_a_name_repeated_with_a_stray_space_is_one_name() -> None:
@@ -97,7 +122,8 @@ def test_a_name_repeated_with_a_stray_space_is_one_name() -> None:
             "Lucy Ng",
             "Ada Marlowe",
         )
-        assert read(["Lucy Ng", "Lucy Ng"], 8) == ("Lucy Ng", "Lucy Ng")
+        for stated in ("Lucy Ng", "Lucy  Ng", " Lucy Ng"):
+            assert read([stated, stated], 8) == ("Lucy Ng", "Lucy Ng")
         for stated in permutations(("Lucy Ng", "Lucy Ng", "Lucy Ng ")):
             assert read(list(stated), 8) == ("Lucy Ng",)
         assert read(["Zoe\u0301 Ng", "Zoé Ng"], 8) == ("Zoé Ng",)

@@ -409,10 +409,11 @@ def test_failed_election_never_creates_component_associations(third_title):
         assert result == original
 
 
-def test_a_plain_title_stored_with_separate_accents_is_still_kept() -> None:
+@pytest.mark.parametrize("current", ("Cafe\u0301 Tide", "Café  Tide", "Café\u00a0Tide"))
+def test_a_plain_title_is_kept_however_it_is_stored(current: str) -> None:
     """Before, the longer title was offered to replace it (#2670)."""
     result = _title_result(
-        current="Cafe\u0301 Tide",
+        current=current,
         local="Café Tide",
         providers=(
             _provider_title("open_library", "Café Tide"),

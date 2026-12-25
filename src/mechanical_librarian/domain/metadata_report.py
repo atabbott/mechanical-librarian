@@ -1253,6 +1253,23 @@ def searched_name(value: str) -> str:
     return " ".join(unicodedata.normalize("NFC", comparison_author(value)).split())
 
 
+SOFT_HYPHEN = "\u00ad"
+
+
+def normalize_file_title(value: str) -> str | None:
+    """The title or subtitle a book file states, or ``None`` when it states
+    none this product can keep (#2522).
+
+    A soft hyphen only marks where a word may break, so it is dropped. Any
+    other invisible formatting character can change how the title reads, so
+    a title holding one is left out, as is one too long to keep.
+    """
+    try:
+        return normalize_title(value.replace(SOFT_HYPHEN, ""))
+    except ReportValueError:
+        return None
+
+
 def normalize_date_value(value: str) -> tuple[str, DatePrecision]:
     """Validate one ISO-like lexical date without increasing its precision."""
     try:
@@ -1928,7 +1945,13 @@ class LocalClaim:
         if (
             self.state is FieldState.VALID
             and self.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
-            and self.canonical != normalize_title(self.observed)
+            and self.canonical
+            != normalize_title(
+                # A book file's title reads without its soft hyphens (#2522).
+                self.observed.replace(SOFT_HYPHEN, "")
+                if self.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                else self.observed
+            )
         ):
             raise ReportValueError("title claim normalization is inconsistent")
         expected = stable_reference("local", self._reference_data())
@@ -8644,7 +8667,12 @@ def comparison_links(
             method := _comparison_method(
                 provider.kind,
                 provider.value,
-                claim.observed,
+                # A book file's title is compared as it reads, without its
+                # soft hyphens (#2522).
+                claim.observed.replace(SOFT_HYPHEN, "")
+                if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+                and claim.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                else claim.observed,
             )
         ) is not ComparisonMethod.NONE:
             outcome = Comparison.AGREEMENT

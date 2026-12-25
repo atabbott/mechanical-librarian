@@ -10,9 +10,9 @@ from __future__ import annotations
 from mechanical_librarian.domain.audiobook_corroboration import admitted_audiobook_identity
 
 import re
-import unicodedata
 from dataclasses import dataclass
-from typing import Any, Final, TypeGuard, cast
+from collections.abc import Sequence
+from typing import Final, TypeGuard, cast
 
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
@@ -29,6 +29,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     description_extends,
     marketing_copy,
     mostly_quoted_praise,
+    one_text_form,
     plain_audiobook_synopsis,
     promotional_announcement,
     recognized_synopsis_placeholder,
@@ -883,7 +884,7 @@ def _candidate_preview(
                         *(
                             item
                             for item in candidate.value.value
-                            if item not in target.value
+                            if not _held(item, target.value)
                         ),
                     )
                 )
@@ -907,7 +908,7 @@ def _candidate_preview(
             desired = (
                 tuple(_add_series_associations(current, desired))
                 if proposal.media_kind == "audiobook"
-                else [*current, *(item for item in desired if item not in current)]
+                else [*current, *(item for item in desired if not _held(item, current))]
             )
         if option == "all_qualified":
             desired = (candidate.value.value[0],)
@@ -1009,11 +1010,6 @@ def _selected_verified_manifestation_isbn_candidate(
     return None
 
 
-def _one_form(member: dict[str, Any]) -> tuple[str, object]:
-    """One series membership with its name in one Unicode form and spacing."""
-    return " ".join(unicodedata.normalize("NFC", member["name"]).split()), member["sequence"]
-
-
 def _series_candidate(result: ProposalResult, *, audiobook: bool = False, current: object = None, option: str | None = None, destination: str | None = None) -> ProposalAlternative | None:
     """Series projection may narrow an admitted target-preserving alternative."""
     if len(result.alternatives) != 1:
@@ -1044,8 +1040,8 @@ def _series_candidate(result: ProposalResult, *, audiobook: bool = False, curren
         audiobook
         and result.reasons == ("insufficient_independent_corroboration",)
         and type(current) in {list, tuple}
-        and {_one_form(member) for member in current}.issubset(
-            _one_form(member) for member in _data_value(alternative.value.value)
+        and all(
+            _held(member, _data_value(alternative.value.value)) for member in current
         )
     ):
         return alternative
@@ -2105,7 +2101,7 @@ def project_f20_automatic_decision_value(
                 or any(type(value) is not str for value in current_value)
             ):
                 raise RichMetadataPreviewError("rich automatic projection is invalid")
-            values = [*current_value, *(value for value in values if value not in current_value)]
+            values = [*current_value, *(value for value in values if not _held(value, current_value))]
         if len(values) > MAX_TAGS:
             raise RichMetadataPreviewError("rich automatic projection is oversized")
         return {"kind": "list", "value": values}
@@ -2209,6 +2205,11 @@ def _add_series_associations(current: object, desired: object) -> list[object]:
         return series_name_equivalence_key(item["name"]), item["sequence"]
     existing = {identity(item) for item in current}
     return [*current, *(item for item in desired if identity(item) not in existing)]
+
+
+def _held(item: object, members: object) -> bool:
+    """Whether a list holds this member, in any stored form of its text (#2670)."""
+    return one_text_form(item) in map(one_text_form, cast("Sequence[object]", members))
 
 
 def _data_value(value: object) -> object:

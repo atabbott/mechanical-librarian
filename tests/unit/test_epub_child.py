@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import zipfile
 from collections.abc import Callable
 from dataclasses import replace
@@ -77,12 +78,15 @@ from mechanical_librarian.domain.identifiers import (
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
+    Comparison,
     FieldState,
     FileFacts,
     LocalClaim,
     MetadataReport,
+    ProviderClaim,
     TargetFacts,
     claim_scope,
+    comparison_links,
     default_target_fields,
 )
 from tests.support.author_evidence import (
@@ -3692,3 +3696,214 @@ def test_back_matter_holding_the_withheld_text_marker_is_skipped(
     outcome, claims = _read_by_parent(tmp_path, value)
     assert outcome == "success"
     assert all(marker not in claim.observed for claim in claims)
+
+
+# --- Titles with invisible characters (#2439 follow-on, unit 8) ----------------
+
+_INVISIBLE_TITLES = {
+    "zero-width-non-joiner": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+    "zero-width-joiner": "Family \U0001f468\u200d\U0001f469\u200d\U0001f467",
+    "byte-order-mark": "\ufeffA Title",
+    "word-joiner": "A\u2060Title",
+}
+
+
+def _title_claims(claims: tuple[Any, ...]) -> list[tuple[str, str | None, Any]]:
+    return [
+        (claim.kind.value, claim.canonical, claim.state)
+        for claim in claims
+        if claim.kind.value in {"title", "subtitle"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        '<dc:title id="t">{}</dc:title>',
+        '<dc:title id="s">{}</dc:title>'
+        '<meta refines="#s" property="title-type">subtitle</meta>',
+    ],
+    ids=["package-title", "package-subtitle"],
+)
+def test_a_package_title_drops_its_soft_hyphens(tmp_path: Path, place: str) -> None:
+    """A soft hyphen only marks where a word may break, so a title that
+    holds one reads without it. It used to end the book as an internal
+    failure."""
+    value = _book(place.format("Donau\u00addampf\u00adschiff"))
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert (
+        "Donaudampfschiff",
+        FieldState.VALID,
+    ) in [(canonical, state) for _kind, canonical, state in _title_claims(claims)]
+
+
+def test_an_opening_title_drops_its_soft_hyphens(tmp_path: Path) -> None:
+    """The same holds for the title page, where the book ended as unknown."""
+    value = _book(body=_TITLE_PAGE.format("Donau\u00addampf\u00adschiff"))
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert ("title", "Donaudampfschiff", FieldState.VALID) in _title_claims(claims)
+
+
+@pytest.mark.parametrize("title", _INVISIBLE_TITLES.values(), ids=_INVISIBLE_TITLES)
+@pytest.mark.parametrize(
+    "place",
+    [
+        '<dc:title id="t">{}</dc:title>',
+        '<dc:title id="s">{}</dc:title>'
+        '<meta refines="#s" property="title-type">subtitle</meta>',
+        "opening",
+    ],
+    ids=["package-title", "package-subtitle", "opening-title"],
+)
+def test_a_title_with_another_invisible_character_is_left_out(
+    tmp_path: Path, place: str, title: str
+) -> None:
+    """Any other invisible formatting character can change how the title
+    reads, so no title is offered from it. The book still reads, and its
+    other facts are kept."""
+    value = (
+        _book(body=_TITLE_PAGE.format(title))
+        if place == "opening"
+        else _book(place.format(title))
+    )
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert claims
+    character = _invisible_character(title)
+    assert not [
+        claim
+        for claim in claims
+        if claim.kind.value in {"title", "subtitle"}
+        and claim.state is FieldState.VALID
+        and character in claim.observed
+    ]
+
+
+def test_a_left_out_title_does_not_make_the_title_ambiguous() -> None:
+    """A title page title left out for its invisible character is not a
+    second title beside the one that is kept."""
+    value = _book(
+        body='<section epub:type="titlepage"><h1 epub:type="fulltitle">A Title'
+        '</h1><h1 epub:type="fulltitle">A\u2060Title</h1></section>'
+    )
+    request = _request(value)
+    package_request = EpubPackageRequest(
+        request.target,
+        request.file,
+        request.source,
+        request.expected_source,
+        EpubPackageCapability.PACKAGE,
+        request.limits,
+        request.deadline,
+        request.monotonic_deadline,
+        request.cancellation,
+    )
+    _package, opening_report, _rear = child._inspect_bundle(
+        request, package_request, EpubOpeningLimits()
+    )
+    assert "A Title" in [
+        claim.normalized_value
+        for claim in opening_report.claims
+        if claim.field.value == "title"
+    ]
+    assert "ambiguous_title" not in opening_report.warnings
+
+
+def _invisible_character(title: str) -> str:
+    (character,) = {c for c in title if unicodedata.category(c) == "Cf"}
+    return character
+
+
+def _rear_book(tail: str) -> bytes:
+    """A nine-document book whose last document is `tail`, so the back-page
+    pass reads it."""
+    items = tuple(
+        (f"slot{i}", f"slot{i}.xhtml", "application/xhtml+xml", "") for i in range(9)
+    )
+    package = _opening_package(items=items, spine=tuple(item[0] for item in items))
+    return _opening_epub(
+        package=package,
+        entries=tuple(
+            (
+                f"EPUB/slot{i}.xhtml",
+                _xhtml(tail if i == 8 else "<p>ordinary synthetic prose</p>"),
+                zipfile.ZIP_DEFLATED,
+            )
+            for i in range(9)
+        ),
+    )
+
+
+_REAR_TITLE_PLACES = {
+    "title": '<h1 epub:type="fulltitle">{}</h1>',
+    "typed-subtitle": '<h1 epub:type="fulltitle">Rear Clock</h1>'
+    '<p epub:type="subtitle">{}</p>',
+    "labelled-subtitle": '<h1 epub:type="fulltitle">Rear Clock</h1><p>Subtitle: {}</p>',
+}
+
+
+@pytest.mark.parametrize("place", _REAR_TITLE_PLACES.values(), ids=_REAR_TITLE_PLACES)
+def test_a_back_page_title_drops_its_soft_hyphens(tmp_path: Path, place: str) -> None:
+    """The back pages read titles and subtitles the same way."""
+    value = _rear_book(
+        "<p>All rights reserved</p>"
+        + place.format("Donau\u00addampf\u00adschiff")
+        + "<p>by Ada Example</p>"
+    )
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert "Donaudampfschiff" in [
+        canonical
+        for _kind, canonical, state in _title_claims(claims)
+        if state is FieldState.VALID
+    ]
+
+
+@pytest.mark.parametrize("title", _INVISIBLE_TITLES.values(), ids=_INVISIBLE_TITLES)
+@pytest.mark.parametrize("place", _REAR_TITLE_PLACES.values(), ids=_REAR_TITLE_PLACES)
+def test_a_back_page_title_with_another_invisible_character_is_left_out(
+    tmp_path: Path, place: str, title: str
+) -> None:
+    value = _rear_book(
+        "<p>All rights reserved</p>" + place.format(title) + "<p>by Ada Example</p>"
+    )
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert claims
+    character = _invisible_character(title)
+    assert not [
+        claim
+        for claim in claims
+        if claim.kind.value in {"title", "subtitle"}
+        and claim.state is FieldState.VALID
+        and character in claim.observed
+    ]
+
+
+def test_a_title_read_without_its_soft_hyphens_agrees_with_a_source_stating_it(
+    tmp_path: Path,
+) -> None:
+    """A source that states the title without the soft hyphens agrees with
+    the book, as it would with a book that never held them."""
+    outcome, claims = _read_by_parent(
+        tmp_path, _book('<dc:title id="t">Donau\u00addampf\u00adschiff</dc:title>')
+    )
+    assert outcome == "success"
+    (title,) = [
+        claim
+        for claim in claims
+        if claim.kind is ClaimKind.TITLE and claim.canonical == "Donaudampfschiff"
+    ]
+    provider = ProviderClaim.create(
+        provider="audnexus",
+        candidate="asin-1",
+        kind=ClaimKind.TITLE,
+        value="Donaudampfschiff",
+        state=FieldState.VALID,
+        scope=title.scope,
+        applicability=title.applicability,
+    )
+    (link,) = comparison_links(provider, (title,))
+    assert link.outcome is Comparison.AGREEMENT

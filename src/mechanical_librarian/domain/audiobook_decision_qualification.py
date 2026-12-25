@@ -9,7 +9,6 @@ candidate values or private evidence.
 from __future__ import annotations
 
 import re
-import unicodedata
 from types import MappingProxyType
 from typing import Final, Mapping, Sequence, cast
 
@@ -20,6 +19,7 @@ from mechanical_librarian.domain.field_outcomes import (
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
     canonical_text,
+    one_text_form,
     synopsis_missing,
     values_match,
 )
@@ -193,7 +193,7 @@ def identity_for_effect(
         and type(current) in {list, tuple}
         and type(desired) in {list, tuple}
         and all(
-            _composed(member) in map(_composed, cast(Sequence[object], desired))
+            one_text_form(member) in map(one_text_form, cast(Sequence[object], desired))
             for member in cast(Sequence[object], current)
         )
     ):
@@ -208,13 +208,6 @@ def identity_for_effect(
         operation = "replace"
     identity = _identity(destination, category, option, operation)
     return identity if identity in F46_AUDIOBOOK_IDENTITIES else None
-
-
-def _composed(member: object) -> object:
-    """One list member with its text in one Unicode form (#2670)."""
-    if type(member) is dict:
-        return {key: _composed(value) for key, value in member.items()}
-    return unicodedata.normalize("NFC", member) if type(member) is str else member
 
 
 def narrator_cast_disjoint(local: tuple[str, ...], product: tuple[str, ...]) -> bool:
