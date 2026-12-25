@@ -653,7 +653,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "stale",
-            "The book changed while it was being prepared.",
+            "This work changed while it was being prepared.",
             "Mechanical Librarian will prepare its current version automatically.",
         ),
         ("transient", "Preparation stopped after three tries.", _SCAN_AGAIN),
@@ -670,7 +670,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "persistence",
-            "Mechanical Librarian could not save its progress on this book.",
+            "Mechanical Librarian could not save its progress on this work.",
             _SCAN_AGAIN,
         ),
         (
@@ -680,7 +680,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "unreadable_media",
-            "A file of this book could not be read.",
+            "One of this work’s files could not be read.",
             "Replace it with a readable copy, then scan this library again.",
         ),
         (
@@ -690,17 +690,17 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "multi_file_budget_exceeded",
-            "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+            "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
             "Use fewer or smaller files, or shorten their tags, then scan this library again.",
         ),
         (
             "missing_required_input",
-            "Something this book needs for preparation is missing.",
-            "Check the book’s files in Audiobookshelf, then scan this library again.",
+            "Something this work needs for preparation is missing.",
+            "Check this work’s files in Audiobookshelf, then scan this library again.",
         ),
         (
             "malformed_retained_data",
-            "Saved preparation data for this book could not be read.",
+            "Saved preparation data for this work could not be read.",
             _NO_LIBRARY_STEP,
         ),
         (
@@ -775,7 +775,7 @@ def test_a_composed_item_names_the_track_that_refused_it() -> None:
     assert isinstance(preparation, dict)
     assert isinstance(summary, dict)
     assert preparation["reason"] == (
-        "A file of this book could not be read. It is track 3 of its audio files."
+        "One of this work’s files could not be read. It is track 3 of its audio files."
     )
     assert preparation["provider"] == "provider"
     assert summary["reason"] == preparation["reason"]
@@ -797,7 +797,7 @@ def test_an_oversized_audiobook_names_no_track() -> None:
     assert isinstance(summary, dict)
     assert preparation["reason"] == (
         "This audiobook has more files, audio or tag text than Mechanical "
-        "Librarian reads as one book."
+        "Librarian reads as one work."
     )
     assert preparation["recovery"] == (
         "Use fewer or smaller files, or shorten their tags, then scan this "
@@ -813,7 +813,7 @@ def test_a_terminal_without_a_recorded_track_reads_exactly_as_before() -> None:
 
     preparation = item["preparation"]
     assert isinstance(preparation, dict)
-    assert preparation["reason"] == "A file of this book could not be read."
+    assert preparation["reason"] == "One of this work’s files could not be read."
     assert preparation["provider"] == "provider"
 
 
@@ -1779,7 +1779,7 @@ def test_sqlite_library_groups_attention_by_current_provider_completeness() -> N
             repository.publish_proposal(proposal)
             repository.admit_review_case(proposal)
         # Caseless works whose providers matched nothing are not matched,
-        # not clear: they leave No attention needed for their own lens.
+        # not clear: they leave Settled for their own lens.
         assert not repository.list_current_review_case_documents(
             "no attention", 20, 0, "no_attention_needed"
         )
@@ -3119,10 +3119,7 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
         if mode == "absent":
             assert reasons == {}
         elif mode == "admission_only":
-            assert (
-                reasons["series"]
-                == "No recorded automatic evaluation is available for this field."
-            )
+            assert reasons["series"] == "Automatic has no record for this field."
             assert all(value == reasons["series"] for value in reasons.values())
         else:
             assert "series" not in reasons
@@ -3132,10 +3129,9 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
             )
         assert all(isinstance(reason, str) and reason for reason in reasons.values())
         if mode == "human":
-            assert (
-                reasons["title"]
-                == "No value was chosen for you, and no more specific reason is known."
-            )
+            # Not settled with its other details, so the title keeps its own
+            # words and opens with no line (#2326).
+            assert "title" not in reasons
     repository.close()
 
 
@@ -4200,7 +4196,7 @@ def test_a_failed_preparation_leaves_an_open_decision_in_needs_attention(
     """A retained case's later failure moves it only once nothing is open (#1413).
 
     Both works hold a case and then fail their latest preparation. The one with
-    a decision still open stays in Needs attention; the settled one is counted
+    a decision still open stays in Needs you; the settled one is counted
     as failed. Every item reads the lens it is listed under, and the counts
     partition All.
     """

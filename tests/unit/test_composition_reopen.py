@@ -113,7 +113,6 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
         patch.object(
             composition, "store_runtime_configuration", return_value=configuration
         ),
-        patch.object(composition, "_store_first_preparation", return_value=False),
         patch.object(
             composition, "create_review_pipeline", return_value=preparation
         ) as create_pipeline,
@@ -266,7 +265,12 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
     repository.align_book_matching.assert_not_called()
     compose_application.call_args.kwargs["align_book_matching"](1_700_000_000)
     repository.align_book_matching.assert_called_once_with(
-        review.work_identity.value, 1_700_000_000
+        review.work_identity.value,
+        1_700_000_000,
+        # Only the configured libraries' cases (#2657).
+        libraries=tuple(
+            (library.connection, library.name) for library in configuration.libraries
+        ),
     )
     preparation.request_library_addition.assert_not_called()
     preparation.request.assert_not_called()
@@ -606,7 +610,7 @@ def test_ordinary_server_releases_first_owner_state_for_interruption_and_resume(
             ),
         ),
         patch.object(composition, "open_repository", return_value=repository),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(repository, "close", wraps=repository.close) as close,
         patch.object(
             composition.uvicorn.Server,
@@ -807,7 +811,7 @@ def test_store_server_construction_failure_surfaces_and_closes_what_opened(
         patch.object(
             composition, "open_review_tls_identity", return_value=nullcontext(None)
         ),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(composition, "open_repository", return_value=control),
         patch.object(
             composition, "_open_review_session_store", return_value=setup_store
@@ -835,6 +839,163 @@ def test_store_server_construction_failure_surfaces_and_closes_what_opened(
         setup_store.close.assert_not_called()
     else:
         setup_store.close.assert_called_once_with()
+
+
+def test_file_server_construction_failure_releases_what_the_generation_opened(
+    tmp_path: Path,
+) -> None:
+    """A failed file-mode start stops its preparation lane and closes its
+    stores, as a failed store generation does (#1700)."""
+    repository = Mock()
+    session_store = Mock()
+    preparation = Mock()
+    downloads = Mock()
+    review = Mock(
+        tls_certificate_file=None,
+        tls_private_key_file=None,
+        diagnostic_timings_enabled=False,
+        owner_password_hash_file="/synthetic/owner.hash",
+    )
+    configuration = SimpleNamespace(
+        review=review, connections=(), providers=(), libraries=(), mounts=()
+    )
+    (tmp_path / "private").mkdir(mode=0o700)
+    stand_ins = {
+        name: Mock()
+        for name in (
+            "CoverArtifactStore",
+            "open_catalogue",
+            "batch_catalogue_fingerprint",
+            "_load_batch_credentials",
+            "file_settings_projection",
+            "FileOwnerSettingsRepository",
+            "OwnerSettingsOperations",
+            "SQLiteProviderRecoveryStore",
+            "_compose_reviewer_access",
+            "_provider_pacers",
+            "_compose_cover_considerations",
+            "_compose_cover_taste",
+            "_provider_throttling_reader",
+            "_compose_owner_search",
+        )
+    }
+    stand_ins["load_owner_password_binding"] = Mock(
+        return_value=(Mock(), Mock(), Mock())
+    )
+    with (
+        patch.object(
+            composition, "load_configuration_file", return_value=configuration
+        ),
+        patch.multiple(composition, **stand_ins),
+        patch.object(composition, "open_repository", return_value=repository),
+        patch.object(
+            composition, "_open_review_session_store", return_value=session_store
+        ),
+        patch.object(composition, "open_cover_download_store", return_value=downloads),
+        patch.object(composition, "create_review_pipeline", return_value=preparation),
+        patch.object(
+            composition,
+            "compose_review_application",
+            side_effect=_ConstructionFailure("review application"),
+        ),
+        pytest.raises(_ConstructionFailure),
+    ):
+        composition.run_review_server(
+            tmp_path / "config.json",
+            tmp_path / "application.sqlite3",
+            tmp_path / "catalogue.sqlite3",
+            tmp_path / "artifacts",
+            "127.0.0.1",
+            18444,
+        )
+
+    preparation.stop.assert_called_once_with()
+    downloads.close.assert_called_once_with()
+    session_store.close.assert_called_once_with()
+    repository.close.assert_called_once_with()
+
+
+def test_file_server_serving_failure_closes_the_generation_and_keeps_its_error(
+    tmp_path: Path,
+) -> None:
+    """A serving failure closes the generation; a failing stop is a note on
+    the serving error, and the stores still close (#1700)."""
+    repository = Mock()
+    session_store = Mock()
+    preparation = Mock()
+    downloads = Mock()
+    application = Mock()
+    application.stop.side_effect = RuntimeError("stop failed")
+    review = Mock(
+        tls_certificate_file=None,
+        tls_private_key_file=None,
+        diagnostic_timings_enabled=False,
+        owner_password_hash_file="/synthetic/owner.hash",
+    )
+    configuration = SimpleNamespace(
+        review=review, connections=(), providers=(), libraries=(), mounts=()
+    )
+    (tmp_path / "private").mkdir(mode=0o700)
+    stand_ins = {
+        name: Mock()
+        for name in (
+            "CoverArtifactStore",
+            "open_catalogue",
+            "batch_catalogue_fingerprint",
+            "_load_batch_credentials",
+            "file_settings_projection",
+            "FileOwnerSettingsRepository",
+            "OwnerSettingsOperations",
+            "SQLiteProviderRecoveryStore",
+            "_compose_reviewer_access",
+            "_provider_pacers",
+            "_compose_cover_considerations",
+            "_compose_cover_taste",
+            "_provider_throttling_reader",
+            "_compose_owner_search",
+        )
+    }
+    stand_ins["load_owner_password_binding"] = Mock(
+        return_value=(Mock(), Mock(), Mock())
+    )
+    with (
+        patch.object(
+            composition, "load_configuration_file", return_value=configuration
+        ),
+        patch.multiple(composition, **stand_ins),
+        patch.object(composition, "open_repository", return_value=repository),
+        patch.object(
+            composition, "_open_review_session_store", return_value=session_store
+        ),
+        patch.object(composition, "open_cover_download_store", return_value=downloads),
+        patch.object(composition, "create_review_pipeline", return_value=preparation),
+        patch.object(
+            composition, "compose_review_application", return_value=application
+        ),
+        patch.object(composition, "create_review_app", return_value=Mock()),
+        patch.object(
+            composition.uvicorn,
+            "run",
+            side_effect=_ConstructionFailure("listener"),
+        ),
+        pytest.raises(_ConstructionFailure) as raised,
+    ):
+        composition.run_review_server(
+            tmp_path / "config.json",
+            tmp_path / "application.sqlite3",
+            tmp_path / "catalogue.sqlite3",
+            tmp_path / "artifacts",
+            "127.0.0.1",
+            18444,
+        )
+
+    assert str(raised.value) == "listener"
+    assert raised.value.__notes__ == [
+        "further shutdown failure: RuntimeError('stop failed')"
+    ]
+    application.stop.assert_called_once_with()
+    downloads.close.assert_called_once_with()
+    session_store.close.assert_called_once_with()
 
 
 def test_exact_schema_only_kill_boundary_restarts_setup_without_generic_recovery(
@@ -876,13 +1037,6 @@ def test_exact_schema_only_kill_boundary_restarts_setup_without_generic_recovery
         )
         is FirstBootMode.RESUME_SETUP
     )
-
-
-def test_first_preparation_presentation_survives_restart_debt_acknowledgement() -> None:
-    assert composition._store_first_preparation("store", ("setup_complete",), False)
-    assert composition._store_first_preparation("store", (), True)
-    assert not composition._store_first_preparation("store", (), False)
-    assert not composition._store_first_preparation("file", ("setup_complete",), True)
 
 
 def test_setup_mount_reachability_is_exact_bounded_and_directory_only(
@@ -932,7 +1086,6 @@ def test_first_preparation_marker_survives_settings_edit_and_repository_reopen(
 ) -> None:
     database = tmp_path / "application.sqlite3"
     repository = composition.open_repository(database)
-    assert not repository.has_first_boot_preparation()
     settings = OwnerSettingsDocument.model_validate(
         {
             "schema_version": OWNER_SETTINGS_SCHEMA,
@@ -1009,6 +1162,28 @@ def test_first_preparation_marker_survives_settings_edit_and_repository_reopen(
         assert not acknowledged.has_first_boot_preparation()
     finally:
         acknowledged.close()
+
+
+def test_a_store_with_no_scan_yet_still_has_its_first_preparation_to_show(
+    tmp_path: Path,
+) -> None:
+    """A stop between saving setup and recording its first scan leaves it so."""
+    repository = composition.open_repository(tmp_path / "application.sqlite3")
+    try:
+        assert repository.has_first_boot_preparation()
+        repository._connection.execute(  # noqa: SLF001 - a store regenerated since
+            "INSERT INTO derived_regenerations(derived_epoch_before,"
+            "derived_epoch_after,derived_version_before,derived_version_after,"
+            "derived_schema_digest_before,derived_schema_digest_after,"
+            "ledger_format_version_before,ledger_format_version_after,build_version,"
+            "started_at,finished_at,backup_sha256,decision_ordinal_hwm,"
+            "retire_pending,counts_document) "
+            "VALUES(0,1,1,1,?,?,1,1,'test',1,1,?,0,0,'{}')",
+            ("a" * 64, "b" * 64, "c" * 64),
+        )
+        assert not repository.has_first_boot_preparation()
+    finally:
+        repository.close()
 
 
 def test_normal_store_scan_history_never_becomes_first_preparation(
@@ -1108,6 +1283,17 @@ def test_real_setup_server_claims_only_with_the_deployment_claim_token(
             state = client.get("/api/setup/state")
             exposed.append(state.text)
             assert state.json()["next_step"] == "connect"
+            # Activity facts are written only once setup commits: a facts file
+            # beside the session store now would make the next boot refuse to
+            # resume this setup (ADR-0117).
+            private = {
+                entry.name for entry in (tmp_path / "data" / "private").iterdir()
+            }
+            assert "activity-facts.sqlite" not in private
+            assert private <= {
+                "review-sessions.sqlite",
+                "review-sessions.sqlite-journal",
+            }
             # A replayed token claims nothing: the claimed branch is ordinary
             # sign in, so a different password is simply not the owner's.
             client.cookies.clear()

@@ -12,6 +12,14 @@ executed SQL, and a rewrap would change statements this unit must leave alone.
 from __future__ import annotations
 
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_COVER_STOPPED_FAILURES,
+    FIELD_EFFECT_HISTORY_LIMIT,
+    FIELD_EFFECT_RETRIED_FAILURES,
+    FIELD_EFFECT_RETRY_ROUNDS,
+    FIELD_EFFECT_ROUND_EVENTS,
+)
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULE_ABSTENTIONS
 
 # The owner's authored descriptions are ledger and Automatic's derived
 # (ADR-0108). A statement that reads a description decision of either origin
@@ -209,7 +217,38 @@ _CURRENT_LIBRARY_FROM_SQL = (
     "LEFT JOIN review_cases rc INDEXED BY review_cases_listing "
     "ON rc.review_case_id=ml.review_case_id"
 )
-_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = "result.manual_bibliographic_attention=1"
+# A field an offer rule names is the owner's choice without asking (#2252):
+# its choice and Automatic's abstention do not ask about it, and a subtitle
+# that only repeats the title leaves the title, subtitle and series
+# combination's manual review; its title and series keep theirs, and every
+# other rule keeps that review (ADR-0097). The policy's Ask, a safety pause
+# and the record still ask. Automatic abstaining on the field
+# for a reason its rule does not answer voids the rule.
+_OFFER_RULE_VOIDED_SQL = (
+    "EXISTS (SELECT 1 FROM shadow_outcome_field_facts void_outcome "
+    "JOIN shadow_decision_outcomes void_set "
+    "ON void_set.outcome_set_id=void_outcome.outcome_set_id, "
+    "json_each(void_set.document,'$.outcomes') void_stated "
+    "WHERE void_outcome.review_case_id=rc.review_case_id "
+    "AND void_outcome.destination=result.destination "
+    "AND void_outcome.disposition='abstention' "
+    "AND json_extract(void_stated.value,'$.destination')=result.destination "
+    "AND NOT CASE result.offer_rule "
+    + "".join(
+        f"WHEN '{rule}' THEN json_extract(void_stated.value,'$.reason_code') IN ("
+        + ",".join(f"'{reason}'" for reason in reasons)
+        + ") "
+        for rule, reasons in OFFER_RULE_ABSTENTIONS.items()
+        if reasons
+    )
+    + "ELSE 0 END)"
+)
+_NO_OFFER_RULE_SQL = "(result.offer_rule IS NULL OR " + _OFFER_RULE_VOIDED_SQL + ")"
+_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = (
+    "(result.manual_bibliographic_attention=1 AND ("
+    + _NO_OFFER_RULE_SQL
+    + " OR result.offer_rule<>'subtitle_repeats_title'))"
+)
 # Original case-bound policy only: automatic projection must not become Ask.
 # "Authors and narrators" is one Policy control, so narrators asks under the
 # key authors does; an EPUB never reaches it (#1249).
@@ -243,9 +282,10 @@ _POLICY_ASK_ATTENTION_SQL = (
     "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')))"
 )
 _SHADOW_ABSTENTION_SQL = (
+    "(" + _NO_OFFER_RULE_SQL + " AND "
     "EXISTS (SELECT 1 FROM shadow_outcome_field_facts outcome WHERE "
     "outcome.review_case_id=rc.review_case_id AND "
-    "outcome.destination=result.destination AND outcome.disposition='abstention')"
+    "outcome.destination=result.destination AND outcome.disposition='abstention'))"
 )
 # The one stored safety row, read as (paused, global, category document).
 _AUTOMATIC_SAFETY_ROW_SQL = (
@@ -656,12 +696,14 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     carried at all (withdrawn, retired, superseded by Book matching, or a
     failed Resume closed over it). An answer the check has not yet reached,
     or left waiting, does not ask by itself (contract Q14). A cover asks only
-    by its outcome, which the cover check writes after a regeneration
-    (#2154), so a cover within a release asks as before."""
+    by its outcome, which its own check writes (#2154, #2240), and so also
+    where the case reads the answer as its own: the check asks a cover chosen
+    on the case again when a later comparison there cannot keep it (#2289)."""
     return (
-        f"({answer}.pin_fingerprint IS NULL AND NOT "
+        f"({answer}.pin_fingerprint IS NULL AND ({answer}.destination='cover' "
+        "OR NOT "
         + _read_as_own_sql(answer, case, destination)
-        + f" AND (({answer}.carry_eligible=0 AND {answer}.destination<>'cover') OR "
+        + f") AND (({answer}.carry_eligible=0 AND {answer}.destination<>'cover') OR "
         + _carry_outcome_sql(
             answer,
             case,
@@ -815,10 +857,57 @@ def _record_asks_sql(item: str = "c") -> str:
     )
 
 
+def library_edit_held_sql(edit: str) -> str:
+    """Whether `owner_library_edits` row `edit`, a value changed in
+    Audiobookshelf since the product last left it, holds its field against
+    Automatic (ADR-0085, Amendment 7): it is the field's latest, no Resume
+    asked of the field since covers it, and the record holds no answer."""
+    return (
+        f"{edit}.ordinal=(SELECT MAX(latest_edit.ordinal) FROM owner_library_edits "
+        "latest_edit WHERE "
+        + _record_key_sql("latest_edit", edit, f"{edit}.destination")
+        + ") AND NOT EXISTS (SELECT 1 FROM owner_field_events edit_resume WHERE "
+        + _record_key_sql("edit_resume", edit, f"{edit}.destination")
+        + " AND edit_resume.kind='resume_requested' "
+        f"AND edit_resume.over_ordinal>={edit}.ordinal AND NOT EXISTS (SELECT 1 "
+        "FROM owner_field_events edit_superseded "
+        "WHERE edit_superseded.request_id=edit_resume.event_id "
+        "AND edit_superseded.kind='resume_superseded')) "
+        "AND NOT EXISTS (SELECT 1 FROM owner_field_answers edit_record WHERE "
+        + _record_key_sql("edit_record", edit, f"{edit}.destination")
+        + ")"
+    )
+
+
+def library_edit_item_hold_sql(item: str, destination: str) -> str:
+    """Whether a value changed in Audiobookshelf holds the field
+    `destination` of the book whose item key columns row `item` names."""
+    return (
+        "EXISTS (SELECT 1 FROM owner_library_edits edit WHERE "
+        + _record_key_sql("edit", item, destination)
+        + " AND "
+        + library_edit_held_sql("edit")
+        + ")"
+    )
+
+
+def library_edit_hold_sql(case: str, destination: str) -> str:
+    """Whether a value changed in Audiobookshelf holds the field of the
+    case's book, by the case's current lineage; `case` and `destination`
+    are SQL expressions."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages edit_case "
+        f"WHERE edit_case.review_case_id={case} AND "
+        + library_edit_item_hold_sql("edit_case", destination)
+        + ")"
+    )
+
+
 # Asked by a reason beside the proposal's own, as the Attention list flags
 # it: the policy's Ask me, the record's answer from an earlier case or
-# episode that nothing carried (C2b-15, C2b-18, S16), or a withdrawal beside
-# Automatic's decision.
+# episode that nothing carried (C2b-15, C2b-18, S16), a withdrawal beside
+# Automatic's decision, or a value changed in Audiobookshelf (ADR-0085,
+# Amendment 7).
 _ASKED_BESIDE_PROPOSAL_SQL = (
     "(" + _POLICY_ASK_ATTENTION_SQL + " OR EXISTS (SELECT 1 FROM "
     "current_review_case_lineages asked_case WHERE "
@@ -826,6 +915,8 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
     + _record_asks_sql(item="asked_case")
     + ") OR "
     + _withdrawn_asks_sql(None)
+    + " OR "
+    + library_edit_hold_sql("rc.review_case_id", "result.destination")
     + ")"
 )
 
@@ -836,7 +927,7 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
 # as does a withdrawal beside Automatic's decision on the case.
 _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     "(result.has_owner_decision_actions=1 AND ((result.unresolved_choice=1 "
-    "AND NOT " + _COVER_SUGGESTED_SQL + ") "
+    "AND " + _NO_OFFER_RULE_SQL + " AND NOT " + _COVER_SUGGESTED_SQL + ") "
     "OR (result.destination='cover' AND EXISTS (SELECT 1 "
     "FROM current_cover_considerations current_cover "
     "JOIN cover_considerations consideration "
@@ -855,6 +946,8 @@ _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     + _AUTOMATIC_SAFETY_ATTENTION_SQL
     + " OR "
     + _SHADOW_ABSTENTION_SQL
+    + " OR "
+    + library_edit_item_hold_sql("c", "result.destination")
     + ") OR "
     + _PIN_CHANGED_SQL
     + " OR "
@@ -945,8 +1038,9 @@ _CARRY_WAITING_CLEAR_SQL = (
 # Automatic: none, or one with a Resume open that has not failed; and never
 # while the case's latest row withdrew the field beside it, unless a Resume
 # over the withdrawal completed or is open and has not failed
-# (`_withdrawn_automatic_sql`). A cover pointer settles its field unless the
-# cover check asked the record's cover answer again on the case (#2154). A
+# (`_withdrawn_automatic_sql`). A cover pointer, or the case's own cover
+# choice, settles its field unless the cover check asked the record's cover
+# answer again on the case (#2154, #2289). A
 # pin in force settles its field. A pin or
 # unpin row is never the latest decision, so an answer under a pin settles its
 # field as it would without one, including while its pin waits for the chosen
@@ -954,7 +1048,7 @@ _CARRY_WAITING_CLEAR_SQL = (
 # an automatic, authored or cover decision a returning case still carries
 # (ADR-0085, Amendment 2). A suspension still wins.
 _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
-    " AND COALESCE((SELECT decision.outcome FROM human_decisions decision "
+    " AND (COALESCE((SELECT decision.outcome FROM human_decisions decision "
     "WHERE decision.review_case_id=rc.review_case_id "
     "AND decision.destination=result.destination "
     "AND decision.outcome NOT IN ('pin','unpin') AND "
@@ -962,6 +1056,7 @@ _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
     + " AND NOT "
     + _resumed_decision_sql("c")
     + " ORDER BY decision.ordinal DESC LIMIT 1),'withdraw')='withdraw' "
+    "OR (result.destination='cover' AND " + _COVER_ASKED_AGAIN_SQL + ")) "
     "AND NOT ("
     + _record_case_answer_sql()
     + " AND "
@@ -1193,7 +1288,9 @@ _LIBRARY_LATEST_SCAN_SQL = (
 # When a closed scan opened again was last written: after the close its
 # finished enrollment recorded, even within the same second, and never past
 # SQLite's largest integer, where adding one would store a real. Binds the
-# time.
+# time. Every later write of the scan's time takes `MAX(?,updated_at)`, so a
+# write within that second never puts it back to the close's: the finished
+# cycle is history only while the scan's time is past it.
 _REOPENED_AT_SQL = "MAX(?,updated_at+(updated_at<9223372036854775807))"
 # Work queued again needs its library's latest scan open (#2023). A latest
 # scan whose discovery failed never listed the library, so it is not opened:
@@ -1210,8 +1307,12 @@ _REDISCOVER_FAILED_LATEST_SCAN_SQL = (
     + _LIBRARY_LATEST_SCAN_SQL
     + " AND discovery_failure IS NOT NULL"
 )
+# A closed scan opened again for requeued work starts with none of the three
+# rediscoveries a run may make (#2062): those were the closed run's, so a
+# Scan now made while the scan is open again still rediscovers its library.
 _REOPEN_LATEST_SCAN_SQL = (
-    "UPDATE review_preparation_scans SET state='processing',updated_at="
+    "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+    "updated_at="
     + _REOPENED_AT_SQL
     + " WHERE scan_id="
     + _LIBRARY_LATEST_SCAN_SQL
@@ -1232,6 +1333,7 @@ _SHADOW_OUTCOME_HISTORY_SQL = (
 
 
 __all__ = [
+    "_AUTOMATIC_EFFECT_HELD_SQL",
     "_ATTENTION_FACT_CURRENT_SQL",
     "_ATTENTION_FACT_SOURCE_SQL",
     "_ATTENTION_FACTS_JOIN_SQL",
@@ -1319,3 +1421,121 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
         "SELECT 1 FROM current_review_packages p WHERE p.connection_name=w.connection_name "
         "AND p.library_name=w.library_name AND p.item_id=w.item_id))"
     )
+
+
+# A stopped write is current while the ledger still holds its decision and its
+# case is still its work's current case; any other is history, which status,
+# Activity and the retry leave alone (#1430, #2245). Each reads `effect`.
+# A title and subtitle pair is current only while its subtitle's decision is
+# too, as the retry reads it: a replaced subtitle leaves the title's current.
+_STOPPED_WRITE_COMPANION_CURRENT_SQL = (
+    "(json_extract(effect.document,'$.plan.subtitle_companion') IS NULL "
+    "OR EXISTS (SELECT 1 FROM field_effect_authorities companion "
+    "WHERE companion.decision_id=CAST(json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id') AS TEXT) "
+    "AND companion.current=1))"
+)
+_STOPPED_WRITE_CURRENT_SQL = (
+    "EXISTS (SELECT 1 FROM field_effect_authorities authority "
+    "WHERE authority.decision_id=effect.decision_id AND authority.current=1) "
+    "AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + " AND EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
+    "WHERE lineage.connection_name=effect.connection_name "
+    "AND lineage.library_name=effect.library_name "
+    "AND lineage.item_id=effect.work_id AND lineage.review_case_id="
+    "json_extract(effect.document,'$.plan.authority.review_case_id'))"
+)
+# Effect `effect` writes an automatic decision, or travels with one as its
+# subtitle, that Automatic is paused or suspended for: the claim refuses it,
+# so it waits, unclaimed, until Automatic may act again (#2245, #2338). An
+# authored description Automatic chose is held in its own table and is always
+# in the description lane, a cover in its selection's lane; an owner's is in
+# none.
+_AUTOMATIC_EFFECT_HELD_SQL = (
+    "EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
+    "json_extract(document,'$.policy_category') AS policy_category "
+    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
+    "FROM automatic_description_decisions UNION ALL SELECT decision_id,"
+    "json_extract(json_extract(document,'$.decision_document'),"
+    "'$.policy_category') "
+    "FROM automatic_cover_selections) outcome WHERE safety.singleton=1 "
+    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
+    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+    + "))"
+)
+# A stopped write that waits without spending a round (#2245): writes are
+# paused, a suspension other than a hold refuses its connection or one of its
+# fields, or Automatic is paused or suspended for one of its automatic
+# decisions' lanes. Revival skips it, and Activity says nothing of a retry.
+_STOPPED_WRITE_BLOCKED_SQL = (
+    "(EXISTS (SELECT 1 FROM field_effect_control control "
+    "WHERE control.singleton=1 AND control.paused=1) "
+    "OR EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
+    "WHERE suspension.connection_name=effect.connection_name "
+    "AND suspension.reason!='unexpected_effect_behavior' "
+    "AND (suspension.scope='connection' OR suspension.destination=effect.destination "
+    "OR (suspension.destination='subtitle' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) "
+    "OR " + _AUTOMATIC_EFFECT_HELD_SQL + ")"
+)
+# A write stopped on a failure that is tried again; a cover never is (#2245).
+_RETRIED_STALE_SQL = (
+    "effect.state='stale' AND effect.destination!='cover' "
+    "AND json_extract(effect.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
+    + ")"
+)
+# Its rounds: each of its own stops on a retried failure, from its ledger.
+_RETRY_ROUNDS_SQL = (
+    "(SELECT count(*) FROM field_effect_events round "
+    "WHERE round.plan_id=effect.plan_id AND round.kind='stale' "
+    "AND json_extract(round.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
+    + "))"
+)
+# Whether its history has room for one more round (#2245): a write tried
+# again past it would leave a history Activity cannot read.
+_RETRY_ROOM_SQL = (
+    "((SELECT count(*) FROM field_effect_events room "
+    "WHERE room.plan_id=effect.plan_id)<="
+    + str(FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS)
+    + ")"
+)
+# A cover that stopped: it is never tried again, so it waits to be chosen
+# again (#2245).
+_COVER_STOPPED_SQL = (
+    "effect.state='stale' AND effect.destination='cover' "
+    "AND json_extract(effect.document,'$.failure') IN ("
+    + ",".join(
+        f"'{failure}'" for failure in sorted(FIELD_EFFECT_COVER_STOPPED_FAILURES)
+    )
+    + ")"
+)
+# A stopped write that waits for the owner: one tried every round or whose
+# history has no room for another, a description whose formatting Mechanical
+# Librarian can't write, or a stopped cover (#2245).
+_STOPPED_FOR_OWNER_SQL = (
+    "effect.state='stale' AND (json_extract(effect.document,'$.failure')='not_sent' OR ("
+    + _RETRIED_STALE_SQL
+    + f" AND ({_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS} "
+    + "OR NOT "
+    + _RETRY_ROOM_SQL
+    + ")) OR ("
+    + _COVER_STOPPED_SQL
+    + "))"
+)
+
+
+# Whether the comparison `consideration` carries a decision of the owner's:
+# a keep, a leave, or a selection that is no automatic fill, which a later
+# answer can replace (#2289). Shared by preparation and the cover store.
+_OWNER_DECIDED_COVER_SQL = (
+    "EXISTS (SELECT 1 FROM cover_consideration_events decided "
+    "WHERE decided.consideration_id=consideration.consideration_id "
+    "AND decided.kind IN ('selected','kept_incumbent','no_action') "
+    "AND (decided.kind<>'selected' OR NOT EXISTS ("
+    "SELECT 1 FROM automatic_cover_selections automatic "
+    "WHERE automatic.decision_id=decided.decision_id)))"
+)

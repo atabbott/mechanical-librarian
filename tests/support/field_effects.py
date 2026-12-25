@@ -225,15 +225,17 @@ def _plan(
     pre: object = "old",
     desired: object = "new",
     suffix: str = "a",
+    connection: str = "primary",
+    work_id: str = "book-1",
 ) -> FieldEffectOperation:
     selected = envelope(destination, desired)
     source = decision(destination, selected, suffix)
-    _authorize(effects, source)
+    _authorize(effects, source, connection=connection, work_id=work_id)
     result = effects.service.plan(
         source,
-        connection="primary",
+        connection=connection,
         library="books",
-        work_id="book-1",
+        work_id=work_id,
         destination=destination,
         pre_value=pre,
         desired_value=selected,
@@ -276,16 +278,76 @@ def _authorize(
     effects: _EffectEnvironment,
     source: HumanDecision | AutomaticDecision | CoverAutomaticDecision,
     *,
+    connection: str = "primary",
     work_id: str = "book-1",
     target_version: str = "version-1",
 ) -> None:
     effects.authority.bind(
         source,
-        connection="primary",
+        connection=connection,
         library="books",
         work_id=work_id,
         target_version=target_version,
     )
     effects.consent.allow(
-        connection="primary", library="books", destination=source.destination
+        connection=connection, library="books", destination=source.destination
     )
+
+
+def _current_case(effects: _EffectEnvironment, operation: FieldEffectOperation) -> None:
+    """Make the plan's case its work's current case, as admission would.
+
+    `_plan` binds a synthetic case no report admits, so its stopped write
+    would read as history: status and Activity read one only while its case
+    is current (#2245). The pointer names rows that do not exist, so foreign
+    keys are off for this one insert; a test that reopens the store cannot
+    use it.
+    """
+    plan = operation.plan
+    connection = effects.repository._connection
+    # A case that stands on another reading than the work's own waits for
+    # preparation (#2325), so a work that was read keeps its report here.
+    read = connection.execute(
+        "SELECT report_id FROM current_metadata_report_lineages "
+        "WHERE connection_name=? AND library_name=? AND item_id=?",
+        (plan.connection, plan.library, plan.work_id),
+    ).fetchone()
+    report_id = "report_" + "2" * 64 if read is None else read[0]
+    connection.execute("PRAGMA foreign_keys=OFF")
+    try:
+        connection.execute(
+            "INSERT OR REPLACE INTO current_review_case_lineages VALUES"
+            "(?,?,?,?,?,?,?,1,'admitted')",
+            (
+                plan.connection,
+                plan.library,
+                plan.work_id,
+                "proposal_set_" + "1" * 64,
+                report_id,
+                plan.authority.review_case_id,
+                "review_transition_" + "3" * 64,
+            ),
+        )
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _stop_rounds(
+    effects: _EffectEnvironment,
+    operation: FieldEffectOperation,
+    failure: str,
+    rounds: int,
+) -> None:
+    """Stop a planned write `rounds` times on `failure`, letting each wait
+    pass and the retry pass revive it between stops, as a write the target
+    keeps refusing does (#2245). Its case must be current."""
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), failure
+    )
+    for _ in range(rounds - 1):
+        effects.clock.value += 2 * 86_400
+        assert effects.repository.revive_due_field_effect_retries(effects.clock()) == 1
+        effects.repository.transition_field_effect(
+            plan_id, "retryable", "stale", effects.clock(), failure
+        )

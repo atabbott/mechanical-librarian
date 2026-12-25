@@ -33,6 +33,10 @@ export const useLibrarySearchNavigation = ({
   const observedSearchIdentity = useRef(searchIdentity)
   const expectedSearchIdentity = useRef<string | null>(null)
   const automaticSelectionIdentity = useRef<string | null>(null)
+  // Where focus was when the owner asked for the search that is on its way.
+  // Library's route-ready focus leaves alone a control the owner moved to
+  // while the debounce ran, and still moves on from this one (#2287).
+  const searchRequestedFromRef = useRef<Element | null>(null)
   // The URL owns the query. This holds only the exact characters typed since the
   // last URL move, so a trailing space survives the round trip; the moment the
   // URL says something this echo does not, the URL wins — which is what makes
@@ -44,6 +48,7 @@ export const useLibrarySearchNavigation = ({
     ++searchGeneration.current
     pendingSearchQuery.current = null
     expectedSearchIdentity.current = null
+    searchRequestedFromRef.current = null
     if (searchCommitTimer.current !== null) {
       window.clearTimeout(searchCommitTimer.current)
       searchCommitTimer.current = null
@@ -101,6 +106,10 @@ export const useLibrarySearchNavigation = ({
                 if (pending.attention === true) next.attention = 'open'
                 else if (pending.attention === false) delete next.attention
                 expectedSearchIdentity.current = librarySearchIdentity(next)
+                // An address that does not change readies no route, so
+                // nothing would read where this search was asked from.
+                if (expectedSearchIdentity.current === librarySearchIdentity(current))
+                  searchRequestedFromRef.current = null
                 return next
               },
             })
@@ -124,6 +133,7 @@ export const useLibrarySearchNavigation = ({
   }
   const runSearch = (value: string) => {
     const q = value.trim()
+    searchRequestedFromRef.current = document.activeElement
     setTypedQuery({ echo: q, text: value })
     setSearchPending(true)
     pendingSearchQuery.current = { ...pendingSearchQuery.current, q }
@@ -131,6 +141,7 @@ export const useLibrarySearchNavigation = ({
   }
   /** Opens or closes the Attention rail, committing any typed query with it. */
   const changeAttentionSearch = (open: boolean) => {
+    searchRequestedFromRef.current = document.activeElement
     pendingSearchQuery.current = {
       q: searchPending ? queryText.trim() : null,
       attention: open,
@@ -141,6 +152,14 @@ export const useLibrarySearchNavigation = ({
     event.preventDefault()
     runSearch(queryText)
   }
+  /**
+   * Whether a typed search has yet to reach the address, read when called:
+   * an answer that arrives later sees the draft its render did not (#2241).
+   */
+  const searchDrafting = useCallback(
+    () => pendingSearchQuery.current !== null || searchNavigation.current !== null,
+    [],
+  )
   /** Marks the URL a selection the page made itself, not the owner, is moving to. */
   const expectAutomaticSelection = useCallback((search: object) => {
     automaticSelectionIdentity.current = librarySearchIdentity(search)
@@ -151,6 +170,8 @@ export const useLibrarySearchNavigation = ({
     runSearch,
     changeAttentionSearch,
     submitSearch,
+    searchDrafting,
     expectAutomaticSelection,
+    searchRequestedFromRef,
   }
 }

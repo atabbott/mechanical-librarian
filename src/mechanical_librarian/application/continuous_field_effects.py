@@ -6,8 +6,8 @@ import json
 import sys
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable, Final, Literal, Protocol, cast
 
@@ -17,8 +17,10 @@ from mechanical_librarian.application.field_effects import (
     CapabilityObserver,
     GuardedApplicationError,
     GuardedFieldApplication,
+    TargetServiceUnavailable,
 )
 from mechanical_librarian.application.operation_admission import (
+    AdmissionClosedError,
     OperationAdmission,
     WorkClass,
 )
@@ -42,8 +44,13 @@ from mechanical_librarian.domain.activity_records import (
     ActivityProjectionError,
     ReadableActivityEvent,
     project_readable_activity_event,
+    say_last_try,
 )
-from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.automatic_decision import (
+    AutomaticDecision,
+    AutomaticDecisionError,
+    qualification_manifest_is_current,
+)
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
@@ -70,15 +77,17 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
 )
 from mechanical_librarian.domain.provider_recovery import RECOVERY_FAILURES
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.validation import prefixed_hex_identity
 
 # v4: a description fact's formatted copy (#2003).
 # v5: an automatic choice an owner hold keeps unwritten reads `held` (ADR-0085).
 # v6: the record's answer asked again says why in its note (#2039).
 # v7: a lapsed consent's reason is never `destinations_changed` (#2184).
-ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v7"]
+# v8: whether writes have failed for 30 minutes (#2711).
+ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v8"]
 CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = (
-    "continuous-field-activity-v7"
+    "continuous-field-activity-v8"
 )
 
 
@@ -91,6 +100,9 @@ _PAGE = 100
 _PAGE_SECONDS = 30
 _UNSOLICITED_WALK_SECONDS = 600
 _EVENT_INTEGER_CAP = 1_000_000
+# Passes that fail with an error the worker does not expect, and none
+# completing, for this long mean writes are failing (#2711, ADR-0114).
+_WRITES_FAILING_SECONDS: Final = 1800
 _REVIEW_CASE_ID = prefixed_hex_identity("review_case_")
 _WalkCause = Literal[
     "start", "wake", "connection", "cleanup", "resume", "notice", "revision"
@@ -116,6 +128,50 @@ def _walk_event(cause: _WalkCause, pages: int, decisions: int) -> None:
         )
     except Exception:
         pass
+
+
+def _pass_failed_event(error: str) -> None:
+    """Write one value-free line for a write pass that failed unexpectedly.
+
+    It carries only the exception's type name, never its message, so it needs
+    no redaction; a failing sink is ignored (#2623).
+    """
+    try:
+        sys.stderr.write(
+            json.dumps(
+                {
+                    "code": "unexpected",
+                    "error": error
+                    if error.isascii() and error.isidentifier() and len(error) <= 128
+                    else None,
+                    "event": "field_application_pass_failed",
+                    "level": "warning",
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+    except Exception:
+        pass
+
+
+def _unexpected(error: BaseException | None) -> str | None:
+    """Name the error a failed pass did not expect, or None when it expected it.
+
+    Walks the error and its causes: the first type the worker does not
+    classify is unexpected, such as the database error a store failure wraps.
+    An Audiobookshelf outage never is, however it is wrapped (#2711).
+    """
+    while error is not None:
+        if isinstance(error, TargetServiceUnavailable):
+            return None
+        if not isinstance(
+            error, (FieldEffectError, GuardedApplicationError, ValueError)
+        ):
+            return type(error).__name__
+        error = error.__cause__
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +201,11 @@ class ContinuousFieldEffectRepository(Protocol):
     """Complete application-owned persistence contract for guarded work."""
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]: ...
     def pending_field_effect_action_plan_ids(
         self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
@@ -238,22 +298,36 @@ class ContinuousFieldEffectRepository(Protocol):
         self, connection: str, destination: str
     ) -> str | None: ...
     def lift_field_effect_holds(self, now: int) -> int: ...
+    def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int: ...
+    def next_refused_field_effect_writes(
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
+    ) -> tuple[tuple[str, str, str, str, str], ...]: ...
     def field_effect_connection_replan(
         self, decision_id: str
     ) -> FieldEffectOperation | None: ...
     def field_effect_cleanup_pending(self, plan_id: str) -> bool: ...
     def next_field_effect_connection_replan(
-        self, connection: str, library: str, after: str | None
+        self,
+        connection: str,
+        library: str,
+        after: str | None,
+        now: int | None = None,
     ) -> tuple[str, str, str] | None: ...
     def field_effect_readback_pending(
         self, connection: str, library: str, work_id: str, destination: str
     ) -> bool: ...
     def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]: ...
+    def field_effect_exhausted_waiting(
+        self, now: int
+    ) -> frozenset[tuple[str, str]]: ...
     def next_field_effect_plan_id(
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
     def field_effect_activity_data(self, limit: int) -> dict[str, object]: ...
     def field_effect_activity_summary(self) -> dict[str, object]: ...
+    def field_effect_consent_summary(self) -> dict[str, object]: ...
 
     def field_effect_activity_page(
         self,
@@ -286,7 +360,8 @@ class ContinuousFieldEffectRepository(Protocol):
 def _waiting_reasons(
     *,
     counts: dict[str, int],
-    prepared_by_destination: dict[tuple[str, str], int],
+    retry_waiting: int = 0,
+    prepared_by_destination: dict[tuple[str, str, str], int],
     capabilities: list[dict[str, object]],
     suspensions: list[dict[str, object]],
     provider_recovery: list[dict[str, int | str | list[str] | None]],
@@ -304,7 +379,11 @@ def _waiting_reasons(
     the queue it describes.
     """
     consented_destinations = {
-        (str(capability["library"]), str(destination["destination"]))
+        (
+            str(capability["connection"]),
+            str(capability["library"]),
+            str(destination["destination"]),
+        )
         for capability in capabilities
         for destination in cast("list[dict[str, object]]", capability["destinations"])
         if destination["consented"] is True
@@ -316,12 +395,15 @@ def _waiting_reasons(
     )
     return {
         # Prepared, and no consent covers the destination it would be written
-        # to. The owner resolves this, and only the owner can.
+        # to. The owner resolves this, and only the owner can. A decision an
+        # earlier version qualified is not here: consent would not apply it
+        # (#1261).
         "awaiting_permission": awaiting_permission,
         # Consented and planned: the queue owns these and needs nothing.
         "scheduled": int(counts.get("planned", 0)),
-        # Refused once for a reason a retry can change; time resolves it.
-        "retrying": int(counts.get("retryable", 0)),
+        # Refused once for a reason a retry can change, or stopped and tried
+        # again on its own once its wait has passed (#2245); time resolves it.
+        "retrying": int(counts.get("retryable", 0)) + retry_waiting,
         # Held behind a suspended capability or a dormant provider connection:
         # a repair resolves it, not a decision and not time.
         "held_for_recovery": len(suspensions)
@@ -369,6 +451,7 @@ class ContinuousGuardedApplication:
             [Callable[[], dict[str, object]]], dict[str, object]
         ]
         | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if (
             (activity_only and (applications or capabilities))
@@ -411,6 +494,13 @@ class ContinuousGuardedApplication:
         self._dormant_start = False
         self._last_library: str | None = None
         self._last_failure: str | None = None
+        # Only the worker thread writes these, or a start before it runs.
+        # Readers on other threads read the one bool, which needs no lock
+        # (#2711); when the unexpected failures began stays the worker's own.
+        self._monotonic = monotonic
+        self._failing_since: float | None = None
+        self._writes_failing = False
+        self._pass_progressed = False
         self._failed_decision: tuple[str, str] | None = None
         self._schedule_cursor: tuple[int, str] | None = None
         self._schedule_generation = 0
@@ -446,6 +536,10 @@ class ContinuousGuardedApplication:
         self._walk_revision: tuple[int, int] | None = None
         self._walk_ended_at: int | None = None
         self._resume_cursor: tuple[int, str] | None = None
+        # When the refused fields were last asked about, and the stopped write
+        # each was asked through (#2454).
+        self._refusals_asked_at: int | None = None
+        self._refusal_probe_after: dict[tuple[str, str], str] = {}
         self._capability_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._capability_lock = threading.Lock()
         self._serialize: Callable[[Callable[[], object]], object] = lambda call: call()
@@ -470,8 +564,15 @@ class ContinuousGuardedApplication:
         for application in self._applications.values():
             application.attach_timing(timing)
 
+    @property
+    def writes_failing(self) -> bool:
+        """Whether passes have failed unexpectedly for 30 minutes (#2711)."""
+        return self._writes_failing
+
     def start(self) -> tuple[int, int, int]:
         self._stop.clear()
+        self._failing_since = None
+        self._writes_failing = False
         self._admission.set()
         for application in self._applications.values():
             application.resume_admission()
@@ -488,6 +589,8 @@ class ContinuousGuardedApplication:
         if self._thread is not None:
             raise GuardedApplicationError("configuration")
         self._stop.clear()
+        self._failing_since = None
+        self._writes_failing = False
         self._admission.clear()
         self._dormant_start = True
         for application in self._applications.values():
@@ -717,10 +820,14 @@ class ContinuousGuardedApplication:
         planned for the first time and spends none.
         """
         # A read-back waiting for its connection is observed the same way,
-        # through its own work (#2200).
+        # through its own work (#2200), and so is a write that stopped after
+        # its third re-plan once its wait has passed: nothing else may be
+        # waiting on that connection to clear it (#2245).
+        now = self._clock()
         readbacks = self._repository.field_effect_readbacks_waiting()
+        exhausted = self._repository.field_effect_exhausted_waiting(now)
         with self._schedule_lock:
-            waiting = sorted(self._replans_waiting | readbacks)
+            waiting = sorted(self._replans_waiting | readbacks | exhausted)
         affected_review_case_ids: set[str] = set()
         try:
             for key in waiting:
@@ -730,7 +837,7 @@ class ContinuousGuardedApplication:
                 )
                 if suspension == "connection_unavailable":
                     replan = self._repository.next_field_effect_connection_replan(
-                        connection, library, self._replan_probe_after.get(key)
+                        connection, library, self._replan_probe_after.get(key), now
                     )
                     probe: _CapabilityProbe | None = None
                     with self._schedule_lock:
@@ -817,19 +924,122 @@ class ContinuousGuardedApplication:
             self._announce("activity", None)
             self._announce("library", None)
 
+    def _ask_refused_fields(self) -> None:
+        """Ask again about each refused field a stopped write waits on (#2454).
+
+        A field refused for its permission or its shape is otherwise asked
+        about only on the way to planning a decision, so with none pending the
+        write would wait for good. Each such field is asked about through one
+        of its stopped writes, as often as an idle walk starts, rotating so
+        that one item that keeps failing cannot hide the rest.
+        """
+        now = self._clock()
+        asked = self._refusals_asked_at
+        if asked is not None and 0 <= now - asked < _UNSOLICITED_WALK_SECONDS:
+            return
+        self._refusals_asked_at = now
+        for (
+            connection,
+            library,
+            work_id,
+            destination,
+            plan_id,
+        ) in self._repository.next_refused_field_effect_writes(
+            self._libraries, self._refusal_probe_after
+        ):
+            if self._stop.is_set():
+                return
+            self._refusal_probe_after[connection, destination] = plan_id
+            self._ask_refused_field(connection, library, work_id, destination)
+
+    def _ask_refused_field(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> None:
+        """Observe one field on one work, and lift its refusal if disproved."""
+        capability = self._capabilities.get((connection, library))
+        if capability is None:
+            return
+        observed_at = self._clock()
+        observed = capability.observe(
+            _CapabilityProbe(work_id, destination)  # type: ignore[arg-type]  # reason: observers read only work_id and destination, which the probe supplies.
+        )
+        if observed.category == "connection_unavailable":
+            # An outage, or a book the service refused, says nothing of the
+            # field. Recorded here it would hold every stopped write on the
+            # connection with nothing watching for its return.
+            return
+        affected_review_case_ids: set[str] = set()
+        try:
+            lifted = self._schedule_capability_ready(
+                observed.category,
+                connection,
+                destination,
+                observed_at,
+                affected_review_case_ids,
+            )
+        finally:
+            self._flush_affected_review_case_ids(affected_review_case_ids)
+        if lifted:
+            self.wake()
+            # As for a hold's end: the field returns to Library and Attention.
+            self._announce("activity", None)
+            self._announce("library", None)
+
+    def _revive_due_retries(self) -> None:
+        """Try each stopped write again once its wait has passed (#2245).
+
+        A write stopped on a retried failure waits as a field hold does, an
+        hour after its first stop and twice as long after each further one,
+        at most a day, and is then tried once more; after its last round it
+        waits for the owner. Activity shows the write waiting again.
+        """
+        now = self._clock()
+        # No stopped write can be due within its first wait of the epoch.
+        if now > FIELD_HOLD_FIRST_SECONDS and (
+            self._repository.revive_due_field_effect_retries(now)
+        ):
+            self.wake()
+            self._announce("activity", None)
+
+    def retry_stopped(self, plan_id: str) -> FieldEffectOperation:
+        """Try a write that stopped trying once more, at the owner's word.
+
+        A field last refused for its permission or its shape is asked about
+        first: the write would otherwise stop on the old answer (#2454).
+        """
+        operation = self._repository.get_field_effect(plan_id)
+        for member in (operation.plan, operation.plan.subtitle_plan()):
+            if member is not None and (
+                self._repository.field_effect_capability_suspension(
+                    member.connection, member.destination
+                )
+                in {"insufficient_permission", "field_unavailable"}
+            ):
+                self._ask_refused_field(
+                    member.connection,
+                    member.library,
+                    member.work_id,
+                    member.destination,
+                )
+        retried = self._application(operation).retry_stopped(plan_id)
+        self.wake()
+        return retried
+
     def _advance_schedule_cursor(
         self,
         decision: AutomaticDecision
         | CoverAutomaticDecision
         | HumanDecision
-        | AuthoredDescriptionDecision,
+        | AuthoredDescriptionDecision
+        | tuple[int, str],
         generation: int,
     ) -> None:
         with self._schedule_lock:
             if generation == self._schedule_generation:
                 self._schedule_cursor = (
-                    decision.occurred_at,
-                    decision.decision_id,
+                    decision
+                    if isinstance(decision, tuple)
+                    else (decision.occurred_at, decision.decision_id)
                 )
 
     def enable(
@@ -974,6 +1184,22 @@ class ContinuousGuardedApplication:
             raise GuardedApplicationError("manual_hold")
         self._wake.set()
 
+    @contextmanager
+    def write_turn(self) -> Iterator[None]:
+        """Send an owner's request apart from every other runtime's writes.
+
+        The worker's start-up recovery, here or in the next runtime, would take
+        a write a request is sending for one nobody is (#2633).
+        """
+        with (
+            nullcontext(True)
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as taken:
+            if not taken:
+                raise GuardedApplicationError("draining")
+            yield
+
     def status(self, plan_id: str) -> FieldEffectOperation:
         return self._repository.get_field_effect(plan_id)
 
@@ -1064,6 +1290,37 @@ class ContinuousGuardedApplication:
             self._last_failure = code
             self._announce("activity", None)
 
+    def _count_pass(self, unexpected: bool, *, completed: bool = False) -> None:
+        """Time a run of passes that fail unexpectedly. An expected failure
+        ends a run not yet reported. A completed pass clears a report, and so
+        does a failed pass that applied or settled a write first: the store
+        worked, so a failure after it starts a new run."""
+        if self._pass_progressed:
+            self._pass_progressed = False
+            self._failing_since = None
+            if self._writes_failing:
+                self._writes_failing = False
+                self._announce("activity", None)
+        if completed:
+            self._failing_since = None
+            if self._writes_failing:
+                self._writes_failing = False
+                self._announce("activity", None)
+            return
+        if not unexpected:
+            if not self._writes_failing:
+                self._failing_since = None
+            return
+        now = self._monotonic()
+        if self._failing_since is None:
+            self._failing_since = now
+        elif (
+            not self._writes_failing
+            and now - self._failing_since >= _WRITES_FAILING_SECONDS
+        ):
+            self._writes_failing = True
+            self._announce("activity", None)
+
     def _clear_decision_failure(self, decision_id: str) -> None:
         if (
             self._failed_decision is not None
@@ -1122,7 +1379,23 @@ class ContinuousGuardedApplication:
         # completion, only where the application runs beside preparation.
         retry = getattr(self._repository, "retry_question_checks", None)
         if retry is not None and self._scan_progress is not None:
-            retry(None, self._clock(), provisional_only=True)
+            retry(
+                None,
+                self._clock(),
+                provisional_only=True,
+                settled=self._answer_settled,
+            )
+
+    def _answer_settled(self, review_case_id: str, asked_again: bool) -> None:
+        """Take a carried answer's new decision, which nothing else names, and
+        tell the pages that show the case (#2246). Activity's row for the
+        choice changes only where it is asked again; a carried one changes
+        there once it is planned."""
+        self.case_changed(review_case_id)
+        self._announce("library", review_case_id)
+        self._announce("case", review_case_id)
+        if asked_again:
+            self._announce("activity", None)
 
     def _schedule(self, limit: int, affected_review_case_ids: set[str]) -> int:
         self._settle_owner_answers()
@@ -1136,10 +1409,11 @@ class ContinuousGuardedApplication:
         )
         planned = 0
         for document in documents:
-            decision = self._decision(document)
-            planned += self._schedule_decision(
-                decision, generation, epoch, affected_review_case_ids
-            )
+            decision = self._pending_decision(document)
+            if not isinstance(decision, tuple):
+                planned += self._schedule_decision(
+                    decision, generation, epoch, affected_review_case_ids
+                )
             self._advance_schedule_cursor(decision, generation)
         if planned and not affected_review_case_ids:
             self._announce("activity", None)
@@ -1283,40 +1557,52 @@ class ContinuousGuardedApplication:
                 return False
             capability_digest = observed.digest
         operation: FieldEffectOperation | None
-        if snapshot.paired_bundle_id is not None:
-            operation = self._plan_paired_title(
-                decision,
-                snapshot,
-                application,
-                capability,
-                released,
-                capability_digest,
-                observed_at,
-                key,
-                generation,
-                epoch,
-                affected_review_case_ids,
-            )
-        else:
-            operation = application.plan(
-                decision,
-                connection=snapshot.connection,
-                library=snapshot.library,
-                work_id=snapshot.work_id,
-                destination=snapshot.destination,
-                pre_value=snapshot.pre_value,
-                desired_value=snapshot.decision_value,
-                target_fingerprint=snapshot.target_fingerprint,
-                target_version=snapshot.target_version,
-                dependency_digests=(
-                    snapshot.dependency_digests or (snapshot.target_fingerprint,)
-                ),
-                capability_digest=capability_digest,
-                allow_corrective_keep_current=(
-                    type(decision) is HumanDecision
-                    and decision.outcome == "keep_current"
-                ),
-            )
+        try:
+            if snapshot.paired_bundle_id is not None:
+                operation = self._plan_paired_title(
+                    decision,
+                    snapshot,
+                    application,
+                    capability,
+                    released,
+                    capability_digest,
+                    observed_at,
+                    key,
+                    generation,
+                    epoch,
+                    affected_review_case_ids,
+                )
+            else:
+                operation = application.plan(
+                    decision,
+                    connection=snapshot.connection,
+                    library=snapshot.library,
+                    work_id=snapshot.work_id,
+                    destination=snapshot.destination,
+                    pre_value=snapshot.pre_value,
+                    desired_value=snapshot.decision_value,
+                    target_fingerprint=snapshot.target_fingerprint,
+                    target_version=snapshot.target_version,
+                    dependency_digests=(
+                        snapshot.dependency_digests or (snapshot.target_fingerprint,)
+                    ),
+                    capability_digest=capability_digest,
+                    allow_corrective_keep_current=(
+                        type(decision) is HumanDecision
+                        and decision.outcome == "keep_current"
+                    ),
+                )
+        except FieldEffectError as error:
+            # A later answer for the field replaced this decision while it was
+            # read and checked: its plan's record refuses it and nothing plans
+            # (#2663, #2664). One still pending is named, as a decision that
+            # cannot bind is, so the queue behind it still moves.
+            if error.code != "authority":
+                raise
+            if not self._withdrawn(decision):
+                self._failed_decision = (decision.decision_id, "authority")
+                self._set_last_failure("authority")
+            return False
         if operation is None:
             return False
         if (
@@ -1355,10 +1641,14 @@ class ContinuousGuardedApplication:
         if decision.destination != "title" or type(decision) is not AutomaticDecision:
             return None
         siblings = tuple(
-            self._decision(raw)
-            for raw in self._repository.get_review_case_decisions(
-                decision.review_case_id
+            sibling
+            for sibling in (
+                self._pending_decision(raw)
+                for raw in self._repository.get_review_case_decisions(
+                    decision.review_case_id
+                )
             )
+            if not isinstance(sibling, tuple)
         )
         sibling = next(
             (
@@ -1433,8 +1723,9 @@ class ContinuousGuardedApplication:
             decision.review_case_id
         )
         return len(documents) < _PAGE and all(
-            self._decision(document).decision_id != decision.decision_id
-            for document in documents
+            (pending[1] if isinstance(pending, tuple) else pending.decision_id)
+            != decision.decision_id
+            for pending in map(self._pending_decision, documents)
         )
 
     def _schedule_next(self, affected_review_case_ids: set[str]) -> bool:
@@ -1480,8 +1771,9 @@ class ContinuousGuardedApplication:
         if self._case_queue:
             entry = self._case_queue.pop(0)
             try:
-                planned = self._schedule_decision(
-                    self._decision(entry[3]),
+                queued = self._pending_decision(entry[3])
+                planned = not isinstance(queued, tuple) and self._schedule_decision(
+                    queued,
                     entry[1],
                     entry[2],
                     affected_review_case_ids,
@@ -1507,6 +1799,8 @@ class ContinuousGuardedApplication:
         if not self._page and not walked:
             self._settle_owner_answers()
             with self._schedule_lock:
+                if self._noticed_cases:
+                    return True
                 generation = self._schedule_generation
                 epoch = self._notice_epoch
                 cursor = self._schedule_cursor
@@ -1534,8 +1828,8 @@ class ContinuousGuardedApplication:
                 return False
         if self._page:
             try:
-                decision = self._decision(self._page[0])
-                planned = self._schedule_decision(
+                decision = self._pending_decision(self._page[0])
+                planned = not isinstance(decision, tuple) and self._schedule_decision(
                     decision, generation, epoch, affected_review_case_ids
                 )
             except BaseException:
@@ -1551,6 +1845,10 @@ class ContinuousGuardedApplication:
                 self._complete_walk(generation)
             return True
         self._settle_owner_answers()
+        with self._schedule_lock:
+            # What settled is taken now, not at the next poll.
+            if (generation, epoch) != (self._schedule_generation, self._notice_epoch):
+                return True
         if (
             self._walk_ended_at is not None
             and now - self._walk_ended_at >= _UNSOLICITED_WALK_SECONDS
@@ -1599,6 +1897,7 @@ class ContinuousGuardedApplication:
                 raise
             return True
         self._last_library = library
+        self._pass_progressed = True
         return True
 
     def classify_request(self, work_class: WorkClass) -> AbstractContextManager[None]:
@@ -1618,7 +1917,7 @@ class ContinuousGuardedApplication:
         page: int = 1,
         page_size: int = 25,
     ) -> dict[str, object]:
-        normalized_search = search.strip().casefold() if search is not None else None
+        normalized_search = search_fold(search.strip()) if search is not None else None
         if (
             (
                 normalized_search is not None
@@ -1654,7 +1953,7 @@ class ContinuousGuardedApplication:
 
     def _consent_state(self) -> dict[str, object]:
         permission, waiting, _ = self._consent_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_consent_summary()
         )
         return {
             "backup_ready": None,
@@ -1687,17 +1986,26 @@ class ContinuousGuardedApplication:
     def _inline_write_plan(self) -> dict[str, object]:
         """Group every prepared change and resolve a bounded set of examples.
 
-        Counts are the counts statement's, so the total is ``prepared.total``
-        of the same snapshot. Up to ``INLINE_ALL`` every change is listed;
-        past it each group shows its first few, within ``INLINE_ROWS``, and a
-        later group carries its count only.
+        Counts are the counts statement's, less the decisions an earlier
+        version qualified, which permission never writes (#1261): the total is
+        ``prepared.total - prepared.stale_manifest`` of the same snapshot, and a
+        group left with nothing to write is not listed. Up to ``INLINE_ALL``
+        every change is listed; past it each group shows its first few, within
+        ``INLINE_ROWS``, and a later group carries its count only.
         """
-        counts = {
-            (str(row["library"]), str(row["destination"]), str(row["origin"])): int(
-                cast(int, row["count"])
+        applicable: dict[tuple[str, str, str], int] = {}
+        for counted in self._repository.pending_field_effect_decision_counts():
+            group = (
+                str(counted["library"]),
+                str(counted["destination"]),
+                str(counted["origin"]),
             )
-            for row in self._repository.pending_field_effect_decision_counts()
-        }
+            applicable[group] = (
+                applicable.get(group, 0)
+                + int(cast(int, counted["count"]))
+                - int(cast(int, counted["stale_manifest"]))
+            )
+        counts = {group: count for group, count in applicable.items() if count > 0}
         total = sum(counts.values())
         library_order = tuple(name for _, name in self._libraries)
         order = sorted(counts, key=group_order(library_order))
@@ -1720,7 +2028,7 @@ class ContinuousGuardedApplication:
             chosen[group] = chosen.get(group, [])[: max(budget, 0)]
             budget -= len(chosen[group])
         documents = self._repository.field_effect_plan_documents(
-            tuple(value for ids in chosen.values() for value in ids)
+            tuple(value for group in order for value in chosen[group])
         )
         groups = []
         for group in order:
@@ -1889,8 +2197,13 @@ class ContinuousGuardedApplication:
 
     def _permission_projection(
         self, data: dict[str, object]
-    ) -> tuple[dict[str, object], dict[tuple[str, str], int]]:
-        """Share the exact destination and prepared-work gates across both reads."""
+    ) -> tuple[dict[str, object], dict[tuple[str, str, str], int]]:
+        """Share the exact destination and prepared-work gates across both reads.
+
+        The second value counts, per connection, library and destination, the prepared
+        decisions consent could apply: those not qualified by an earlier
+        version (#1261).
+        """
         consented = {
             (
                 str(value["connection"]),
@@ -1903,27 +2216,35 @@ class ContinuousGuardedApplication:
             )
         }
         prepared_rows = self._repository.pending_field_effect_decision_counts()
-        prepared_by_library: dict[str, dict[str, int]] = {
-            library: {"automatic": 0, "human": 0, "total": 0}
-            for _, library in self._libraries
+        empty = {"automatic": 0, "human": 0, "total": 0, "stale_manifest": 0}
+        # Keyed by connection and library: two connections can each configure
+        # a library of the same name.
+        prepared_by_library: dict[tuple[str, str], dict[str, int]] = {
+            pair: dict(empty) for pair in self._libraries
         }
         # Prepared work that no destination in the offer can carry is what an
         # owner is actually looking at when a screen says a number and an
         # `Enable writes` action beside it. Keeping the two apart is why this is
-        # counted per destination rather than per library (#639).
-        prepared_by_destination: dict[tuple[str, str], int] = {}
+        # counted per destination rather than per library (#639). It counts
+        # what consent could apply: a decision an earlier version qualified
+        # never writes, so it is counted on its own, per library, and neither
+        # as waiting for permission nor in the offer's prepared changes
+        # (#1261).
+        applicable_by_destination: dict[tuple[str, str, str], int] = {}
         for item in prepared_rows:
-            library = str(item["library"])
+            pair = (str(item["connection"]), str(item["library"]))
             origin = str(item["origin"])
             prepared_destination = str(item["destination"])
             count = int(cast(int, item["count"]))
-            values = prepared_by_library.setdefault(
-                library, {"automatic": 0, "human": 0, "total": 0}
-            )
+            stale = int(cast(int, item["stale_manifest"]))
+            values = prepared_by_library.setdefault(pair, dict(empty))
             values[origin] += count
             values["total"] += count
-            key = (library, prepared_destination)
-            prepared_by_destination[key] = prepared_by_destination.get(key, 0) + count
+            values["stale_manifest"] += stale
+            key = (*pair, prepared_destination)
+            applicable_by_destination[key] = (
+                applicable_by_destination.get(key, 0) + count - stale
+            )
         enabled = []
         for connection, library in self._libraries:
             if any(
@@ -1942,22 +2263,19 @@ class ContinuousGuardedApplication:
             ):
                 name = str(destination["destination"])
                 destination["consented"] = (connection, library, name) in consented
-                destination["prepared"] = prepared_by_destination.get(
-                    (library, name), 0
+                destination["prepared"] = applicable_by_destination.get(
+                    (connection, library, name), 0
                 )
         prepared = {
-            "automatic": sum(
-                value["automatic"] for value in prepared_by_library.values()
-            ),
-            "human": sum(value["human"] for value in prepared_by_library.values()),
-            "total": sum(value["total"] for value in prepared_by_library.values()),
+            name: sum(value[name] for value in prepared_by_library.values())
+            for name in empty
         }
         return {
             "configured_libraries": [
                 {
                     "connection": connection,
                     "library": library,
-                    "prepared": prepared_by_library[library],
+                    "prepared": prepared_by_library[(connection, library)],
                 }
                 for connection, library in self._libraries
             ],
@@ -1973,7 +2291,7 @@ class ContinuousGuardedApplication:
                 if (value["connection"], value["library"]) in self._libraries
             ],
             "prepared": prepared,
-        }, prepared_by_destination
+        }, applicable_by_destination
 
     def _activity_projection(
         self,
@@ -2096,15 +2414,23 @@ class ContinuousGuardedApplication:
                 "asked_again_retired",
                 "asked_again_value",
                 "asked_again_withdrawn",
+                "cover_stopped",
                 "held",
                 "held_back",
+                "retry_spent",
+                "retry_stopped",
+                "retry_waiting",
                 "waiting_for_check",
+                "waiting_for_link",
+                "waiting_for_preparation",
             }
             for key, value in notes.items()
         ):
             raise GuardedApplicationError("activity")
         for event in events:
             event["note"] = notes.get(event.get("event_id"))
+            if event["note"] == "retry_waiting":
+                say_last_try(event)
         # Read with the same default as ``counts``: no field effects, none stopped.
         owner_action = data.setdefault("owner_action_required", 0)
         if type(owner_action) is not int or owner_action < 0:
@@ -2124,6 +2450,7 @@ class ContinuousGuardedApplication:
             "waiting": waiting,
             "example": None,
             "last_failure": self._last_failure,
+            "writes_failing": self._writes_failing,
             "ledger": {
                 "event_type": event_type,
                 "page": int(cast(int, page_projection["page"])),
@@ -2149,7 +2476,11 @@ class ContinuousGuardedApplication:
         Activity and the narrow consent read call this one projection, so the
         Library notice and Activity cannot come to state different offers.
         """
-        permission, prepared_by_destination = self._permission_projection(data)
+        permission, applicable_by_destination = self._permission_projection(data)
+        # Stopped writes tried again on their own, which no state count holds.
+        retry_waiting = data.pop("retry_waiting", 0)
+        if type(retry_waiting) is not int or retry_waiting < 0:
+            raise GuardedApplicationError("activity")
         provider_recovery = list(self._provider_recovery_snapshot())
         if len(provider_recovery) > 100 or any(
             type(item) is not dict
@@ -2219,7 +2550,8 @@ class ContinuousGuardedApplication:
             raise GuardedApplicationError("activity")
         waiting = _waiting_reasons(
             counts=cast("dict[str, int]", data.get("counts", {})),
-            prepared_by_destination=prepared_by_destination,
+            retry_waiting=retry_waiting,
+            prepared_by_destination=applicable_by_destination,
             capabilities=cast("list[dict[str, object]]", permission["capabilities"]),
             suspensions=cast("list[dict[str, object]]", data.get("suspensions", [])),
             provider_recovery=provider_recovery,
@@ -2317,7 +2649,10 @@ class ContinuousGuardedApplication:
             if not documents:
                 break
             for document in documents:
-                decision = self._decision(document)
+                decision = self._pending_decision(document)
+                if isinstance(decision, tuple):
+                    cursor = decision
+                    continue
                 cursor = (decision.occurred_at, decision.decision_id)
                 try:
                     snapshot = self._authority.resolve(decision)
@@ -2481,33 +2816,121 @@ class ContinuousGuardedApplication:
         return results
 
     def _run(self) -> None:
+        self._admission.wait()
+        with (
+            nullcontext(not self._stop.is_set())
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as admitted:
+            if admitted:
+                self._work()
+
+    def _work(self) -> None:
         with (
             nullcontext()
             if self._operation_admission is None
             else self._operation_admission.classify("background")
         ):
-            self._admission.wait()
-            if self._stop.is_set():
-                return
+            # A pass that fails can leave a write claimed or sent with its
+            # outcome unrecorded. The next pass first settles such writes by
+            # the restart rules (`_recover_interrupted`): a claimed one is
+            # handed back unsent, a sent one is read back, never sent again.
+            recovery_owed = False
             if self._dormant_start:
                 self._dormant_start = False
                 try:
                     self._recover_startup()
+                except AdmissionClosedError:
+                    return
+                except ExceptionGroup as group:
+                    if group.subgroup(AdmissionClosedError) is not None:
+                        return
+                    self._set_last_failure("unavailable")
+                    recovery_owed = True
                 except Exception as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
+                    recovery_owed = True
+            reported: str | None = None
             while not self._stop.is_set():
                 self._wake.wait(self._polling_seconds)
                 self._wake.clear()
+                self._pass_progressed = False
+                # A recovery that fails still lets the pass run: one write it
+                # cannot settle must not hold back every other (#2623).
+                recovery_failure: Exception | None = None
+                if recovery_owed:
+                    try:
+                        self._recover_interrupted()
+                        recovery_owed = False
+                    except AdmissionClosedError:
+                        return
+                    except Exception as error:
+                        recovery_failure = error
                 try:
                     self._run_until_idle()
+                    if recovery_failure is not None:
+                        raise recovery_failure
+                except AdmissionClosedError:
+                    # The database is closing for good; nothing later can pass.
+                    return
                 except (FieldEffectError, GuardedApplicationError, ValueError) as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
+                    recovery_owed = True
+                    # A store failure wraps the database error that caused
+                    # it, which is as unexpected as a raw one (#2711).
+                    unexpected = _unexpected(error)
+                    if unexpected is not None and unexpected != reported:
+                        reported = unexpected
+                        _pass_failed_event(reported)
+                    self._count_pass(unexpected is not None)
+                except Exception as error:
+                    # Anything else, a busy or failing database included, is
+                    # this pass's failure, not the worker's end: the next pass
+                    # tries again (#2623). It is logged once until a pass
+                    # completes or the failure changes.
+                    self._set_last_failure("unavailable")
+                    recovery_owed = True
+                    if type(error).__name__ != reported:
+                        reported = type(error).__name__
+                        _pass_failed_event(reported)
+                    self._count_pass(_unexpected(error) is not None)
                 else:
+                    reported = None
+                    self._count_pass(False, completed=True)
                     # A completed poll recovers a transient worker/storage fault,
                     # not a rejected decision still pending behind the cursor.
                     self._set_last_failure(
                         self._failed_decision[1] if self._failed_decision else None
                     )
+
+    def _recover_interrupted(self) -> None:
+        """Settle every write a failed pass left claimed or sent.
+
+        These are the restart rules (`_recover_startup`), for those two states
+        only: a claimed write returns to ``retryable`` unsent, and a sent one,
+        whose outcome was not recorded, is read back rather than sent again. A
+        write being read back is the ordinary pass's work and is left to it.
+        ``apply`` rereads each write under the slot, so one a foreground
+        request finished meanwhile is left as it ended; one it handed back as
+        ``retryable`` goes through every guard and a fresh claim, as the
+        scheduler would take it. A failure leaves the recovery owed.
+        """
+        failures: list[Exception] = []
+        if self._drain_recovery(
+            lambda limit: self._repository.pending_field_effect_plan_ids(
+                limit, served=frozenset(self._applications), interrupted=True
+            ),
+            self.apply,
+            failures,
+        ):
+            # A write this settled is progress, as one the pass applies is,
+            # even if another write's recovery fails after it.
+            self._pass_progressed = True
+        for failure in failures:
+            if isinstance(failure, AdmissionClosedError):
+                raise failure
+        if failures:
+            raise GuardedApplicationError("recovery") from failures[0]
 
     def _run_until_idle(self) -> None:
         with (
@@ -2540,8 +2963,14 @@ class ContinuousGuardedApplication:
                         self.reconcile(plan_id)
                     except Exception as error:
                         failures.append(error)
+                    else:
+                        self._pass_progressed = True
             if not self._stop.is_set():
                 self._lift_expired_holds()
+            if not self._stop.is_set():
+                self._ask_refused_fields()
+            if not self._stop.is_set():
+                self._revive_due_retries()
             if not self._stop.is_set():
                 self._observe_waiting_connections()
             while not self._stop.is_set() and self.run_cycle():
@@ -2622,3 +3051,49 @@ class ContinuousGuardedApplication:
         if raw.get("schema_version") == COVER_AUTOMATIC_DECISION_SCHEMA:
             return parse_automatic_authority(document)
         raise FieldEffectError("authority_binding")
+
+    @classmethod
+    def _pending_decision(
+        cls,
+        document: str,
+    ) -> (
+        HumanDecision
+        | AutomaticDecision
+        | CoverAutomaticDecision
+        | AuthoredDescriptionDecision
+        | tuple[int, str]
+    ):
+        """Read one pending document, or the key of one an earlier version
+        qualified.
+
+        An automatic field decision whose qualification manifest is no longer
+        current cannot be built, so it never authorizes a write. It stays
+        pending, and Activity counts it apart from what awaits permission
+        (#1261). The lane steps over it by its (occurred_at, decision_id)
+        key, as it steps over a decision that cannot bind, rather than stop
+        every decision behind it. It names no failure: after an upgrade it is
+        an expected state, not a fault. Any other unreadable document raises.
+        Callers tell the key apart with ``isinstance(value, tuple)``: no
+        decision type is a tuple, and the check narrows the union.
+        """
+        try:
+            return cls._decision(document)
+        except AutomaticDecisionError:
+            raw = json.loads(document)
+            if (
+                type(raw) is not dict
+                or raw.get("schema_version") != "automatic-decision-v1"
+            ):
+                raise
+            # The history read keeps every check but manifest currency, so a
+            # document that is damaged in any other way still raises here and
+            # its key, which callers advance the schedule cursor by, is the
+            # validated one: its decision id digests its timestamp.
+            history = AutomaticDecision.from_history_json(document)
+            if qualification_manifest_is_current(
+                history.policy_category,
+                history.policy_option,
+                history.qualification_manifest_sha256,
+            ):
+                raise
+            return history.occurred_at, history.decision_id

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import cast
+from typing import Any, cast
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
@@ -60,15 +60,26 @@ from mechanical_librarian.domain.cover_taste import (
 
 _PREVIEW_VARIANT = "preview-320x480-rgba-png-v1"
 # Each work's newest verified cover write, when it is automatic and the owner
-# has not answered it since.
+# has not answered it since, with the reason and taste profile version its
+# decision recorded, which Switched's Show filters by (#2383): the document
+# `_SWITCH_REASON_SQL` reads, found by its unique decision id. The index holds
+# each write's destination, so of all the writes only the covers' rows are read;
+# every cover write still is, whatever work it names, so a damaged one is refused
+# (#2493).
 _SWITCH_SQL = (
     "switch AS (SELECT effect.connection_name,effect.library_name,"
     "effect.work_id,effect.plan_id,effect.updated_at AS switched_at,"
     "listing.sequence AS sequence,binding.original_digest AS original_digest,"
-    "json_extract(effect.document,'$.plan.desired_value') AS replacement "
-    "FROM field_effects effect "
+    "json_extract(effect.document,'$.plan.desired_value') AS replacement,"
+    "json_extract(json_extract(decision.document,'$.decision_document'),"
+    "'$.reason') AS switch_reason,"
+    "json_extract(json_extract(decision.document,'$.decision_document'),"
+    "'$.taste_version') AS switch_version "
+    "FROM field_effects effect INDEXED BY field_effects_target "
     "LEFT JOIN retained_cover_bindings binding ON binding.plan_id=effect.plan_id "
     "LEFT JOIN retained_cover_listings listing ON listing.plan_id=effect.plan_id "
+    "LEFT JOIN automatic_cover_selections decision "
+    "ON decision.decision_id=effect.decision_id "
     "WHERE effect.destination='cover' AND effect.state='verified' "
     "AND json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
     "AND ((listing.plan_id IS NOT NULL AND NOT EXISTS (SELECT 1 "
@@ -226,9 +237,14 @@ _CHOOSABLE_SQL = (
 # The selection stays the owner's choice when a later comparison is prepared
 # (a policy change), so it is read from the current selection, not the
 # current comparison. A Put back stays with its switch, which the CASE reads
-# first; once the write verifies, the work reads as kept.
+# first; once the write verifies, the work reads as kept. A case that takes
+# no comparison, as one kept for a recent write (ADR-0105), carries no choice
+# and writes none, so the choice is not shown there: it waits for the next
+# reading that offers covers (ADR-0108, #2268).
 _CHOSEN_SQL = (
-    "EXISTS (SELECT 1 FROM owner_cover_pointers current "
+    "(EXISTS (SELECT 1 FROM current_cover_considerations compared "
+    "WHERE compared.review_case_id=ml.review_case_id) "
+    "AND EXISTS (SELECT 1 FROM owner_cover_pointers current "
     "JOIN owner_cover_selections answered "
     "ON answered.selection_id=current.selection_id "
     "WHERE current.connection_name=ml.connection_name "
@@ -236,12 +252,34 @@ _CHOSEN_SQL = (
     "AND json_extract(answered.document,'$.candidate_kind') IS NOT NULL "
     "AND NOT EXISTS (SELECT 1 FROM field_effects effect "
     "WHERE effect.decision_id=answered.decision_id "
-    "AND effect.destination='cover' AND effect.state='verified'))"
+    "AND effect.destination='cover' AND effect.state='verified')))"
 )
+# The work's current comparison recommends no cover: its stage found none to
+# offer, or its policy abstained, as for an audiobook whose recording is not
+# admitted. Such a cover is an open choice, matching the opened work, never
+# "Switch suggested" (#2281).
+_ABSTAINS_SQL = (
+    "EXISTS (SELECT 1 FROM current_cover_considerations pointer "
+    "JOIN cover_considerations pointed "
+    "ON pointed.consideration_id=pointer.consideration_id "
+    "WHERE pointer.review_case_id=ml.review_case_id "
+    "AND (json_extract(pointed.currentness_document,'$.cover_stage.outcome')"
+    "='empty' OR COALESCE(json_extract(json_extract(pointed.document,"
+    "'$.policy_report_document'),'$.status'),'')<>'recommended'))"
+)
+# Every current work with a review case, built once: without the hints SQLite
+# repeats the comparison reads for each column that uses them. The report's
+# document stays out, so a statement reads it only for the works it returns
+# (#2493).
 _WORKS_SQL = (
     "WITH "
     + _SWITCH_SQL
-    + ", work AS (SELECT ml.review_case_id,mr.document AS report_document,"
+    + ", staged AS MATERIALIZED (SELECT ml.*,"
+    + _STAGE_SQL
+    + " AS cover_stage,"
+    + _TASTE_SQL
+    + " AS cover_taste FROM current_review_packages ml)"
+    ", work AS MATERIALIZED (SELECT ml.review_case_id,"
     # The order key takes the folded title's first 256 characters, so a
     # page cursor that carries it stays bounded for every accepted title
     # (application/review_covers.py); titles sharing that prefix fall back
@@ -252,7 +290,8 @@ _WORKS_SQL = (
     "ml.connection_name,ml.library_name,ml.item_id,"
     + _CHOOSABLE_SQL
     + " AS choosable,switch.plan_id,switch.switched_at,switch.sequence,"
-    "switch.original_digest,switch.replacement,ml.suggestion_reason,"
+    "switch.original_digest,switch.replacement,switch.switch_reason,"
+    "switch.switch_version,ml.suggestion_reason,"
     "ml.hold_reason,ml.cover_taste,"
     # Within To decide: Strong taste suggestions, then Likely, then the rest
     # (J8, S21).
@@ -261,7 +300,9 @@ _WORKS_SQL = (
     + _DECIDING_SQL
     + " THEN CASE WHEN "
     + _COVER_OUTCOME_SQL
-    + "='unresolved_choice' THEN 'choice' ELSE 'proposal' END "
+    + "='unresolved_choice' OR "
+    + _ABSTAINS_SQL
+    + " THEN 'choice' ELSE 'proposal' END "
     # A suggestion with no decision the owner can record, such as an
     # unreadable current cover the comparison cannot act on, is not To
     # decide; it is listed where its other facts put it (S9, Q16).
@@ -277,11 +318,7 @@ _WORKS_SQL = (
     "IN ('suggest','replace') THEN json_extract(staged.cover_stage,'$[1]') END "
     "AS suggestion_reason,CASE WHEN json_extract(staged.cover_stage,'$[0]')="
     "'hold' THEN json_extract(staged.cover_stage,'$[1]') END AS hold_reason "
-    "FROM (SELECT ml.*,"
-    + _STAGE_SQL
-    + " AS cover_stage,"
-    + _TASTE_SQL
-    + " AS cover_taste FROM current_review_packages ml) staged) ml "
+    "FROM staged) ml "
     "JOIN metadata_reports mr ON mr.report_id=ml.report_id "
     "JOIN metadata_report_browse_facts facts ON facts.report_id=mr.report_id "
     "LEFT JOIN switch ON switch.connection_name=ml.connection_name "
@@ -296,19 +333,20 @@ _WORKS_SQL = (
 # Works offering three or more arts come first, then by when each comparison
 # was prepared. It binds the cover authority again.
 _CALIBRATION_SQL = (
-    "SELECT work.review_case_id,work.report_document,work.cover_group,"
+    "SELECT work.review_case_id,report.document,work.cover_group,"
     # The first author and the series names the caps count, read here so the
     # selector parses only the reports of the works it keeps (S3).
     "(SELECT json_extract(field.value,'$.value[0]') "
-    "FROM json_each(work.report_document,'$.target.fields') field "
+    "FROM json_each(report.document,'$.target.fields') field "
     "WHERE json_extract(field.value,'$.destination')='authors' "
     "AND json_extract(field.value,'$.state')='value'),"
     "(SELECT json_group_array(json_extract(member.value,'$.name')) "
-    "FROM json_each(work.report_document,'$.target.fields') field,"
+    "FROM json_each(report.document,'$.target.fields') field,"
     "json_each(field.value,'$.value') member "
     "WHERE json_extract(field.value,'$.destination')='series' "
     "AND json_extract(field.value,'$.state')='value') "
-    "FROM work JOIN current_cover_considerations pointer "
+    "FROM work JOIN metadata_reports report ON report.report_id=work.report_id "
+    "JOIN current_cover_considerations pointer "
     "ON pointer.review_case_id=work.review_case_id "
     "JOIN cover_considerations consideration "
     "ON consideration.consideration_id=pointer.consideration_id "
@@ -369,6 +407,29 @@ _SEARCH_SQL = (
     "metadata_report_browse_authors author WHERE author.report_id=work.report_id "
     "AND author.author_key LIKE ? ESCAPE '\\'))"
 )
+# Switched's Show (#2383): one taste profile version, or one recorded reason.
+# A fill records neither, so a Show never keeps it.
+_SHOW_VERSION_SQL = "switch_version=?"
+_SHOW_REASON_SQL = "switch_reason=?"
+
+
+# What a page row holds between its report and its key, as `read_cover_page`
+# unpacks it.
+_PAGE_COLUMNS = (
+    "review_case_id",
+    "cover_group",
+    "choosable",
+    "switched_at",
+    "plan_id",
+    "original_digest",
+    "replacement",
+    "connection_name",
+    "library_name",
+    "item_id",
+    "suggestion_reason",
+    "hold_reason",
+    "cover_taste",
+)
 
 
 def _order_sql(view: CoverView, backward: bool) -> str:
@@ -383,6 +444,31 @@ def _beyond_sql(view: CoverView, backward: bool, size: int) -> str:
     """The rows strictly past a key in the direction a page reads."""
     later = "<" if (view == "switched") != backward else ">"
     return "(" + _VIEW_KEY_SQL[view] + ")" + later + "(" + ",".join("?" * size) + ")"
+
+
+def _report_sql(row: str) -> str:
+    """The report document of one returned `work` or `page` row."""
+    return (
+        "(SELECT report.document FROM metadata_reports report "
+        "WHERE report.report_id=" + row + ".report_id)"
+    )
+
+
+# Show's options over the whole of Switched: one row for each taste profile
+# version and each recorded reason, the reason's row its newest switch in
+# Switched's order, for the medium its label names.
+_SHOW_OPTIONS_SQL = (
+    "SELECT switch_version,switch_reason,media_kind,version_rank,reason_rank "
+    "FROM (SELECT switch_version,switch_reason,"
+    "json_extract(" + _report_sql("work") + ",'$.file.format') AS media_kind,"
+    "row_number() OVER (PARTITION BY switch_version ORDER BY plan_id) "
+    "AS version_rank,"
+    "row_number() OVER (PARTITION BY switch_reason ORDER BY "
+    + _order_sql("switched", False)
+    + ") AS reason_rank FROM work WHERE cover_group='auto') "
+    "WHERE (switch_version IS NOT NULL AND version_rank=1) "
+    "OR (switch_reason IS NOT NULL AND reason_rank=1)"
+)
 
 
 # The retained original's preview and size, from a report that observed it.
@@ -491,6 +577,74 @@ def _switch_reason(
     )
 
 
+def _page_sql(
+    view: CoverView,
+    backward: bool,
+    where: str,
+    matching: str,
+    past: str,
+    show_options: bool,
+) -> str:
+    """The page, every tab's count and Show's options, each row naming its part.
+
+    One statement, so the works are built once for all three (#2493). A page
+    row is `_PAGE_COLUMNS` and its key, in the tab's order; a shorter part is
+    filled with NULL.
+    """
+    # The key is renamed on the page, so comparing a work with the page's first
+    # row never reads the work's own column for the page's.
+    keys = [f"key_{index}" for index in range(len(_VIEW_KEY_COLUMNS[view]))]
+    direction = " DESC" if view == "switched" else ""
+    width = len(_PAGE_COLUMNS) + len(keys)
+    statement = (
+        _WORKS_SQL
+        + ",page AS MATERIALIZED (SELECT report_id,"
+        + ",".join(_PAGE_COLUMNS)
+        + "".join(
+            f",{column} AS {key}"
+            for column, key in zip(_VIEW_KEY_COLUMNS[view], keys, strict=True)
+        )
+        + " FROM work WHERE "
+        + where
+        + " ORDER BY "
+        + _order_sql(view, backward)
+        + " LIMIT ?) SELECT 'page',"
+        + ",".join([_report_sql("page") + " AS report_document", *_PAGE_COLUMNS, *keys])
+        + " FROM page UNION ALL SELECT 'count',cover_group,count(*),"
+        "COALESCE(sum(CASE WHEN " + matching + " THEN 1 ELSE 0 END),0),"
+        "COALESCE(sum(CASE WHEN "
+        + matching
+        + " AND CASE WHEN EXISTS (SELECT 1 FROM page) THEN ("
+        + _VIEW_KEY_SQL[view]
+        + (")>(" if view == "switched" else ")<(")
+        + "SELECT "
+        + ",".join(keys)
+        + " FROM page ORDER BY "
+        + ",".join(key + direction for key in keys)
+        + " LIMIT 1) ELSE "
+        + past
+        + " END THEN 1 ELSE 0 END),0)"
+        + ",NULL" * (width - 3)
+        + " FROM work GROUP BY cover_group"
+    )
+    if show_options:
+        statement += (
+            " UNION ALL SELECT 'show',options.*"
+            + ",NULL" * (width - 4)
+            + " FROM ("
+            + _SHOW_OPTIONS_SQL
+            + ") options"
+        )
+    # The key's places among the columns, after the part and the report.
+    return (
+        statement
+        + " ORDER BY 1,"
+        + ",".join(
+            str(place) + direction for place in range(len(_PAGE_COLUMNS) + 3, width + 3)
+        )
+    )
+
+
 def read_cover_page(
     connection: sqlite3.Connection,
     view: CoverView,
@@ -501,14 +655,17 @@ def read_cover_page(
     *,
     before: CoverKey | None = None,
     search: str | None = None,
+    show: int | str | None = None,
 ) -> CoverPageSnapshot:
     """Read one page of a tab, after or before a row key, and every tab's count.
 
     With ``review_case_id`` the page holds only that book, if the tab has it.
-    ``search`` keeps the works whose title or an author holds it; the tab
-    counts stay the whole tab's. The snapshot also says how many of the tab's
-    matching works come before the page and how many match in all, so the
-    page knows its number and whether a page follows (#2194).
+    ``search`` keeps the works whose title or an author holds it, and
+    Switched's ``show`` the switches made under that taste profile version
+    (an int) or recording that reason (a str); the tab counts stay the whole
+    tab's. The snapshot also says how many of the tab's matching works come
+    before the page and how many match in all, so the page knows its number
+    and whether a page follows (#2194), and a Switched page Show's options.
     """
     _, pattern = _review_search_pattern(search)
     matching = [_VIEW_FILTER_SQL[view]]
@@ -516,11 +673,11 @@ def read_cover_page(
     if search is not None:
         matching.append(_SEARCH_SQL)
         matching_parameters.extend((pattern, pattern))
-    # The authority is bound for attention, the suggestion and the taste
-    # suggestion.
-    authority = (*cover_authority, *cover_authority, *cover_authority)
+    if show is not None:
+        matching.append(_SHOW_VERSION_SQL if type(show) is int else _SHOW_REASON_SQL)
+        matching_parameters.append(show)
     where = list(matching)
-    parameters: list[object] = [*authority, *matching_parameters]
+    parameters = [*matching_parameters]
     backward = before is not None
     anchor = before if backward else after
     if anchor is not None:
@@ -529,57 +686,43 @@ def read_cover_page(
     if review_case_id is not None:
         where.append("review_case_id=?")
         parameters.append(review_case_id)
-    rows = connection.execute(
-        _WORKS_SQL + "SELECT review_case_id,report_document,cover_group,choosable,"
-        "switched_at,plan_id,original_digest,replacement,"
-        "connection_name,library_name,item_id,suggestion_reason,hold_reason,"
-        "cover_taste," + _VIEW_KEY_SQL[view] + " FROM work "
-        "WHERE "
-        + " AND ".join(where)
-        + " ORDER BY "
-        + _order_sql(view, backward)
-        + " LIMIT ?",
-        (*parameters, limit),
-    ).fetchall()
-    if backward:
-        rows.reverse()
+    parameters.append(limit)
     # The works before the page: before its first row, or, when a forward
     # read found none, up to and including the key it read after.
-    first = tuple(rows[0][14:]) if rows else None
-    earlier = (
-        _beyond_sql(view, True, len(first))
-        if first is not None
-        else "NOT " + _beyond_sql(view, False, len(after))
-        if after is not None and not backward
-        else "0"
+    past = "0"
+    past_parameters: CoverKey = ()
+    if after is not None and not backward:
+        past = "NOT " + _beyond_sql(view, False, len(after))
+        past_parameters = after
+    statement = _page_sql(
+        view,
+        backward,
+        " AND ".join(where),
+        " AND ".join(matching),
+        past,
+        view == "switched" and review_case_id is None,
     )
-    counted = connection.execute(
-        _WORKS_SQL + "SELECT cover_group,count(*),"
-        "COALESCE(sum(CASE WHEN " + " AND ".join(matching) + " THEN 1 ELSE 0 END),0),"
-        "COALESCE(sum(CASE WHEN "
-        + " AND ".join([*matching, earlier])
-        + " THEN 1 ELSE 0 END),0) FROM work GROUP BY cover_group",
-        (
-            *authority,
-            *matching_parameters,
-            *matching_parameters,
-            *(
-                first
-                if first is not None
-                else after
-                if after is not None and not backward
-                else ()
-            ),
-        ),
-    ).fetchall()
+    parameters = [
+        # The authority is bound for the suggestion, the taste suggestion and
+        # attention.
+        *(*cover_authority, *cover_authority, *cover_authority),
+        *parameters,
+        *matching_parameters,
+        *matching_parameters,
+        *past_parameters,
+    ]
+    parts: dict[str, list[tuple[Any, ...]]] = {"page": [], "count": [], "show": []}
+    for part, *values in connection.execute(statement, parameters).fetchall():
+        parts[part].append(tuple(values))
+    counted = [row[:4] for row in parts["count"]]
     grouped = {group: total for group, total, _, _ in counted}
     matched = sum(row[2] for row in counted)
     preceding = sum(row[3] for row in counted)
     if any(group not in COVER_GROUPS for group in grouped):
         raise MetadataReportError("review covers are unavailable")
     page: list[CoverRow] = []
-    for row in rows:
-        case_id, report, group, choosable, switched_at, plan_id, digest, replacement = (
+    for row in parts["page"]:
+        report, case_id, group, choosable, switched_at, plan_id, digest, replacement = (
             row[:8]
         )
         # The work's target, for its owner's current Put back (#1363, Q18).
@@ -637,6 +780,7 @@ def read_cover_page(
                 switch_taste,
             )
         )
+    versions, reasons = _show_options(parts["show"])
     return CoverPageSnapshot(
         tuple(page),
         {
@@ -647,7 +791,28 @@ def read_cover_page(
         },
         preceding,
         matched,
+        versions,
+        reasons,
     )
+
+
+def _show_options(
+    options: list[tuple[Any, ...]],
+) -> tuple[tuple[int, ...], tuple[tuple[str, str], ...]]:
+    """Switched's taste profile versions, newest first, and its recorded
+    reasons, each with the media kind of its newest switch (#2383)."""
+    versions: list[int] = []
+    reasons: list[tuple[str, str]] = []
+    for version, reason, media_kind, version_rank, reason_rank, *_ in options:
+        if version_rank == 1 and version is not None:
+            if type(version) is not int or version < 1:
+                raise MetadataReportError("review covers are unavailable")
+            versions.append(version)
+        if reason_rank == 1 and reason is not None:
+            if type(reason) is not str or type(media_kind) is not str:
+                raise MetadataReportError("review covers are unavailable")
+            reasons.append((reason, media_kind))
+    return tuple(sorted(versions, reverse=True)), tuple(sorted(reasons))
 
 
 def read_calibration_rows(
@@ -655,7 +820,9 @@ def read_calibration_rows(
 ) -> tuple[CalibrationRow, ...]:
     """Every work calibration may offer, in its order (#1372 S2, S3)."""
     rows = connection.execute(
-        _WORKS_SQL + _CALIBRATION_SQL,
+        # Calibration reads the works once and few in full, so it is faster
+        # without the hints.
+        _WORKS_SQL.replace(" AS MATERIALIZED (", " AS (") + _CALIBRATION_SQL,
         (*cover_authority,) * 4 + (TASTE_MIN_ARTS,),
     ).fetchall()
     calibration: list[CalibrationRow] = []

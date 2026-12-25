@@ -316,8 +316,8 @@ def test_a_new_command_never_names_a_root() -> None:
 def test_existing_decision_ids_do_not_move() -> None:
     """carried_from enters the request digest only when not null (contract
     T7): an owner request's decision keeps the id it had at human-decision-v8
-    (values measured at 881a92c, restated under fixed-conservative-v51 and
-    metadata-report-v88, #2220)."""
+    (values measured at 881a92c, restated under fixed-conservative-v55 and
+    metadata-report-v90, #2640)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(
@@ -348,12 +348,12 @@ def test_existing_decision_ids_do_not_move() -> None:
 
     assert ids == {
         "accept": (
-            "human_decision_d14a256cb6e2ac7c276b97f48fb0b0dc01b19b28977f18a761638c2cc864a9aa",
-            "09e329bc1c5d926e80b7bf230ee846d8f206755188210c41151da87bbb42a0bd",
+            "human_decision_db03c4f07de97635181a606bd223e07afcdaecec9090fe7c2964a3017e5561d3",
+            "8d8191bef1588e143b5ce488718d0f4aab6f609a7f86069e6bb8bb7c6dc6fdc3",
         ),
         "keep_current": (
-            "human_decision_7b08fb4707e028d0b4b14f5795131c62caf7c6a5fc3ffbe63921963688d95674",
-            "d5e45541fb769b2e161440ddd5e8f2333ea3821b6fa044443ab58004a1564421",
+            "human_decision_d9f1e3bcf13cf1187d2e153d06eef56f675db0b942d65374793417e22237389f",
+            "df8287b25d1e287acb97fa3989e398afb6779ce5473297df7fbcd6832c182380",
         ),
     }
 
@@ -393,7 +393,11 @@ def test_a_cover_choice_is_carried_to_the_same_picture(
     case, original = cover_choice
     artifact = str((original.selected_value or {})["value"])
 
-    def carry(episode: int, root: HumanDecision = original) -> HumanDecision:
+    def carry(
+        episode: int,
+        root: HumanDecision = original,
+        consideration: str = "cover_consideration_" + "a" * 64,
+    ) -> HumanDecision:
         return HumanDecision.carried_cover(
             case,
             root,
@@ -401,6 +405,7 @@ def test_a_cover_choice_is_carried_to_the_same_picture(
             offer=case.proposals,
             episode=episode,
             occurred_at=2_000,
+            consideration_id=consideration,
         )
 
     carried = carry(7)
@@ -415,7 +420,17 @@ def test_a_cover_choice_is_carried_to_the_same_picture(
     # names the same root.
     assert carry(7).decision_id == carried.decision_id
     assert carry(8).decision_id != carried.decision_id
-    assert carry(7, carried).idempotency_digest == carried.idempotency_digest
+    assert carry(8, carried).idempotency_digest == carry(8).idempotency_digest
+    # On its own case and episode, once the comparison it was chosen on is
+    # replaced, one carried row per comparison (#2289).
+    other = "cover_consideration_" + "b" * 64
+    assert original.episode != 7
+    assert carry(7, carried).idempotency_digest != carried.idempotency_digest
+    assert (
+        carry(7, carried).idempotency_digest
+        != carry(7, carried, other).idempotency_digest
+    )
+    assert carry(7, consideration=other).decision_id == carried.decision_id
 
 
 @pytest.mark.parametrize(
@@ -449,5 +464,6 @@ def test_what_is_never_carried_as_a_cover_is_refused(
             offer=offer,
             episode=episode,
             occurred_at=2_000,
+            consideration_id="cover_consideration_" + "a" * 64,
         )
     assert raised.value.code == code

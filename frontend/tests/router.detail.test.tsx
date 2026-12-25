@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -145,11 +145,11 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     // Only the fields this case offers are named (C1): this case offers Title.
     expect(
       within(section).getByText(
-        'Book-level evidence supports title choices. The exact recording is not known.',
+        'The sources matched this work’s book, which supports title choices. The exact recording is not known.',
       ),
     ).toBeVisible()
     // One offered field reads in the singular (#1642).
@@ -186,10 +186,10 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     expect(
       within(section).getByText(
-        'Book-level evidence supports title, description, and genre choices. The exact recording is not known.',
+        'The sources matched this work’s book, which supports title, description, and genre choices. The exact recording is not known.',
       ),
     ).toBeVisible()
     expect(within(section).queryByText(/series|ASIN/u)).toBeNull()
@@ -213,16 +213,16 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     expect(
       within(section).getByText(
-        'Book-level evidence supports title, publication date, and cover choices. A Hardcover audio edition supports a narrator choice. The exact recording is not known.',
+        'The sources matched this work’s book, which supports title, publication date, and cover choices. A Hardcover audio edition supports a narrator choice. The exact recording is not known.',
       ),
     ).toBeVisible()
     // Covers can now be chosen here, so the note no longer says they cannot.
     expect(
       within(section).getByText(
-        'Your choices apply only to these fields. This evidence cannot set recording identifiers or make automatic changes.',
+        'Your choices apply only to these fields. A book match cannot set this recording’s identifiers, and Automatic does not use it.',
       ),
     ).toBeVisible()
     expect(within(section).queryByText(/covers/u)).toBeNull()
@@ -241,7 +241,7 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     expect(
       within(section).getByText(
         'A Hardcover audio edition supports a narrator choice. The exact recording is not known.',
@@ -250,7 +250,7 @@ describe('Library review ownership', () => {
     // Narrators alone are one field, so the note reads in the singular.
     expect(
       within(section).getByText(
-        'Your choice applies only to this field. This evidence cannot set recording identifiers or make automatic changes.',
+        'Your choice applies only to this field. A book match cannot set this recording’s identifiers, and Automatic does not use it.',
       ),
     ).toBeVisible()
     expect(within(section).queryByText(/these fields/u)).toBeNull()
@@ -297,6 +297,31 @@ describe('Library review ownership', () => {
       within(section).getByText(/Read from local evidence, Audible product B0SYNE7P1K/u),
     ).toBeVisible()
     expect(screen.queryByText('local_abc123')).toBeNull()
+  })
+
+  it('names the files set aside on a case whose media has nothing else wrong (#1795)', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn(async () => ({
+        ...detail,
+        sidecarsSetAside: [
+          { code: 'collection' as const, field: null, files: ['Box set.opf'] },
+          {
+            code: 'sidecars_disagree' as const,
+            field: 'contributor' as const,
+            files: ['Book.nfo', 'Book.opf'],
+          },
+        ],
+      })),
+    }
+    renderRoute('/review/case-1?subview=evidence', http)
+
+    const section = await screen.findByRole('region', { name: 'Media health' })
+    const items = within(section).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Box set.opfNot used because it describes a collection that includes this audiobook.',
+      'Book.nfo and Book.opfThe two files disagree on the narrators, so neither file’s value was used.',
+    ])
   })
 
   it('states no media-health section on a case with nothing wrong with its media', async () => {
@@ -368,11 +393,11 @@ describe('Library review ownership', () => {
       })),
       getEvidence,
     })
-    await screen.findByText('A <b>title</b>', { selector: '.evidence-values p' })
+    await screen.findByText('A <b>title</b>', { selector: '.evidence-values p *' })
     expect(document.querySelector('.evidence-values .description-formatted')?.innerHTML).toBe(
       '<p>Kept <strong>bold</strong></p>',
     )
-    expect(screen.getByText('A <b>title</b>', { selector: '.evidence-values p' })).toBeVisible()
+    expect(screen.getByText('A <b>title</b>', { selector: '.evidence-values p *' })).toBeVisible()
     expect(document.querySelectorAll('.evidence-values strong')).toHaveLength(1)
   })
 
@@ -431,7 +456,7 @@ describe('Library review ownership', () => {
     const user = userEvent.setup()
     renderRoute('/review/case-1?field=title&subview=evidence', { ...createHttp(), getEvidence })
     // Under the Title heading the value drops its repeated "Title: " prefix.
-    expect(await screen.findByText('A Book', { selector: '.evidence-values p' })).toBeVisible()
+    expect(await screen.findByText('A Book', { selector: '.evidence-values p *' })).toBeVisible()
     expect(screen.queryByText('Title: A Book')).toBeNull()
     expect(screen.getByText(/2 source answers are no longer available/u)).toBeVisible()
     // Fields with nothing from the sources are left out, not captioned.
@@ -446,7 +471,7 @@ describe('Library review ownership', () => {
     await user.click(screen.getByRole('button', { name: 'Load more evidence' }))
     expect(
       await screen.findByText('<script>Second observation</script>', {
-        selector: '.evidence-values p',
+        selector: '.evidence-values p *',
       }),
     ).toBeVisible()
     expect(document.querySelector('script')).toBeNull()
@@ -801,7 +826,7 @@ describe('Library review ownership', () => {
 
       expect(
         await screen.findByRole('heading', {
-          name: 'This review case is out of date',
+          name: 'This review is out of date',
         }),
       ).toBeVisible()
       expect(screen.queryByRole('heading', { name: 'Evidence' })).toBeNull()
@@ -829,12 +854,12 @@ describe('Library review ownership', () => {
     expect(document.querySelector('#main-content .diagnostic-route > :first-child')).toBe(
       loadingBack,
     )
-    expect(screen.getByRole('heading', { name: 'Loading the review case…' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Loading the review…' })).toBeVisible()
     renderRoute('/review/case-failed?lens=no_attention_needed&field=authors&subview=history', {
       ...createHttp(),
       getCaseDetail: vi.fn(async () => Promise.reject(new ApiError(503, 'unavailable'))),
     })
-    expect(await screen.findByRole('heading', { name: 'The review case could not be opened' }))
+    expect(await screen.findByRole('heading', { name: 'The review could not be opened' }))
     expect(screen.getAllByRole('link', { name: 'Back to work' }).at(-1)).toHaveAttribute(
       'href',
       '/library?lens=no_attention_needed&preview=case-failed&field=authors',
@@ -896,14 +921,14 @@ describe('Library review ownership', () => {
 
     await open('case-3')
     expect(
-      await screen.findByRole('heading', { name: 'The review case could not be opened' }),
+      await screen.findByRole('heading', { name: 'The review could not be opened' }),
     ).toBeVisible()
     expect(screen.queryByRole('heading', { level: 1, name: 'Another Book' })).toBeNull()
     expect(document.querySelector('.diagnostic-route')).not.toHaveAttribute('aria-busy')
 
     // The failure cleared the case, so the next pending read cannot revive it.
     await open('case-4')
-    expect(await screen.findByRole('heading', { name: 'Loading the review case…' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Loading the review…' })).toBeVisible()
     expect(screen.queryByRole('heading', { level: 1, name: 'Another Book' })).toBeNull()
   })
 
@@ -1092,18 +1117,18 @@ describe('Library review ownership', () => {
     expect(returnToAutomatic).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
-    expect(screen.getByRole('button', { name: 'Requesting fresh checks…' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
+    expect(screen.getByRole('button', { name: 'Requesting a new check…' })).toBeDisabled()
     expect(returnToAutomatic).toHaveBeenCalledOnce()
     settleRequest?.()
-    expect(await screen.findByText('Fresh checks requested.')).toBeVisible()
+    expect(await screen.findByText('New check requested.')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Keep manual handling' }))
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'New check requested' })).toHaveAttribute(
       'aria-disabled',
       'true',
     )
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toHaveFocus()
-    await user.click(screen.getByRole('button', { name: 'Fresh checks requested' }))
+    expect(screen.getByRole('button', { name: 'New check requested' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'New check requested' }))
     expect(returnToAutomatic).toHaveBeenCalledOnce()
   })
 
@@ -1119,10 +1144,10 @@ describe('Library review ownership', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(
       await screen.findByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeVisible()
     expect(returnToAutomatic).toHaveBeenCalledOnce()
@@ -1133,8 +1158,8 @@ describe('Library review ownership', () => {
   // reread after it, and focus stays on the safe button throughout.
   const U1 = 'No answer came back. Reloading this work to check…'
   const U2 =
-    "No answer came back. This work doesn't show fresh checks as requested. Request them again."
-  const S0 = 'Fresh checks requested.'
+    'No answer came back. This work does not show a new check as requested. Request it again.'
+  const S0 = 'New check requested.'
   const unconfirmed = (reload: (held: CaseDetailView) => Promise<CaseDetailView>) => {
     const field = detail.fields[0]
     if (!field) throw new Error('title fixture required')
@@ -1173,14 +1198,14 @@ describe('Library review ownership', () => {
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
     const readsBefore = run.getCaseDetail.mock.calls.length
     run.startReload()
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     const warning = await screen.findByText(U1)
     expect(warning).toHaveAttribute('role', 'status')
     expect(warning).toHaveClass('automatic-handling-result', 'is-uncertain')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(
       screen.queryByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeNull()
     await waitFor(() => expect(run.getCaseDetail.mock.calls.length).toBeGreaterThan(readsBefore))
@@ -1197,7 +1222,7 @@ describe('Library review ownership', () => {
     expect(screen.queryByText(U1)).toBeNull()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toHaveFocus()
     // Requesting again does no harm, so it stays offered.
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeEnabled()
     await user.keyboard('{Escape}')
     expect(screen.getByRole('button', { name: 'Resume automatic handling' })).toHaveFocus()
     expect(run.returnToAutomatic).toHaveBeenCalledOnce()
@@ -1211,14 +1236,14 @@ describe('Library review ownership', () => {
     }))
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
     run.startReload()
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(U1)).toBeVisible()
     run.finishReload()
     const done = await screen.findByText(S0)
     expect(done).toHaveAttribute('role', 'status')
     expect(done).toHaveClass('is-success')
     expect(screen.queryByText(/No answer came back/u)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toHaveFocus()
     expect(run.returnToAutomatic).toHaveBeenCalledOnce()
   })
@@ -1238,7 +1263,7 @@ describe('Library review ownership', () => {
       }))
       await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
       run.startReload()
-      await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+      await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
       expect(await screen.findByText(U1)).toBeVisible()
       run.finishReload()
       expect(await screen.findByText(copy)).toBeVisible()
@@ -1266,7 +1291,7 @@ describe('Library review ownership', () => {
     })
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
     run.startReload()
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(U1)).toBeVisible()
     run.finishReload()
     const retry = await screen.findByRole('button', { name: 'Try again' })
@@ -1278,7 +1303,7 @@ describe('Library review ownership', () => {
     run.finishReload()
     const settled = await screen.findByText(U2)
     expect(settled).toHaveClass('is-uncertain')
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeEnabled()
     expect(run.returnToAutomatic).toHaveBeenCalledOnce()
   })
 
@@ -1295,19 +1320,19 @@ describe('Library review ownership', () => {
       })),
       returnToAutomatic,
     })
-    const trigger = await screen.findByRole('button', { name: 'Fresh checks requested' })
+    const trigger = await screen.findByRole('button', { name: 'New check requested' })
     expect(trigger).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByRole('button', { name: 'Resume automatic handling' })).toBeNull()
     await user.click(trigger)
-    expect(screen.queryByRole('button', { name: 'Resume after fresh checks' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Resume after a new check' })).toBeNull()
     expect(returnToAutomatic).not.toHaveBeenCalled()
   })
 
   // Requested checks that ended with failures keep the hold, and nothing
   // retries them, so the case offers the request again with one short line.
-  const F0 = 'The fresh checks ended with failures.'
-  const F1 = `${F0} Choose Resume automatic handling to request them again.`
-  const F2 = `${F0} Choose Resume after fresh checks to request them again.`
+  const F0 = 'The new check ended with failures.'
+  const F1 = `${F0} Choose Resume automatic handling to request it again.`
+  const F2 = `${F0} Choose Resume after a new check to request it again.`
   const ownDecision = (field: CaseDetailView['fields'][number]) =>
     ({
       actor: 'owner',
@@ -1348,10 +1373,10 @@ describe('Library review ownership', () => {
     expect(line).toHaveClass('automatic-handling-result', 'is-error')
     expect(screen.queryByRole('alert')).toBeNull()
     await user.click(trigger)
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(S0)).toBeVisible()
     expect(returnToAutomatic).toHaveBeenCalledOnce()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeDisabled()
   })
 
   // On a hold from an earlier case, the earlier-decision line already names
@@ -1370,7 +1395,7 @@ describe('Library review ownership', () => {
     // Exact text: the line is the first sentence alone.
     await screen.findByText(F0)
     const panel = screen.getByRole('region', { name: 'Automatic handling' })
-    expect(panel.textContent.match(/to request them again/gu) ?? []).toHaveLength(0)
+    expect(panel.textContent.match(/to request it again/gu) ?? []).toHaveLength(0)
     expect(panel.textContent.match(/choose Resume automatic handling/giu) ?? []).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Resume automatic handling' })).toBeEnabled()
   })
@@ -1378,7 +1403,7 @@ describe('Library review ownership', () => {
   // Outside the Resume offer, for example in Preview, a failed Resume has no
   // control; one status line says it (R1, C2b-21). Where the panel shows, its
   // own failure line says it, so the status line stays away.
-  const R1 = 'Resume automatic handling did not finish. The fresh checks ended with failures.'
+  const R1 = 'Resume automatic handling did not finish. The new check ended with failures.'
   it.each([
     ['outside the offer', false],
     ['beside the panel', true],
@@ -1450,9 +1475,9 @@ describe('Library review ownership', () => {
       }),
     })
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     expect(await screen.findByText(S0)).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeDisabled()
     phase = 'failed'
     await queryClient.refetchQueries({ queryKey: ['review-case', 'case-1'], exact: true })
     // The panel stays open and says why its button is offered again.
@@ -1460,7 +1485,7 @@ describe('Library review ownership', () => {
     expect(line).toHaveAttribute('role', 'status')
     expect(line).toHaveClass('automatic-handling-result', 'is-error')
     expect(screen.queryByText(S0)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Resume after fresh checks' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Resume after a new check' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Keep manual handling' }))
     // Closed, the hold here is from an earlier case: the step is said once.
@@ -1481,10 +1506,10 @@ describe('Library review ownership', () => {
       returnToAutomatic: vi.fn(async () => Promise.reject(new ApiError(409, 'stale'))),
     })
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     const error = await screen.findByRole('alert')
     expect(error).toHaveTextContent(
-      'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+      'The new check could not be requested. Choose Resume after a new check to try again.',
     )
     expect(error).toHaveClass('automatic-handling-result', 'is-error')
   })
@@ -1516,17 +1541,17 @@ describe('Library review ownership', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     await user.click(screen.getByRole('button', { name: /^Authors/u }))
     await screen.findByRole('heading', { name: 'Which authors should this work use?' })
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
-    expect(screen.queryByText('Fresh checks requested.')).toBeNull()
+    expect(screen.queryByText('New check requested.')).toBeNull()
     resolveRequest?.()
     await waitFor(() => expect(returnToAutomatic).toHaveBeenCalledOnce())
-    expect(screen.queryByText('Fresh checks requested.')).toBeNull()
+    expect(screen.queryByText('New check requested.')).toBeNull()
     await user.click(screen.getByRole('button', { name: /^Title/u }))
     await screen.findByRole('heading', { name: 'Which title should this work use?' })
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'New check requested' })).toHaveAttribute(
       'aria-disabled',
       'true',
     )
@@ -1559,7 +1584,7 @@ describe('Library review ownership', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Resume automatic handling' }))
-    await user.click(screen.getByRole('button', { name: 'Resume after fresh checks' }))
+    await user.click(screen.getByRole('button', { name: 'Resume after a new check' }))
     await user.click(screen.getByRole('button', { name: /^Authors/u }))
     await screen.findByRole('heading', { name: 'Which authors should this work use?' })
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
@@ -1567,7 +1592,7 @@ describe('Library review ownership', () => {
     await waitFor(() => expect(returnToAutomatic).toHaveBeenCalledOnce())
     expect(
       screen.queryByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeNull()
     await user.click(screen.getByRole('button', { name: /^Title/u }))
@@ -1575,7 +1600,7 @@ describe('Library review ownership', () => {
     await user.click(screen.getByRole('button', { name: 'Resume automatic handling' }))
     expect(
       await screen.findByText(
-        'Fresh checks could not be requested. Choose Resume after fresh checks to try again.',
+        'The new check could not be requested. Choose Resume after a new check to try again.',
       ),
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Keep manual handling' })).toHaveFocus()
@@ -1699,8 +1724,7 @@ describe('bounded diagnostic return context', () => {
         http,
       )
       await screen.findByRole('heading', {
-        name:
-          state === 'loading' ? 'Loading the review case…' : 'The review case could not be opened',
+        name: state === 'loading' ? 'Loading the review…' : 'The review could not be opened',
       })
       expect(
         Object.fromEntries(
@@ -1883,7 +1907,7 @@ it.each(['evidence', 'history'])(
     expect(screen.queryByRole('article', { name: 'Advised description' })).toBeNull()
     if (subview === 'history') {
       expect(
-        await screen.findByText('Written to the library and checked.', { exact: false }),
+        await screen.findByText('Written to your library and checked.', { exact: false }),
       ).toBeVisible()
       // The store's "stale" reads in the owner's words (#1542).
       expect(
@@ -1892,19 +1916,19 @@ it.each(['evidence', 'history'])(
       expect(document.body.textContent).not.toMatch(/\bstale\b/iu)
       // Each write state reads as a sentence, and a choice names who made it.
       expect(screen.getByText('The write failed.', { exact: false })).toBeVisible()
-      expect(screen.getByText('Advice was written.', { exact: false })).toBeVisible()
+      expect(screen.getByText('The adviser finished.', { exact: false })).toBeVisible()
       expect(screen.getByText('You chose this description.', { exact: false })).toBeVisible()
       expect(screen.getByText('Automatic chose this description.', { exact: false })).toBeVisible()
       expect(document.body.textContent).not.toMatch(/Write (closed|failed)\./u)
       // Older steps read as done, not as still happening.
       expect(screen.getByText('Checking the write started.', { exact: false })).toBeVisible()
-      expect(screen.getByText('Advice writing started.', { exact: false })).toBeVisible()
+      expect(screen.getByText('The adviser started writing.', { exact: false })).toBeVisible()
       expect(document.body.textContent).not.toMatch(/\b(is being|is in progress|will be)\b/u)
       // Only advice that stopped says it has no text; advice still being
       // written has none yet, which is not news.
       expect(screen.getAllByText('No description was written.')).toHaveLength(1)
       const running = screen
-        .getByText('Advice writing started.', { exact: false })
+        .getByText('The adviser started writing.', { exact: false })
         .closest('article')
       expect(running).not.toHaveTextContent('No description was written.')
       expect(
@@ -2006,7 +2030,7 @@ it("shows a description's formatting in History", async () => {
     ],
   }))
   renderRoute('/review/case-1?field=description&subview=history', http)
-  expect(await screen.findAllByText('Advice was written.', { exact: false })).toHaveLength(3)
+  expect(await screen.findAllByText('The adviser finished.', { exact: false })).toHaveLength(3)
   const formatted = [...document.querySelectorAll('.diagnostic-entry .description-formatted')]
   expect(formatted.map((node) => node.innerHTML)).toEqual([
     '<p>Advised <strong>text</strong> under link</p>',
@@ -2034,6 +2058,135 @@ it("shows a description's formatting in History", async () => {
     expect(value?.tagName).toBe('P')
     expect(value?.querySelector('strong')).toBeNull()
   }
+})
+
+// A cover's values are internal ids no owner can read: its History items say
+// what happened and show no From, To or Kept line (#2177).
+it('shows no internal cover ids in a cover choice History item (#2177)', async () => {
+  const http = createHttp()
+  const digest = 'a'.repeat(64)
+  const cover = (
+    outcome: 'accept' | 'keep_current' | 'reject',
+    previous: string,
+    selected: string | null,
+  ) => ({
+    category: 'owner' as const,
+    occurredAt: 1786000000,
+    applicationReason: null,
+    destination: 'cover' as const,
+    outcome,
+    previousValue: { kind: 'cover', value: previous },
+    selectedValue: selected === null ? null : { kind: 'cover', value: selected },
+  })
+  http.getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+    items: [
+      cover('accept', digest, `cover_${'b'.repeat(64)}`),
+      { ...cover('accept', digest, `cover_${'c'.repeat(64)}`), keptFrom: 1785000000 },
+      cover('keep_current', digest, digest),
+      cover('reject', digest, null),
+      {
+        category: 'automatic' as const,
+        occurredAt: 1786000000,
+        destination: 'cover' as const,
+        outcome: 'candidate' as const,
+        previousValue: { kind: 'cover', value: digest },
+        selectedValue: { kind: 'cover', value: `cover_${'d'.repeat(64)}` },
+      },
+    ],
+  }))
+  renderRoute('/review/case-1?subview=history', http)
+  // Each sentence names the cover, as the cover reviewer's entry does.
+  expect(await screen.findAllByText('You chose a proposed cover.')).toHaveLength(2)
+  expect(screen.getByText('You kept the current cover.')).toBeVisible()
+  expect(screen.getByText('You declined the cover change.')).toBeVisible()
+  expect(screen.getByText('Automatic chose a proposed cover.')).toBeVisible()
+  const entries = [...document.querySelectorAll('.diagnostic-entry')]
+  expect(entries).toHaveLength(5)
+  for (const entry of entries) {
+    expect(entry.textContent).not.toMatch(/cover_|[0-9a-f]{64}/u)
+    expect(entry.querySelector('.diagnostic-value')).toBeNull()
+  }
+  // The carried choice still says which choice it kept.
+  expect(entries[1]?.querySelector('.diagnostic-note')).not.toBeNull()
+})
+
+// A cover choice's entry shows the cover it chose or kept, beside its text;
+// every other entry, and one whose picture fails to load, shows none (#2276).
+it('shows the chosen or kept cover beside its History entry (#2276)', async () => {
+  const http = createHttp()
+  const url = (n: number) => `/api/v1/covers/history-choice?entry=${String(n)}`
+  const entry = (
+    outcome: 'selected' | 'kept_incumbent' | 'no_action' | 'stale',
+    decided: Record<string, unknown>,
+    pictureUrl?: string,
+  ) => ({
+    category: 'cover' as const,
+    occurredAt: 1786000000,
+    candidateCount: 2,
+    outcome,
+    policyReasons: [],
+    reviewerStatus: 'completed' as const,
+    supersedesAutomatic: false,
+    ...decided,
+    ...(pictureUrl === undefined ? {} : { pictureUrl }),
+  })
+  http.getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+    items: [
+      entry('selected', { ownerOutcome: 'accept' }, url(1)),
+      entry('kept_incumbent', { ownerOutcome: 'keep_current' }, url(2)),
+      entry('selected', { automaticOutcome: 'candidate' }, url(3)),
+      entry('no_action', { ownerOutcome: 'reject' }),
+      entry('stale', {}),
+      entry('selected', { ownerOutcome: 'accept' }),
+      {
+        category: 'owner' as const,
+        occurredAt: 1786000000,
+        applicationReason: null,
+        destination: 'cover' as const,
+        outcome: 'accept' as const,
+        previousValue: { kind: 'cover', value: 'a'.repeat(64) },
+        selectedValue: { kind: 'cover', value: `cover_${'b'.repeat(64)}` },
+      },
+    ],
+  }))
+  renderRoute('/review/case-1?subview=history', http)
+  const chosen = await screen.findByRole('img', { name: 'The cover you chose' })
+  const kept = screen.getByRole('img', { name: 'The cover you kept' })
+  const automatic = screen.getByRole('img', { name: 'The cover Automatic chose' })
+  for (const [picture, n] of [
+    [chosen, 1],
+    [kept, 2],
+    [automatic, 3],
+  ] as const) {
+    expect(picture).toHaveAttribute('src', url(n))
+    expect(picture).toHaveAttribute('loading', 'lazy')
+    expect(picture).toHaveAttribute('decoding', 'async')
+    expect(picture).not.toHaveAttribute('tabindex')
+    // The picture comes first in its entry, in the cover cards' own frame.
+    const frame = picture.parentElement
+    expect(frame).toHaveClass('library-cover-image', 'history-cover-picture')
+    expect(frame?.parentElement).toHaveClass('diagnostic-entry', 'history-cover-entry')
+    expect(frame?.parentElement?.firstElementChild).toBe(frame)
+  }
+  const entries = [...document.querySelectorAll('.diagnostic-entry')]
+  expect(entries).toHaveLength(7)
+  // A declined change, a stale write, a choice with no picture and the
+  // owner's own Cover entry show no picture and no frame.
+  for (const index of [3, 4, 5, 6]) {
+    expect(entries[index]?.querySelector('img, .library-cover-image')).toBeNull()
+    expect(entries[index]).not.toHaveClass('history-cover-entry')
+  }
+  expect(screen.getAllByRole('img')).toHaveLength(3)
+
+  // A picture that fails to load is left out, and nothing says so.
+  const before = entries[1]?.textContent
+  fireEvent.error(kept)
+  await waitFor(() => expect(screen.queryByRole('img', { name: 'The cover you kept' })).toBeNull())
+  const after = [...document.querySelectorAll('.diagnostic-entry')][1]
+  expect(after?.querySelector('.library-cover-image')).toBeNull()
+  expect(after).not.toHaveClass('history-cover-entry')
+  expect(after?.textContent).toBe(before)
+  expect(screen.getAllByRole('img')).toHaveLength(2)
 })
 
 it('retains unconfirmed incumbent evidence in actual mapped owner history', async () => {

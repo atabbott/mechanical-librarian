@@ -91,6 +91,16 @@ const refusedInServerWords = new Set([
   'target_work_contradicted',
 ])
 
+// Automatic could name a value but leaves it to the owner, in the stored
+// outcome's words: not offered, only the owner's link, or a file-stated ISBN
+// not yet qualified (#2253).
+const leftToOwner = new Set([
+  'automatic_unqualified',
+  'owner_link_unqualified',
+  'file_isbn_unqualified',
+  'file_page_isbn_unqualified',
+])
+
 // The group and the cell already say nothing changes; the note says why.
 const ignored = 'Set to Ignore.'
 const coverUnpreviewed: Readonly<Record<string, string>> = {
@@ -135,7 +145,7 @@ export const policyCell = (
   // it leaves, and stands alone only where no value is proposed, as a
   // conflict left to the owner's review does.
   if (
-    field.reason === 'automatic_unqualified' ||
+    leftToOwner.has(field.reason ?? '') ||
     (field.outcome === 'suggested' && !hasMetadataValue(field.desired_value))
   )
     return hasMetadataValue(field.desired_value)

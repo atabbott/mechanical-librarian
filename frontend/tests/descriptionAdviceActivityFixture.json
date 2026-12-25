@@ -112,6 +112,7 @@
       "prepared": {
         "automatic": 0,
         "human": 0,
+        "stale_manifest": 0,
         "total": 0
       }
     }
@@ -206,11 +207,11 @@
       "category": "automatic",
       "change": "Kept Existing description.",
       "change_detail": "Kept Description as Existing description.",
-      "change_id": "automatic_decision_392ea81591581d3596b2f87a22ce45a640f8bd452aec7b5e110f5c6f12dcb769",
-      "check_group": "report_09ca9ad0ae824214cfa851f120f2c23f6f04e47f4a49057417ec1c9b8f3cbc24",
+      "change_id": "automatic_decision_6211904a911a20401f040e57f38f794702566a2375486f97dab2284b07f7edb6",
+      "check_group": "report_cce1f9d96db0a67da6dd68ec795ff87b0342a0506ed410f291aaebaeaa217d6e",
       "destination": "description",
       "diagnostic": null,
-      "event_id": "automatic_decision_392ea81591581d3596b2f87a22ce45a640f8bd452aec7b5e110f5c6f12dcb769",
+      "event_id": "automatic_decision_6211904a911a20401f040e57f38f794702566a2375486f97dab2284b07f7edb6",
       "event_type": "metadata",
       "evidence": [
         {
@@ -227,7 +228,7 @@
         },
         {
           "label": "Policy option",
-          "value": "Description: Fill empty with safe plain text"
+          "value": "Description: Fill empty with plain text"
         },
         {
           "label": "Policy generation",
@@ -319,7 +320,7 @@
           "setting": "Setting"
         },
         {
-          "field": "Series memberships",
+          "field": "Series",
           "next": "Ask me",
           "previous": "Automatic",
           "setting": "Setting"
@@ -394,10 +395,11 @@
   "prepared": {
     "automatic": 0,
     "human": 0,
+    "stale_manifest": 0,
     "total": 0
   },
   "provider_recovery": [],
-  "schema_version": "continuous-field-activity-v7",
+  "schema_version": "continuous-field-activity-v8",
   "suspensions": [],
   "waiting": {
     "applying": 0,
@@ -405,5 +407,6 @@
     "held_for_recovery": 0,
     "retrying": 0,
     "scheduled": 0
-  }
+  },
+  "writes_failing": false
 }

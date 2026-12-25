@@ -408,11 +408,12 @@ class _Transient(Exception):
 
 
 # The book's published current case, where the record's answer of a field
-# was given on another case or episode and the check has no final outcome
-# there; `{scope}` narrows it.
+# was given on another case or episode, or is a cover answer, which its own
+# case checks once its comparison is replaced (#2289), and the check has no
+# final outcome there; `{answers}` joins the record to the case, `{scope}`
+# narrows it.
 _RETRY_CASES_SQL = (
-    "SELECT DISTINCT lineage.review_case_id FROM owner_field_answers record "
-    "JOIN current_review_case_lineages lineage "
+    "SELECT DISTINCT lineage.review_case_id FROM {answers} "
     "ON lineage.connection_name=record.connection_name "
     "AND lineage.library_name=record.library_name AND lineage.item_id=record.item_id "
     "JOIN current_review_packages package ON package.connection_name=lineage.connection_name "
@@ -421,9 +422,10 @@ _RETRY_CASES_SQL = (
     "AND package.report_id=lineage.report_id "
     "AND package.review_case_id=lineage.review_case_id "
     "AND package.checkpoint=lineage.checkpoint "
-    "WHERE lineage.review_case_id IS NOT NULL AND record.destination<>'cover' "
+    "WHERE lineage.review_case_id IS NOT NULL "
     "AND record.pin_fingerprint IS NULL AND record.outcome<>'pin' "
-    "AND NOT (record.review_case_id=lineage.review_case_id AND record.episode="
+    "AND NOT (record.destination<>'cover' "
+    "AND record.review_case_id=lineage.review_case_id AND record.episode="
     "COALESCE((SELECT episode.decision_floor FROM review_case_episodes episode "
     "WHERE episode.review_case_id=lineage.review_case_id),0)) "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
@@ -445,26 +447,66 @@ def retry_cases(
 ) -> tuple[str, ...]:
     """The published current cases the question check still owes an outcome
     on: a refused or never-run check, or, with ``provisional_only``, only a
-    provisional outcome waiting for its Resume or plan (ADR-0108)."""
+    provisional outcome waiting for its Resume or plan (ADR-0108). A cover
+    is listed only for a provisional outcome, and not once it is written:
+    its comparison runs its check otherwise (#2240)."""
     provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
+    answers = "owner_field_answers record JOIN current_review_case_lineages lineage"
     scope = ""
     parameters: tuple[str, ...] = ()
     if library is not None:
         scope += "AND record.connection_name=? AND record.library_name=? "
         parameters = library
     if provisional_only:
-        scope += (
-            "AND EXISTS (SELECT 1 FROM carry_outcomes waiting "
-            "WHERE waiting.answer_id=record.answer_id "
-            "AND waiting.review_case_id=lineage.review_case_id "
-            f"AND waiting.outcome IN ({provisional}))"
+        # Each pass of the write loop asks this and mostly nothing waits, so
+        # it starts from the waiting outcomes, each with its one case. SQLite
+        # would walk every answer, or a library's every work, instead: CROSS
+        # JOIN and INDEXED BY keep it from that (#2467).
+        answers = (
+            "carry_outcomes waiting CROSS JOIN current_review_case_lineages lineage "
+            "INDEXED BY current_review_case_lineages_case "
+            "CROSS JOIN owner_field_answers record"
         )
+        scope += (
+            "AND waiting.answer_id=record.answer_id "
+            "AND waiting.review_case_id=lineage.review_case_id "
+            f"AND waiting.outcome IN ({provisional}) "
+            "AND (record.destination<>'cover' OR NOT "
+            + answer_written_sql("record.answer_id")
+            + ")"
+        )
+    else:
+        scope += "AND record.destination<>'cover'"
     return tuple(
         str(row[0])
         for row in connection.execute(
-            _RETRY_CASES_SQL.format(provisional=provisional, scope=scope), parameters
+            _RETRY_CASES_SQL.format(
+                answers=answers, provisional=provisional, scope=scope
+            ),
+            parameters,
         )
     )
 
 
-__all__ = ["AuthoredCarry", "CarryRecorder", "check_case_answers", "retry_cases"]
+def final_outcomes(
+    connection: sqlite3.Connection, review_case_id: str
+) -> tuple[int, int]:
+    """How many answers have their final outcome on the case, a cover's
+    included, and how many of them ask again. A final outcome is kept, so a
+    retry that settles an answer adds one."""
+    provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
+    final, asked_again = connection.execute(
+        "SELECT count(*),count(nullif(outcome,'carried')) FROM carry_outcomes "
+        f"WHERE review_case_id=? AND outcome NOT IN ({provisional})",
+        (review_case_id,),
+    ).fetchone()
+    return int(final), int(asked_again)
+
+
+__all__ = [
+    "AuthoredCarry",
+    "CarryRecorder",
+    "check_case_answers",
+    "final_outcomes",
+    "retry_cases",
+]

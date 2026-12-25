@@ -45,7 +45,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import cast
 
@@ -56,7 +56,9 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     BUNDLE_ANSWERED_SQL,
+    case_record_sql,
     complete_resume,
+    owner_row_counts_sql,
     request_resume,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -81,12 +83,19 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_AUTHORS_SQL,
     _REPORT_KEPT_SQL,
     _REPORT_TITLE_SQL,
+    _RETRIED_STALE_SQL,
+    _RETRY_ROOM_SQL,
+    _RETRY_ROUNDS_SQL,
+    _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_DEFERRED_SQL,
     _FIELD_EFFECT_READY_STATES_SQL,
+    _LINK_UNREAD_EFFECT_SQL,
+    _READING_REPLACED_EFFECT_SQL,
+    _STOPPED_WRITE_WAITING_SQL,
     _resume_offer_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
@@ -103,6 +112,8 @@ from mechanical_librarian.domain.description_advice import AuthoredDescriptionDe
 from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_EFFECT_HISTORY_LIMIT,
+    FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_LAST_STEP,
     EffectConsent,
     FieldEffectError,
@@ -114,13 +125,30 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
-from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.field_value_comparison import value_already_written
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import TargetDestination
 
 # The plans a lost connection left waiting on one work's review case. The
 # target index finds the work's effects; the case and the failure only filter
 # them (#1599). A same-policy reactivation adds `_AUTOMATIC_DECISION_SQL`.
+# A decision a later answer for its field has replaced, as the pending read
+# leaves it out (#2663, #2664): a field automatic decision under an owner row that
+# still keeps Automatic off the field, or under the record's answer for it
+# (ADR-0085, ADR-0108); an owner decision the record no longer names, because
+# a later answer took its place. Bound by the decision twice.
+_REPLACED_DECISION_SQL = (
+    "SELECT 1 FROM automatic_decisions automatic WHERE automatic.decision_id=? "
+    "AND (EXISTS (SELECT 1 FROM human_decisions human WHERE "
+    "human.review_case_id=automatic.review_case_id AND "
+    "human.destination=automatic.destination AND "
+    + owner_row_counts_sql("human")
+    + ") OR EXISTS ("
+    + case_record_sql("automatic.review_case_id", "automatic.destination")
+    + ")) UNION ALL SELECT 1 FROM human_decisions human WHERE human.decision_id=? "
+    "AND NOT EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
+    "record.source='human' AND record.answer_id=human.decision_id)"
+)
 _RETIRED_CASE_WAITING_SQL = (
     "SELECT document,state FROM field_effects WHERE connection_name=? "
     "AND library_name=? AND work_id=? AND state='stale' "
@@ -289,7 +317,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 and source["pre_value"] is None
                 and source["decision_value"] is None
             )
-            if not explicit_absence_preservation and not values_match(
+            if not explicit_absence_preservation and not value_already_written(
                 TargetDestination(decision.destination), source["pre_value"], desired
             ):
                 transaction.commit()
@@ -402,6 +430,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, sqlite3.Error):
                 raise FieldEffectError("persistence") from error
             raise FieldEffectError("authority_binding") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def grant_field_effect_consents(
@@ -503,6 +534,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def grant_field_effect_consent_matrix(
@@ -647,6 +681,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def current_field_effect_consent(
@@ -771,6 +808,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _carry_field_effect_consents_in_transaction(
         self,
@@ -1043,7 +1083,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             make_failed_preparation_work_due(self._connection, *item)
             # A scan that already completed with the book still failed, as
             # when its discovery ran before this mark, runs again so the
-            # Resume is tried or fails on it (#2198).
+            # Resume is tried or fails on it (#2198). Its time moves past the
+            # close, as any reopen's does, so the finished cycle is history
+            # even within the second the scan closed.
             if scan[0] == "completed_with_failures" or (
                 scan[0] == "completed"
                 and self._connection.execute(
@@ -1055,7 +1097,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 requeued = self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
-                    "requested_at=?,updated_at=MAX(?,?),"
+                    "requested_at=?,updated_at=MAX(?,?,updated_at+(updated_at<9223372036854775807)),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 WHERE scan_id=? "
                     "AND state=?",
@@ -1094,6 +1136,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _case_item(self, review_case_id: str) -> tuple[str, str, str]:
         """The book of a current case, as the record keys it."""
@@ -1277,14 +1322,21 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     @local_operation
     def field_effect_deferred(self, plan_id: str) -> bool:
-        """Whether this ready effect waits for its authority to return."""
+        """Whether this ready effect waits for its authority to return, or one
+        being read back waits for its work's book link to be read (#2246) or
+        for the work's new report to be admitted (#2325)."""
         try:
             return (
                 self._connection.execute(
-                    "SELECT 1 FROM field_effects effect WHERE plan_id=? AND state IN "
+                    "SELECT 1 FROM field_effects effect WHERE plan_id=? AND (state IN "
                     + _FIELD_EFFECT_READY_STATES_SQL
                     + " AND "
-                    + _FIELD_EFFECT_DEFERRED_SQL,
+                    + _FIELD_EFFECT_DEFERRED_SQL
+                    + " OR state='reconciling' AND ("
+                    + _LINK_UNREAD_EFFECT_SQL
+                    + " OR "
+                    + _READING_REPLACED_EFFECT_SQL
+                    + "))",
                     (plan_id,),
                 ).fetchone()
                 is not None
@@ -1333,6 +1385,79 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     "SELECT DISTINCT plan.connection_name,plan.library_name "
                     "FROM field_effects plan WHERE " + _READBACK_WAITING_SQL
                 ).fetchall()
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    def _exhausted_writes_due(
+        self, now: int, connection: str | None = None, library: str | None = None
+    ) -> list[tuple[str, str, str, str, str]]:
+        """The current writes stopped after their third re-plan for a lost
+        connection whose wait has passed, while that connection is still
+        lost, in plan order: (plan, connection, library, work, destination).
+        Each is its connection's probe (#2245); one held by anything else
+        while its connection is up waits for revival, not for a probe."""
+        # No connection is lost most of the time, and then no write can be
+        # a probe: say so from the suspensions, not by reading every stored
+        # write (#2467).
+        if (
+            self._connection.execute(
+                "SELECT 1 FROM field_effect_suspensions lost "
+                "WHERE lost.scope='connection' "
+                "AND lost.reason='connection_unavailable' "
+                "AND (? IS NULL OR lost.connection_name=?) LIMIT 1",
+                (connection, connection),
+            ).fetchone()
+            is None
+        ):
+            return []
+        rows = self._connection.execute(
+            "SELECT effect.plan_id,effect.connection_name,effect.library_name,"
+            "effect.work_id,effect.destination,effect.updated_at,"
+            + _RETRY_ROUNDS_SQL
+            + " FROM field_effects effect WHERE (? IS NULL OR "
+            "(effect.connection_name=? AND effect.library_name=?)) "
+            "AND EXISTS (SELECT 1 FROM field_effect_suspensions lost "
+            "WHERE lost.scope='connection' AND lost.connection_name="
+            "effect.connection_name AND lost.reason='connection_unavailable') "
+            "AND json_extract(effect.document,'$.failure')='connection_exhausted' AND "
+            + _RETRIED_STALE_SQL
+            + " AND "
+            + _STOPPED_WRITE_CURRENT_SQL
+            + " AND "
+            + _RETRY_ROOM_SQL
+            + " ORDER BY effect.plan_id",
+            (connection, connection, library),
+        ).fetchall()
+        return [
+            (plan_id, connection_name, library_name, work_id, destination)
+            for (
+                plan_id,
+                connection_name,
+                library_name,
+                work_id,
+                destination,
+                updated_at,
+                rounds,
+            ) in rows
+            if 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS
+            and now - updated_at > field_hold_seconds(min(rounds, FIELD_HOLD_LAST_STEP))
+        ]
+
+    @local_operation
+    def field_effect_exhausted_waiting(self, now: int) -> frozenset[tuple[str, str]]:
+        """The (connection, library) pairs with a write that stopped after its
+        third re-plan for a lost connection and is due again (#2245).
+
+        Nothing else may be waiting on that connection, so the write itself
+        is observed: a lost connection that answers again is cleared, and the
+        write is tried on its schedule.
+        """
+        if type(now) is not int or now < 0:
+            raise FieldEffectError("invalid_limit")
+        try:
+            return frozenset(
+                (row[1], row[2]) for row in self._exhausted_writes_due(now)
             )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
@@ -1518,6 +1643,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _record_plan_authorities(self, operation: FieldEffectOperation) -> None:
         """Record or confirm the authority and consent each member of a new
@@ -1525,6 +1653,21 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         for member in (operation.plan, operation.plan.subtitle_plan()):
             if member is None:
                 continue
+            # The plan was made from a decision read before a later answer for
+            # its field replaced it: that answer closed the plans it found, and
+            # this one did not exist yet. It records nothing, so no authority
+            # is made current for a decision that decides nothing, and no
+            # replaced answer is ever written (#2663, #2664). A subtitle
+            # companion is left to the bundle check below, as the pending read
+            # leaves it to that check.
+            if (
+                member is operation.plan
+                and self._connection.execute(
+                    _REPLACED_DECISION_SQL, (member.authority.decision_id,) * 2
+                ).fetchone()
+                is not None
+            ):
+                raise FieldEffectError("authority")
             if operation.plan.subtitle_companion is not None:
                 row = self._connection.execute(
                     "SELECT document FROM automatic_decisions WHERE decision_id=?",
@@ -1648,7 +1791,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "FROM field_effect_events WHERE plan_id=? ORDER BY sequence",
                 (plan_id,),
             ).fetchall()
-            if not rows or len(rows) > 100:
+            if not rows or len(rows) > FIELD_EFFECT_HISTORY_LIMIT:
                 raise FieldEffectError("invalid_event")
             documents: list[str] = []
             event_keys = {
@@ -1770,10 +1913,28 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     @local_operation
     def next_field_effect_connection_replan(
-        self, connection: str, library: str, after: str | None
+        self,
+        connection: str,
+        library: str,
+        after: str | None,
+        now: int | None = None,
     ) -> tuple[str, str, str] | None:
-        """Choose the next plan waiting for this connection, wrapping around."""
+        """Choose the next plan waiting for this connection, wrapping around.
+
+        Given `now`, a stopped write due again after its third re-plan for a
+        lost connection waits for it too (#2245).
+        """
         try:
+            exhausted = (
+                []
+                if now is None
+                else [
+                    (plan_id, work_id, destination)
+                    for plan_id, _, _, work_id, destination in (
+                        self._exhausted_writes_due(now, connection, library)
+                    )
+                ]
+            )
             for bound in (after or "", ""):
                 # A read-back waiting for its connection is observed through
                 # its own work as a released plan is (#2200).
@@ -1786,8 +1947,22 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     + ") AND plan.plan_id>? ORDER BY plan.plan_id LIMIT 1",
                     (connection, library, bound),
                 ).fetchone()
-                if row is not None:
-                    return row[0], row[1], row[2]
+                found = min(
+                    [
+                        value
+                        for value in (
+                            None if row is None else (row[0], row[1], row[2]),
+                            next(
+                                (value for value in exhausted if value[0] > bound),
+                                None,
+                            ),
+                        )
+                        if value is not None
+                    ],
+                    default=None,
+                )
+                if found is not None:
+                    return found
             return None
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
@@ -1883,6 +2058,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _current_attention_review_case_ids(
         self, connection: str, destination: str | None
@@ -1959,16 +2137,65 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         transaction = self._transaction("clear_field_effect_capability_suspension")
         try:
             transaction.begin()
-            self._connection.execute(
+            cleared = self._connection.execute(
                 "DELETE FROM field_effect_suspensions "
                 "WHERE scope=? AND connection_name=? AND destination=? "
                 "AND reason=? AND updated_at<?",
                 (scope, connection, destination, reason, observed_at),
-            )
+            ).rowcount
+            if cleared and reason == "insufficient_permission":
+                self._retry_restored_writes(connection, destination, observed_at)
             transaction.commit()
-        except sqlite3.Error as error:
+        except (
+            sqlite3.Error,
+            FieldEffectError,
+            AutomaticDecisionError,
+            json.JSONDecodeError,
+        ) as error:
             transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    def _retry_restored_writes(
+        self, connection: str, destination: str, now: int
+    ) -> None:
+        """Make the writes a restored permission stopped due now.
+
+        A write that stopped on a refused permission waits, without spending
+        a round, until a capability check finds it allowed again; the
+        permission is the account's, so one check proves it for every book,
+        and the write is tried on the next pass, not after the rest of its
+        wait (#2245). A field's shape is checked per book, so a field found
+        usable on another book leaves its stops on their wait. Rounds are
+        kept, a write that stopped trying still waits for the owner, and every
+        guard runs again at the claim. Runs in the caller's transaction.
+        """
+        for plan_id, rounds in self._connection.execute(
+            "SELECT effect.plan_id,"
+            + _RETRY_ROUNDS_SQL
+            + " FROM field_effects effect WHERE effect.connection_name=? "
+            "AND (effect.destination=? OR (?='subtitle' AND json_extract("
+            "effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+            "AND json_extract(effect.document,'$.failure')='capability' AND "
+            + _RETRIED_STALE_SQL
+            + " AND "
+            + _STOPPED_WRITE_CURRENT_SQL
+            + " AND "
+            + _RETRY_ROOM_SQL
+            + " AND NOT "
+            + _STOPPED_WRITE_WAITING_SQL
+            + " ORDER BY effect.updated_at,effect.plan_id",
+            (connection, destination, destination),
+        ).fetchall():
+            if not 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS:
+                continue
+            operation = self._stopped_write(plan_id)
+            if operation is not None:
+                self._retry_stopped_write(operation, now)
 
     @local_operation
     def lift_field_effect_holds(self, now: int) -> int:
@@ -2021,6 +2248,225 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
+        """Try each stopped write again once its wait has passed (#2245).
+
+        A write stopped on a retried failure, other than a cover's, whose
+        decision and case are still current, waits `field_hold_seconds` of
+        its rounds so far and is then made retryable for one more send. Every
+        guard runs again before that send. A write that has stopped
+        `FIELD_EFFECT_RETRY_ROUNDS` times waits for the owner instead. While
+        writes are paused, while a suspension refuses its field, or while
+        Automatic is paused or suspended for an automatic decision's
+        category, the write is not tried and spends no round. Returns how
+        many were made retryable, at most `limit`.
+        """
+        if (
+            type(now) is not int
+            or now < 0
+            or type(limit) is not int
+            or not 1 <= limit <= 100
+        ):
+            raise FieldEffectError("invalid_limit")
+        transaction = self._transaction("revive_due_field_effect_retries")
+        try:
+            transaction.begin()
+            revived = 0
+            for plan_id, updated_at, rounds in self._connection.execute(
+                "SELECT effect.plan_id,effect.updated_at,"
+                + _RETRY_ROUNDS_SQL
+                + " FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROOM_SQL
+                + " AND NOT "
+                + _STOPPED_WRITE_WAITING_SQL
+                + " ORDER BY effect.updated_at,effect.plan_id"
+            ).fetchall():
+                if revived == limit:
+                    break
+                if not 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS or now - (
+                    updated_at
+                ) <= field_hold_seconds(min(rounds, FIELD_HOLD_LAST_STEP)):
+                    continue
+                operation = self._stopped_write(plan_id)
+                if operation is not None:
+                    self._retry_stopped_write(operation, now)
+                    revived += 1
+            transaction.commit()
+            return revived
+        except (
+            sqlite3.Error,
+            FieldEffectError,
+            AutomaticDecisionError,
+            json.JSONDecodeError,
+        ) as error:
+            transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
+            raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def next_refused_field_effect_writes(
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
+    ) -> tuple[tuple[str, str, str, str, str], ...]:
+        """One stopped write per refused field, to ask about the field through.
+
+        A field refused for its permission or its shape is returned with the
+        connection, library, work, destination and plan of one current stopped
+        write that waits on it, in a configured library: the first whose plan
+        comes after `after`'s for that connection and destination, else the
+        first (#2454). A lost connection is asked about by its own watch
+        instead.
+        """
+        try:
+            rows = self._connection.execute(
+                "SELECT suspension.connection_name,effect.library_name,"
+                "effect.work_id,suspension.destination,effect.plan_id "
+                "FROM field_effect_suspensions suspension "
+                "JOIN field_effects effect "
+                "ON effect.connection_name=suspension.connection_name "
+                "AND (effect.destination=suspension.destination "
+                "OR (suspension.destination='subtitle' AND json_extract("
+                "effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+                "JOIN json_each(?) configured "
+                "ON json_extract(configured.value,'$[0]')=effect.connection_name "
+                "AND json_extract(configured.value,'$[1]')=effect.library_name "
+                "WHERE suspension.scope='destination' AND suspension.reason IN "
+                "('insufficient_permission','field_unavailable') "
+                "AND NOT EXISTS (SELECT 1 FROM field_effect_suspensions lost "
+                "WHERE lost.scope='connection' "
+                "AND lost.connection_name=suspension.connection_name) AND "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " ORDER BY suspension.connection_name,suspension.destination,"
+                "effect.plan_id",
+                (json.dumps(libraries),),
+            ).fetchall()
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+        chosen: dict[tuple[str, str], tuple[str, str, str, str, str]] = {}
+        for row in rows:
+            key = (row[0], row[3])
+            last = after.get(key, "")
+            if key not in chosen or chosen[key][4] <= last < row[4]:
+                chosen[key] = tuple(row)
+        return tuple(chosen.values())
+
+    @local_operation
+    def retry_stopped_field_effect(
+        self, plan_id: str, changed_at: int
+    ) -> FieldEffectOperation:
+        """Try a write that stopped trying once more, at the owner's word.
+
+        Only a write stopped `FIELD_EFFECT_RETRY_ROUNDS` times on a retried
+        failure, whose decision and case are current and whose history has
+        room for one more round, is tried, whatever its wait; its count is not
+        reset, so a failure stops it again (#2245).
+        """
+        if type(changed_at) is not int or changed_at < 0:
+            raise FieldEffectError("invalid_transition")
+        transaction = self._transaction("retry_stopped_field_effect")
+        try:
+            transaction.begin()
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM field_effects WHERE plan_id=?", (plan_id,)
+                ).fetchone()
+                is None
+            ):
+                raise FieldEffectError("not_found")
+            operation = self._stopped_write(plan_id)
+            # A history with no room for one more round is never tried again:
+            # Activity could not read it back (#2245).
+            rounds, room = self._connection.execute(
+                "SELECT "
+                + _RETRY_ROUNDS_SQL
+                + ","
+                + _RETRY_ROOM_SQL
+                + " FROM field_effects effect WHERE plan_id=?",
+                (plan_id,),
+            ).fetchone()
+            if operation is None or rounds < FIELD_EFFECT_RETRY_ROUNDS or not room:
+                raise FieldEffectError("not_retryable")
+            revived = self._retry_stopped_write(operation, changed_at)
+            transaction.commit()
+            return revived
+        except (sqlite3.Error, FieldEffectError) as error:
+            transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
+            raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    def _stopped_write(self, plan_id: str) -> FieldEffectOperation | None:
+        """The write, if it stopped on a retried failure and is still current,
+        each member's decision included."""
+        row = self._connection.execute(
+            "SELECT effect.document FROM field_effects effect WHERE effect.plan_id=? AND "
+            + _RETRIED_STALE_SQL
+            + " AND "
+            + _STOPPED_WRITE_CURRENT_SQL,
+            (plan_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        operation = FieldEffectOperation.from_json(row[0])
+        if not all(
+            self._connection.execute(
+                "SELECT current FROM field_effect_authorities WHERE decision_id=?",
+                (member.authority.decision_id,),
+            ).fetchone()
+            == (1,)
+            for member in (operation.plan, operation.plan.subtitle_plan())
+            if member is not None
+        ):
+            return None
+        return operation
+
+    def _retry_stopped_write(
+        self, operation: FieldEffectOperation, changed_at: int
+    ) -> FieldEffectOperation:
+        """Make a stopped write retryable for one send, in the caller's
+        transaction. It keeps its plan and history, as a connection's revive
+        does; its next claim spends its last attempt, so a round sends once."""
+        # A retry the stop interrupted keeps its failure, as a connection's
+        # revive does (#1402): a send whose outcome is unknown is read back
+        # before anything is sent again.
+        interrupted = json.loads(
+            self._connection.execute(
+                "SELECT document FROM field_effect_events WHERE plan_id=? "
+                "ORDER BY sequence DESC LIMIT 1 OFFSET 1",
+                (operation.plan.plan_id,),
+            ).fetchone()[0]
+        )
+        retried = replace(
+            operation,
+            state="retryable",
+            failure=interrupted["failure"]
+            if interrupted["state"] == "retryable"
+            else None,
+            attempt=2,
+            updated_at=max(changed_at, operation.updated_at),
+        )
+        self._update_field_effect(retried, "stale")
+        self._record_field_effect_event(retried, "retryable", retried.updated_at)
+        return retried
 
     def _forget_field_hold_steps(self, operation: FieldEffectOperation) -> None:
         """A verified write starts its fields' next hold at an hour (#2188).
@@ -2089,6 +2535,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _revoke_field_effect_authority_in_transaction(
         self,
@@ -2149,6 +2598,46 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             self._schedule_field_effect_cleanup(operation, changed_at)
         return len(rows)
 
+    def _keep_sent_for_readback(
+        self, operation: FieldEffectOperation, state: str, changed_at: int
+    ) -> bool:
+        """Keep a waiting plan whose request may have reached Audiobookshelf
+        for read-back instead of closing it unread (#2566).
+
+        A plan with an ``applying`` event moves to ``reconciling``
+        (``restart_readback``) with its targeted read pending, keeping its
+        attempt, claim token and history, as an upgrade run keeps one
+        (ADR-0108, #2200). Its decision's authority, and its subtitle
+        companion's, is then withdrawn, as the upgrade run withdraws every
+        authority after its keep: its case never authorizes it again, so its
+        read alone decides it, a lost connection keeps that read waiting, it
+        is never sent again, and no other plan writes the field before that
+        read settles. Whether it was kept.
+        """
+        if (
+            self._connection.execute(
+                "SELECT 1 FROM field_effect_events WHERE plan_id=? "
+                "AND kind='applying' LIMIT 1",
+                (operation.plan.plan_id,),
+            ).fetchone()
+            is None
+        ):
+            return False
+        kept = operation.transition(
+            "reconciling", at=changed_at, failure="restart_readback"
+        )
+        self._update_field_effect(kept, state)
+        self._record_field_effect_event(kept, "reconciling", kept.updated_at)
+        self._upsert_field_effect_action(
+            kept, "targeted_read", "pending", 0, changed_at
+        )
+        for member in (kept.plan, kept.plan.subtitle_plan()):
+            if member is not None:
+                self._revoke_field_effect_authority_in_transaction(
+                    member.authority.decision_id, changed_at, required=False
+                )
+        return True
+
     def _supersede_waiting_consent_plans(
         self, connection: str, library: str, consent_id: str, changed_at: int
     ) -> int:
@@ -2194,8 +2683,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         generation's decision never authorizes again, while an owner's, a cover
         selection's or a description's does. A case an earlier activation
         retired and preparation never readmitted returns only as a new episode,
-        so it passes without ``reactivation`` (#1657). The caller's transaction
-        owns the outcome (#1599).
+        so it passes without ``reactivation`` (#1657). A plan whose request
+        may have reached Audiobookshelf is kept for its read-back instead,
+        never sent again (#2566). The caller's transaction owns the outcome
+        (#1599). The count is of the plans closed.
         """
         statement = (
             _RETIRED_CASE_WAITING_SQL
@@ -2208,7 +2699,19 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 statement, (connection, library, work_id, review_case_id)
             ).fetchall()
             for document, state in rows:
-                operation = FieldEffectOperation.from_json(document).transition(
+                waiting = FieldEffectOperation.from_json(document)
+                # A keep's revocation may already have closed a later row of
+                # the same decision.
+                if self._connection.execute(
+                    "SELECT state FROM field_effects WHERE plan_id=?",
+                    (waiting.plan.plan_id,),
+                ).fetchone() != (state,):
+                    continue
+                # One that may have reached Audiobookshelf is read back, never
+                # closed unread (#2566).
+                if self._keep_sent_for_readback(waiting, state, changed_at):
+                    continue
+                operation = waiting.transition(
                     "superseded", at=changed_at, failure="authority_superseded"
                 )
                 self._update_field_effect(operation, state)
@@ -2216,7 +2719,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     operation, "superseded", operation.updated_at
                 )
                 self._schedule_field_effect_cleanup(operation, changed_at)
-            closed += len(rows)
+                closed += 1
         return closed
 
     def _supersede_displaced_case_waiting_plans(
@@ -2302,6 +2805,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def schedule_field_effect_reconciliation(
@@ -2336,6 +2842,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def complete_field_effect_reconciliation(
@@ -2383,6 +2892,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def claim_next_field_effect_action(
@@ -2428,6 +2940,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def complete_forward_reevaluation(self, action_id: str, changed_at: int) -> None:
@@ -2451,6 +2966,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def field_effect_cleanup_pending(self, plan_id: str) -> bool:
@@ -2474,16 +2992,27 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     @local_operation
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]:
+        """Writes a restart settles; `interrupted`, only those claimed or
+        sent with no outcome recorded, which a failed pass can leave (#2623)."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
         unserved, parameters = _unserved_readback_sql(served)
+        states = (
+            "('claimed','applying')"
+            if interrupted
+            else "('claimed','applying','reconciling')"
+        )
         return tuple(
             row[0]
             for row in self._connection.execute(
                 "SELECT plan.plan_id FROM field_effects plan "
-                "WHERE plan.state IN ('claimed','applying','reconciling') "
+                "WHERE plan.state IN " + states + " "
                 "AND NOT " + _READBACK_WAITING_SQL + " AND NOT " + unserved + " "
                 "ORDER BY plan.updated_at,plan.plan_id LIMIT ?",
                 (*parameters, limit),
@@ -2509,6 +3038,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         except (sqlite3.Error, FieldEffectError) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def fail_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
@@ -2530,6 +3062,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def set_field_effect_paused(self, paused: bool, changed_at: int) -> None:
@@ -2546,6 +3081,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def field_effect_paused(self) -> bool:

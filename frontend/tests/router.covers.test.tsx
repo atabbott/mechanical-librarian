@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, UncertainMutationError } from '../src/api/http'
+import { picksNotReady } from '../src/coverPicks'
 import { formatClock } from '../src/dates'
 import type { TasteSection } from '../src/tasteSections'
 import { savedDocument, view as settingsView } from './settingsFixtures'
@@ -161,6 +162,25 @@ const work = (
   ...extra,
 })
 const counts = { decide: 2, kept: 1, switched: 2, all: 5 }
+// Switched's Show options as the server names them over the tab (#2383):
+// here the tab is the page's rows, its versions newest first and each
+// reason with its first row's medium.
+const showOptions = (items: readonly CoverWorkView[]): CoversView['show_options'] => {
+  const versions = new Set<number>()
+  const reasons = new Map<string, CoverWorkView['media_kind']>()
+  for (const item of items) {
+    if (item.switched?.taste) versions.add(item.switched.taste.version)
+    const reason = item.switched?.reason
+    if (reason && !reasons.has(reason)) reasons.set(reason, item.media_kind)
+  }
+  return {
+    versions: [...versions].sort((left, right) => right - left),
+    reasons: [...reasons].map(([reason, media_kind]) => ({
+      reason: reason as NonNullable<NonNullable<CoverWorkView['switched']>['reason']>,
+      media_kind,
+    })),
+  }
+}
 const page = (
   view: CoverTab,
   items: CoverWorkView[],
@@ -173,9 +193,16 @@ const page = (
   page: 1,
   previous_cursor: null,
   query: null,
-  schema_version: 'review-covers-v4',
+  schema_version: 'review-covers-v5',
+  show_options: view === 'switched' ? showOptions(items) : null,
   view,
 })
+// Whether the server's Show keeps a switch: its taste profile version or its
+// recorded reason (#2383).
+const showKeeps = (item: CoverWorkView, show: string) =>
+  show.startsWith('taste-')
+    ? `taste-${String(item.switched?.taste?.version)}` === show
+    : item.switched?.reason === show
 
 const coversHttp = (pages: Partial<Record<CoverTab, CoversView>>) => {
   const http = createHttp()
@@ -187,9 +214,16 @@ const coversHttp = (pages: Partial<Record<CoverTab, CoversView>>) => {
     getSettings: vi.fn<ReviewHttp['getSettings']>(async () => settingsView()),
     getCovers: vi.fn<ReviewHttp['getCovers']>(async (view, at) => {
       const tabPage = pages[view] ?? page(view, [])
+      const show = at?.show
       return at?.cover
-        ? { ...tabPage, items: tabPage.items.filter((item) => item.review_case_id === at.cover) }
-        : tabPage
+        ? {
+            ...tabPage,
+            items: tabPage.items.filter((item) => item.review_case_id === at.cover),
+            show_options: null,
+          }
+        : show
+          ? { ...tabPage, items: tabPage.items.filter((item) => showKeeps(item, show)) }
+          : tabPage
     }),
     getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) =>
       coverDetail(id, titles[id] ?? id),
@@ -219,6 +253,23 @@ const decide = page('decide', [work('case-1', 'proposal'), work('case-2', 'choic
 const expectUnderChoices = (line: HTMLElement, question = 'Which cover should this work use?') => {
   const group = screen.getByRole('radiogroup', { name: question })
   expect(group.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+}
+// Holds the next Reload's successor read open; the returned call answers it.
+const lateSuccessor = (http: ReturnType<typeof coversHttp>) => {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  http.getCaseSuccessor.mockImplementationOnce(async () => {
+    await gate
+    return 'case-9'
+  })
+  return async () => {
+    await act(async () => {
+      release()
+      await gate
+    })
+  }
 }
 const chooseOther = async (user: ReturnType<typeof userEvent.setup>) => {
   const group = await screen.findByRole('radiogroup', { name: 'Which cover should this work use?' })
@@ -590,6 +641,53 @@ describe('Covers view (#1633)', () => {
     const heading = await screen.findByRole('heading', { level: 2, name: 'First Book' })
     await waitFor(() => expect(heading).toHaveFocus())
     expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1')
+  })
+
+  // A late Reload answer follows the replacement only while the book it was
+  // asked for is still open, as a decision's answer does (#2241).
+
+  it('leaves the book opened since when a Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({
+      decide: page('decide', [...decide.items, work('case-3', 'choice')]),
+    })
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=decide&cover=case-1', http)
+    await chooseOther(user)
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    await user.click(screen.getByRole('button', { name: /^Third Book/u }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-3'))
+    await answer()
+    expect(router.state.location.search.cover).toBe('case-3')
+    expect(screen.getByRole('heading', { level: 2, name: 'Third Book' })).toBeVisible()
+  })
+
+  it('leaves the page turned to when a Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({})
+    const first = page('decide', [work('case-1', 'choice'), work('case-2', 'choice')], 'cursor-2')
+    const second = { ...page('decide', [work('case-3', 'choice')]), page: 2 }
+    http.getCovers.mockImplementation(async (view, at) =>
+      at?.cursor === 'cursor-2' ? second : view === 'decide' ? first : page(view, []),
+    )
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&cover=case-1', http)
+    await chooseOther(user)
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    const side = document.querySelector<HTMLElement>('.covers-side')
+    if (!side) throw new Error('the Covers list is required')
+    await user.click(within(side).getByRole('button', { name: /Next/u }))
+    await within(side).findByRole('button', { name: /^Third Book/u })
+    await waitFor(() => expect(router.state.location.search.cursor).toBe('cursor-2'))
+    const shown = router.state.location.search.cover
+    expect(shown).not.toBe('case-1')
+    await answer()
+    expect(router.state.location.search).toMatchObject({ cursor: 'cursor-2' })
+    expect(router.state.location.search.cover).toBe(shown)
   })
 
   it('says when no answer came back', async () => {
@@ -1117,7 +1215,10 @@ describe('Covers view (#1633)', () => {
     const { router } = renderRoute('/library?lens=all&view=covers&tab=kept', http)
     const box = await screen.findByRole('searchbox', { name: 'Search title or author' })
     await user.type(box, 'second{Enter}')
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'second' }))
+    // A loaded full run can take over the default second to type and search (#2290).
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'second' }), {
+      timeout: 3_000,
+    })
     const next = screen.getByRole('button', { name: /Next/u })
     expect(next).toHaveAttribute('aria-disabled', 'true')
     // The cursor on screen is the last search's, so Next waits for the new one.
@@ -1693,6 +1794,196 @@ describe('Measured cover rules (#1363)', () => {
     expect(router.state.location.search).toMatchObject({ tab: 'all', cover: 'case-1' })
   })
 
+  it('asks the server for the whole list Show keeps, from its first page (#2383)', async () => {
+    const user = userEvent.setup()
+    // The page holds below_floor switches only; the tab also holds a sharper
+    // copy past this page, which the options name.
+    const first = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    const switched = {
+      ...first,
+      next_cursor: 'page-2',
+      show_options: {
+        versions: [],
+        reasons: [
+          { reason: 'below_floor' as const, media_kind: 'epub' as const },
+          { reason: 'sharper_copy' as const, media_kind: 'epub' as const },
+        ],
+      },
+    }
+    const http = coversHttp({ switched })
+    const later = switchedFor('case-3', 'sharper_copy')
+    http.getCovers.mockImplementation(async (view, at) =>
+      view === 'switched' && at?.show === 'sharper_copy'
+        ? { ...switched, items: [later], next_cursor: null }
+        : view === 'switched'
+          ? switched
+          : page(view, []),
+    )
+    const { router } = renderRoute(
+      '/library?lens=all&view=covers&tab=switched&cursor=page-1&q=book',
+      http,
+    )
+    await shownSwitched()
+    expect(screen.getByRole('button', { name: /Next/u })).toBeVisible()
+    await user.click(screen.getByRole('combobox', { name: 'Show' }))
+    // A fault on no row of this page is listed: the options are the tab's.
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'All',
+      'Sharper copy available',
+      'Under 300 px',
+    ])
+    await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
+    // A new Show keeps the search and starts at the first page.
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        lens: 'all',
+        view: 'covers',
+        tab: 'switched',
+        q: 'book',
+        show: 'sharper_copy',
+      }),
+    )
+    expect(http.getCovers).toHaveBeenCalledWith(
+      'switched',
+      { q: 'book', show: 'sharper_copy' },
+      expect.anything(),
+      expect.anything(),
+    )
+    const row = await shownSwitched()
+    expect(within(row).getByRole('link', { name: 'Third Book' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Show' })).toHaveTextContent(
+      'Sharper copy available',
+    )
+    // The pager follows what Show keeps: one page here.
+    expect(screen.queryByRole('button', { name: /Next/u })).toBeNull()
+    // Changing tab drops Show.
+    const tabs = screen.getByRole('navigation', { name: 'Cover views' })
+    await user.click(within(tabs).getByRole('button', { name: /^Kept/u }))
+    await waitFor(() => expect(router.state.location.search.tab).toBe('kept'))
+    expect(router.state.location.search.show).toBeUndefined()
+  })
+
+  it('keeps the open switch when Show keeps it, and All keeps any', async () => {
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'sharper_copy'),
+    ])
+    const { router } = renderRoute(
+      '/library?lens=all&view=covers&tab=switched&cover=case-2',
+      coversHttp({ switched }),
+    )
+    await shownSwitched('Second Book')
+    await user.click(screen.getByRole('combobox', { name: 'Show' }))
+    await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
+    await waitFor(() => expect(router.state.location.search.show).toBe('sharper_copy'))
+    expect(router.state.location.search.cover).toBe('case-2')
+    await user.click(screen.getByRole('combobox', { name: 'Show' }))
+    await user.click(screen.getByRole('option', { name: 'All' }))
+    await waitFor(() => expect(router.state.location.search.show).toBeUndefined())
+    expect(router.state.location.search.cover).toBe('case-2')
+  })
+
+  it('closes a switch picked from the last list once a new Show leaves it out', async () => {
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'sharper_copy'),
+    ])
+    const http = coversHttp({ switched })
+    const served = http.getCovers.getMockImplementation()
+    if (!served) throw new Error('a Covers double is required')
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    // The filtered page is slow; a book read on its own is not filtered.
+    http.getCovers.mockImplementation(async (view, at, ...rest) => {
+      if (view === 'switched' && at?.show && !at.cover) await gate
+      return served(view, at, ...rest)
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    await shownSwitched()
+    await user.click(screen.getByRole('combobox', { name: 'Show' }))
+    await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
+    await waitFor(() => expect(router.state.location.search.show).toBe('sharper_copy'))
+    // The last list stays while the new one reads; a row of it is picked.
+    await shownSwitched('First Book')
+    expect(router.state.location.search.cover).toBe('case-1')
+    await act(async () => {
+      release()
+      await gate
+    })
+    await waitFor(() => expect(router.state.location.search.cover).toBeUndefined())
+    const row = await shownSwitched()
+    expect(within(row).getByRole('link', { name: 'Second Book' })).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'First Book' })).toBeNull()
+  })
+
+  it('leaves the open switch where it is when Show changes before its Keep answers', async () => {
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-2', 'sharper_copy'),
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-3', 'sharper_copy'),
+    ])
+    const http = coversHttp({ switched })
+    const recorded = http.recordDecision.getMockImplementation()
+    if (!recorded) throw new Error('a decision double is required')
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.recordDecision.mockImplementationOnce(async (...args) => {
+      await gate
+      return recorded(...args)
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched&cover=case-2', http)
+    const row = await shownSwitched('Second Book')
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+    // Show keeps the open switch, so it stays open.
+    await user.click(screen.getByRole('combobox', { name: 'Show' }))
+    await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
+    await waitFor(() => expect(router.state.location.search.show).toBe('sharper_copy'))
+    await act(async () => {
+      release()
+      await gate
+    })
+    expect(await screen.findByText('Kept Second Book.')).toBeVisible()
+    // The answer moves nothing: the next book is in a list the decision never saw.
+    expect(router.state.location.search.cover).toBe('case-2')
+  })
+
+  it('replaces a Show the options no longer hold with All', async () => {
+    const switched = page('switched', [switchedFor('case-1', 'below_floor')])
+    const { router } = renderRoute(
+      '/library?lens=all&view=covers&tab=switched&show=sharper_copy',
+      coversHttp({ switched }),
+    )
+    await waitFor(() => expect(router.state.location.search.show).toBeUndefined())
+    // Replaced, so Back does not return to the empty Show.
+    expect(router.history.length).toBe(1)
+    const row = await shownSwitched()
+    expect(within(row).getByRole('link', { name: 'First Book' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Show' })).toHaveTextContent('All')
+  })
+
+  it.each([
+    ['decide', 'taste-3'],
+    ['kept', 'below_floor'],
+    ['switched', 'bogus'],
+  ])('never sends a Show the address may not hold, under %s with %s', async (tab, show) => {
+    const http = coversHttp({ switched: page('switched', [switchedFor('case-1', 'below_floor')]) })
+    renderRoute(`/library?lens=all&view=covers&tab=${tab}&show=${show}`, http)
+    await waitFor(() => expect(http.getCovers).toHaveBeenCalled())
+    for (const call of http.getCovers.mock.calls) expect(call[1]).not.toHaveProperty('show')
+    expect(screen.queryByText("This page isn't available.")).toBeNull()
+  })
+
   it('moves focus to the next switch after a Keep on the row shown with nothing open', async () => {
     wideScreen()
     const user = userEvent.setup()
@@ -1746,6 +2037,269 @@ describe('Measured cover rules (#1363)', () => {
     // The answer is recorded, but the search keeps the row it shows.
     expect(router.state.location.search.cover).toBe('case-3')
     expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()
+  })
+
+  // Switched can show its first row with no book named in the address: a
+  // Reload there follows the replacement while that row is still shown, and
+  // a late one leaves a new search alone (#2241).
+  const unnamedSwitched = () => {
+    wideScreen()
+    const before = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    const http = coversHttp({ switched: before })
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    return { before, http }
+  }
+  const reloadUnnamed = async (user: ReturnType<typeof userEvent.setup>, row: HTMLElement) => {
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    await user.click(await within(row).findByRole('button', { name: 'Reload' }))
+  }
+
+  it('follows a Switched Reload to its replacement while the row is still shown (#2241)', async () => {
+    const user = userEvent.setup()
+    const { http } = unnamedSwitched()
+    http.getCaseSuccessor.mockResolvedValue('case-9')
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    const row = await shownSwitched()
+    expect(router.state.location.search.cover).toBeUndefined()
+    // The page read after Reload holds the replacement, so it stays open.
+    const after = page('switched', [
+      switchedFor('case-9', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    http.getCovers.mockImplementation(async (view) =>
+      view === 'switched' ? after : page(view, []),
+    )
+    await reloadUnnamed(user, row)
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-9'))
+    expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1')
+  })
+
+  it('leaves a new search as it is when a Switched Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const { before, http } = unnamedSwitched()
+    const found = { ...page('switched', [switchedFor('case-3', 'below_floor')]), query: 'third' }
+    http.getCovers.mockImplementation(async (view, at) =>
+      view !== 'switched' ? page(view, []) : at?.q === 'third' ? found : before,
+    )
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.getCaseSuccessor.mockImplementationOnce(async () => {
+      await gate
+      return 'case-9'
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    const row = await shownSwitched()
+    expect(router.state.location.search.cover).toBeUndefined()
+    await reloadUnnamed(user, row)
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    const box = screen.getByRole('searchbox', { name: 'Search title or author' })
+    await user.type(box, 'third{Enter}')
+    await waitFor(() => expect(router.state.location.search.q).toBe('third'))
+    // The search shows its first row, still with no book named.
+    const shown = () => document.querySelector<HTMLElement>('li.covers-switched-row')
+    await waitFor(() => expect(shown()).toHaveTextContent('Third Book'))
+    expect(router.state.location.search.cover).toBeUndefined()
+    await act(async () => {
+      release()
+      await gate
+    })
+    expect(router.state.location.search.cover).toBeUndefined()
+    expect(shown()).toHaveTextContent('Third Book')
+  })
+
+  // A new search or page shows the last one's rows until it reads; a late
+  // answer in that time still leaves it alone (#2241).
+  it.each([
+    ['search', 'q'],
+    ['page', 'cursor'],
+  ] as const)(
+    'leaves a new %s still reading when a Switched Reload answers late (#2241)',
+    async (move, key) => {
+      const user = userEvent.setup()
+      const { http } = unnamedSwitched()
+      const first = page(
+        'switched',
+        [switchedFor('case-1', 'below_floor'), switchedFor('case-2', 'below_floor')],
+        'cursor-2',
+      )
+      const next = { ...page('switched', [switchedFor('case-3', 'below_floor')]), page: 2 }
+      let read: () => void = () => undefined
+      const reading = new Promise<void>((resolve) => {
+        read = resolve
+      })
+      http.getCovers.mockImplementation(async (view, at) => {
+        if (view !== 'switched') return page(view, [])
+        if (at?.q === 'third' || at?.cursor === 'cursor-2') {
+          await reading
+          return next
+        }
+        return first
+      })
+      let release: () => void = () => undefined
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      http.getCaseSuccessor.mockImplementationOnce(async () => {
+        await gate
+        return 'case-9'
+      })
+      const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+      await reloadUnnamed(user, await shownSwitched())
+      await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+      if (move === 'search')
+        await user.type(
+          screen.getByRole('searchbox', { name: 'Search title or author' }),
+          'third{Enter}',
+        )
+      else {
+        const side = document.querySelector<HTMLElement>('.covers-side')
+        if (!side) throw new Error('the Covers list is required')
+        await user.click(within(side).getByRole('button', { name: /Next/u }))
+      }
+      await waitFor(() => expect(router.state.location.search[key]).toBeDefined())
+      await act(async () => {
+        release()
+        await gate
+      })
+      expect(router.state.location.search.cover).toBeUndefined()
+      await act(async () => {
+        read()
+        await reading
+      })
+      await waitFor(() =>
+        expect(document.querySelector('li.covers-switched-row')).toHaveTextContent('Third Book'),
+      )
+      expect(router.state.location.search.cover).toBeUndefined()
+    },
+  )
+
+  it('follows a Switched Reload when the owner picks that same row meanwhile (#2241)', async () => {
+    const user = userEvent.setup()
+    const { http } = unnamedSwitched()
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    await reloadUnnamed(user, await shownSwitched())
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    const side = document.querySelector<HTMLElement>('.covers-side')
+    if (!side) throw new Error('the Covers list is required')
+    await user.click(within(side).getByRole('button', { name: /^First Book/u }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-1'))
+    // The page read after Reload holds the replacement, so it stays open.
+    const after = page('switched', [
+      switchedFor('case-9', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    http.getCovers.mockImplementation(async (view) =>
+      view === 'switched' ? after : page(view, []),
+    )
+    await answer()
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-9'))
+  })
+
+  it('leaves the list a narrowed window shows when a Switched Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const { http } = unnamedSwitched()
+    // Wide at first; then narrow, where no row shows until one is picked.
+    let compact = false
+    const changes = new Set<() => void>()
+    vi.stubGlobal(
+      'matchMedia',
+      (query: string) =>
+        ({
+          get matches() {
+            return compact && query === '(max-width: 1024px)'
+          },
+          media: query,
+          addEventListener: (_: string, change: () => void) => changes.add(change),
+          removeEventListener: (_: string, change: () => void) => changes.delete(change),
+        }) as unknown as MediaQueryList,
+    )
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    await reloadUnnamed(user, await shownSwitched())
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    act(() => {
+      compact = true
+      for (const change of changes) change()
+    })
+    // The stylesheet hides the row there; jsdom applies none, so the address
+    // is what says the list stays.
+    await answer()
+    expect(router.state.location.search.cover).toBeUndefined()
+  })
+
+  it('leaves a search still being typed when a Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({ decide })
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=decide&cover=case-1', http)
+    await chooseOther(user)
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    const box = screen.getByRole('searchbox', { name: 'Search title or author' })
+    // The answer lands before the typed text reaches the address.
+    await user.type(box, 'sec')
+    await answer()
+    expect(router.state.location.search.cover).not.toBe('case-9')
+    await waitFor(() => expect(router.state.location.search.q).toBe('sec'))
+    expect(router.state.location.search.cover).toBeUndefined()
+    expect(box).toHaveValue('sec')
+  })
+
+  it('leaves the row Show moved to when a Switched Reload answers late (#2241)', async () => {
+    wideScreen()
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-1', 'sharper_copy'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    const http = coversHttp({ switched })
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.getCaseSuccessor.mockImplementationOnce(async () => {
+      await gate
+      return 'case-9'
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    const shown = () => document.querySelector<HTMLElement>('li.covers-switched-row')
+    const showOnly = async (name: string) => {
+      await user.click(screen.getByRole('combobox', { name: 'Show' }))
+      await user.click(screen.getByRole('option', { name }))
+    }
+    await waitFor(() => expect(shown()).toHaveTextContent('First Book'))
+    await showOnly('Under 300 px')
+    await waitFor(() => expect(shown()).toHaveTextContent('Second Book'))
+    const row = shown()
+    if (!row) throw new Error('the switched row is required')
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    // The page read after Reload holds the replacement.
+    const after = page('switched', [
+      switchedFor('case-1', 'sharper_copy'),
+      switchedFor('case-9', 'below_floor'),
+    ])
+    http.getCovers.mockImplementation(async (view) =>
+      view === 'switched' ? after : page(view, []),
+    )
+    await user.click(await within(row).findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-2'))
+    await showOnly('All')
+    await waitFor(() => expect(shown()).toHaveTextContent('First Book'))
+    expect(router.state.location.search.cover).toBeUndefined()
+    await act(async () => {
+      release()
+      await gate
+    })
+    expect(router.state.location.search.cover).toBeUndefined()
+    expect(shown()).toHaveTextContent('First Book')
   })
 
   it('shows a suggestion To decide with its fault and no filter', async () => {
@@ -1920,14 +2474,20 @@ describe('Covers → Taste profile (#1372)', () => {
     expect(screen.getByText(/Set up the taste profile model in/u)).toBeVisible()
   })
 
+  // The set the picks walk, `count` works ready (#2384).
+  const readySet = (count: number) => async () => ({
+    items: Array.from({ length: count }, (_, at) => work(`case-${String(at + 1)}`, 'kept')),
+    schema_version: 'review-cover-calibration-v3' as const,
+  })
+
   it.each([0, 1, 24])(
     'says how many picks are saved, %i of 25, and offers Start',
     async (chosen) => {
       const user = userEvent.setup()
       const http = {
         ...tasteHttp(tasteView({ chosen })),
-        // The set is still being read, so the picks stay open.
-        getCoverCalibration: vi.fn(() => new Promise<never>(() => undefined)),
+        // Exactly the picks still owed are ready (#2384).
+        getCoverCalibration: vi.fn(readySet(25 - chosen)),
       }
       const { router } = renderRoute(tasteRoute, http)
       const empty = (await screen.findByRole('heading', { name: 'No taste profile yet' })).closest(
@@ -1939,7 +2499,8 @@ describe('Covers → Taste profile (#1372)', () => {
         expect(within(empty).getByText(`${String(chosen)} of 25 picks saved.`)).toBeVisible()
       else expect(within(empty).queryByText(/picks saved/u)).toBeNull()
       expect(screen.queryByText(/You have chosen/u)).toBeNull()
-      await user.click(within(empty).getByRole('button', { name: 'Start 25 picks' }))
+      expect(within(empty).queryByText(/You can start when/u)).toBeNull()
+      await user.click(await within(empty).findByRole('button', { name: 'Start 25 picks' }))
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'covers', tab: 'picks' })
       expect(await screen.findByRole('heading', { name: 'Pick the cover you like' })).toHaveFocus()
     },
@@ -1964,6 +2525,73 @@ describe('Covers → Taste profile (#1372)', () => {
       expect(within(empty).getAllByText(/picks saved/u)).toHaveLength(1)
     },
   )
+
+  it.each([
+    [0, 24, 'You can start when 25 works have two different covers to pick from.'],
+    [10, 14, 'You can start when 15 works have two different covers to pick from.'],
+    [24, 0, 'You can start when 1 work has two different covers to pick from.'],
+  ])(
+    'says Start appears later in its place while %i picks are saved and %i works are ready',
+    async (chosen, count, line) => {
+      const http = {
+        ...tasteHttp(tasteView({ chosen })),
+        getCoverCalibration: vi.fn(readySet(count)),
+      }
+      renderRoute(tasteRoute, http)
+      const empty = (await screen.findByRole('heading', { name: 'No taste profile yet' })).closest(
+        'section',
+      )
+      if (!empty) throw new Error('the empty state is required')
+      expect(await within(empty).findByText(line)).toBeVisible()
+      expect(picksNotReady(25 - chosen)).toBe(line)
+      expect(within(empty).queryByRole('button', { name: 'Start 25 picks' })).toBeNull()
+      if (chosen > 0)
+        expect(within(empty).getByText(`${String(chosen)} of 25 picks saved.`)).toBeVisible()
+    },
+  )
+
+  it.each(['reads', 'fails'])('offers neither Start nor its line while the set %s', async (how) => {
+    const http = {
+      ...tasteHttp(tasteView()),
+      getCoverCalibration: vi.fn(() =>
+        how === 'reads'
+          ? new Promise<never>(() => undefined)
+          : Promise.reject(new ApiError(503, 'unavailable')),
+      ),
+    }
+    renderRoute(tasteRoute, http)
+    const empty = (await screen.findByRole('heading', { name: 'No taste profile yet' })).closest(
+      'section',
+    )
+    if (!empty) throw new Error('the empty state is required')
+    await waitFor(() => expect(http.getCoverCalibration).toHaveBeenCalled())
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(within(empty).queryByRole('button', { name: 'Start 25 picks' })).toBeNull()
+    expect(within(empty).queryByText(/You can start when/u)).toBeNull()
+  })
+
+  it('withdraws Start and says nothing when the set read again fails', async () => {
+    const http = {
+      ...tasteHttp(tasteView()),
+      getCoverCalibration: vi.fn<ReviewHttp['getCoverCalibration']>(readySet(25)),
+    }
+    const { queryClient } = renderRoute(tasteRoute, http)
+    const empty = (await screen.findByRole('heading', { name: 'No taste profile yet' })).closest(
+      'section',
+    )
+    if (!empty) throw new Error('the empty state is required')
+    expect(await within(empty).findByRole('button', { name: 'Start 25 picks' })).toBeVisible()
+    http.getCoverCalibration.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['covers', 'calibration'] })
+    })
+    await waitFor(() =>
+      expect(within(empty).queryByRole('button', { name: 'Start 25 picks' })).toBeNull(),
+    )
+    expect(within(empty).queryByText(/You can start when/u)).toBeNull()
+  })
 
   it('says nothing of the count after an upgrade until a new pick is saved', async () => {
     const http = {
@@ -2232,8 +2860,8 @@ describe('Covers → Taste profile (#1372)', () => {
     if (!versions) throw new Error('the Versions section is required')
     const rows = within(versions).getAllByRole('listitem')
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringMatching(/^Version 2 \(in use\) Built .+ from 31 decisions$/u),
-      expect.stringMatching(/^Version 1 Built .+ from 25 decisions$/u),
+      expect.stringMatching(/^Version 2 \(in use\) Built .+ from 31 choices$/u),
+      expect.stringMatching(/^Version 1 Built .+ from 25 choices$/u),
     ])
   })
 })
@@ -2314,7 +2942,7 @@ describe('Covers → Taste profile edits (#1372 PR 2)', () => {
     ).toEqual([
       expect.stringMatching(/^Version 3 \(in use\) Edited \S.+$/u),
       expect.stringMatching(/^Version 2 Edited \S.+$/u),
-      expect.stringMatching(/^Version 1 Built .+ from 31 decisions$/u),
+      expect.stringMatching(/^Version 1 Built .+ from 31 choices$/u),
     ])
     expect(screen.getByText('Built').nextElementSibling?.textContent).toMatch(/\S/u)
   })
@@ -2841,8 +3469,18 @@ describe('Covers → Taste profile edits (#1372 PR 2)', () => {
 })
 
 describe("Covers' picks (#1372 PR 3)", () => {
-  const calibration = (ids: string[]) => ({
-    items: ids.map((id) => work(id, 'kept')),
+  // Start is offered only while the set holds the picks still owed (#2384):
+  // `ready` works in all, the named ones first, then works decided elsewhere
+  // since, which the walk passes over without a word.
+  const elsewhere = 'case-elsewhere-'
+  const calibration = (ids: string[], ready = ids.length) => ({
+    items: [
+      ...ids,
+      ...Array.from(
+        { length: Math.max(0, ready - ids.length) },
+        (_, at) => `${elsewhere}${String(at)}`,
+      ),
+    ].map((id) => work(id, 'kept')),
     schema_version: 'review-cover-calibration-v3' as const,
   })
   // Five cards: the current cover and four others, with the second others'
@@ -2878,15 +3516,28 @@ describe("Covers' picks (#1372 PR 3)", () => {
     ids: string[],
     chosen: number | (() => number) = 0,
     taste: Partial<TasteProfileView> = {},
+    ready?: number,
   ) => {
     const http = coversHttp({ decide })
+    const count = () => (typeof chosen === 'function' ? chosen() : chosen)
+    http.getCaseDetail.mockImplementation(async (id) => {
+      const value = coverDetail(id, titles[id] ?? id)
+      return id.startsWith(elsewhere)
+        ? {
+            ...value,
+            fields: value.fields.map((field) => ({ ...field, humanDecision: {} as never })),
+          }
+        : value
+    })
     return {
       ...http,
-      getCoverCalibration: vi.fn<ReviewHttp['getCoverCalibration']>(async () => calibration(ids)),
+      getCoverCalibration: vi.fn<ReviewHttp['getCoverCalibration']>(async () =>
+        calibration(ids, ready ?? 25 - Math.min(count(), 25)),
+      ),
       getTasteProfile: vi.fn<ReviewHttp['getTasteProfile']>(async () => ({
         schema_version: 'review-taste-profile-v5',
         configured: true,
-        chosen: typeof chosen === 'function' ? chosen() : chosen,
+        chosen: count(),
         since_upgrade: false,
         required: 25,
         daily_limit: 8,
@@ -2910,13 +3561,16 @@ describe("Covers' picks (#1372 PR 3)", () => {
   const question = 'Which cover do you like?'
 
   it.each([
-    ['configured, no profile, 0 picks', {}, true],
-    ['configured, no profile, 24 picks', { chosen: 24 }, true],
-    ['25 picks', { chosen: 25 }, false],
-    ['not configured', { configured: false }, false],
-    ['a profile exists', { profile: ready.profile, versions: ready.versions }, false],
-  ] as const)('offers Start on To decide when %s: %s', async (_name, taste, shown) => {
-    const http = picksHttp([], 0, taste)
+    ['configured, no profile, 0 picks, 25 ready', {}, 25, true],
+    ['configured, no profile, 24 picks, 1 ready', { chosen: 24 }, 1, true],
+    ['configured, no profile, 10 picks, 15 ready', { chosen: 10 }, 15, true],
+    ['configured, no profile, 0 picks, 24 ready', {}, 24, false],
+    ['configured, no profile, 10 picks, 14 ready', { chosen: 10 }, 14, false],
+    ['25 picks', { chosen: 25 }, 25, false],
+    ['not configured', { configured: false }, 25, false],
+    ['a profile exists', { profile: ready.profile, versions: ready.versions }, 25, false],
+  ] as const)('offers Start on To decide when %s: %s', async (_name, taste, count, shown) => {
+    const http = picksHttp([], 0, taste, count)
     renderRoute('/library?lens=all&view=covers', http)
     expect(await screen.findByRole('button', { name: /^First Book/u })).toBeVisible()
     await waitFor(() => expect(http.getTasteProfile).toHaveBeenCalled())
@@ -2941,6 +3595,46 @@ describe("Covers' picks (#1372 PR 3)", () => {
     expect(await screen.findByRole('button', { name: /^First Book/u })).toBeVisible()
     await waitFor(() => expect(http.getTasteProfile).toHaveBeenCalled())
     expect(screen.queryByText('Pick 25 covers to get suggestions')).toBeNull()
+  })
+
+  it('withdraws Start on To decide when the set read again fails', async () => {
+    const http = picksHttp([], 0, {}, 25)
+    const { queryClient } = renderRoute('/library?lens=all&view=covers', http)
+    const phrase = 'Pick 25 covers to get suggestions'
+    expect(await screen.findByRole('region', { name: phrase })).toBeVisible()
+    http.getCoverCalibration.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['covers', 'calibration'] })
+    })
+    await waitFor(() => expect(screen.queryByRole('region', { name: phrase })).toBeNull())
+    expect(await screen.findByRole('button', { name: /^First Book/u })).toBeVisible()
+  })
+
+  it('judges Start on the set read again when it is pressed during that read', async () => {
+    const user = userEvent.setup()
+    const http = picksHttp([], 0, {}, 25)
+    const { router, queryClient } = renderRoute('/library?lens=all&view=covers', http)
+    const entry = await screen.findByRole('region', { name: 'Pick 25 covers to get suggestions' })
+    let answer: () => void = () => undefined
+    http.getCoverCalibration.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve(calibration([], 24))
+        }),
+    )
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['covers', 'calibration'] })
+    })
+    await waitFor(() => expect(http.getCoverCalibration).toHaveBeenCalledTimes(2))
+    // The earlier answer still offers Start while the set reads again.
+    await user.click(within(entry).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.search.tab).toBe('picks'))
+    expect(screen.queryByRole('heading', { name: 'Pick the cover you like' })).toBeNull()
+    act(() => answer())
+    // One work fewer than the picks still owed: back to To decide, no picks shown.
+    await waitFor(() => expect(router.state.location.search.tab).toBe('decide'))
+    expect(screen.queryByRole('heading', { name: 'Pick the cover you like' })).toBeNull()
+    expect(http.recordDecision).not.toHaveBeenCalled()
   })
 
   it('offers no Start on another tab', async () => {
@@ -3181,14 +3875,47 @@ describe("Covers' picks (#1372 PR 3)", () => {
     await waitFor(() => expect(writing.closest('section')).toHaveFocus())
   })
 
-  it('says when no work has two different covers to pick from', async () => {
-    const http = picksHttp([])
+  it.each([
+    ['too few works are ready', 0, 24],
+    ['too few works are ready for the picks still owed', 10, 14],
+    ['no work is ready', 0, 0],
+  ])(
+    'sends a picks link back to To decide, offering no Start, when %s',
+    async (_name, chosen, count) => {
+      const http = picksHttp(['case-1'], chosen, {}, count)
+      const { router } = renderRoute(picksRoute, http)
+      await waitFor(() => expect(router.state.location.search.tab).toBe('decide'))
+      expect(screen.queryByRole('heading', { name: 'Pick the cover you like' })).toBeNull()
+      expect(await screen.findByRole('button', { name: /^First Book/u })).toBeVisible()
+      expect(screen.queryByText('Pick 25 covers to get suggestions')).toBeNull()
+      expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  it('sends a picks link back to To decide when the set cannot be read', async () => {
+    const http = picksHttp(['case-1'])
+    http.getCoverCalibration.mockRejectedValue(new ApiError(503, 'unavailable'))
     const { router } = renderRoute(picksRoute, http)
     await waitFor(() => expect(router.state.location.search.tab).toBe('decide'))
-    expect(
-      await screen.findByText('No works have two different covers to pick from yet.'),
-    ).toBeVisible()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toHaveFocus())
+    expect(await screen.findByRole('button', { name: /^First Book/u })).toBeVisible()
+    expect(screen.queryByText('Pick 25 covers to get suggestions')).toBeNull()
+  })
+
+  it('offers no Start, and no walkthrough, while too few works are ready or the set reads', async () => {
+    introSeen(false)
+    const reading = picksHttp([])
+    reading.getCoverCalibration.mockImplementation(() => new Promise<never>(() => undefined))
+    for (const http of [picksHttp([], 0, {}, 24), reading]) {
+      renderRoute('/library?lens=all&view=covers', http)
+      expect(await screen.findByRole('button', { name: /^First Book/u })).toBeVisible()
+      await waitFor(() => expect(http.getCoverCalibration).toHaveBeenCalled())
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      expect(screen.queryByText('Pick 25 covers to get suggestions')).toBeNull()
+      expect(screen.queryByRole('dialog', { name: 'Introduction' })).toBeNull()
+      cleanup()
+    }
   })
 
   it('reads the set once more when it runs out, then says so', async () => {
@@ -3525,11 +4252,15 @@ describe("Covers' picks (#1372 PR 3)", () => {
     }
   })
 
-  it('offers Reload when the set cannot be read', async () => {
+  it('offers Reload when the set cannot be read again', async () => {
     const user = userEvent.setup()
     const http = picksHttp(['case-1'])
+    const { queryClient } = renderRoute(picksRoute, http)
+    await screen.findByRole('heading', { level: 3, name: 'First Book' })
     http.getCoverCalibration.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
-    renderRoute(picksRoute, http)
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['covers', 'calibration'] })
+    })
     await user.click(await screen.findByRole('button', { name: 'Reload' }))
     expect(await screen.findByRole('heading', { level: 3, name: 'First Book' })).toBeVisible()
   })
@@ -4343,7 +5074,7 @@ describe('Switching by taste (#1372 part 5)', () => {
     renderRoute(tasteRoute, switchingHttp({}, settingsWith({}, 'file')))
     const group = await switchingGroup()
     expect(
-      await within(group).findByText('These settings are managed by deployment configuration.'),
+      await within(group).findByText('These settings are set in /data/config.json.'),
     ).toBeVisible()
     expect(within(group).getByRole('radio', { name: 'Suggest only' })).toBeDisabled()
     expect(within(group).getByRole('radio', { name: 'Automatic' })).toBeDisabled()

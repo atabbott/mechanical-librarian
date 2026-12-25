@@ -15,6 +15,7 @@ import math
 import os
 import re
 import sqlite3
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +88,10 @@ def _outcome(call: Callable[[], object]) -> object:
         return ("refused", type(error), str(error))
 
 
-def _pages(repository: SQLiteMetadataReportRepository) -> list[object]:
+def _pages(
+    repository: SQLiteMetadataReportRepository,
+    queries: tuple[tuple[str | None, str, int, int, int], ...] = QUERIES,
+) -> list[object]:
     application = ContinuousGuardedApplication(
         repository,
         {},
@@ -111,19 +115,23 @@ def _pages(repository: SQLiteMetadataReportRepository) -> list[object]:
             )
         )
 
-    return [read(query) for query in QUERIES]
+    return [read(query) for query in queries]
 
 
-def _full_witness(path: Path) -> activity_facts._Snapshot:
+def _facts_path(path: Path) -> Path:
+    """A new facts file beside the application database ``path``."""
+    return path.with_name(f"facts-{uuid.uuid4().hex}.sqlite")
+
+
+def _full_witness(path: Path) -> activity_facts._Contents:
     """Witness every row of the current bytes, independent of any projection."""
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    facts = _facts_path(path)
+    store = ActivityFactStore(facts)
     try:
-        connection.execute("BEGIN")
-        snapshot = ActivityFactStore().refresh(connection, lambda *_: {})
-        assert snapshot is not None
-        return snapshot
+        return _witness_refresh(store, path)
     finally:
-        connection.close()
+        store.close()
+        facts.unlink(missing_ok=True)
 
 
 @dataclass
@@ -134,10 +142,10 @@ class _Ledger:
     canonical: SQLiteMetadataReportRepository
     store: ActivityFactStore
 
-    def snapshot(self) -> activity_facts._Snapshot:
-        snapshot = self.store.snapshot()
-        assert snapshot is not None
-        return snapshot
+    def snapshot(self) -> activity_facts._Contents:
+        contents = self.store.contents()
+        assert contents is not None
+        return contents
 
     def commit(self) -> None:
         """Move the revision with an ordinary commit to a mutable source."""
@@ -170,19 +178,26 @@ class _Ledger:
             assert current.witnesses == full.witnesses
             assert current.marks == full.marks
             assert set(current.witnesses) == set(_TABLES)
-            fresh = ActivityFactStore()
+            facts = _facts_path(self.path)
+            fresh = ActivityFactStore(facts)
             borrower = open_repository(
                 self.path, create=False, authority=self.root.authority
             )
             try:
                 borrower.configure_activity_page_reader(fresh)
+                borrower.initialize_activity_facts()
                 assert _pages(borrower) == _pages(self.canonical)
-                rebuilt = fresh.snapshot()
+                rebuilt = fresh.contents()
                 assert rebuilt is not None
                 assert current.facts == rebuilt.facts
                 assert current.ordered == rebuilt.ordered
             finally:
                 borrower.close()
+                fresh.close()
+                facts.unlink(missing_ok=True)
+
+    def new_store(self) -> ActivityFactStore:
+        return ActivityFactStore(_facts_path(self.path))
 
     def admitted_rows(self) -> int:
         return sum(count for _, count in self.snapshot().marks.values())
@@ -220,10 +235,11 @@ def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Ledger]
     path = tmp_path / "activity.sqlite"
     reader = open_repository(path, create=False, authority=root.authority)
     canonical = open_repository(path, create=False, authority=root.authority)
-    store = ActivityFactStore()
+    store = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader.configure_activity_page_reader(store)
     value = _Ledger(path, root, reader, canonical, store)
     try:
+        reader.initialize_activity_facts()
         value.read()
         value.assert_exact()
         yield value
@@ -354,9 +370,9 @@ def test_supported_inserts_are_admitted_incrementally_and_exactly(
         before.marks["human_decision_events"][0] + 3,
         before.marks["human_decision_events"][1] + 3,
     )
-    # Retained rows keep their admitted witness objects.
+    # Retained rows keep their admitted witnesses.
     for key, witness in before.witnesses["field_effect_events"].items():
-        assert after.witnesses["field_effect_events"][key] is witness
+        assert after.witnesses["field_effect_events"][key] == witness
 
 
 def test_insert_or_replace_silent_delete_is_detected_at_the_next_refresh(
@@ -531,23 +547,32 @@ def test_in_place_change_is_detected_by_the_rolling_sweep_within_its_bound(
 def test_clean_unchanged_reads_advance_only_the_cursor(
     ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A clean idle slice keeps the published object, its version and facts."""
+    """A clean idle slice keeps the published version and facts; it renders
+    only the next few stored facts again, and they agree (ADR-0117)."""
     ledger.commit()
     ledger.read()
     published = ledger.snapshot()
     projection = ledger.reader._field_effect_activity
     stamp = projection._activity_fact_stamp
-    projected: list[object] = []
-    monkeypatch.setattr(
-        projection, "_project_activity_facts", lambda *args: projected.append(args)
-    )
+    projected: list[set[object]] = []
+    project = projection._project_activity_facts
+
+    def recorded(candidates: set[activity_facts.Candidate]) -> object:
+        projected.append(set(candidates))
+        return project(candidates)
+
+    monkeypatch.setattr(projection, "_project_activity_facts", recorded)
     for _ in range(math.ceil(ledger.admitted_rows() / SLICE) + 1):
         before = ledger.store._cursor
         ledger.read()
         assert ledger.store._cursor != before
-        assert ledger.snapshot() is published
+        assert ledger.snapshot().version == published.version
         assert projection._activity_fact_stamp == stamp
-    assert not projected
+    assert projected
+    for candidates in projected:
+        assert len(candidates) <= activity_facts._RERENDER_FACTS
+        assert candidates <= published.facts.keys()
+    assert ledger.snapshot().facts == published.facts
     ledger.assert_exact()
 
 
@@ -558,6 +583,7 @@ def test_racing_unchanged_reads_advance_the_cursor_once(
     second = open_repository(ledger.path, create=False, authority=ledger.root.authority)
     try:
         second.configure_activity_page_reader(ledger.store)
+        second.initialize_activity_facts()
         ledger.commit()
         ledger.read()
         _pages(second)
@@ -588,7 +614,7 @@ def test_racing_unchanged_reads_advance_the_cursor_once(
         monkeypatch.setattr(activity_facts, "_reverify", racing)
         ledger.read()
         assert won[0] != won[1] == ledger.store._cursor
-        assert ledger.snapshot() is published
+        assert ledger.snapshot().version == published.version
         assert stamps == [
             borrower._field_effect_activity._activity_fact_stamp
             for borrower in (ledger.reader, second)
@@ -601,7 +627,7 @@ def test_changed_refresh_keeps_a_cursor_advanced_while_it_ran(
     ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unchanged reads that sweep during a changed refresh are not undone."""
-    store = ActivityFactStore()
+    store = ledger.new_store()
     published = _witness_refresh(store, ledger.path)
     ledger.commit()
     reverify = activity_facts._reverify
@@ -611,28 +637,23 @@ def test_changed_refresh_keeps_a_cursor_advanced_while_it_ran(
         if not advanced:
             advanced.append(store._cursor)
             for _ in range(2):
-                connection = sqlite3.connect(f"file:{ledger.path}?mode=ro", uri=True)
-                try:
-                    connection.execute("BEGIN")
-                    unchanged = store.refresh(
-                        connection, lambda *_: {}, unchanged=published
-                    )
-                    assert unchanged is published
-                finally:
-                    connection.close()
+                unchanged = _refresh_once(
+                    store, ledger.path, unchanged=published.version
+                )
+                assert unchanged.version == published.version
             advanced.append(store._cursor)
         return reverify(*args)  # type: ignore[arg-type]
 
     monkeypatch.setattr(activity_facts, "_reverify", racing)
     current = _witness_refresh(store, ledger.path)
-    assert current is not published and store.snapshot() is current
+    assert current.version != published.version
     assert advanced[0] != advanced[1] == store._cursor
 
 
 def test_appends_cannot_hold_the_sweep_in_one_table(ledger: _Ledger) -> None:
     """Rows admitted after the cursor entered a table wait for the next lap."""
     table = "field_effect_events"
-    store = ActivityFactStore()
+    store = ledger.new_store()
     snapshot = _witness_refresh(store, ledger.path)
     for _ in range(4 * ledger.admitted_rows()):
         if _TABLES[store._cursor[0]] == table and store._cursor[1] is not None:
@@ -662,7 +683,7 @@ def test_a_row_appended_inside_its_table_is_reverified_within_two_laps(
 ) -> None:
     """The entry ceiling defers a row appended behind the cursor a lap (#1218)."""
     table = "field_effect_events"
-    store = ActivityFactStore()
+    store = ledger.new_store()
     _witness_refresh(store, ledger.path)
     for _ in range(4 * ledger.admitted_rows()):
         if _TABLES[store._cursor[0]] == table and store._cursor[1] is not None:
@@ -702,10 +723,10 @@ def test_sweep_covers_rowid_zero_from_its_first_refresh(ledger: _Ledger) -> None
     )
     try:
         fresh = _Ledger(
-            ledger.path, ledger.root, borrower, ledger.canonical, ActivityFactStore()
+            ledger.path, ledger.root, borrower, ledger.canonical, ledger.new_store()
         )
         borrower.configure_activity_page_reader(fresh.store)
-        fresh.read()
+        borrower.initialize_activity_facts()
         table = _TABLES[0]
         connection = ledger.root._connection
         names = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
@@ -809,9 +830,10 @@ def test_new_borrower_generation_witnesses_every_row_itself(
         serving = borrower._field_effect_activity._activity_facts is not None
         assert serving is not changed
         if serving:
-            # Every witness agrees with the previous snapshot: nothing is
-            # reprojected and the published version is kept.
-            assert ledger.snapshot() is published
+            # Every witness agrees with the stored one: nothing is reprojected
+            # and every stored fact is kept.
+            assert ledger.snapshot().facts == published.facts
+            assert ledger.snapshot().witnesses == published.witnesses
             assert published.witnesses == _full_witness(ledger.path).witnesses
     finally:
         borrower.close()
@@ -967,11 +989,20 @@ def test_new_generation_admits_a_valid_change_behind_schema_drift(
         borrower.close()
 
 
-def test_trigger_changes_move_only_the_marks_and_keep_the_version(
-    ledger: _Ledger,
+def test_trigger_changes_move_only_the_marks_and_keep_the_facts(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     table = "field_effect_events"
     published = ledger.snapshot()
+    projection = ledger.reader._field_effect_activity
+    projected: list[object] = []
+    project = projection._project_activity_facts
+
+    def recorded(candidates: set[activity_facts.Candidate]) -> object:
+        projected.append(candidates)
+        return project(candidates)
+
+    monkeypatch.setattr(projection, "_project_activity_facts", recorded)
     # Each writable_schema commit moves the revision without changing a row.
     sql = _drop_trigger(ledger.path, f"{table}_no_delete")
     ledger.read()
@@ -981,11 +1012,10 @@ def test_trigger_changes_move_only_the_marks_and_keep_the_version(
     ledger.read()
     restored = ledger.snapshot()
     assert restored.marks == _full_witness(ledger.path).marks == published.marks
-    # Only the marks moved, so borrowers' stamps stay on the same version.
+    # Only the marks moved: no fact is rendered again or replaced.
     for snapshot in (dropped, restored):
-        assert snapshot is not published
-        assert snapshot.version is published.version
-        assert snapshot.facts is published.facts
+        assert snapshot.facts == published.facts
+    assert not projected
     ledger.assert_exact()
 
 
@@ -1000,28 +1030,6 @@ def test_unchanged_revision_with_changed_file_identity_refuses(
         ledger.reader.field_effect_activity_page(
             search=None, event_type="all", occurred_after=0, page=1, page_size=25
         )
-
-
-def test_overflow_counts_marks_and_cursor_and_serves_canonical(
-    ledger: _Ledger,
-) -> None:
-    snapshot = ledger.snapshot()
-    state = activity_facts._CURSOR_BYTES + sum(
-        len(table) + activity_facts._MARK_BYTES for table in snapshot.marks
-    )
-    witnesses = sum(snapshot.witness_bytes.values())
-    assert snapshot.accounted_bytes == state + witnesses + snapshot.fact_bytes
-    for maximum in (state + witnesses - 1, snapshot.accounted_bytes - 1):
-        bounded = ActivityFactStore(max_bytes=maximum)
-        borrower = open_repository(
-            ledger.path, create=False, authority=ledger.root.authority
-        )
-        try:
-            borrower.configure_activity_page_reader(bounded)
-            assert _pages(borrower) == _pages(ledger.canonical)
-            assert bounded.snapshot() is None and bounded._disabled
-        finally:
-            borrower.close()
 
 
 def _gap_insert(ledger: _Ledger, rowid: int, source: int, index: int) -> None:
@@ -1042,7 +1050,7 @@ def _gap_insert(ledger: _Ledger, rowid: int, source: int, index: int) -> None:
 def test_replacement_key_above_the_mark_is_detected_when_the_count_agrees(
     ledger: _Ledger,
 ) -> None:
-    store = ActivityFactStore()
+    store = ledger.new_store()
     marks = _witness_refresh(store, ledger.path).marks["field_effect_events"]
     # The replaced row moves above the mark and leaves a gap; filling it keeps
     # count(*) equal to the recorded count plus the rows above the mark, so
@@ -1066,7 +1074,7 @@ def test_replacement_key_above_the_mark_is_detected_when_the_count_agrees(
 def test_table_at_the_largest_rowid_is_rewitnessed_in_full(ledger: _Ledger) -> None:
     """SQLite allocates at random below the largest rowid, so REPLACE keeps both."""
     _move_newest(ledger.path, (("field_effect_events", 2**63 - 1),))
-    store = ActivityFactStore()
+    store = ledger.new_store()
     marks = _witness_refresh(store, ledger.path).marks["field_effect_events"]
     row = _event_row(ledger, 2)
     row[5] = _changed_document(row[5])
@@ -1093,20 +1101,45 @@ def _delete_event(ledger: _Ledger, where: str) -> None:
     )
 
 
-def _witness_refresh(store: ActivityFactStore, path: Path) -> activity_facts._Snapshot:
-    """Refresh the witness alone; canonical validity of the rows is irrelevant."""
+def _refresh_once(
+    store: ActivityFactStore,
+    path: Path,
+    *,
+    unchanged: activity_facts.Version | None = None,
+    project: activity_facts.Project = lambda _: {},
+) -> activity_facts.ActivityFactStatus:
+    """One step of ``store`` in its own read of the current bytes.
+
+    The store's only borrower is its first; an unchecked one takes the next
+    step of its start-up check.
+    """
+    borrower = store._borrowed or store.borrow()
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         connection.execute("BEGIN")
-        snapshot = store.refresh(connection, lambda *_: {})
-        assert snapshot is not None
-        return snapshot
+        status = store.refresh(
+            connection, project, borrower, unchanged=unchanged, step=True
+        )
+        assert status is not None
+        return status
     finally:
         connection.close()
 
 
+def _witness_refresh(store: ActivityFactStore, path: Path) -> activity_facts._Contents:
+    """Refresh the witness alone; canonical validity of the rows is irrelevant.
+
+    A store whose start-up check has not finished takes every step of it.
+    """
+    while not _refresh_once(store, path).checked:
+        pass
+    contents = store.contents()
+    assert contents is not None
+    return contents
+
+
 def test_decreased_mark_is_detected_when_the_count_agrees(ledger: _Ledger) -> None:
-    store = ActivityFactStore()
+    store = ledger.new_store()
     _witness_refresh(store, ledger.path)
     _delete_event(ledger, "rowid=5")
     marks = _witness_refresh(store, ledger.path).marks["field_effect_events"]
@@ -1164,7 +1197,7 @@ def test_outcome_bindings_follow_their_review_case_exactly(
     lookup = activity_facts._key(
         "isbn_resolution", outcome["policy_generation"], report.target.library
     )
-    store = ActivityFactStore()
+    store = ActivityFactStore(_facts_path(path))
 
     def bound() -> bool:
         current = _witness_refresh(store, path)

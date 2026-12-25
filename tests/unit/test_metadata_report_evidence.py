@@ -112,6 +112,7 @@ from mechanical_librarian.domain.metadata_report import (
     target_performance_claims,
 )
 from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
     TargetDestination,
     evaluate_report,
 )
@@ -2448,6 +2449,70 @@ def test_a_malformed_asin_is_never_an_alternative_a_proposal_can_offer() -> None
     assert [value.value.value for value in asin.alternatives] == ["B0SYNE7P1K"]
 
 
+@pytest.mark.parametrize(
+    ("asins", "settled"),
+    (
+        pytest.param(("B000000001", "B000000002"), True, id="products_agree"),
+        pytest.param(("B000000001",), False, id="one_product"),
+    ),
+)
+def test_a_cast_every_plausible_product_states_settles_the_narrators(
+    monkeypatch: pytest.MonkeyPatch, asins: tuple[str, ...], settled: bool
+) -> None:
+    from mechanical_librarian.domain import proposal_set
+
+    # The identity is admitted elsewhere, so the products' agreement alone
+    # can settle the cast.
+    monkeypatch.setattr(proposal_set, "admitted_audiobook_identity", lambda _r: True)
+    narrators = next(
+        value
+        for value in evaluate_report(recording_lookup_report(asins=asins)).results
+        if value.destination is TargetDestination.NARRATORS
+    )
+    assert [value.value.value for value in narrators.alternatives] == [("Ilsa Brandt",)]
+    assert (narrators.outcome is ProposalOutcome.PROPOSE_CHANGE) is settled
+    assert (
+        narrators.reasons == ("insufficient_independent_corroboration",)
+    ) is not settled
+
+
+@pytest.mark.parametrize(
+    ("duration", "agrees"),
+    (
+        pytest.param("58244.201", True, id="running_time_admits_both"),
+        pytest.param(None, False, id="nothing_ties_them_to_the_item"),
+    ),
+)
+def test_products_a_lookup_does_not_tie_to_the_item_agree_on_no_cast(
+    duration: str | None, agrees: bool
+) -> None:
+    from mechanical_librarian.domain.proposal_set import narrator_candidate_set_agrees
+    from tests.support.audiobook_reports import (
+        admitted_audiobook_report,
+        audio_local_claims,
+        qualified_audiobook,
+    )
+
+    claims = audio_local_claims(duration)
+    report = admitted_audiobook_report(
+        claims,
+        additional_providers=(
+            qualified_audiobook(claims, provider="second", authority="audnexus"),
+        ),
+    )
+    references = tuple(
+        sorted(
+            claim.reference
+            for provider in report.providers
+            for candidate in provider.candidates
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.CONTRIBUTOR
+        )
+    )
+    assert len(references) == 2
+    assert narrator_candidate_set_agrees(report, references) is agrees
+
+
 def test_recording_lookup_roundtrip_retains_only_complete_narrator_agreement() -> None:
     from mechanical_librarian.application.metadata_report import (
         admitted_audiobook_identity,
@@ -3511,3 +3576,35 @@ def test_the_report_reader_refuses_an_open_final_host(change: str) -> None:
         }[change]
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(json.dumps(document))
+
+
+@pytest.mark.parametrize(
+    ("second", "agrees"),
+    ((("B000000001",), False), (("B000000001", "B000000002"), True)),
+    ids=("same_record", "another_product"),
+)
+def test_one_record_behind_two_connections_is_no_narrator_agreement(
+    second: tuple[str, ...], agrees: bool
+) -> None:
+    """Connecting a source twice adds no second product (#2697)."""
+    from mechanical_librarian.domain.proposal_set import narrator_candidate_set_agrees
+
+    first = recording_lookup_report(asins=("B000000001",))
+    again = recording_lookup_report(provider="catalogue_again", asins=second)
+    report = MetadataReport.create(
+        target=first.target,
+        file=first.file,
+        local_claims=first.local_claims,
+        local_reasons=first.local_reasons,
+        providers=(first.providers[0], again.providers[0]),
+        audio=first.audio,
+    )
+    references = tuple(
+        claim.reference
+        for provider in report.providers
+        for candidate in provider.recording_lookup_candidates
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CONTRIBUTOR
+    )
+
+    assert narrator_candidate_set_agrees(report, references) is agrees

@@ -109,3 +109,19 @@ pins the written body, its read-back and a refused form that sends nothing.
 formatted and linked descriptions. Real-service landing rows for each tag are
 maintainer-manual qualification; until they exist the evidence is
 Audiobookshelf's sanitiser source, whose allowed tags include the whole set.
+
+## Amendment: claims cited from a level offer (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This adds to decision 5, "An accepted or automatic value writes the one copy
+its cited claims agree on". When the owner accepts a description from a level
+offer, its cited claims may be in an answer kept only for that offer
+([ADR-0096](0096-owner-chosen-work-identity-strictness.md)). Their formatted
+copy is read in the same way, and the same rule decides: one agreed copy is
+written, and none or two different copies write plain text.
+
+This has been so since #2002 (2026-11-19). The record changes because ADR-0096
+did not name this reading, and neither record named the other. ADR-0096's
+amendment of the same date states what this reading may not do. No owner
+decision was found on record before 2026-12-24.

@@ -19,6 +19,10 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "isbn_title_material_conflict": "The sources disagree about the work or title. Choose the title yourself.",
         "no_candidate": "No source offered a value that can be used here.",
         "ambiguous_evidence": "The sources do not agree on one value.",
+        "no_eligible_action": "No source value meets the rules for choosing one for you.",
+        "ambiguous_eligible_actions": "More than one source value meets the rules, so the choice is left to you.",
+        "unique_supported_preservation": "No change is needed, so the current value stays.",
+        "unique_supported_candidate": "This change is not made for you on this book, so it is left to you.",
         "target_work_contradicted": "The sources suggest this value belongs to a different work.",
         "target_work_applicability_unproved": "The sources do not show that this value describes this work.",
         "target_state_unusable": "The current value cannot be changed for you.",
@@ -30,6 +34,7 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "candidate_strips_marks": "The proposed value drops accents from a name you already have, so it is never written for you.",
         "candidate_promotional_title": 'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
         "insufficient_support": "Not enough sources agree to choose a value for you.",
+        "target_only_preservation": "No source confirms the current value, so changing it is left to you.",
         "series_membership_incomplete": "The sources give an incomplete or unreadable series or position.",
         "series_conflicting_membership": "The sources disagree about the series.",
         "series_provider_evidence_required": "No source confirms this series.",
@@ -53,5 +58,7 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "series_provider_failure_work": "A title and author lookup did not return a usable answer.",
         "series_provider_failure_asin": "An ASIN lookup did not return a usable answer.",
         "owner_link_unqualified": "Only the book you linked supports this value, so it is left to you.",
+        "file_isbn_unqualified": "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
+        "file_page_isbn_unqualified": "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
     }
 )

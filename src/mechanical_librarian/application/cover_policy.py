@@ -9,6 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+)
 from mechanical_librarian.domain.cover_evidence import (
     DECODER_REJECTED_STATES,
     CoverArtifact,
@@ -52,9 +55,13 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderCandidate,
     TargetDestination,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
-from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from mechanical_librarian.domain.work_identity_levels import (
+    WorkIdentityLevel,
+    collection_of_volumes,
+)
 
 if TYPE_CHECKING:
     from .configuration import ReviewWebConfiguration
@@ -127,6 +134,12 @@ _CHOOSING_OUTCOMES = frozenset(
 # A title result this unsettled may name another book (#1363 Q3).
 _TITLE_CONFLICT_REASONS = frozenset(
     {"competing_evidence", "isbn_title_material_conflict"}
+)
+# A local series position naming one volume, never a range (#2385).
+_SINGLE_POSITION = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+# Designations whose record's edition title names the cover's manifestation.
+_EDITION_TITLED = frozenset(
+    {CoverDesignation.EXACT_EDITION, CoverDesignation.RELATED_EDITION}
 )
 
 
@@ -217,6 +230,9 @@ def adjudicate_cover_policy(
     confirmation, readiness, or order that this policy reports. The configured
     work-identity level reaches only identity classification: a
     ``title_creator_work_match`` is admitted as a row and never elected (#1355).
+    While an audiobook's recording is not admitted, no cover is elected, so
+    none is ranked, recommended or ready for the owner's one-step accept; the
+    owner can still choose any cover (#1642, #2239).
     """
     if type(policy) is not CoverPolicy:
         raise ValueError("cover policy is invalid")
@@ -257,6 +273,9 @@ def adjudicate_cover_policy(
             profile_payload,
         )
         observation_taxonomy_reference = cast("str", observation["taxonomy_reference"])
+    report = MetadataReport.from_json(report_document)
+    # An audiobook's cover is ranked only beside an admitted recording (#2239).
+    electing = report.audio is None or admitted_audiobook_identity(report)
     election_candidates = tuple(
         CoverElectionCandidate(
             reference=reference,
@@ -277,10 +296,10 @@ def adjudicate_cover_policy(
             packet_ordinal=index,
         )
         for index, reference in enumerate(references)
-        if identity_by_reference[reference]["outcome"]
+        if electing
+        and identity_by_reference[reference]["outcome"]
         in {"verified_manifestation_match", "verified_work_match"}
     )
-    report = MetadataReport.from_json(report_document)
     target_cover = next(
         value
         for value in report.target.fields
@@ -314,7 +333,7 @@ def adjudicate_cover_policy(
     )
     acceptable = tuple(item.candidate.reference for item in election.ranked)
     owner_ready = election.ready
-    rule_candidates, medium, current, current_language = _measured_inputs(
+    rule_candidates, medium, current, current_language, omnibus = _measured_inputs(
         report, candidates, election_candidates, identity_by_reference
     )
 
@@ -328,9 +347,7 @@ def adjudicate_cover_policy(
             protection=policy.protection,
             prefer_edition=policy.prefer_edition,
             title_conflict=_title_conflict(report),
-            # EPUB opening evidence of omnibus membership never reaches the
-            # report, so the omnibus rule has no input yet (#1363 Q6).
-            omnibus=False,
+            omnibus=omnibus,
         )
 
     larger = _larger_copy(report, candidates, rule_candidates, current)
@@ -462,13 +479,15 @@ def _valid_stage(value: object, references: tuple[str, ...]) -> bool:
     )
 
 
-def _record_title(candidate: ProviderCandidate) -> str | None:
-    """The one work title a provider record states, if it states exactly one."""
+def _record_title(
+    candidate: ProviderCandidate, scope: ClaimScope = ClaimScope.WORK
+) -> str | None:
+    """The one title of ``scope`` a provider record states, if it states exactly one."""
     titles = [
         claim.value
         for claim in sorted(candidate.claims, key=lambda claim: claim.raw_order)
         if claim.kind is ClaimKind.TITLE
-        and claim.scope is ClaimScope.WORK
+        and claim.scope is scope
         and claim.state is FieldState.VALID
         and type(claim.value) is str
     ]
@@ -492,11 +511,12 @@ def _measured_inputs(
     candidates: list[dict[str, object]],
     election_candidates: tuple[CoverElectionCandidate, ...],
     identity_by_reference: dict[str, dict[str, object]],
-) -> tuple[tuple[CoverRuleCandidate, ...], str, CurrentCover | None, str | None]:
+) -> tuple[tuple[CoverRuleCandidate, ...], str, CurrentCover | None, str | None, bool]:
     """Build the stage's candidates, medium and current cover from the report.
 
-    The last value names the current cover's edition language when it is
-    outside the library's, for the reason the owner reads.
+    The fourth value names the current cover's edition language when it is
+    outside the library's, for the reason the owner reads; the last says
+    whether the book is an omnibus (``_omnibus``).
 
     The current cover's read is typed from its Audiobookshelf source
     (ADR-0094): the retrieved incumbent is readable, and contradicted when its
@@ -523,6 +543,8 @@ def _measured_inputs(
         ),
         None,
     )
+    # The title an omnibus's volumes are told from, when the book is one.
+    omnibus_title = target_title if _omnibus(report, target_title) else None
     eligible = {candidate.reference: candidate for candidate in election_candidates}
     rule_candidates: list[CoverRuleCandidate] = []
     current: CurrentCover | None = None
@@ -584,6 +606,8 @@ def _measured_inputs(
                 measures=artifact.measures,
                 edition_outside_library_languages=_edition_language(report, bound)
                 is not None,
+                omnibus_volume=omnibus_title is not None
+                and _omnibus_volume(report, bound),
                 title_differs=_title_differs(report, bound, target_title),
             )
         )
@@ -603,7 +627,65 @@ def _measured_inputs(
             reference=_UNREAD_CURRENT, identity=None, read=read, retainable=retainable
         )
     medium = "audiobook" if report.file.format in AUDIO_FILE_FORMATS else "ebook"
-    return tuple(rule_candidates), medium, current, current_language
+    omnibus = omnibus_title is not None
+    return tuple(rule_candidates), medium, current, current_language, omnibus
+
+
+def _omnibus(report: MetadataReport, target_title: str | None) -> bool:
+    """Whether the book is an omnibus, for ADR-0093's rule 5 (#2385).
+
+    Its library title names a collection of volumes and no single one of them,
+    and neither the library's series nor any local claim, whatever its basis,
+    states one series position: a book that does is one volume whose title
+    names its set.
+    """
+
+    def single(value: str | None) -> bool:
+        return value is not None and _SINGLE_POSITION.fullmatch(value) is not None
+
+    library_positions = (
+        series.sequence
+        for field in report.target.fields
+        if field.destination is TargetDestination.SERIES
+        and field.state is TargetFieldState.VALUE
+        and type(field.value) is tuple
+        for series in cast("tuple[TargetSeries, ...]", field.value)
+    )
+    return (
+        target_title is not None
+        and collection_of_volumes(target_title)
+        and not any(single(position) for position in library_positions)
+        and not any(
+            claim.kind is ClaimKind.SERIES_SEQUENCE
+            and claim.state is FieldState.VALID
+            and (single(claim.canonical) or single(claim.observed))
+            for claim in report.local_claims
+        )
+    )
+
+
+def _omnibus_volume(report: MetadataReport, sources: list[CoverSource]) -> bool:
+    """Whether every titled record the sources bind to titles one member volume.
+
+    An exact or related edition cover's record names the manifestation by its
+    edition title, read before its work title; any other cover's record by its
+    work title. A title titles one volume as the library title does: the word
+    list does not mark it, or it names a single volume. A candidate with no
+    bound titled record is never one volume's (#2385).
+    """
+    titles: list[str] = []
+    for source in sources:
+        edition = (
+            source.provenance is not None
+            and source.provenance.designation in _EDITION_TITLED
+        )
+        for record in _bound_records(report, source):
+            title = _record_title(record, ClaimScope.EDITION) if edition else None
+            if title is None:
+                title = _record_title(record)
+            if title is not None:
+                titles.append(title)
+    return bool(titles) and not any(collection_of_volumes(title) for title in titles)
 
 
 def _unread_current(
@@ -755,28 +837,42 @@ def _title_differs(
     """
     if type(target_title) is not str:
         return False
-    titles: list[str] = []
-    for source in sources:
-        provenance = source.provenance
-        if provenance is None or provenance.designation is CoverDesignation.TRUNCATION:
-            continue
-        listed = provenance.designation is CoverDesignation.LISTED_EDITION
-        for observation in report.providers:
-            if observation.provider != provenance.provider:
-                continue
-            for record in observation.candidates:
-                if record.work_identity != provenance.work_identity or (
-                    not listed
-                    and provenance.edition_identity is not None
-                    and record.identity != provenance.edition_identity
-                ):
-                    continue
-                title = _record_title(record)
-                if title is not None:
-                    titles.append(title)
+    titles = [
+        title
+        for source in sources
+        for record in _bound_records(report, source)
+        if (title := _record_title(record)) is not None
+    ]
     return bool(titles) and not any(
         values_match(TargetDestination.TITLE, target_title, title) for title in titles
     )
+
+
+def _bound_records(
+    report: MetadataReport, source: CoverSource
+) -> list[ProviderCandidate]:
+    """The provider records a source binds to, as identity classification binds them.
+
+    The same provider and work identity, and the same edition identity unless
+    the cover is a listed edition's; a source with no provenance, or a
+    truncation's, binds none.
+    """
+    provenance = source.provenance
+    if provenance is None or provenance.designation is CoverDesignation.TRUNCATION:
+        return []
+    listed = provenance.designation is CoverDesignation.LISTED_EDITION
+    return [
+        record
+        for observation in report.providers
+        if observation.provider == provenance.provider
+        for record in observation.candidates
+        if record.work_identity == provenance.work_identity
+        and (
+            listed
+            or provenance.edition_identity is None
+            or record.identity == provenance.edition_identity
+        )
+    ]
 
 
 def _identity_rows(

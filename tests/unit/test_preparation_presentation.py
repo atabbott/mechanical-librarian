@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import review_preparation, review_scans
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -155,17 +157,19 @@ def test_failed_outcomes_are_independent_but_all_counts_are_bounded_by_total() -
         _presentation(passage=PreparationPassage(3, 1, 1, 1, 1, 0), total=2)
 
 
-def test_a_book_link_is_the_seventh_preparation_trigger() -> None:
+def test_a_reviewer_change_is_the_eighth_preparation_trigger() -> None:
     # The persisted ordinal is the enum position, and the presentation CHECK
-    # admits it (`trigger_ordinal BETWEEN 0 AND 6`).
+    # admits it (`trigger_ordinal BETWEEN 0 AND 7`).
     assert PreparationTrigger("book_linked") is PreparationTrigger.BOOK_LINKED
     assert tuple(PreparationTrigger).index(PreparationTrigger.BOOK_LINKED) == 6
-    assert len(PreparationTrigger) == 7
-    record = PreparationTriggerRecord(PreparationTrigger.BOOK_LINKED, 2, 100, 101)
-    assert record.to_data()["trigger"] == "book_linked"
+    assert PreparationTrigger("reviewer_changed") is PreparationTrigger.REVIEWER_CHANGED
+    assert tuple(PreparationTrigger).index(PreparationTrigger.REVIEWER_CHANGED) == 7
+    assert len(PreparationTrigger) == 8
+    record = PreparationTriggerRecord(PreparationTrigger.REVIEWER_CHANGED, 2, 100, 101)
+    assert record.to_data()["trigger"] == "reviewer_changed"
 
 
-def test_the_presentation_table_admits_a_book_link_trigger_row() -> None:
+def test_the_presentation_table_admits_a_reviewer_change_trigger_row() -> None:
     import sqlite3
 
     from mechanical_librarian.adapters.persistence import schema
@@ -173,8 +177,15 @@ def test_the_presentation_table_admits_a_book_link_trigger_row() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute(schema._REVIEW_PREPARATION_PRESENTATION_SQL)
     text = schema._REVIEW_PREPARATION_PRESENTATION_SQL
-    assert "'matching_changed','book_linked')" in text
-    assert "trigger_ordinal BETWEEN 0 AND 6" in text
+    assert "'matching_changed','book_linked','reviewer_changed')" in text
+    assert "trigger_ordinal BETWEEN 0 AND 7" in text
+    connection.execute(
+        "INSERT INTO review_preparation_presentation(row_id,row_kind,run_id,"
+        "trigger,trigger_ordinal,accepted_count,first_accepted_at,"
+        "last_accepted_at,updated_at) VALUES('trigger:reviewer_changed',"
+        "'trigger',?,?,7,1,1,1,1)",
+        ("preparation_run_" + "0" * 64, "reviewer_changed"),
+    )
 
 
 def _discovered_run(
@@ -302,3 +313,155 @@ def test_refresh_leaves_a_completed_enrollments_works_alone(tmp_path: Path) -> N
     assert after["fiction"] == before["fiction"]
     assert all(row[2] != "running" for row in before["history"])
     assert [row[2:5] for row in after["history"]] == [("running", None, 40)] * 2
+
+
+def test_a_scan_settled_past_its_rediscoveries_ends_an_enrollment_with_no_cycle(
+    tmp_path: Path,
+) -> None:
+    """A Scan now made while a closed scan is open again only to project
+    requeued work (`_reopen_latest_scan`, as Resume or a failed cover answer
+    opens it) under a run that has since completed is accepted with only a
+    pending cycle. When that scan settles past its three rediscoveries, the
+    pending cycle ends with it. It once left the enrollment with no cycle,
+    which the table refuses: every claim failed from then on, and so did
+    every claim after a restart. This is that stored state, so the test is
+    also the proof that an install holding it starts preparing again.
+
+    Negative control: with `COALESCE(cycle_id,pending_cycle_id)` dropped from
+    `_adopt_enrollment_states`, the claim fails the table's CHECK constraint.
+    """
+    repository = _discovered_run(
+        tmp_path / "application.sqlite3", (("fiction", "lib-1", 1),)
+    )
+    connection = repository._connection
+    (work_id,) = connection.execute(
+        "SELECT work_id FROM review_preparation_work"
+    ).fetchone()
+    connection.execute(
+        "UPDATE review_preparation_work SET state='failed',failure_code='transient',"
+        "updated_at=30"
+    )
+    connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    connection.commit()
+    assert repository.claim_review_pipeline_action(31) is None
+    assert connection.execute(
+        "SELECT state FROM review_preparation_scans"
+    ).fetchone() == ("completed",)
+    assert connection.execute(
+        "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone() == ("completed_clean",)
+
+    connection.execute("BEGIN IMMEDIATE")
+    review_preparation._reopen_latest_scan(connection, work_id, 32)
+    # A reopen once kept the closed run's rediscoveries; a store written
+    # then holds them still.
+    connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    connection.execute("COMMIT")
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        PRODUCER,
+        33,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    assert connection.execute(
+        "SELECT state,rescan_requested,refresh_count FROM review_preparation_scans"
+    ).fetchone() == ("processing", 1, 3)
+    assert connection.execute(
+        "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+        "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+    ).fetchone() == (1, 0, "queued")
+
+    assert repository.claim_review_pipeline_action(34) is None
+    assert connection.execute(
+        "SELECT state,rescan_requested FROM review_preparation_scans"
+    ).fetchone() == ("completed", 0)
+    assert connection.execute(
+        "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+        "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+    ).fetchone() == (0, 1, "completed")
+    assert connection.execute(
+        "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone() == ("completed_clean",)
+    repository.close()
+
+
+@pytest.mark.parametrize("scan", ["closed", "reopened"])
+def test_scan_now_on_a_finished_library_of_an_open_run_leaves_a_store_that_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan: str
+) -> None:
+    """Scan now on a library whose enrollment finished in a run another
+    library keeps open makes the finished cycle's works live again, and
+    they show the authoritative works as they stand: the press's own
+    requeue of a failed cover answer (`make_failed_cover_answers_due`) has
+    queued the closed scan's work again, or an earlier requeue with no
+    trigger, as Resume's, has the scan open again projecting it. The
+    works kept the finished cycle's observations, under the closed scan's
+    new cycle or, for the open scan, the pending cycle beside its own, and
+    the store refused to open until a discovery refreshed them.
+
+    Negative control: with the refresh of a finished cycle's works dropped
+    from `accept_preparation_trigger`, both stores are refused; with their
+    move to the new cycle made for an active scan too, the reopened scan's
+    store is refused."""
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(
+        path, (("fiction", "lib-1", 1), ("history", "lib-2", 1))
+    )
+    connection = repository._connection
+    connection.execute(
+        "UPDATE review_preparation_work SET state='failed',failure_code='transient',"
+        "updated_at=30 WHERE library_name='fiction'"
+    )
+    connection.execute(
+        "UPDATE review_preparation_work SET state='running',updated_at=30 "
+        "WHERE library_name='history'"
+    )
+    refresh_preparation_presentation(connection, 30)
+    connection.commit()
+    assert repository.claim_review_pipeline_action(31) is None
+    assert connection.execute(
+        "SELECT library_name,state FROM review_preparation_scans ORDER BY library_name"
+    ).fetchall() == [("fiction", "completed"), ("history", "processing")]
+    assert connection.execute(
+        "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone() == ("running",)
+    rows = connection.execute(
+        "SELECT work_id,scan_id FROM review_preparation_work "
+        "WHERE library_name='fiction'"
+    ).fetchall()
+    if scan == "reopened":
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(connection, rows, 32, None)
+        connection.execute("COMMIT")
+    else:
+        # The press's requeue of a failed cover answer, which queues the
+        # work's projection again with no trigger in the request's
+        # transaction (`_requeue_cover_comparisons`).
+        def requeue(
+            connection: sqlite3.Connection, _name: str, _library: str, at: int
+        ) -> None:
+            review_preparation.requeue_projection_work(connection, rows, at, None)
+
+        monkeypatch.setattr(review_scans, "make_failed_cover_answers_due", requeue)
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        PRODUCER,
+        33,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    assert connection.execute(
+        "SELECT state FROM review_preparation_scans WHERE library_name='fiction'"
+    ).fetchone() == ("queued" if scan == "closed" else "processing",)
+    repository.close()
+    repository = open_repository(path, create=False)
+    # The work keeps its finished outcome, and shows it queued again.
+    assert repository._connection.execute(
+        "SELECT current_work_state,work_outcome FROM review_preparation_presentation "
+        "WHERE row_kind='work' AND scan_id=?",
+        (rows[0][1],),
+    ).fetchall() == [("queued", "failed")]
+    repository.close()

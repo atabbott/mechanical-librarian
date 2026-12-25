@@ -16,6 +16,7 @@ database; see [SQLite topology](../architecture/sqlite-topology.md).
 | `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
 | `GET /health/owner` | None | `200 ok` when nothing waits on you; `503 needs_owner` when unattended work has stopped until you act, checked once a minute; the same word as `/health/ready` while not ready. The waiting page answers `503 needs_owner`. |
 
+First-run setup serves `/health/ready` only, not the other two.
 The container's own health check reads `/health/ready`; see
 [deployment](deployment.md#starting-stopping-and-restarting).
 
@@ -23,8 +24,11 @@ Work waits on you when Audiobookshelf refused a connection's certificate, key
 or access; a book failed on a refused key or setting and waits for Scan now or
 Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
 permission to write a field you allowed; Automatic was suspended because a
-decision could not be recorded; or preparation stopped. A book, connection or
-field that is tried again by itself, a book or source in a library you
+decision could not be recorded; preparation stopped; or a field write stopped
+for good: tried 12 times without success or until its history had room for
+no more tries, a description whose formatting
+can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field or write that is tried
+again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers
 `503 needs_owner`, and a ready server whose first check failed answers it at
@@ -33,13 +37,12 @@ once. The word says nothing else
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v3`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v5`:
 readiness, aggregate counts, bounded stage timing and typed incidents. The
 counts cover every incident, including any past the 64 listed, and
 `summary.needs_owner` follows the same rule as `/health/owner`. An
 incident is one of healthy activity, owner action needed, automatic recovery,
-field or category suspension, authentication failure, backup failure or service
-incompatibility. Common causes are grouped by connection, library or category;
+field or category suspension, authentication failure or backup failure. Common causes are grouped by connection, library or category;
 a currentness conflict stays with its work item and field.
 
 A failed book that is tried again by itself is automatic recovery; one in a
@@ -47,7 +50,9 @@ library you removed is not listed. A refused
 or unavailable connection is `target_connection`. A refused write permission
 is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
-clear by themselves. A source waiting for Retry now is `provider_recovery`.
+clear by themselves. A write that stopped and is tried again on the hold's
+backoff is `write_retry`; once it has stopped trying, or when it can't be
+retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
@@ -60,7 +65,7 @@ only the inputs Library's write-ready notice needs. Neither exposes internal
 identifiers, credentials, cover bytes, evidence excerpts or paths.
 Reconciliation shows as indeterminate, never as a completion estimate. An
 automatic decision that matched the current value appears as **No change
-required** and is not pending work.
+required** and is not pending work. Activity says when writes have failed for 30 minutes with nothing written.
 
 A ledger row's result is history and never changes. A row can carry a note
 from current state under it, read for the returned page only and never
@@ -79,10 +84,28 @@ cached, searched or filtered (#1711):
 - **Held by you**: an automatic choice on a field your earlier decision holds,
   or on the title or subtitle written with one; it is not written until you
   choose Resume automatic handling.
+- **Waiting for check**: a change you chose, not sent, while its work waits to
+  be checked under a new Book matching value.
+- **Waiting for book link**: a change not sent, or one that stopped, yours or
+  Automatic's, while its work has not been read again since its book link
+  changed.
+- **Waiting for preparation**: a change Automatic chose, not sent, or one that
+  stopped and would be tried again, while its work has been read again and
+  the new reading is not prepared yet. It is not tried again while it waits.
+  If preparation of the work failed, it can wait for days.
+- **Waiting to retry**: a write that stopped and is tried again within a day,
+  one send each time, up to 12 times.
+- **Stopped trying**: a write tried 12 times without success. Details offers
+  Try again, which sends it once more; choosing the field again also plans it.
+  Once its history has no room for another try, Details says to choose the
+  field again from the work's page instead.
+- **Stopped**: a cover whose write failed. Choose the cover again from the
+  work's page.
 
 The Activity ledger is read-only. Activity offers no queue administration,
 blind retry or export. Its only actions are the existing server-checked
-consent, pause and recovery commands. Provider recovery phases are in
+consent, pause and recovery commands, and Try again on a write that stopped
+trying. Provider recovery phases are in
 [provider recovery](provider-recovery.md#what-activity-shows).
 
 ## Preparation stopped
@@ -107,21 +130,49 @@ preparation active with unchanged counts. Any other claim failure reports
 **Preparation stopped**, and any other connection-check failure fails the work
 as before.
 
+A scheduled scan request that loses the write lock the same way leaves every
+scan as it was: the scheduler asks for it again on its next pass, about a second
+later, and each retry logs `preparation_scan_request_contended`. This covers
+only a plain busy database whose attempt was fully rolled back. Any other
+failure of a scheduled scan request reports **Preparation stopped**. An owner's
+**Scan now** behaves as before.
+
+When preparation starts, it first recovers work that an earlier run left
+unfinished. Then, unless preparation is paused, it takes in libraries added
+while it was paused; during a pause those libraries keep waiting. If another
+task holds the database at that moment, the step changes nothing and is tried
+again about a second later, before any book is worked on. Each retry logs
+`preparation_start_contended`. Any other failure of those steps shows
+**Preparation stopped**.
+
+The write worker treats a pass that fails as that pass's failure: the next
+pass, about two seconds later, tries again. It first settles any change the
+failed pass left half done by the rules a start uses: a change claimed but not
+sent goes back to wait its turn, and one sent whose outcome was not recorded is
+read back from Audiobookshelf rather than sent again. A failure the worker does
+not expect logs `field_application_pass_failed` once, and again only if the
+next failure is of another kind. `field_application_pass_failed` also names a storage failure that counts, with the first unexpected exception type under the store's own errors in `error`. After 30 minutes in which every pass failed this way with nothing written, `/health/owner` answers `needs_owner` and Activity says writes are failing. A pass that applies or settles a write before it fails shows the store works, so the 30 minutes start over from that failure. The first pass that completes, or that applies or settles a write even if it then fails, clears both. The report is held in memory: a restart clears it, and the 30 minutes start again if the fault is still there. An Audiobookshelf outage does not count. Only a closing database ends the worker.
+
 ## Log lines
 
-The service writes single-line JSON events to stderr. Nothing configures Python
-`logging`; these lines are always on and have no switch. Each write is best
+The service writes single-line JSON events to stderr. These lines are always
+on and have no switch. Stderr also carries the web server's own plain-text
+lines for start, stop and errors, the one line of a refused start and any
+traceback; requests are not logged. Each event write is best
 effort: a failed write never changes preparation, dispatch, settlement or
-recovery. Lines carry no title, author, query, URL, response body, exception
-text, credential or path.
+recovery. Event lines carry no title, author, query, URL, response body,
+exception text, credential or path; a traceback can.
 
 | `event` | Written when |
 | --- | --- |
 | `preparation_unknown_failure` | An unclassified preparation exception is observed (WARNING). |
 | `preparation_storage_failure` | Extraction could not open or read the catalogue, or could not publish its report (WARNING). `store` is `catalogue` or `reports`; `code` is `transient` when the book is tried again at least 10 seconds later (three tries in all, then it fails as `transient`) or `persistence` when it fails; `sqlite_error_code` is the SQLite error code or null; `attempt` and `recovery_attempt` are the claim's. `reference` matches the work's preparation reference if this attempt ends it. |
 | `preparation_claim_contended` | A preparation claim, or a claimed stage's target-connection check, lost the write lock and will retry (WARNING, `code: contention`). |
+| `preparation_scan_request_contended` | A scheduled scan request lost the write lock, changed nothing and will be asked for again on the scheduler's next pass (WARNING, `code: contention`). |
+| `preparation_start_contended` | A start step (recovering unfinished work or taking in added libraries) lost the write lock and will retry before anything is claimed (WARNING, `code: contention`). |
 | `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
 | `preparation_items_unread` | A completed discovery left items it could not read (WARNING). `changed`, `no_media`, `oversized` and `unreadable` count them, up to 10,000 each. |
+| `field_application_pass_failed` | A write worker pass failed with an error it does not expect, such as a busy or failing database (WARNING, `code: unexpected`, with the exception type in `error`). Logged once until a pass completes or the failure's type changes; the next pass tries again. |
 | `field_application_walk` | The write worker finished reading every pending decision (info). `cause` is what started the read: `start`, `wake` (a policy, consent or pause change, a capability check clearing, or a field's write hold lifting), `connection`, `cleanup`, `resume`, `notice` (a changed case it could not read alone, or any notice that arrived while a lost connection or a cover revive held state it had to clear, or while a capability check or a revive was being recorded) or `revision` (its unprompted read after the database changed); `pages` and `decisions` count what it read, up to 1,000,000 each. |
 | `activity_projector` | The background Activity projector stopped. `code` is `stopped`, `released` or `admission_closed` (info), or `unexpected` (WARNING, with the exception type in `error`). Shutdown adds `join_timeout` (WARNING) if the projector's current step outlasts the join bound; closing still waits for that step. |
 | `provider_recovery_schedule` | The review library cannot read the recovery schedule, so it withdraws the retry promise (WARNING, `code: unavailable`). |
@@ -129,14 +180,16 @@ text, credential or path.
 | `owner_sign_out_others` | Sign out other browsers reached the session store. `outcome` is `signed_out`, `csrf`, `unauthorized` or `persistence`; `sessions_ended` counts the other session rows removed, or is null for a refusal or a failure. Info, or WARNING for `persistence`. |
 | `identifier_import` | An identifiers file preview, import or withdrawal finished. `action` is `preview`, `import` or `withdraw`; `outcome` is `previewed`, `recorded`, `replayed`, a refusal code or `failed`; `rows` counts the file's rows and `linked` the links made or withdrawn. Never a path, row, title or item ID. |
 | `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one, which a start logs as `upgrade_waiting`. Never a table or index name. |
-| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it), or `regenerated`, once the run is saved. An interrupted run logs only `started`. Never a count, title or path. |
-| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped` or `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`). |
+| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `checking`, as soon as the database is known to need a regeneration, a ledger migration or an index update and before the whole database is checked; `refused`, when a container start found the server's open refusing this build's database for its content and is about to regenerate it; `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it); or `regenerated`, once the run is saved. The check changes nothing in the database. It can take minutes on a large library and is where a start uses the most memory. A database that is up to date logs no line. After `checking`, an index update logs its `derived_index_update` line, a regeneration logs `started`, and a start that waits logs `upgrade_waiting`. `refused` comes after `checking` and before `started`, and only on such a start. A start stopped during the check logs only `checking`. An interrupted run logs `started` and no `regenerated`. Never a count, title or path. |
+| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped`, `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`) or `reset` (the upgrade resets records it cannot keep and waits for the owner password on the page). |
 | `store_set_aside` | A container start found a database other than the application database in another build's schema, and moved it to `/data/set-aside/`; the server creates a fresh one when it next opens that store. `store` is `catalogue`, `provider_recovery`, `review_sessions`, `provider_responses`, `reviewer_answers` or `cover_downloads`. |
 | `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier. `store` is one of the `store_set_aside` values. Never a path or a date. |
 | `restore_point_delete` | Delete restore point in Settings passed the Host, Origin, session, build and CSRF checks and reached the delete; a request those checks refuse writes none. `outcome` is `deleted`, `absent` (nothing was kept), `changed` (the restore point changed since the page read it), `unsafe` (the folder is not a private folder Mechanical Librarian made, or holds something it did not make) or `failed`. |
 | `restore_point_lapse` | The server deleted, or tried to delete, the restore point 30 days after its newest copy was taken. `outcome` is `deleted`, `changed` (it changed during the delete), `unsafe` (the folder is not one Mechanical Librarian made) or `failed`; it tries again within an hour. Never a path or a date. |
 | `reviewer_answer_store` | The reviewer-answer store could not be used, so a request was sent or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept answer failed its check and was deleted) or `answer_refused` (a kept answer failed admission, was deleted and the request was sent). It carries only `reviewer_task`, when known. |
 | `cover_download_store` | The cover-download store could not be used, so a cover was downloaded or a download was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept cover failed its check and was deleted) or `copy_refused` (the decoder refused a kept cover, which was deleted and downloaded). |
+| `owner_search` | A Find this book search finished or was refused. `adapter` is the source, `lane` is `title_authors`, `isbn` or `asin`, `outcome` is `cards` or the refusal code, `cards` and `dropped` count the results shown and left out, and `more` is 1 when the source had more. Never the query, a title or a record identity. |
+| `owner_link` | A choice, replacement or withdrawal of a book link finished or was refused. `scope` is `work`, `edition` or `recording`, `action` is `link`, `replace` or `withdraw`, and a replacement that did not finish says `link`; `outcome` is `recorded`, `replayed`, a refusal code or `failed`. `adapter` and `scope` are null for a withdrawal, a replay, and a choice that ended before its result was accepted. Never an item, a record identity or a URL. |
 | `provider_request_failed`, `provider_throttled`, `provider_deadline_stop`, `provider_adapter_fault`, `provider_recovery_job`, `provider_response_store` | See [provider logs](#provider-logs). |
 
 `preparation_unknown_failure` holds only validated code identities,
@@ -179,7 +232,7 @@ and recovery line carries:
 - `adapter`, `provider`;
 - `item_ref`: `item-` plus 16 hex characters of a SHA-256 over connection,
   library and item, never the item ID;
-- `phase` (`discovery`, `asin_feed` or `recovery`), `lane_kind`,
+- `phase` (`discovery`, `link`, `asin_feed` or `recovery`), `lane_kind`,
   `query_family`, `outcome_class`, `http_status`;
 - `elapsed_ms`, `deadline_ms` and `deadline_kind` (`provider_share`,
   `aggregate` or `recovery_window`).
@@ -224,8 +277,9 @@ an export.
 
 ## Unavailable reads
 
-Library and Attention report **unavailable** when cover policy or provider
-recovery changes during a read, or when storage fails. Pending or unavailable
+Library and Attention report **unavailable** when cover policy changes during
+a read, when provider recovery changes during a read and again during the one
+fresh read the server then makes, or when storage fails. Pending or unavailable
 totals are not zero, and an unavailable page authorises no decision or write.
 Retrying reads afresh. How reads stay responsive under background work is in
 [ADR-0077](../architecture/decisions/0077-owned-responsive-review-reads.md).

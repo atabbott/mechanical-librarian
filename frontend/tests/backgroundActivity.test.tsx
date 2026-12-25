@@ -230,7 +230,7 @@ describe('BackgroundActivity popover (#1494 acceptance 5)', () => {
     const section = within(await openPopover(user)).getByRole('region', { name: 'Source lookups' })
     expect(within(section).queryByRole('button', { name: 'Retry now' })).toBeNull()
     expect(section).toHaveTextContent(
-      'To retry, raise provider_recovery_generation by one in /data/config.json and restart the service.',
+      'To retry, raise provider_recovery_generation by one in /data/config.json and restart Mechanical Librarian.',
     )
   })
 
@@ -683,7 +683,7 @@ describe('BackgroundActivity library reason (#2013)', () => {
     ],
     [
       'library_too_large',
-      'This library would take the catalogue past 10,000 books. Remove a library in Settings → Libraries.',
+      'This library would take the catalogue past 10,000 works. Remove a library in Settings → Libraries.',
     ],
     [
       'response_too_large',
@@ -691,19 +691,19 @@ describe('BackgroundActivity library reason (#2013)', () => {
     ],
     [
       'response_unreadable',
-      'Mechanical Librarian could not read Audiobookshelf’s book list for this library. Scan now to try again.',
+      'Mechanical Librarian could not read this library’s list of works from Audiobookshelf. Scan now to try again.',
     ],
     [
       'catalogue_unavailable',
-      'Mechanical Librarian could not record this library’s books. Scan now to try again.',
+      'Mechanical Librarian could not record this library’s works. Scan now to try again.',
     ],
     [
       'persistence',
-      'Mechanical Librarian could not record this library’s books. Scan now to try again.',
+      'Mechanical Librarian could not record this library’s works. Scan now to try again.',
     ],
     [
       'unknown',
-      'Mechanical Librarian could not record this library’s books. Scan now to try again.',
+      'Mechanical Librarian could not record this library’s works. Scan now to try again.',
     ],
   ] as const
 

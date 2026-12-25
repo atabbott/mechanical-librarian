@@ -1,7 +1,13 @@
-import { useMutation } from '@tanstack/react-query'
+import { Isolates } from '../components/Isolates'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FormattedDescription } from '../descriptionFormatting'
-import { Fragment, useRef, useState, type ReactNode } from 'react'
-import { BuildMismatchError } from '../api/http'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  BuildMismatchError,
+  SessionExpiredError,
+  refusalCopy,
+  uncertainWriteOutcome,
+} from '../api/http'
 import type { ActivityEventView, ActivityTransitionView } from '../api/http'
 import { categoryLabel, noteDetail, noteLabel, stateLabel } from '../activityLabels'
 import {
@@ -12,8 +18,12 @@ import { RecordedTime } from '../components/RecordedTime'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { formatWhen } from '../dates'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
-import { languageName } from '../labels'
-import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { isolated, languageName } from '../labels'
+import {
+  invalidateForegroundQueries,
+  queryWorkClass,
+  useRequiredQuery as useQuery,
+} from '../queryWork'
 import { useReviewContext } from '../router'
 // The Activity ledger's rows: one durable record's row, its recorded
 // transitions, the page jump, and the words they read in.
@@ -92,10 +102,13 @@ export function PageJump({
 }
 function ActivityTransitions({
   eventId,
+  latest,
   advice,
   details,
 }: {
   eventId: string
+  /** The row's own event, which moves when its record gains one. */
+  latest: string
   advice: 'description' | 'cover' | undefined
   /** The row's Details button, where focus goes when a retry finds no transitions. */
   details: () => HTMLElement | null
@@ -114,13 +127,34 @@ function ActivityTransitions({
       ),
     retry: false,
   })
+  // The row names its record's latest event. When the worker or a Try again
+  // adds one, the open history is read again from its first page, and what
+  // Load more added goes with the history it followed (#2245).
+  const client = useQueryClient()
+  const [pagesFor, setPagesFor] = useState(latest)
+  if (pagesFor !== latest) {
+    setPagesFor(latest)
+    setExtraPages([])
+    setHasMore(false)
+  }
+  const readFor = useRef(latest)
+  // A page read for a history the row has since moved past is dropped.
   const more = useMutation({
-    mutationFn: (afterSequence: number) => http.getActivityTransitions(eventId, afterSequence),
-    onSuccess: (page) => {
+    mutationFn: ({ after }: { after: number; from: string }) =>
+      http.getActivityTransitions(eventId, after),
+    onSuccess: (page, { from }) => {
+      if (from !== readFor.current) return
       setExtraPages((current) => [...current, [...page.events]])
       setHasMore(page.has_more)
     },
   })
+  const resetMore = more.reset
+  useEffect(() => {
+    if (readFor.current === latest) return
+    readFor.current = latest
+    resetMore()
+    void invalidateForegroundQueries(client, { queryKey: ['activity-transitions', eventId] })
+  }, [client, eventId, latest, resetMore])
   // Each retry's Try again, or Reload once the tab is on an earlier build.
   const transitionsRetry = useRef<HTMLButtonElement>(null)
   const moreRetry = useRef<HTMLButtonElement>(null)
@@ -133,12 +167,12 @@ function ActivityTransitions({
     return (
       <div ref={transitionsStatus} tabIndex={-1}>
         {query.isLoading ? (
-          <p>Loading recorded transitions…</p>
+          <p>Loading steps…</p>
         ) : query.error instanceof BuildMismatchError ? (
-          <StaleBuildRead lead="Recorded transitions were not loaded." ref={transitionsRetry} />
+          <StaleBuildRead lead="The steps were not loaded." ref={transitionsRetry} />
         ) : (
           <p role="alert">
-            Recorded transitions could not be loaded.{' '}
+            The steps could not be loaded.{' '}
             <button
               ref={transitionsRetry}
               type="button"
@@ -167,30 +201,29 @@ function ActivityTransitions({
     if (more.isPending) return
     const from = events.length
     if (retry) loadMoreButton.current?.focus({ preventScroll: true })
-    more.mutate(events[events.length - 1]?.sequence ?? 1, {
-      onSettled: (page, error) => {
-        if (error) {
-          if (retry)
+    more.mutate(
+      { after: events[events.length - 1]?.sequence ?? 1, from: latest },
+      {
+        onSettled: (page, error, { from: read }) => {
+          if (read !== readFor.current) return
+          if (error) {
+            if (retry)
+              focusAfterRetry(
+                () => moreRetry.current,
+                () => loadMoreButton.current,
+              )
+          } else if (!page?.has_more)
             focusAfterRetry(
-              () => moreRetry.current,
-              () => loadMoreButton.current,
+              () => list.current?.querySelectorAll<HTMLElement>(':scope > li')[from],
+              () => list.current,
             )
-        } else if (!page?.has_more)
-          focusAfterRetry(
-            () => list.current?.querySelectorAll<HTMLElement>(':scope > li')[from],
-            () => list.current,
-          )
+        },
       },
-    })
+    )
   }
   if (!events.length) return null
   return (
-    <ol
-      className="cm-activity-transitions"
-      aria-label="Recorded transitions"
-      tabIndex={-1}
-      ref={list}
-    >
+    <ol className="cm-activity-transitions" aria-label="Steps" tabIndex={-1} ref={list}>
       {events.map((transition) => (
         // One flow; the no-break space keeps each separator off a line start.
         <li key={transition.event_id} tabIndex={-1}>
@@ -208,13 +241,13 @@ function ActivityTransitions({
             onClick={() => loadMore(false)}
             aria-disabled={more.isPending || undefined}
           >
-            {more.isPending ? 'Loading transitions…' : 'Load more transitions'}
+            {more.isPending ? 'Loading steps…' : 'Load more steps'}
           </button>
           {more.error instanceof BuildMismatchError ? (
-            <StaleBuildRead lead="More recorded transitions were not loaded." ref={moreRetry} />
+            <StaleBuildRead lead="More steps were not loaded." ref={moreRetry} />
           ) : more.isError ? (
             <p role="alert">
-              More recorded transitions could not be loaded.{' '}
+              More steps could not be loaded.{' '}
               <button ref={moreRetry} type="button" onClick={() => loadMore(true)}>
                 Try again
               </button>
@@ -223,6 +256,76 @@ function ActivityTransitions({
         </li>
       ) : null}
     </ol>
+  )
+}
+// Try again, in the Details of a write that stopped trying (#2245): one more
+// send now. A refusal means nothing changed and the write can't be tried
+// again; no answer may have started it, so Activity is read again either way.
+type RetryState =
+  | { kind: 'idle' }
+  | { kind: 'sending' }
+  | { kind: 'refused'; text: string }
+  | { kind: 'unconfirmed' }
+  | { kind: 'stale' }
+const cannotRetry = 'Mechanical Librarian cannot try this change again. Choose the field again.'
+function StoppedWriteRetry({ planId }: { planId: string }) {
+  const { http } = useReviewContext()
+  const client = useQueryClient()
+  const [state, setState] = useState<RetryState>({ kind: 'idle' })
+  // Counts presses, so that a repeated failure is a new alert and is read out again.
+  const [presses, setPresses] = useState(0)
+  const sending = useRef(false)
+  const reload = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (state.kind === 'stale') reload.current?.focus()
+  }, [state.kind])
+  const press = async () => {
+    if (sending.current) return
+    sending.current = true
+    setPresses((value) => value + 1)
+    setState({ kind: 'sending' })
+    let next: RetryState = { kind: 'idle' }
+    try {
+      await http.retryFieldEffect(planId)
+    } catch (error) {
+      next =
+        error instanceof SessionExpiredError
+          ? { kind: 'idle' }
+          : error instanceof BuildMismatchError
+            ? { kind: 'stale' }
+            : uncertainWriteOutcome(error)
+              ? { kind: 'unconfirmed' }
+              : { kind: 'refused', text: refusalCopy(error, cannotRetry) }
+    } finally {
+      sending.current = false
+    }
+    setState(next)
+    if (next.kind !== 'stale') await invalidateForegroundQueries(client, { queryKey: ['activity'] })
+  }
+  return (
+    // The Details' own action block and status line, as Withdraw this import
+    // uses them, so both actions read alike.
+    <div className="identifier-withdrawal">
+      {state.kind === 'stale' ? (
+        <StaleBuildRead lead="This change was not tried again." ref={reload} />
+      ) : (
+        <>
+          {/* aria-disabled, not disabled, keeps focus on the button while it sends. */}
+          <button
+            type="button"
+            aria-disabled={state.kind === 'sending' || undefined}
+            onClick={() => void press()}
+          >
+            {state.kind === 'sending' ? 'Trying again…' : 'Try again'}
+          </button>
+          {state.kind === 'refused' || state.kind === 'unconfirmed' ? (
+            <p key={presses} className="identifier-withdrawal-status" role="alert">
+              {state.kind === 'refused' ? state.text : 'No answer came back. Try again.'}
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
   )
 }
 // A language row's change and values come from the server as exact tags;
@@ -271,6 +374,9 @@ export function ActivityEventRow({
   const language = event.destination === 'language'
   const change = language ? languageChange(event.change) : event.change
   const changeDetail = language ? languageChange(event.change_detail) : event.change_detail
+  // Each side of the arrow keeps its own direction, so two right-to-left
+  // values never change places around it (#2558).
+  const shownChange = change.split(' → ').map(isolated).join(' → ')
   const advice =
     event.destination === 'description' && event.origin === 'adviser'
       ? 'description'
@@ -289,7 +395,9 @@ export function ActivityEventRow({
         {categoryLabel[event.category]}
       </span>
       <div className="cm-activity-work">
-        <strong title={event.work_label}>{event.work_label}</strong>
+        <strong title={event.work_label}>
+          <bdi>{event.work_label}</bdi>
+        </strong>
         <span>
           {event.field_label} · {library}
         </span>
@@ -303,13 +411,17 @@ export function ActivityEventRow({
     */}
       <div className="cm-activity-change">
         {change === changeDetail ? (
-          <span>{change}</span>
+          <span>
+            <Isolates text={shownChange} />
+          </span>
         ) : (
           <>
             {/* First, so the hidden sentence sits where the cell starts and
                 never past a clipped change. */}
             <span className="sr-only">{changeDetail}</span>
-            <span aria-hidden="true">{change}</span>
+            <span aria-hidden="true">
+              <Isolates text={shownChange} />
+            </span>
           </>
         )}
       </div>
@@ -343,6 +455,9 @@ export function ActivityEventRow({
           id={`activity-evidence-${event.event_id}`}
         >
           {event.note ? <p className="cm-activity-note-detail">{noteDetail(event.note)}</p> : null}
+          {event.note === 'retry_stopped' && event.transition_id ? (
+            <StoppedWriteRetry planId={event.transition_id} />
+          ) : null}
           {event.policy_changes.length ? (
             <section
               className="cm-activity-policy-changes"
@@ -386,7 +501,7 @@ export function ActivityEventRow({
                         {item.value}
                       </FormattedDescription>
                     ) : (
-                      item.value
+                      <bdi>{item.value}</bdi>
                     )}
                   </dd>
                 </div>
@@ -409,6 +524,7 @@ export function ActivityEventRow({
             <ActivityTransitions
               key={changeId}
               eventId={event.transition_id}
+              latest={event.event_id}
               advice={advice}
               details={() =>
                 document.querySelector<HTMLElement>(`[data-activity-focus="details-${changeId}"]`)

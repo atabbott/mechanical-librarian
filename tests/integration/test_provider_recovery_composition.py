@@ -129,6 +129,9 @@ class _ReviewerAccess:
     def revision_is_current(self, _revision: int) -> bool:
         return True
 
+    def cover_observation_ready(self) -> int | None:
+        return None
+
 
 def _reviewer_access(
     _database: Path, _configuration: ApplicationConfiguration
@@ -1082,11 +1085,16 @@ def test_restart_delivers_generation_cutover_once_after_dormant_health(
 
 
 @pytest.mark.parametrize(
-    "adapter,burst",
-    (("google_books", False), ("inventaire", False), ("google_books", True)),
+    "adapter,burst,unavailable",
+    (
+        ("google_books", False, False),
+        ("inventaire", False, False),
+        ("google_books", True, False),
+        ("inventaire", False, True),
+    ),
 )
 def test_three_work_shared_failure_then_real_f22_cutover(
-    adapter: str, burst: bool
+    adapter: str, burst: bool, unavailable: bool
 ) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -1347,7 +1355,12 @@ def test_three_work_shared_failure_then_real_f22_cutover(
             def respond(request: httpx.Request) -> httpx.Response:
                 assert request.url.path == "/api/entities/by-uris"
                 if status is ProviderStatus.RATE_LIMITED:
-                    return httpx.Response(429, headers={"Retry-After": "37"})
+                    # A retry's own 503 asks a day's wait, as on a first report.
+                    return (
+                        httpx.Response(503, headers={"Retry-After": "86400"})
+                        if unavailable
+                        else httpx.Response(429, headers={"Retry-After": "37"})
+                    )
                 return httpx.Response(
                     200,
                     json={
@@ -1439,7 +1452,13 @@ def test_three_work_shared_failure_then_real_f22_cutover(
                 "FROM provider_recovery_events WHERE job_attempt IS NOT NULL"
             ).fetchall()
             assert len(diagnostic) == 1
-            assert diagnostic[0][0] == ("burst_throttled" if burst else "rate_limited")
+            assert diagnostic[0][0] == (
+                "burst_throttled"
+                if burst
+                else "transient"
+                if unavailable
+                else "rate_limited"
+            )
             assert diagnostic[0][1] == (0 if burst else 1)
             assert diagnostic[0][3] == "observed"
             if burst:
@@ -1448,6 +1467,11 @@ def test_three_work_shared_failure_then_real_f22_cutover(
             if burst:
                 assert len(physical) == 1
                 assert recovery.snapshot()[0].next_eligible_at == 7_282
+            if unavailable:
+                # The 503's own day wins over the four-hour transient backoff.
+                assert recovery.snapshot()[0].next_eligible_at == 7_200 + 86_400
+                supervisor.stop()
+                return
             clock[0] = 7_282 if burst else 7_237
             with patch.object(
                 recovery, "authorize_fanout", side_effect=KeyboardInterrupt
@@ -2245,6 +2269,16 @@ def test_retry_now_leaves_an_already_recovered_scope_recovered() -> None:
             },
             id="burst-then-inherited-window",
         ),
+        pytest.param(
+            [{"reason": "dailyLimitExceeded"}],
+            # Nor does it here, and both wait for the same daily reset (#2652).
+            {
+                "statuses": [429],
+                "outcomes": ["quota_exhausted", "quota_exhausted"],
+                "reason": "quota_exhausted",
+            },
+            id="daily-quota-then-held-work",
+        ),
     ),
 )
 def test_a_real_first_throttle_names_its_reason_and_remedy(
@@ -2448,6 +2482,160 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
     ] == events
     assert [("waiting", 1, 17_200)] == health
     assert [expected["reason"]] == activity[0]["failure_reasons"]
+
+
+@pytest.mark.parametrize(
+    ("status", "seconds", "outcome", "due"),
+    ((429, "3600", "rate_limited", 13_600), (503, "86400", "transient", 96_400)),
+    ids=("http_429", "http_503"),
+)
+def test_a_first_ebook_failure_waits_as_long_as_its_source_asked(
+    status: int, seconds: str, outcome: str, due: int
+) -> None:
+    """A fresh ebook meets an Inventaire 429 asking for an hour, or a 503
+    asking for a day (#2432).
+
+    The outbox drain is the only place recovery hears of an ebook's lane
+    failure, so its enrolment reads the source's hold of that failure's kind
+    from the shared pacer and schedules the scope as far out as the source
+    asked instead of the two-hour fallback.
+    """
+    isbn = LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed="9780306406157",
+        canonical="9780306406157",
+        excerpt="9780306406157",
+        applicability="ebook",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+    )
+    snapshot = TargetSnapshot(
+        "ebook", "Title 0", (TargetFile(f"{10:064x}", "item-1.epub", "epub"),)
+    )
+
+    class Catalogue:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def probe_connection(self, *_args) -> None:
+            return None
+
+        def read_library(self, *_args) -> tuple[CatalogueEntry, ...]:
+            return (
+                CatalogueEntry(
+                    "primary",
+                    "ebooks",
+                    "library-1",
+                    "item-1",
+                    1,
+                    "Title 0",
+                    (),
+                    True,
+                    False,
+                    "singular-supported",
+                    f"{10:064x}",
+                    "/item-1.epub",
+                    "epub",
+                    "books",
+                ),
+            )
+
+    class Reader:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def read(self, _item: str) -> TargetSnapshot:
+            return snapshot
+
+    class Inspector(_Inspector):
+        def inspect(self, *_args) -> InspectionResult:
+            return InspectionResult("c" * 64, (isbn,))
+
+    statuses: list[int] = []
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        statuses.append(status)
+        return httpx.Response(status, headers={"Retry-After": seconds})
+
+    def inventaire(name, _client, maximum_bytes, timeout_seconds, **kwargs):
+        return InventaireMetadataProvider(
+            name,
+            httpx.Client(transport=httpx.MockTransport(answer)),
+            maximum_bytes,
+            timeout_seconds,
+            **kwargs,
+            sleep=lambda _: None,
+        )
+
+    base = _recovery_configuration()
+    configuration = replace(
+        base,
+        libraries=(
+            LibraryConfiguration(
+                "ebooks", "primary", "library-1", "ebook", "books", ("inventaire",)
+            ),
+        ),
+        providers=(
+            ProviderConnectionConfiguration(
+                "inventaire", True, False, None, "inventaire"
+            ),
+        ),
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        recovery = SQLiteProviderRecoveryStore.open(root / "recovery.sqlite")
+        held = open_repository(database)
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        with (
+            patch.object(composition.time, "time", return_value=10_000),
+            patch.object(composition, "AudiobookshelfCatalogueReader", Catalogue),
+            patch.object(composition, "AudiobookshelfItemReader", Reader),
+            patch.object(composition, "IsolatedEpubInspector", Inspector),
+            patch.object(
+                composition,
+                "InventairePacer",
+                return_value=InventairePacer(0.001, sleep=lambda _: None),
+            ),
+            patch.object(
+                composition, "InventaireMetadataProvider", side_effect=inventaire
+            ),
+        ):
+            supervisor = composition.create_review_pipeline(
+                configuration,
+                database,
+                root / "catalogue.sqlite",
+                root / "artifacts",
+                _reviewer_access(database, configuration),
+                database_authority=held.authority,
+                provider_recovery=recovery,
+            )
+            pipeline = supervisor._pipeline
+            pipeline.request("primary", "ebooks")
+            for _ in range(64):
+                if not pipeline.run_next(1):
+                    break
+        work = held._connection.execute(
+            "SELECT stage,state,failure_code FROM review_preparation_work"
+        ).fetchall()
+        events = recovery._connection.execute(
+            "SELECT state,attempt,next_eligible_at,occurred_at,outcome "
+            "FROM provider_recovery_events ORDER BY sequence"
+        ).fetchall()
+        health = recovery._connection.execute(
+            "SELECT adapter,state,attempt,next_eligible_at "
+            "FROM provider_recovery_health"
+        ).fetchall()
+        supervisor.stop()
+        held.close()
+    assert [("complete", "complete", None)] == work
+    # One send: a wait longer than a minute is never asked again at once.
+    assert [status] == statuses
+    assert [
+        ("waiting", 1, due, 10_000, None),
+        ("waiting", 1, due, 10_000, outcome),
+    ] == events
+    assert [("inventaire", "waiting", 1, due)] == health
 
 
 def test_the_first_throttle_names_its_reason_and_remedy_through_its_retry() -> None:

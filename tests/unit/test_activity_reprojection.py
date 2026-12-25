@@ -26,7 +26,6 @@ from mechanical_librarian.adapters.field_effect_authority import (
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFactStore,
     Candidate,
-    activity_fact_bytes,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -58,7 +57,7 @@ from tests.support.field_effects import (  # noqa: F401
     effects,
 )
 from tests.unit.test_activity_end_to_end import _qualified_no_change_decision
-from tests.unit.test_activity_fact_witness import _outcome, _pages
+from tests.unit.test_activity_fact_witness import _facts_path, _outcome, _pages
 
 
 @dataclass
@@ -78,7 +77,10 @@ class _Ledger:
         borrower = open_repository(
             self.path, create=False, authority=self.root.authority
         )
-        borrower.configure_activity_page_reader(ActivityFactStore())
+        borrower.configure_activity_page_reader(
+            ActivityFactStore(_facts_path(self.path))
+        )
+        borrower.initialize_activity_facts()
         return borrower
 
 
@@ -89,8 +91,9 @@ def ledger(tmp_path: Path) -> Iterator[_Ledger]:
     path = tmp_path / "activity.sqlite"
     reader = open_repository(path, create=False, authority=root.authority)
     canonical = open_repository(path, create=False, authority=root.authority)
-    store = ActivityFactStore()
+    store = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader.configure_activity_page_reader(store)
+    reader.initialize_activity_facts()
     value = _Ledger(path, root, reader, canonical, store)
     try:
         value.assert_pages()
@@ -226,7 +229,7 @@ def _projected(
     connection.set_trace_callback(statements.append)
     try:
         try:
-            outcome: object = activity._project_activity_facts(candidates, 1 << 40)
+            outcome: object = activity._project_activity_facts(candidates)
         except Exception as error:  # noqa: BLE001 - a refusal is a result.
             outcome = ("refused", type(error), str(error))
         connection.set_trace_callback(None)
@@ -551,6 +554,78 @@ def test_description_and_cover_candidates_project_exactly(tmp_path: Path) -> Non
         repository.close()
 
 
+@pytest.mark.parametrize(
+    ("document", "rows"),
+    (
+        # No reviewer was asked: no AI model, or an audiobook's covers (#2320).
+        ({"reviewer_status": "unavailable", "reviewer_engine": None}, 1),
+        ({"reviewer_status": "unavailable"}, 1),
+        # A reviewer that was asked and could not answer keeps its row.
+        ({"reviewer_status": "unavailable", "reviewer_engine": "openrouter"}, 2),
+        ({"reviewer_status": "failed", "reviewer_engine": None}, 2),
+        ({"reviewer_status": "completed", "reviewer_engine": "anthropic"}, 2),
+    ),
+    ids=("no_engine", "engine_absent", "engine_unavailable", "failed", "completed"),
+)
+def test_an_automatic_preparation_that_asked_no_reviewer_has_no_row(
+    tmp_path: Path, document: dict[str, object], rows: int
+) -> None:
+    """No advice was asked for, so no "Cover advice unavailable" row (#2320).
+
+    The owner's own retry keeps its row whatever the reviewer did, and every
+    candidate set still projects the full projection's partitions.
+    """
+    repository, _, binding, _, _ = _prepared(tmp_path)
+    connection = repository._connection
+    report_id, digest = connection.execute(
+        "SELECT report.report_id,report.document_digest FROM review_cases review "
+        "JOIN metadata_reports report ON report.report_id=review.report_id "
+        "WHERE review.review_case_id=?",
+        (binding.review_case_id,),
+    ).fetchone()
+    consideration_id = "cover_consideration_" + "a" * 64
+    connection.execute(
+        "INSERT INTO cover_considerations(consideration_id,review_case_id,report_id,"
+        "replay_digest,document_digest,supersedes_id,occurred_at,document,"
+        "currentness_document) VALUES(?,?,?,?,?,NULL,12,?,'null')",
+        (
+            consideration_id,
+            binding.review_case_id,
+            report_id,
+            "b" * 64,
+            "c" * 64,
+            json.dumps({"report_document_digest": digest, **document}),
+        ),
+    )
+    for index, kind in enumerate(("automatic_prepared", "owner_retry_prepared")):
+        connection.execute(
+            "INSERT INTO cover_consideration_events(event_id,consideration_id,"
+            "review_case_id,kind,decision_id,occurred_at,document) "
+            "VALUES(?,?,?,?,NULL,?,'{}')",
+            (
+                "cover_consideration_event_" + str(index) * 64,
+                consideration_id,
+                binding.review_case_id,
+                kind,
+                14 + index,
+            ),
+        )
+    connection.commit()
+    reader = open_repository(
+        tmp_path / "reports.sqlite", create=False, authority=repository.authority
+    )
+    try:
+        existing = _assert_restriction(reader, facts=False)
+        safeguards = {
+            identity for kind, identity in existing if kind == "cover_safeguard"
+        }
+        assert len(safeguards) == rows
+        assert "cover_consideration_event_" + "1" * 64 in safeguards
+    finally:
+        reader.close()
+        repository.close()
+
+
 def _duplicate_candidate(
     repository: SQLiteMetadataReportRepository, identifier: str, *, first: bool
 ) -> str:
@@ -588,7 +663,8 @@ def test_tied_partition_rows_rank_the_lowest_identifier_first(
     path = tmp_path / "reports.sqlite"
     reader = open_repository(path, create=False, authority=repository.authority)
     canonical = open_repository(path, create=False, authority=repository.authority)
-    reader.configure_activity_page_reader(ActivityFactStore())
+    reader.configure_activity_page_reader(ActivityFactStore(_facts_path(path)))
+    reader.initialize_activity_facts()
     try:
         assert _early_pages(reader) == _early_pages(canonical)
         invalid = "a" if lower else "zzz"
@@ -617,10 +693,11 @@ def test_moving_a_tied_row_in_storage_leaves_its_rank_witnessed(
     """
     repository, _, _, _, _ = _prepared(tmp_path)
     path = tmp_path / "reports.sqlite"
-    store = ActivityFactStore()
+    store = ActivityFactStore(_facts_path(path))
     reader = open_repository(path, create=False, authority=repository.authority)
     canonical = open_repository(path, create=False, authority=repository.authority)
     reader.configure_activity_page_reader(store)
+    reader.initialize_activity_facts()
     try:
         prepared = _duplicate_candidate(repository, "zzz", first=False)
         assert _early_pages(reader) == _early_pages(canonical)
@@ -650,6 +727,7 @@ def test_moving_a_tied_row_in_storage_leaves_its_rank_witnessed(
             reader.close()
             reader = open_repository(path, create=False, authority=repository.authority)
             reader.configure_activity_page_reader(store)
+            reader.initialize_activity_facts()
         expected = _early_pages(canonical)
         assert not any(type(page) is tuple for page in expected)
         assert _early_pages(reader) == expected
@@ -698,7 +776,10 @@ def test_an_invalid_isbn_outcome_refuses_only_the_reads_that_select_it(
     canonical = open_repository(
         effects.database_path, create=False, authority=root.authority
     )
-    reader.configure_activity_page_reader(ActivityFactStore())
+    reader.configure_activity_page_reader(
+        ActivityFactStore(_facts_path(effects.database_path))
+    )
+    reader.initialize_activity_facts()
     try:
         assert _pages(reader) == _pages(canonical)
         row = list(
@@ -721,7 +802,10 @@ def test_an_invalid_isbn_outcome_refuses_only_the_reads_that_select_it(
             reader = open_repository(
                 effects.database_path, create=False, authority=root.authority
             )
-            reader.configure_activity_page_reader(ActivityFactStore())
+            reader.configure_activity_page_reader(
+                ActivityFactStore(_facts_path(effects.database_path))
+            )
+            reader.initialize_activity_facts()
         expected = _pages(canonical)
         assert _letters(expected) == "MMM..M..MG"
         assert _pages(reader) == expected
@@ -782,7 +866,7 @@ def test_candidate_projection_drives_every_arm_from_its_identity(
     } <= set(plan)
     scans = {re.sub(r"\(subquery-\d+\)", "(subquery)", step) for step in plan}
     assert {step for step in scans if step.startswith("SCAN ")} <= {
-        "SCAN json_each VIRTUAL TABLE INDEX 1:",
+        "SCAN 10 CONSTANT ROWS",
         "SCAN requested",
         "SCAN field VIRTUAL TABLE INDEX 3:",
         "SCAN raw_activity_events",
@@ -825,6 +909,8 @@ def test_every_activity_order_ends_in_the_total_key(ledger: _Ledger) -> None:
     tie = re.compile(
         r"^,(event\.)?source_kind,CASE WHEN (event\.)?source_kind='field_effect' "
         r"THEN (event\.)?source_parent_id ELSE (event\.)?event_id END"
+        # The narrow keys name that group identity ``change_id`` (#2249).
+        r"|^,source_kind,change_id\b"
     )
     # Within a partition the explicit tiebreak, not scan order, decides.
     ranked = [
@@ -837,23 +923,18 @@ def test_every_activity_order_ends_in_the_total_key(ledger: _Ledger) -> None:
     assert all(tie.match(order) for order in orders if order not in ranked)
 
 
-def test_fact_bytes_stay_the_sum_of_the_facts_through_every_refresh(
+def test_facts_stay_in_the_total_order_through_every_refresh(
     ledger: _Ledger,
 ) -> None:
-    """Retained bytes are carried forward by arithmetic rather than re-summed.
-
-    Insert, change, remove, a new borrower generation's full witness, a
-    canonical fallback and its re-admission each leave the carried figure
-    equal to a sum over the snapshot's facts, and the facts in total order.
+    """Insert, change, remove, a new borrower generation's start-up check, a
+    canonical fallback and its re-admission each leave the file's facts in
+    the canonical total order.
     """
 
     def check(repository: SQLiteMetadataReportRepository) -> None:
         assert _pages(repository) == _pages(ledger.canonical)
-        snapshot = ledger.store.snapshot()
+        snapshot = ledger.store.contents()
         assert snapshot is not None
-        assert snapshot.fact_bytes == sum(
-            activity_fact_bytes(key, fact) for key, fact in snapshot.facts.items()
-        )
         assert snapshot.ordered == tuple(
             fact
             for _, fact in sorted(
@@ -884,6 +965,7 @@ def test_fact_bytes_stay_the_sum_of_the_facts_through_every_refresh(
             ledger.path, create=False, authority=ledger.root.authority
         )
         generation.configure_activity_page_reader(ledger.store)
+        generation.initialize_activity_facts()
         ledger.root.record_human_decision(_decision(ledger.root, 2)[1])
         check(generation)
         # A BLOB attempt identifier refuses the projection, so the borrower
@@ -912,6 +994,7 @@ def test_fact_bytes_stay_the_sum_of_the_facts_through_every_refresh(
     )
     try:
         readmitted.configure_activity_page_reader(ledger.store)
+        readmitted.initialize_activity_facts()
         check(readmitted)
         assert readmitted._field_effect_activity._activity_facts is not None
     finally:

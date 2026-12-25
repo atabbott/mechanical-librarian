@@ -83,6 +83,7 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFieldState
+from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
@@ -97,6 +98,7 @@ from tests.support.cover_producers import incumbent_identity
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.owner_field_record import mark_cover_taken_over
+from tests.support.owner_links import read_under, set_link
 from tests.unit.test_shadow_outcome_persistence import (
     _pipeline_configuration,
     _qualified_cover_report,
@@ -138,6 +140,7 @@ def _prepared(
     candidate_size: tuple[int, int] = (3000, 4500),
     shared_measures: CoverMeasures | None = None,
     first_boot: bool = False,
+    link: OwnerLinkTarget | None = None,
     **current: Any,
 ) -> Iterator[_Prepared]:
     """Prepare one ebook whose 200x300 current cover is under the floor.
@@ -145,7 +148,8 @@ def _prepared(
     ``duplicate_size`` adds an EPUB copy of the current cover's own picture
     from another original at that size. ``current`` passes how the current
     cover was read (``readable_current``, ``abs_state``, ``abs_digest``) to
-    the report (#1362). ``first_boot`` prepares it in the first preparation.
+    the report (#1362). ``first_boot`` prepares it in the first preparation,
+    and ``link`` under the owner's book link (#2246).
     """
     os.chmod(root, 0o700)
     database = root / "reports.sqlite"
@@ -160,6 +164,9 @@ def _prepared(
         shared_measures=shared_measures,
         **current,
     )
+    if link is not None:
+        report = read_under(report, link)
+        set_link(repository._connection, report, link)
     options = dict(DEFAULT_OPTIONS)
     options["cover_order"] = "fixed_source_order"
     destinations = {
@@ -1586,6 +1593,12 @@ def test_a_keep_naming_no_cover_is_refused_unless_the_current_cover_was_unread(
         assert selection["candidate_reference"] is not None
     database = readable / "reports.sqlite"
     hostile = sqlite3.connect(database)
+    # Lift the no-update trigger only for the tamper and put it back, so the
+    # open reaches the document check rather than the missing trigger.
+    (trigger_sql,) = hostile.execute(
+        "SELECT sql FROM sqlite_master WHERE type='trigger' "
+        "AND name='owner_cover_selections_no_update'"
+    ).fetchone()
     hostile.execute("DROP TRIGGER owner_cover_selections_no_update")
     for key in (
         "candidate_artifact_id",
@@ -1600,9 +1613,11 @@ def test_a_keep_naming_no_cover_is_refused_unless_the_current_cover_was_unread(
         "UPDATE owner_cover_selections SET document=? WHERE selection_id=?",
         (_canonical_json(selection), selection["selection_id"]),
     )
+    hostile.execute(trigger_sql)
     hostile.commit()
     hostile.close()
     with pytest.raises(
         MetadataReportError, match="^database is unavailable or incompatible$"
-    ):
+    ) as raised:
         open_repository(database)
+    assert type(raised.value) is MetadataReportError

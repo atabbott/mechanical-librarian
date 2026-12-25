@@ -28,6 +28,7 @@ from mechanical_librarian.application.cover_policy import CoverPolicy
 from mechanical_librarian.application.metadata_report import (
     AudioInspectionResult,
 )
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverSource,
@@ -142,6 +143,48 @@ def _profile(destination: str) -> MetadataPolicyProfile:
     )
 
 
+def _case(
+    path: Path, report: MetadataReport, covers: Any = None
+) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, dict[str, Any]]]:
+    """The same, and each field as its case's page reads it."""
+    path.mkdir(mode=0o700)
+    profile = _profile("automatic")
+    resolved = resolve_policy(profile, report.target.library)
+    with closing(open_repository(path / "state.sqlite3")) as repository:
+        repository.enter_shadow_preview(1, ())
+        repository.create_metadata_policy_draft(profile.canonical_json)
+        repository.activate_metadata_policy(
+            profile.policy_id,
+            MetadataPolicyProfile.builtin().policy_id,
+            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
+            2,
+            expected_active_generation=1,
+        )
+        repository.activate_qualified_automatic(3)
+        proposal = evaluate_report(
+            report, resolved.resolved_id, human_review_destinations(resolved)
+        )
+        repository.publish(report, lambda: True)
+        repository.publish_proposal(proposal)
+        case = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        if case is None:
+            return set(), {}, {}
+        outcomes = json.loads(repository.persist_shadow_outcome(case, 4))["outcomes"]
+        decided = {
+            json.loads(raw)["destination"]
+            for raw in repository.get_review_case_decisions(case)
+        }
+        fields = InspectCurrentReviewCase(repository, covers).run(case)["fields"]
+    return (
+        decided,
+        {
+            value["destination"]: (value["disposition"], value["reason_code"])
+            for value in outcomes
+        },
+        {value["destination"]: value for value in fields},
+    )
+
+
 def _recreated(report: MetadataReport, **changes: Any) -> MetadataReport:
     values = {
         name: getattr(report, name)
@@ -215,8 +258,25 @@ def _own_cover_beside(path: Path, size: tuple[int, int] | None) -> MetadataRepor
         return (own if "B0SYNE7P2K" in request.url.path else orchard)(request)
 
     report = _beside_another_listing(path, cover_observer=_Covers(), audnexus=audnexus)
-    if size is None:
-        return report
+    return report if size is None else _with_current_cover(report, size)
+
+
+def unadmitted_own_asin(path: Path, size: tuple[int, int] | None) -> MetadataReport:
+    """Files that state no running time beside their own ASIN, whose Audible
+    product has a cover, and whose current cover, if any, has this size (#2239).
+
+    Nothing admits the recording, and the owner linked nothing."""
+    own = (ClaimKind.ASIN, ASIN, "embedded_tag", None)
+    report = _report(
+        path, None, own, link=None, current=_NAMED, cover_observer=_Covers()
+    )
+    return report if size is None else _with_current_cover(report, size)
+
+
+def _with_current_cover(
+    report: MetadataReport, size: tuple[int, int]
+) -> MetadataReport:
+    """The report, with the book's current cover at this size."""
     current = CoverSource(
         cover_source_id(CoverSourceKind.ABS, "current"),
         CoverSourceKind.ABS,
@@ -239,11 +299,14 @@ def _own_cover_beside(path: Path, size: tuple[int, int] | None) -> MetadataRepor
 
 
 @contextmanager
-def cover_library(root: Path, report: MetadataReport) -> Iterator[Any]:
+def cover_library(
+    root: Path, report: MetadataReport, link: OwnerLinkTarget | None = LINK
+) -> Iterator[Any]:
     """The work's real cover comparison, stored with cover order on Automatic."""
     root.mkdir(mode=0o700)
     path = prep._store(root)
-    prep._link(path, "audio", "audiobook", LINK)
+    if link is not None:
+        prep._link(path, "audio", "audiobook", link)
     payloads = {
         hashlib.sha256(value).hexdigest(): value
         for value in map(_preview, range(51, 55))

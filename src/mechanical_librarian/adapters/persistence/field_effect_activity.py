@@ -37,6 +37,7 @@ repository long after this module is constructed.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -44,28 +45,33 @@ import sqlite3
 import stat
 import sys
 import time
+from array import array
+from bisect import bisect_left
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import KW_ONLY, dataclass, replace
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Final, Literal, TypeVar, cast
+from typing import Any, Final, Generic, Literal, TypeAlias, TypeVar, cast
 
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFact,
-    ActivityFactCapacity,
+    ActivityFactStatus,
     ActivityFactStore,
     Candidate,
-    _Snapshot,
-    activity_fact_bytes,
+    Version,
 )
-from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.binding import (
+    DatabaseState,
+    _LinuxDatabaseBinding,
+)
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
@@ -94,10 +100,18 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
+    _COVER_STOPPED_SQL,
     _LANDED_IN_EPISODE_SQL,
     _LANDED_LAST_SQL,
     _LANDED_SQL,
     _PLAN_REPORT_JOIN_SQL,
+    _RETRIED_STALE_SQL,
+    _RETRY_ROOM_SQL,
+    _RETRY_ROUNDS_SQL,
+    _STOPPED_FOR_OWNER_SQL,
+    _STOPPED_WRITE_BLOCKED_SQL,
+    _STOPPED_WRITE_COMPANION_CURRENT_SQL,
+    _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
     _authored_description_sql,
     _episode_decision_sql,
@@ -110,12 +124,18 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
+    _LINK_UNREAD_EFFECT_SQL,
+    _READING_REPLACED_EFFECT_SQL,
+    _STOPPED_WRITE_WAITING_SQL,
     _UNRECONCILED_OWNER_EFFECT_SQL,
+    _link_unread_case_sql,
+    _reading_replaced_case_sql,
     _validate_report_row,
     _validated_report_row,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
+    TransactionScope,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
@@ -140,7 +160,7 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
-    parse_automatic_authority,
+    parse_automatic_history,
 )
 from mechanical_librarian.domain.cover_evidence import LOCAL_COVER_SOURCE_KINDS
 from mechanical_librarian.domain.cover_qualification_policy import (
@@ -157,6 +177,8 @@ from mechanical_librarian.domain.field_effect import (
     EMPTY_DECISION_KIND,
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_EFFECT_RETRIED_FAILURES,
+    FIELD_EFFECT_RETRY_ROUNDS,
     SUPPORTED_DESTINATIONS,
     EffectAuthority,
     EffectConsent,
@@ -175,6 +197,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     HUMAN_DECISION_EVENT_SCHEMA,
+    OWNER_COVER_EVENT_KINDS,
     OWNER_ENTRY_DESTINATIONS,
     VALUE_OUTCOMES,
     DecisionScope,
@@ -244,12 +267,18 @@ _ACTIVITY_CATCH_UP_STALLS = 4
 _ACTIVITY_PROJECTOR_GAP_SECONDS = 0.02
 _ACTIVITY_PROJECTOR_POLL_SECONDS = 1.0
 _ACTIVITY_PROJECTOR_COALESCE_SECONDS = 5.0
+# Until a generation's facts serve, each request first takes bounded steps of
+# their build for about this long, at least one, so requests that keep the
+# reader busy cannot hold the projector off (ADR-0117).
+_ACTIVITY_REQUEST_STEP_SECONDS = 0.25
 # Oversized pages are still served, but the two-entry cache together retains no
 # more serialized report text than one maximum-size report document.
 _ACTIVITY_PAGE_CACHE_MAX_BYTES = MAX_REPORT_BYTES
 _ActivityRead = TypeVar("_ActivityRead")
 _ActivityDatabaseIdentity = tuple[int, int, int, int]
-_ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity]
+# The revision, the file identity and, inside a read transaction over a bound
+# file, the committed state that transaction reads.
+_ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity, DatabaseState | None]
 
 # A decision retained from before audiobook writes existed is history, not
 # pending work: it must not be offered for consent, counted as prepared, or
@@ -264,16 +293,20 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 
 # An effect holds its decision unless it was superseded, abandoned, or staled
 # only by a lost connection, which the scheduler plans again within its bound
-# once the connection is observed healthy (#1402).
+# once the connection is observed healthy (#1402), or by a write permission
+# withdrawn before its claim, which a later grant plans again under its own
+# consent (#2245).
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
-    "AND json_extract(document,'$.failure')='connection')"
+    "AND json_extract(document,'$.failure') IN ('connection','consent'))"
 )
 
 # A change stopped on one of these waits for the owner: it keeps its decision,
 # so nothing plans it again.  Activity counts the ones whose authority is still
 # current and whose case is still the work's current case: a later decision
-# revokes the authority, and a later report admits a new case (#1430).
+# revokes the authority, and a later report admits a new case (#1430). It
+# counts a write that stopped trying, or whose description formatting can't be
+# written, the same way (#2245).
 _OWNER_ACTION_FAILURES = (
     "target_changed",
     "third_value",
@@ -290,9 +323,27 @@ _OWNER_ACTION_COUNT_SQL = (
     "ON lineage.connection_name=effect.connection_name "
     "AND lineage.library_name=effect.library_name AND lineage.item_id=effect.work_id "
     "AND lineage.review_case_id=json_extract(effect.document,'$.plan.authority.review_case_id') "
-    "WHERE effect.state='stale' AND json_extract(effect.document,'$.failure') IN ("
+    "WHERE effect.state='stale' AND (json_extract(effect.document,'$.failure') IN ("
     + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
-    + ")"
+    + ") OR ("
+    + _STOPPED_FOR_OWNER_SQL
+    + " AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + "))"
+)
+# The writes that stopped for the owner, as status names them: read on their
+# own, so the newest effects that status lists cannot push one past its window
+# (#2245). The configured filter is as `_FAILED_WORK_SQL`'s.
+_STOPPED_WRITES_SQL: Final = (
+    "SELECT effect.connection_name,effect.library_name,effect.work_id,"
+    "effect.destination FROM field_effects effect WHERE "
+    + _STOPPED_FOR_OWNER_SQL
+    + " AND "
+    + _STOPPED_WRITE_CURRENT_SQL
+    + " AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
+    "AND json_extract(configured.value,'$[1]')=effect.library_name)) "
+    "ORDER BY effect.updated_at DESC,effect.plan_id LIMIT 64"
 )
 
 # The fields a case's own write can set: a cover is chosen through its
@@ -446,6 +497,35 @@ def _suspension_cause(reason: object) -> str:
     )
 
 
+def _effect_signal(
+    state: str, failure: str | None, destination: str
+) -> tuple[str, str]:
+    """A listed write's status kind and cause.
+
+    A write in flight is tested first, so a read-back still being checked is
+    never taken for a stopped write. A write stopped on a retried failure is
+    tried again by itself (#2245); one that stopped for the owner, a stopped
+    cover among them, is read on its own and never reaches here.
+    """
+    if state in {"claimed", "applying", "reconciling", "retryable"}:
+        return "automatic_recovery", (
+            "reconciliation" if state == "reconciling" else "in_progress"
+        )
+    if state != "stale":
+        return "healthy_activity", "planned"
+    if failure == "connection":
+        return "automatic_recovery", "in_progress"
+    if failure in _OWNER_ACTION_FAILURES:
+        return "owner_action_required", "currentness_conflict"
+    if failure == "backup":
+        return "backup_failure", "backup"
+    if failure in FIELD_EFFECT_RETRIED_FAILURES and destination != "cover":
+        return "automatic_recovery", "write_retry"
+    if failure in {"authority", "consent"}:
+        return "field_suspended", "authority_unavailable"
+    return "healthy_activity", "planned"
+
+
 def _configured_libraries(libraries: Iterable[tuple[str, str]] | None) -> str | None:
     """The configured (connection, library) pairs as one bound JSON array."""
     if libraries is None:
@@ -549,6 +629,23 @@ def _bounded_fetch(cursor: sqlite3.Cursor, expected_max: int) -> list[tuple[Any,
     if len(rows) > expected_max:
         raise FieldEffectError("persistence")
     return rows
+
+
+def _earlier_qualification(qualification: str) -> bool:
+    """Whether a prepared automatic field decision was qualified by an
+    earlier version: its category, option and manifest, as the pending
+    relation carries them, name a manifest that is no longer current, so the
+    decision can no longer authorize a write (#1261). A manifest that is not
+    a string, null included, is not current, as the lane's
+    ``_pending_decision`` reads it."""
+    values = json.loads(qualification)
+    return (
+        type(values) is list
+        and len(values) == 3
+        and type(values[0]) is str
+        and type(values[1]) is str
+        and not qualification_manifest_is_current(values[0], values[1], values[2])
+    )
 
 
 class _ActivityFactsBehind(Exception):
@@ -683,7 +780,8 @@ _COVER_UNANSWERED_SQL = (
 
 _PENDING_PREPARED_SQL = (
     "WITH pending AS ("
-    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin "
+    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin,"
+    "NULL qualification "
     "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
     "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
     + _CORRECTIVE_KEEP_CURRENT_SQL
@@ -698,7 +796,12 @@ _PENDING_PREPARED_SQL = (
     + " AND "
     + _RECORD_NAMES_HUMAN_SQL
     + " UNION ALL "
-    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin "
+    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin,"
+    # What `qualification_manifest_is_current` reads, so the counts can say
+    # which decisions an earlier version's qualification made (#1261).
+    "json_array(json_extract(automatic.document,'$.policy_category'),"
+    "json_extract(automatic.document,'$.policy_option'),"
+    "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
     "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
     "json_extract(automatic.document,'$.outcome')='candidate' AND "
     "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
@@ -714,7 +817,7 @@ _PENDING_PREPARED_SQL = (
     + " AND "
     + _AUTOMATIC_POSTURE_SQL
     + " UNION ALL "
-    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic' "
+    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic',NULL "
     "FROM automatic_cover_pointers current "
     "JOIN automatic_cover_selections selection "
     "ON selection.selection_id=current.selection_id "
@@ -728,11 +831,11 @@ _PENDING_PREPARED_SQL = (
     + _COVER_UNANSWERED_SQL
     + " AND "
     + _AUTOMATIC_POSTURE_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human' FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
+    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human',NULL FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
     " WHERE "
     + _DESCRIPTION_NOT_SETTLED_SQL
     + _RECORD_NAMES_AUTHORED_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic' FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
+    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic',NULL FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
     " WHERE "
     + _DESCRIPTION_UNANSWERED_SQL
     + " AND "
@@ -1144,7 +1247,9 @@ def _activity_automatic_decisions(
                 or not 2 <= len(document.encode("utf-8")) <= document_limit
             ):
                 raise FieldEffectError("persistence")
-            automatic_decision = parse_automatic_authority(document)
+            # History: a decision a newer version's manifest no longer
+            # qualifies still happened and is shown (#1261).
+            automatic_decision = parse_automatic_history(document)
             if (
                 automatic_decision.decision_id != row[17]
                 or automatic_decision.decision_id in automatic_decisions
@@ -1198,14 +1303,20 @@ _RESTORED_ACTIVITY_PROJECTION = (
 )
 
 
+# Rows of one ranking partition tie on time and identifier only as
+# out-of-band duplicates: candidates of one attempt, an ISBN outcome
+# and its BLOB twin, or one automatic decision id in both decision
+# ledgers. The lowest witnessed identifier ranks first, and a cover
+# selection before an automatic decision, so the choice never depends
+# on scan, storage or arm order (#1218).
+_ACTIVITY_RANK_ORDER = (
+    " ORDER BY CASE WHEN source_kind='field_effect' THEN source_sequence END DESC, "
+    "occurred_at DESC,event_id DESC,source_tiebreak"
+)
+
+
 def _activity_projection(requested: str, events: str) -> str:
     """Rank the union arms into one row per (source kind, group identity)."""
-    # Rows of one ranking partition tie on time and identifier only as
-    # out-of-band duplicates: candidates of one attempt, an ISBN outcome
-    # and its BLOB twin, or one automatic decision id in both decision
-    # ledgers. The lowest witnessed identifier ranks first, and a cover
-    # selection before an automatic decision, so the choice never depends
-    # on scan, storage or arm order (#1218).
     return (
         "WITH "
         + requested
@@ -1216,8 +1327,8 @@ def _activity_projection(requested: str, events: str) -> str:
         + "), ranked_activity_events AS (SELECT raw_activity_events.*, "
         "row_number() OVER (PARTITION BY source_kind,"
         + _ACTIVITY_GROUP_IDENTITY
-        + " ORDER BY CASE WHEN source_kind='field_effect' THEN source_sequence END DESC, "
-        "occurred_at DESC,event_id DESC,source_tiebreak) AS activity_rank, "
+        + _ACTIVITY_RANK_ORDER
+        + ") AS activity_rank, "
         "min(source_valid) OVER (PARTITION BY source_kind,"
         + _ACTIVITY_GROUP_IDENTITY
         + ") AS group_valid FROM raw_activity_events), "
@@ -1229,6 +1340,423 @@ def _activity_projection(requested: str, events: str) -> str:
         )
         + " FROM ranked_activity_events WHERE activity_rank=1) "
     )
+
+
+def _requested_activity(
+    candidates: Sequence[tuple[object, object]],
+) -> tuple[str, list[object]]:
+    """Name whole ranking partitions, and the parameters that bind them.
+
+    Bound values keep every byte of an identity, which SQLite's text functions
+    would cut at a NUL; so an ISBN refusal also names its outcome set here.
+    """
+    named = list(candidates)
+    named += [
+        ("isbn_outcome", identity.removesuffix(":isbn"))
+        for kind, identity in candidates
+        if kind == "isbn_refusal" and type(identity) is str
+    ]
+    return (
+        "requested(kind,identity) AS MATERIALIZED (VALUES "
+        + ",".join(["(?,?)"] * len(named))
+        + "), ",
+        [value for pair in named for value in pair],
+    )
+
+
+_REQUESTED_ACTIVITY_PREDICATE = (
+    "(source_kind,"
+    + _ACTIVITY_GROUP_IDENTITY
+    + ") IN (SELECT kind,identity FROM requested)"
+)
+
+
+_DOCUMENT_READABLE = (
+    "typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) "
+    "BETWEEN 2 AND 2097152 AND json_valid(event.document)"
+)
+# A write event's type, by its kind and its document's failure and origin.
+_FIELD_EFFECT_EVENT_TYPE = (
+    "CASE WHEN event.kind IN ('retryable','stale','superseded','abandoned') "
+    f"OR CASE WHEN {_DOCUMENT_READABLE} THEN json_extract(event.document, '$.failure') "
+    "END IS NOT NULL THEN 'safety' "
+    f"WHEN CASE WHEN {_DOCUMENT_READABLE} THEN json_extract(event.document, '$.origin') "
+    "END='human' THEN 'review' "
+    f"WHEN CASE WHEN {_DOCUMENT_READABLE} THEN json_extract(event.document, '$.origin') "
+    "END='automatic_policy' THEN 'metadata' ELSE 'unknown' END"
+)
+# A cover consideration event's type, by its kind.
+_COVER_SAFEGUARD_EVENT_TYPE = (
+    "CASE WHEN event.kind IN ('stale','superseded') THEN 'safety' "
+    "WHEN event.kind='automatic_prepared' THEN 'metadata' "
+    "WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent',"
+    "'no_action') THEN 'review' ELSE 'unknown' END"
+)
+# Not a recorded choice: Automatic's and the owner's each have their own arm.
+_COVER_SAFEGUARD_UNCHOSEN = (
+    "(event.kind<>'selected' OR NOT EXISTS (SELECT 1 FROM automatic_cover_selections "
+    "selection WHERE selection.decision_id=event.decision_id)) "
+    "AND (event.kind NOT IN ('selected','kept_incumbent','no_action') OR NOT EXISTS ("
+    "SELECT 1 FROM owner_cover_selections selection "
+    "WHERE selection.decision_id=event.decision_id))"
+)
+# A valid automatic preparation that asked no reviewer, which Activity leaves
+# out (#2320); it reads the consideration's report as ``report``.
+_COVER_SAFEGUARD_UNASKED = (
+    "CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' "
+    "AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 "
+    "AND json_valid(event.document) AND typeof(consideration.document)='text' "
+    "AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 "
+    "AND json_valid(consideration.document) AND report.report_id=review.report_id "
+    "AND report.document_digest="
+    "json_extract(consideration.document,'$.report_document_digest') "
+    "THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' "
+    "AND json_extract(consideration.document, '$.reviewer_engine') IS NULL "
+    "ELSE 0 END"
+)
+
+
+def _read_with(read: str, value: str) -> str:
+    """``value``, once ``read`` has been evaluated: a read that fails fails it."""
+    return f"CASE WHEN ({read}) IS NULL THEN {value} ELSE {value} END"
+
+
+# The rows `_activity_keys` selects, as the arms of `_ACTIVITY_ARMS` and
+# `_isbn_refusal_arm` would rank them, read as (event id, time, event type)
+# and, where a partition can hold more than one row, a tiebreak. Each arm
+# keeps its source table, the inner joins and conditions that decide which
+# rows it has, and the expressions of these columns; a left join only adds
+# columns these keys do not read. The identity of a kind ranked as a single
+# row is its table's primary key or a unique column, and every inner join
+# reaches a primary key or unique column, so each such row is alone in its
+# partition. A write plan's partition is its plan and ranks its last event
+# first: (plan, sequence) is unique, so its latest event is exactly the row
+# of the plan's highest sequence. The whole union reads every row's columns,
+# so a document it cannot read refuses the ledger wherever its row falls; an
+# arm whose columns read such a document evaluates the same reads in its
+# time, which every key reads, and in its type where a type predicate could
+# be tested first, and so refuses the same rows.
+# A report document is read at each path the arms read: SQLite reads a BLOB
+# document as JSONB and walks only the path it is asked for.
+_REPORT_READ = "+".join(
+    f"(json_extract(report.document,'$.target.{path}') IS NULL)"
+    for path in ("connection", "library", "item", "fields[0].value")
+)
+_ATTEMPT_READ = (
+    _REPORT_READ + "+(json_object("
+    "'attempt_id',attempt.attempt_id,'engine',attempt.engine,'model',attempt.model,"
+    "'state',attempt.state,'failure',attempt.failure,'updated_at',attempt.updated_at)"
+    " IS NULL)"
+)
+_SAFEGUARD_READ = "json_extract(consideration.document, '$.reviewer_status')"
+_LINK_READ = (
+    "json_object('action',link.action,'scope',COALESCE(link.scope,prior.scope),"
+    "'provider',COALESCE(link.provider,prior.provider),'title',"
+    "COALESCE(link.display_title,prior.display_title),'source',"
+    "COALESCE(prior.source,link.source),'identity',"
+    "COALESCE(link.record_identity,prior.record_identity))"
+)
+_IMPORT_READ = (
+    "json_object('kind',event.kind,'import_id',event.import_id,'rows',held.row_count,"
+    "'linked',held.will_link,'affected',event.affected)"
+)
+_DESCRIPTION_READ = (
+    _REPORT_READ + "+(json_extract(decision.document,'$.origin') IS NULL)"
+)
+_ACTIVITY_SINGLE_KEYS = (
+    (
+        "field_effect",
+        f"""
+            SELECT event.plan_id AS change_id, event.occurred_at AS occurred_at,
+                   event.event_id AS event_id,
+                   {_FIELD_EFFECT_EVENT_TYPE} AS event_type
+              FROM field_effects effect
+              JOIN field_effect_events event ON event.plan_id=effect.plan_id
+               AND event.sequence=(SELECT max(latest.sequence) FROM field_effect_events latest
+                                    WHERE latest.plan_id=effect.plan_id)""",
+    ),
+    (
+        "human_decision",
+        """
+            SELECT event.event_id, event.occurred_at, event.event_id, 'review'
+              FROM human_decision_events event
+              JOIN human_decisions decision ON decision.decision_id=event.decision_id
+             WHERE event.kind<>'human_decision_carried'""",
+    ),
+    (
+        "description_preparation",
+        f"""
+            SELECT attempt.attempt_id,
+                   {_read_with(_ATTEMPT_READ, "attempt.updated_at")},
+                   attempt.attempt_id, {_read_with(_ATTEMPT_READ, "'metadata'")}
+              FROM description_advice_attempts attempt
+              JOIN review_cases review ON review.review_case_id=json_extract(attempt.binding_document,'$.review_case_id')
+              JOIN metadata_reports report ON report.report_id=review.report_id""",
+    ),
+    (
+        "field_effect_no_change",
+        """
+            SELECT no_change.event_id, no_change.occurred_at, no_change.event_id,
+                   CASE no_change.origin WHEN 'human' THEN 'review' ELSE 'metadata' END
+              FROM field_effect_no_changes no_change""",
+    ),
+    (
+        "cover_safeguard",
+        f"""
+            SELECT event.event_id,
+                   {_read_with(_SAFEGUARD_READ, "event.occurred_at")},
+                   event.event_id,
+                   {_read_with(_SAFEGUARD_READ, _COVER_SAFEGUARD_EVENT_TYPE)}
+              FROM cover_consideration_events event
+              JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
+              JOIN review_cases review ON review.review_case_id=event.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
+             WHERE {_COVER_SAFEGUARD_UNCHOSEN}
+               AND NOT {_COVER_SAFEGUARD_UNASKED}""",
+    ),
+    # The owner's cover choices share their kind with the events above; their
+    # ids have another prefix. CROSS JOIN keeps SQLite from reading every
+    # decision to find them.
+    (
+        "cover_safeguard",
+        """
+            SELECT selection.selection_id, decision.occurred_at,
+                   selection.selection_id, 'review'
+              FROM owner_cover_selections selection
+        CROSS JOIN human_decisions decision ON decision.decision_id=selection.decision_id
+             WHERE decision.carried_from IS NULL""",
+    ),
+    (
+        "policy_transition",
+        """
+            SELECT transition.transition_id, transition.updated_at,
+                   transition.transition_id, 'policy'
+              FROM metadata_policy_transitions transition""",
+    ),
+    (
+        "owner_link",
+        f"""
+            SELECT link.link_row_id, {_read_with(_LINK_READ, "link.occurred_at")},
+                   link.link_row_id, {_read_with(_LINK_READ, "'review'")}
+              FROM owner_links link
+         LEFT JOIN owner_links prior ON link.action='withdraw'
+               AND prior.connection_name=link.connection_name AND prior.library_name=link.library_name
+               AND prior.item_id=link.item_id AND prior.sequence=link.sequence-1
+             WHERE link.import_id IS NULL""",
+    ),
+    (
+        "identifier_import",
+        f"""
+            SELECT event.event_id, {_read_with(_IMPORT_READ, "event.occurred_at")},
+                   event.event_id, {_read_with(_IMPORT_READ, "'review'")}
+              FROM identifier_import_events event
+              JOIN identifier_imports held ON held.import_id=event.import_id""",
+    ),
+)
+# Kinds whose partition can hold more than one row stay ranked, by the
+# whole-union order: one automatic decision id in both decision ledgers, a
+# description id in both description tables, and an ISBN outcome set's
+# fields and its BLOB twin (#1218).
+_ACTIVITY_RANKED_KEYS = (
+    (
+        # The union joins an automatic choice's report but reads none of it:
+        # its report scalars are NULL in the key statement, so neither half
+        # reads one here.
+        "automatic_decision",
+        f"""
+            SELECT decision.decision_id AS event_id, decision.occurred_at AS occurred_at,
+                   'metadata' AS event_type, 1 AS source_tiebreak
+              FROM automatic_decisions decision
+              JOIN review_cases review ON review.review_case_id=decision.review_case_id
+              JOIN metadata_reports report ON report.report_id=review.report_id
+            UNION ALL
+            SELECT selection.decision_id,
+                   {_read_with("json_extract(selection.document,'$.decision_document')", "selection.occurred_at")},
+                   'metadata', 0
+              FROM automatic_cover_selections selection
+              JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id
+              JOIN review_cases review ON review.review_case_id=consideration.review_case_id""",
+    ),
+    (
+        "description_decision",
+        f"""
+            SELECT decision.decision_id AS event_id,
+                   {_read_with(_DESCRIPTION_READ, "json_extract(decision.document,'$.occurred_at')")} AS occurred_at,
+                   CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END AS event_type,
+                   0 AS source_tiebreak
+              FROM owner_authored_descriptions decision
+         LEFT JOIN review_cases review ON review.review_case_id=decision.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=review.report_id
+             WHERE NOT EXISTS (SELECT 1 FROM owner_authored_description_questions question
+                    WHERE question.decision_id=decision.decision_id AND question.carried_from IS NOT NULL)
+            UNION ALL
+            SELECT decision.decision_id,
+                   {_read_with(_DESCRIPTION_READ, "json_extract(decision.document,'$.occurred_at')")},
+                   CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END, 0
+              FROM automatic_description_decisions decision
+              JOIN description_advice_candidates candidate ON candidate.candidate_id=decision.candidate_id
+              JOIN review_cases review ON review.review_case_id=decision.review_case_id
+              JOIN metadata_reports report ON report.report_id=review.report_id""",
+    ),
+    (
+        "isbn_refusal",
+        """
+            SELECT outcome.outcome_set_id || ':isbn' AS event_id, outcome.evaluated_at AS occurred_at,
+                   'metadata' AS event_type, outcome.outcome_set_id AS source_tiebreak
+              FROM shadow_decision_outcomes outcome
+              JOIN metadata_reports report ON report.report_id=outcome.report_id
+              JOIN json_each(CASE WHEN json_valid(outcome.document) THEN outcome.document ELSE '{}' END, '$.outcomes') field
+             WHERE json_extract(field.value, '$.destination')='isbn'
+               AND json_extract(field.value, '$.reason_code') IN (
+                   'source_value_absent','source_unavailable','source_value_malformed_or_incomplete',
+                   'source_values_conflict','source_value_insufficient_association')""",
+    ),
+)
+
+
+def _activity_keys(predicate: str) -> str:
+    """Select the keys the whole union ranks as ``_activity_projection`` does.
+
+    The union is never ranked whole: each kind is read on its own, from the
+    few columns its keys need, and only a kind whose partition can hold
+    several rows is ranked. A wide row here would spill the documents of the
+    whole history into the container's small temp space (#2249); the wide
+    rows are read afterwards, for the keys a page or a search batch selects.
+    """
+    keys = [f"SELECT '{kind}',* FROM ({arm})" for kind, arm in _ACTIVITY_SINGLE_KEYS]
+    keys += [
+        f"SELECT '{kind}',event_id,occurred_at,event_id,event_type FROM ("
+        "SELECT *,row_number() OVER (PARTITION BY event_id ORDER BY occurred_at "
+        f"DESC,event_id DESC,source_tiebreak) AS activity_rank FROM ({arm})) "
+        "WHERE activity_rank=1"
+        for kind, arm in _ACTIVITY_RANKED_KEYS
+    ]
+    return (
+        "WITH activity_key_rows(source_kind,change_id,occurred_at,event_id,"
+        "event_type) AS ("
+        + "\n            UNION ALL ".join(keys)
+        + "), activity_keys AS (SELECT source_kind,change_id,occurred_at,event_id "
+        "FROM activity_key_rows WHERE " + predicate + ") "
+    )
+
+
+_ACTIVITY_KEY_ORDER = " ORDER BY occurred_at DESC,event_id DESC,source_kind,change_id"
+# The keys in the order SQLite reads them, each with what `_ranked_key` needs
+# to place it in `_ACTIVITY_KEY_ORDER` itself. Text is read as its bytes, as
+# BINARY compares it, and a key whose order this cannot reproduce is marked.
+_ACTIVITY_KEY_SCAN = (
+    "SELECT source_kind,CAST(change_id AS BLOB),"
+    "CASE WHEN typeof(occurred_at) IN ('integer','real') THEN occurred_at END,"
+    "CAST(event_id AS BLOB),typeof(occurred_at) IN ('integer','real') "
+    "AND typeof(event_id)='text' AND typeof(change_id)='text' "
+    "AND instr(CAST(event_id AS BLOB),x'00')=0 FROM activity_keys"
+)
+_DESCENDING_BYTES = bytes(range(255, -1, -1))
+# Keys held to place one page, and rendered matches held to place one search
+# page as the old batches held its page and the last; a deeper page is placed
+# by its times first.
+_HELD_ACTIVITY_KEYS = 4096
+_HELD_SEARCH_MATCHES = 200
+_RankedKey: TypeAlias = tuple[int | float, bytes, str, bytes]
+
+
+class _UnrankedKey(Exception):
+    """A key `_ranked_keys` cannot place: SQLite orders the ledger instead."""
+
+
+def _ranked_keys(rows: Iterable[tuple[Any, ...]]) -> Iterator[_RankedKey]:
+    """Each scanned key as a tuple that ascends in `_ACTIVITY_KEY_ORDER`.
+
+    The order is newest time, then the event id descending, then the kind and
+    the change id ascending. A number ascends negated; an event id without a
+    NUL byte descends as its complemented bytes ended by 0xFF, which sorts
+    after any complemented byte, so a shorter id still follows a longer one
+    that begins with it. Any other key raises `_UnrankedKey`.
+    """
+    for kind, change, occurred_at, event, ordinary in rows:
+        if not ordinary or type(kind) is not str:
+            raise _UnrankedKey
+        yield (
+            -occurred_at,
+            event.translate(_DESCENDING_BYTES) + b"\xff",
+            kind,
+            change,
+        )
+
+
+def _activity_key(key: _RankedKey) -> tuple[str, str]:
+    """The (kind, change id) a ranked key names, decoded as SQLite would."""
+    return key[2], key[3].decode("utf-8")
+
+
+_Ranked = TypeVar("_Ranked", bound=tuple[Any, ...])
+
+
+class _RankedWindow(Generic[_Ranked]):
+    """One page of items, chosen from items offered in any order.
+
+    Each item is a tuple whose first element is its `_RankedKey`; keys are
+    unique, so nothing after it is ever compared. The window holds the first
+    ``offset + size`` items while that is at most ``limit``, or when told
+    to, and always the last ``size`` items, which answer a page past the end.
+    Past that bound it keeps only each key's time, so `page_times` can narrow
+    a second read to the page.
+    """
+
+    def __init__(
+        self, offset: int, size: int, limit: int, *, held: bool = False
+    ) -> None:
+        self.offset = offset
+        self.size = size
+        self.held = held or offset + size <= limit
+        self.total = 0
+        self.last: _Ranked | None = None
+        self._latest: list[_Ranked] = []
+        self._times = None if self.held else array("q")
+
+    def _offered(self, items: Iterable[_Ranked]) -> Iterator[_Ranked]:
+        latest, times = self._latest, self._times
+        for item in items:
+            self.total += 1
+            if self.last is None or item > self.last:
+                self.last = item
+            if len(latest) < self.size:
+                heapq.heappush(latest, item)
+            elif item > latest[0]:
+                heapq.heapreplace(latest, item)
+            if times is not None:
+                if type(item[0][0]) is not int:
+                    raise _UnrankedKey
+                times.append(-item[0][0])
+            yield item
+
+    def take(self, items: Iterable[_Ranked]) -> list[_Ranked]:
+        """Offer every item; the page's items, in order, when they are held."""
+        offered = self._offered(items)
+        if self.held:
+            return heapq.nsmallest(self.offset + self.size, offered)[self.offset :]
+        for _ in offered:
+            pass
+        return []
+
+    def page_count(self) -> int:
+        return max(1, (self.total + self.size - 1) // self.size)
+
+    def final_page(self) -> list[_Ranked]:
+        """The last page's items, in order."""
+        count = self.total % self.size or self.size
+        return sorted(self._latest)[-count:] if self.total else []
+
+    def page_times(self) -> tuple[int, int, int]:
+        """The newest and oldest time the page shows, and how many keys are newer.
+
+        Every key between the two times is on the page or shares a time with
+        one that is, so a read of that range, less the newer keys, places it.
+        """
+        times = sorted(cast(array[int], self._times), reverse=True)
+        newest = times[self.offset]
+        oldest = times[min(self.offset + self.size, len(times)) - 1]
+        return newest, oldest, bisect_left(times, -newest, key=lambda time: -time)
 
 
 def _restored_activity_columns() -> str:
@@ -1285,12 +1813,7 @@ def _field_effect_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
                    effect.library_name, event.occurred_at,
                    COALESCE(CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END, 'unknown'),
                    COALESCE(human_review.report_id,automatic_review.report_id,cover_review.report_id,description_review.report_id), event.kind, effect.work_id, event.document,
-                   CASE WHEN event.kind IN ('retryable','stale','superseded','abandoned')
-                             OR CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.failure') END IS NOT NULL
-                        THEN 'safety'
-                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='human' THEN 'review'
-                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='automatic_policy' THEN 'metadata'
-                        ELSE 'unknown' END,
+                   {_FIELD_EFFECT_EVENT_TYPE},
                    COALESCE({scalar["title"]}, effect.display_title), NULL, 'field_effect', NULL, event.plan_id, event.sequence, effect.decision_id, NULL, NULL,
                    CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN 1 ELSE 0 END, effect.display_authors, 0, 0
               FROM field_effect_events event
@@ -1426,22 +1949,52 @@ def _field_effect_no_change_arm(
 
 
 def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
-    """Every cover consideration event an automatic selection does not own."""
+    """Every cover consideration event but a recorded choice: Automatic's and
+    the owner's each have their own arm.
+
+    An automatic preparation that asked no reviewer (no AI model connected,
+    or an audiobook's covers) has no row: no advice was asked for, so a
+    "Cover advice unavailable" row on every work would read as a fault
+    (#2320). Activity is read-time, so no regeneration is needed. Only a row
+    that passes this arm's own validity test is left out; any other stays
+    and is refused as before.
+    """
     return f"""
             SELECT event.event_id, {scalar["connection"]}, 'cover', {scalar["library"]},
                    event.occurred_at, CASE event.kind WHEN 'automatic_prepared' THEN 'automatic_pipeline' WHEN 'owner_retry_prepared' THEN 'owner_retry' WHEN 'selected' THEN 'human' WHEN 'kept_incumbent' THEN 'human' WHEN 'no_action' THEN 'human' ELSE 'unknown' END, review.report_id,
                    CASE WHEN event.kind IN ('automatic_prepared','owner_retry_prepared') THEN json_extract(consideration.document, '$.reviewer_status') ELSE event.kind END, {scalar["work_id"]},
                    event.document,
-                   CASE WHEN event.kind IN ('stale','superseded') THEN 'safety' WHEN event.kind='automatic_prepared' THEN 'metadata' WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent','no_action') THEN 'review' ELSE 'unknown' END,
+                   {_COVER_SAFEGUARD_EVENT_TYPE},
                    {scalar["title"]}, NULL, 'cover_safeguard', CASE WHEN json_extract(consideration.document, '$.reviewer_status') IN ('completed','unavailable','failed') THEN json_object('reviewer_status', json_extract(consideration.document, '$.reviewer_status')) ELSE '{{}}' END, event.review_case_id, NULL, event.consideration_id, NULL, NULL,
                    CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest') THEN 1 ELSE 0 END, NULL, 0, 0
               FROM cover_consideration_events event
               JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
               JOIN review_cases review ON review.review_case_id=event.review_case_id
          LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
-             WHERE (event.kind<>'selected' OR NOT EXISTS (
-                   SELECT 1 FROM automatic_cover_selections selection
-                    WHERE selection.decision_id=event.decision_id)){scope("cover_safeguard", "event.event_id", "AND")}"""
+             WHERE {_COVER_SAFEGUARD_UNCHOSEN}
+               AND NOT {_COVER_SAFEGUARD_UNASKED}{scope("cover_safeguard", "event.event_id", "AND")}"""
+
+
+def _owner_cover_choice_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every cover choice the owner made, from the ledger that keeps it, so it
+    has its row whether or not a regeneration took its comparison (#2649).
+
+    Like the answer it was recorded with, a choice the question check carried
+    has no row of its own, and once its case and report are gone the row reads
+    its work and title from the decision's copies and names no connection or
+    report (ADR-0108).
+    """
+    return f"""
+            SELECT selection.selection_id, {scalar["connection"]}, 'cover',
+                   COALESCE({scalar["library"]}, decision.library_name), decision.occurred_at, 'human', report.report_id,
+                   CASE decision.outcome WHEN 'accept' THEN 'selected' WHEN 'keep_current' THEN 'kept_incumbent' WHEN 'reject' THEN 'no_action' ELSE decision.outcome END,
+                   COALESCE({scalar["work_id"]}, decision.item_id), decision.document, 'review', COALESCE({scalar["title"]}, decision.display_title), NULL, 'cover_safeguard', NULL, decision.review_case_id, NULL, decision.decision_id, NULL, NULL,
+                   CASE WHEN json_valid(decision.document) THEN 1 ELSE 0 END, decision.display_authors, 0, 0
+              FROM owner_cover_selections selection
+              JOIN human_decisions decision ON decision.decision_id=selection.decision_id
+         LEFT JOIN review_cases review ON review.review_case_id=decision.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=review.report_id
+             WHERE decision.carried_from IS NULL{scope("cover_safeguard", "selection.selection_id", "AND")}"""
 
 
 def _policy_transition_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
@@ -1507,9 +2060,8 @@ def _isbn_refusal_arm(scoped: bool, title: str) -> str:
     isbn_scope = (
         ""
         if not scoped
-        else " AND (outcome.outcome_set_id IN (SELECT substr(identity,1,"
-        "length(identity)-5) FROM requested WHERE kind='isbn_refusal' AND "
-        "substr(identity,-5)=':isbn') OR outcome.outcome_set_id>=x'')"
+        else " AND (outcome.outcome_set_id IN (SELECT identity FROM requested "
+        "WHERE kind='isbn_outcome') OR outcome.outcome_set_id>=x'')"
     )
     return f"""
             SELECT outcome.outcome_set_id || ':isbn', report.connection_name, 'isbn',
@@ -1536,10 +2088,42 @@ _ACTIVITY_ARMS: tuple[Callable[[_ActivityArmScope, dict[str, str]], str], ...] =
     _cover_selection_arm,
     _field_effect_no_change_arm,
     _cover_safeguard_arm,
+    _owner_cover_choice_arm,
     _policy_transition_arm,
     _owner_link_arm,
     _identifier_import_arm,
 )
+
+
+def _activity_events(*, scoped: bool = False, guarded: bool = False) -> str:
+    """Join every arm: one read-only union over the immutable ledgers.
+
+    A candidate set names whole (source_kind, group identity) window
+    partitions. ``scoped`` restricts each arm to the ``requested`` identities
+    and keeps every row of those partitions, so ranking the smaller relation
+    is exact; the candidate predicate still selects them (#1218). ``guarded``
+    reads each arm's report scalars in place.
+    """
+
+    def scope(kind: str, identity: str, joiner: str) -> str:
+        if not scoped:
+            return ""
+        return f" {joiner} {identity} IN (SELECT identity FROM requested WHERE kind='{kind}')"
+
+    scalar = (
+        _ACTIVITY_REPORT_SCALARS
+        if guarded
+        else dict.fromkeys(_ACTIVITY_REPORT_SCALARS, "NULL")
+    )
+    return (
+        "\n            UNION ALL".join(
+            [
+                *(arm(scope, scalar) for arm in _ACTIVITY_ARMS),
+                _isbn_refusal_arm(scoped, _ACTIVITY_ISBN_TITLE if guarded else "NULL"),
+            ]
+        )
+        + "\n        "
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1632,15 +2216,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._backup_ready_cache: tuple[tuple[int, int], bool] | None = None
         self._activity_page_busy_retry_seconds = 0.0
         self._activity_facts: ActivityFactStore | None = None
+        self._activity_fact_borrower = 0
+        # Set once this generation's start-up check and its pending projection
+        # have finished; until then requests serve the canonical path and run
+        # none of that work, which the projector does (ADR-0117).
+        self._activity_fact_ready = False
         self._activity_fact_stamp: (
-            tuple[tuple[int, int], _ActivityDatabaseIdentity, object] | None
+            tuple[tuple[int, int], _ActivityDatabaseIdentity, Version] | None
         ) = None
         self._activity_fact_schema: int | None = None
         # Set, under the page cache lock, while a pending refresh may abandon
         # its read for bounded catch-up and a retry (#1225).
         self._activity_fact_retry = False
-        # A configured reader's pending counts and readiness example, each with
-        # the revision and file identity it was read at (#1223).
+        # A configured reader's pending counts, readiness example and Activity
+        # status, each with the stamp it was read at (#1223, #2440).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
@@ -2688,9 +3277,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     @local_operation
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
-        return self._previous_field_values(connection, library, work_id)
+        return self._previous_field_values(connection, library, work_id, reading)
 
     def _previous_field_values(
         self,
@@ -2890,6 +3483,21 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 (authority.decision_id,) * 3,
             ).fetchone()
             is None
+            # Nor does one whose case has not read the work's current book
+            # link; an owner's choice waits only until it is claimed (#2246).
+            # Nor one whose case no longer stands on the work's current
+            # report: its evidence is a reading a newer one replaced (#2325).
+            and (
+                authority.origin != "automatic_policy"
+                or self._connection.execute(
+                    "SELECT 1 WHERE "
+                    + _link_unread_case_sql("?1")
+                    + " OR "
+                    + _reading_replaced_case_sql("?1"),
+                    (authority.review_case_id,),
+                ).fetchone()
+                is None
+            )
         )
         description = self._connection.execute(
             _authored_description_sql(
@@ -3086,35 +3694,58 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> _ActivityRead:
         """Serve a configured reader's ``read`` once per exact stamp (#1223).
 
-        An entry holds a value with the revision and file identity sampled
-        both before and after it was read, and is served only while both are
-        unchanged, so a lost race costs a recomputation and never a stale
-        answer. A refusal raises out of ``read`` and is never stored, and a
-        stamp that cannot be sampled leaves the read exactly as it was.
+        An entry holds a value with the stamp sampled both before and after it
+        was read. It is served while the revision and file identity are
+        unchanged, or when Library visits alone are proved to have committed
+        since (#2517): no ``read`` given here may read ``library_visit``. So a
+        lost race costs a recomputation and never a stale answer. A refusal
+        raises out of ``read`` and is never stored, and a stamp that cannot be
+        sampled leaves the read exactly as it was.
         """
         entries = self._pending_reads
         if entries is None:
             return read()
         try:
-            stamp = (
-                self._activity_projection_revision(),
-                self._activity_database_identity(),
-            )
+            stamp = self._pending_stamp()
         except FieldEffectError:
             return read()
         entry = entries.get(kind)
-        if entry is not None and entry[0] == stamp:
-            return cast("_ActivityRead", entry[1])
+        if entry is not None:
+            kept, value = entry
+            if kept[:2] == stamp[:2]:
+                return cast("_ActivityRead", value)
+            if (
+                self._binding is not None
+                # This connection's own writes are never a visit.
+                and kept[0][1] == stamp[0][1]
+                and self._binding.only_library_visits_between(kept[2], stamp[2])
+            ):
+                entries[kind] = stamp, value
+                return cast("_ActivityRead", value)
         value = read()
         try:
-            if stamp == (
-                self._activity_projection_revision(),
-                self._activity_database_identity(),
-            ):
+            if stamp == self._pending_stamp():
                 entries[kind] = stamp, value
         except FieldEffectError:
             pass
         return value
+
+    def _pending_stamp(self) -> _ActivityStamp:
+        """Sample what this connection reads now.
+
+        Reading the revision takes the shared lock, which an open read
+        transaction keeps until it ends. No commit can reach the file while it
+        is held, so the state read after it is the state the transaction reads.
+        Outside a transaction nothing holds the file, so no state is claimed.
+        """
+        revision = self._activity_projection_revision()
+        return (
+            revision,
+            self._activity_database_identity(),
+            self._binding.committed_state()
+            if self._binding is not None and self._connection.in_transaction
+            else None,
+        )
 
     def _pending_field_effect_decision_documents(
         self,
@@ -3280,7 +3911,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         destination: an owner asked to enable writes is owed the count each
         destination in the offer accounts for, and a cover destination held back
         by its own gate must not be represented by a number that includes it
-        (#639).
+        (#639). ``stale_manifest`` counts the group's automatic field
+        decisions whose qualification manifest is no longer current: still
+        prepared, but no consent can apply them (#1261).
         """
         try:
             # Each arm's lineage list is built once, as in the documents
@@ -3294,31 +3927,41 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # the current-decision term it is tested where the EXISTS was:
             # after that test, before the ordinal, and only as a test, never as
             # the arm's access path. NULL and false reject a row alike.
+            # Each group is split once more by the automatic field decision's
+            # qualification, so the same execution says how many of its
+            # decisions an earlier version's qualification made (#1261).
             statement = (
                 _PENDING_PREPARED_SQL
                 + "SELECT lineage.connection_name,lineage.library_name,pending.origin,"
-                "pending.destination,count(*) "
+                "pending.destination,pending.qualification,count(*) "
                 + _PENDING_PREPARED_FROM_SQL
                 + "GROUP BY lineage.connection_name,lineage.library_name,pending.origin,"
-                "pending.destination ORDER BY lineage.connection_name,"
+                "pending.destination,pending.qualification ORDER BY lineage.connection_name,"
                 "lineage.library_name,pending.origin,pending.destination"
             )
             rows = self._pending_read(
                 "counts",
                 lambda: tuple(self._connection.execute(statement).fetchall()),
             )
-            return tuple(
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+        groups: dict[tuple[str, str, str, str], dict[str, object]] = {}
+        for connection, library, origin, destination, qualification, count in rows:
+            group = groups.setdefault(
+                (connection, library, origin, destination),
                 {
                     "connection": connection,
                     "library": library,
                     "origin": origin,
                     "destination": destination,
-                    "count": count,
-                }
-                for connection, library, origin, destination, count in rows
+                    "count": 0,
+                    "stale_manifest": 0,
+                },
             )
-        except sqlite3.Error as error:
-            raise FieldEffectError("persistence") from error
+            group["count"] = cast(int, group["count"]) + count
+            if qualification is not None and _earlier_qualification(qualification):
+                group["stale_manifest"] = cast(int, group["stale_manifest"]) + count
+        return tuple(groups.values())
 
     @local_operation
     def pending_field_effect_plan_entries(
@@ -3679,8 +4322,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return self.field_effect_activity_data(1, include_events=False)
 
     @local_operation
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        """Read only the status the consent read states (#2517).
+
+        Its counts hold the waiting states alone, through the index that lists
+        them, and it leaves out the changes that need an owner action. Every
+        other read is the summary's own, and it refuses the same damage.
+        """
+        return self.field_effect_activity_data(
+            1, include_events=False, waiting_only=True
+        )
+
+    @local_operation
     def field_effect_activity_data(
-        self, limit: int = 50, *, include_events: bool = True
+        self,
+        limit: int = 50,
+        *,
+        include_events: bool = True,
+        waiting_only: bool = False,
     ) -> dict[str, object]:
         """Project a bounded value-free status and chronological audit ledger."""
         if (
@@ -3689,6 +4348,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or type(include_events) is not bool
         ):
             raise FieldEffectError("invalid_limit")
+        if include_events:
+            return self._activity_status(limit, True, waiting_only)
+        # Every Activity request reads the status, and on a long history its
+        # counts take most of what a page costs, so a configured reader keeps
+        # it per exact stamp as it keeps the pending counts: it reads no clock
+        # and nothing outside this connection's file (#2440). Each caller gets
+        # its own copy to change.
+        return deepcopy(
+            self._pending_read(
+                "status:waiting" if waiting_only else "status",
+                lambda: self._activity_status(1, False, waiting_only),
+            )
+        )
+
+    def _activity_status(
+        self, limit: int, include_events: bool, waiting_only: bool
+    ) -> dict[str, object]:
         try:
             consent_rows = self._connection.execute(
                 "SELECT c.consent_id,c.updated_at,c.document,s.generation,"
@@ -3769,6 +4445,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 state: count
                 for state, count in self._connection.execute(
                     "SELECT state,count(*) FROM field_effects effect WHERE "
+                    + (
+                        f"effect.state IN {_FIELD_EFFECT_WAITING_STATES_SQL} AND "
+                        if waiting_only
+                        else ""
+                    )
                     + _FIELD_EFFECT_NOT_DEFERRED_SQL
                     # A read-back waiting for its lost connection is not
                     # applying: the connection's suspension counts it as held
@@ -3778,7 +4459,38 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     + " GROUP BY state"
                 ).fetchall()
             }
-            owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
+            # A stopped write tried again on its own once its wait has passed
+            # waits to retry, as its row's note says; one that nothing may
+            # try, or that stopped trying, does not (#2245), nor does one that
+            # waits for its work to be prepared again (#2346). Its rounds are
+            # read before its currentness: the owner-action count reads the
+            # rounds of every write stopped on a retried failure, so a damaged
+            # history refuses the consent read, which leaves that count out,
+            # too (#2517).
+            retry_waiting = self._connection.execute(
+                "SELECT count(*) FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _RETRY_ROUNDS_SQL
+                + "<? AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROOM_SQL
+                + " AND NOT "
+                + _STOPPED_WRITE_WAITING_SQL
+                + " AND NOT "
+                + _READING_REPLACED_EFFECT_SQL,
+                (FIELD_EFFECT_RETRY_ROUNDS,),
+            ).fetchone()[0]
+            owner_action = (
+                {}
+                if waiting_only
+                else {
+                    "owner_action_required": self._connection.execute(
+                        _OWNER_ACTION_COUNT_SQL
+                    ).fetchone()[0]
+                }
+            )
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
             cleanup = self._connection.execute(
@@ -3866,7 +4578,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     for connection, library, reason in sorted(lapsed)
                 ],
                 "counts": counts,
-                "owner_action_required": owner_action[0],
+                "retry_waiting": retry_waiting,
+                **owner_action,
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,
                 "report_documents": report_documents,
@@ -4790,10 +5503,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _project_cover_safeguard(
         self, row: _ActivityRow, dependencies: _ActivityDependencies
     ) -> dict[str, object]:
+        if row.source_document is None:
+            return self._project_owner_cover_choice(row, dependencies)
         raw = row.raw
         with _persisted_source_checks():
-            if row.source_document is None:
-                raise FieldEffectError("persistence")
             consideration = json.loads(row.source_document)
             if type(consideration) is not dict:
                 raise FieldEffectError("persistence")
@@ -4857,6 +5570,30 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 raise FieldEffectError("persistence")
         durable = _shared_activity_record(row, dependencies.authored_records)
         durable["kind"] = raw["kind"]
+        return _finished_activity_event(row, durable)
+
+    def _project_owner_cover_choice(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        """One owner cover choice, checked against the decision it records."""
+        with _persisted_source_checks():
+            decision = HumanDecision.from_json(row.document)
+            if (
+                decision.to_json() != row.document
+                or row.event_id
+                != "cover_selection_"
+                + hashlib.sha256(row.document.encode("utf-8")).hexdigest()
+                or decision.decision_id != row.source_identity
+                or decision.review_case_id != row.source_parent_id
+                or decision.occurred_at != row.occurred_at
+                or decision.destination != "cover"
+                or decision.carried_from is not None
+                or OWNER_COVER_EVENT_KINDS.get(decision.outcome) != row.state
+                or (row.origin, row.projected_type) != ("human", "review")
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable["kind"] = row.state
         return _finished_activity_event(row, durable)
 
     def _project_policy_transition(
@@ -4997,7 +5734,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         self._activity_page_busy_retry_seconds = _ACTIVITY_PAGE_BUSY_RETRY_SECONDS
-        self._activity_facts = facts if facts is not None else ActivityFactStore()
+        # Without ``facts`` this reader always answers from the canonical path.
+        self._activity_facts = facts
+        self._activity_fact_borrower = 0 if facts is None else facts.borrow()
         self._activity_fact_schema = self._connection.execute(
             "PRAGMA schema_version"
         ).fetchone()[0]
@@ -5113,13 +5852,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             except sqlite3.Error as error:
                 transaction.rollback()
                 raise FieldEffectError("persistence") from error
-            except Exception:
+            except BaseException:
                 transaction.rollback()
                 raise
 
         self._retry_activity_busy(begin, busy_seconds, cancelled)
         try:
-            return call()
+            result = call()
+            if not self._connection.in_transaction:
+                # SQLite ended the snapshot under a fault ``call`` recovered
+                # from, so its later reads may not belong to it (#2249).
+                raise FieldEffectError("persistence")
+            return result
         finally:
             transaction.rollback()
 
@@ -5149,23 +5893,38 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         then decides the outcome exactly as it would have alone.
         """
         store = self._activity_facts
-        head = None if store is None else store.snapshot()
-        if store is None or head is None or not head.pending:
+        if store is None or not self._activity_fact_ready:
+            return
+        head = store.status(self._activity_fact_borrower)
+        if head is None or not head.checked or not head.pending:
             return
         least: int | None = None
         stalls = 0
         try:
             while stalls < _ACTIVITY_CATCH_UP_STALLS:
                 self._retry_activity_busy(self._activity_fact_step)
-                head = store.snapshot() if store is self._activity_facts else None
-                if head is None or not head.pending:
+                head = self._activity_fact_status(store)
+                if head is None or not head.checked or not head.pending:
                     return
-                if least is not None and len(head.pending) >= least:
+                if least is not None and head.pending >= least:
                     stalls += 1
                 else:
-                    least, stalls = len(head.pending), 0
+                    least, stalls = head.pending, 0
         except FieldEffectError:
             return
+
+    def _activity_fact_status(
+        self, store: ActivityFactStore
+    ) -> ActivityFactStatus | None:
+        """The store's status for this reader, while this reader holds it."""
+        if store is not self._activity_facts:
+            return None
+        head = store.status(self._activity_fact_borrower)
+        if head is None:
+            self._activity_facts = None
+        elif head.checked and not head.pending:
+            self._activity_fact_ready = True
+        return head
 
     def field_effect_activity_page(
         self,
@@ -5212,14 +5971,21 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         the field is asking again; an owner choice Book matching asked again
         no longer counts either; a planned automatic write is held while the
         posture is not Automatic; a planned owner write waits while its case
-        waits for its Book matching check (#1355); an automatic choice an
-        owner hold keeps unwritten waits for Resume (ADR-0085). None changes
-        the row's result.
+        waits for its Book matching check (#1355); any unsent write waits
+        while its case has not read the work's current book link (#2246); an
+        automatic one waits while its work's newer reading is not prepared
+        (#2346); an
+        automatic choice an owner hold keeps unwritten waits for Resume
+        (ADR-0085); a stopped write is tried again, or stopped trying and
+        waits for Try again, and a stopped cover waits to be chosen again,
+        unless it too waits for the book link (#2245). None changes the row's
+        result.
         """
         decisions: list[str] = []
         planned: list[str] = []
-        owner_planned: list[str] = []
+        unsent: list[str] = []
         automatic: list[str] = []
+        stopped: list[str] = []
         for value in events:
             event = (
                 value.to_data()
@@ -5229,6 +5995,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             event_id = event.get("event_id")
             if type(event_id) is not str:
                 continue
+            if event.get("state") in {"planned", "retryable"} and event_id.startswith(
+                ("effect_event_", "effect_plan_")
+            ):
+                unsent.append(event_id)
             if event_id.startswith("human_decision_event_"):
                 decisions.append(event_id)
             elif (
@@ -5243,13 +6013,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 and event.get("state") == "planned"
             ):
                 planned.append(event_id)
-            elif event.get("state") == "planned" and event_id.startswith(
+            elif event.get("state") == "stale" and event_id.startswith(
                 ("effect_event_", "effect_plan_")
             ):
-                owner_planned.append(event_id)
+                stopped.append(event_id)
         try:
             return self._activity_page_notes_once(
-                decisions, planned, owner_planned, automatic
+                decisions, planned, unsent, automatic, stopped=stopped
             )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
@@ -5258,8 +6028,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         decisions: list[str],
         planned: list[str],
-        owner_planned: tuple[str, ...] | list[str] = (),
+        unsent: tuple[str, ...] | list[str] = (),
         automatic: tuple[str, ...] | list[str] = (),
+        *,
+        stopped: tuple[str, ...] | list[str] = (),
     ) -> dict[str, str]:
         notes: dict[str, str] = {}
         if decisions:
@@ -5349,38 +6121,129 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if posture is not None and posture[0] != AUTOMATIC_POSTURE:
                 notes.update((event_id, "held_back") for event_id in planned)
-        if owner_planned:
+        if unsent:
             # A row names its plan or one of the plan's events; the note holds
-            # while the plan is ready and its case waits for the check.
+            # while the plan is ready and its case waits for the check, for its
+            # work to be read with the current link, or for the work's newer
+            # reading to be prepared (#2346). The link's note wins over the
+            # others: the next read replaces the case they are about.
             rows = self._connection.execute(
-                "SELECT candidate.event_id FROM (SELECT value AS event_id "
+                "SELECT candidate.event_id,CASE WHEN "
+                + _LINK_UNREAD_EFFECT_SQL
+                + " THEN 'waiting_for_link' WHEN "
+                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + " THEN 'waiting_for_check' WHEN "
+                + _READING_REPLACED_EFFECT_SQL
+                + " THEN 'waiting_for_preparation' END "
+                "FROM (SELECT value AS event_id "
                 "FROM json_each(?)) candidate JOIN field_effects effect "
                 "ON effect.plan_id=COALESCE((SELECT recorded.plan_id "
                 "FROM field_effect_events recorded "
                 "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
                 "WHERE effect.state IN ('planned','retryable') "
-                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
-                (json.dumps(list(owner_planned)),),
+                "AND json_valid(effect.document)",
+                (json.dumps(list(unsent)),),
             ).fetchall()
-            notes.update((row[0], "waiting_for_check") for row in rows)
+            # While Automatic is off nothing here is written until the owner
+            # turns it on, so that note stays over preparation's (#2346).
+            notes.update(
+                (row[0], row[1])
+                for row in rows
+                if row[1] is not None
+                and not (row[1] == "waiting_for_preparation" and row[0] in notes)
+            )
         if automatic:
             rows = self._connection.execute(
                 _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
             ).fetchall()
             notes.update((row[0], "held") for row in rows)
+        if stopped:
+            # A stopped write's latest row says whether it is tried again or
+            # waits for the owner's Try again, and a stopped cover that it
+            # waits to be chosen again, while its decision and case are
+            # current (#2245). The book link's note wins, as it does on an
+            # unsent write: the next read replaces the case (#2246). A write
+            # that would be tried again waits for preparation instead while
+            # its work's newer reading is not prepared (#2346).
+            rows = self._connection.execute(
+                "SELECT candidate.event_id,"
+                + _RETRY_ROUNDS_SQL
+                + ",effect.destination,"
+                + _STOPPED_WRITE_BLOCKED_SQL
+                + ","
+                + _RETRY_ROOM_SQL
+                + ","
+                + _LINK_UNREAD_EFFECT_SQL
+                + ","
+                + _READING_REPLACED_EFFECT_SQL
+                + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
+                "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
+                "recorded.plan_id FROM field_effect_events recorded "
+                "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
+                "WHERE (("
+                + _RETRIED_STALE_SQL
+                + ") OR ("
+                + _COVER_STOPPED_SQL
+                + ")) AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND NOT EXISTS (SELECT 1 FROM field_effect_events recorded "
+                "JOIN field_effect_events later ON later.plan_id=recorded.plan_id "
+                "AND later.sequence>recorded.sequence "
+                "WHERE recorded.event_id=candidate.event_id)",
+                (json.dumps(list(stopped)),),
+            ).fetchall()
+            # A write that waits without a round, on a pause or a suspension,
+            # is not said to be tried again within a day. One whose history
+            # has no room for another round is not tried again at all.
+            notes.update(
+                (
+                    row[0],
+                    "waiting_for_link"
+                    if row[5]
+                    else "cover_stopped"
+                    if row[2] == "cover"
+                    else "retry_spent"
+                    if not row[4]
+                    else "retry_stopped"
+                    if row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                    else "waiting_for_preparation"
+                    if row[6]
+                    else "retry_waiting",
+                )
+                for row in rows
+                if row[5]
+                or row[2] == "cover"
+                or not row[4]
+                or row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                or not row[3]
+            )
         return notes
 
     def initialize_activity_facts(self) -> None:
+        """Take every step the projector would, synchronously.
+
+        The start-up check and its pending projection each take their bounded
+        steps here, one read transaction apiece; steps stop once the store is
+        serving, released, or its pending projection is no longer moving
+        (#1225, ADR-0117). Every check step moves the check on through the
+        stored rows without moving the version, so only checked steps count
+        towards a stall.
+        """
         with self._activity_page_cache_lock:
-            self._caught_up(
-                lambda: self._activity_fact_page(
-                    search=None,
-                    event_type="all",
-                    occurred_after=0,
-                    page=1,
-                    page_size=25,
-                )
-            )
+            store = self._activity_facts
+            seen: object = None
+            stalls = 0
+            while store is not None and stalls < _ACTIVITY_CATCH_UP_STALLS:
+                try:
+                    self._retry_activity_busy(self._activity_fact_step)
+                except FieldEffectError:
+                    return
+                head = self._activity_fact_status(store)
+                if head is None or (head.checked and not head.pending):
+                    return
+                progress = (head.version, head.pending)
+                stalls = stalls + 1 if head.checked and progress == seen else 0
+                seen = progress
 
     def run_activity_fact_projector(
         self, stop: Event, admitted: Event | None = None
@@ -5391,8 +6254,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         cache lock, the reader's admission and the readiness window are all
         free: it waits for none of them, so readiness, and a stop, wait at most
         for the one step in progress. A request takes the cache lock between
-        steps and finishes any remainder itself. The work is derived, in memory,
-        idempotent and query-only, so it is rebuilt rather than persisted.
+        steps and finishes any remainder itself. It also takes every step of
+        a new generation's start-up check, which requests never take: until
+        that check and its pending projection finish, requests serve the
+        canonical path (ADR-0117). The work is derived and idempotent, reads
+        the application database only, and writes only the facts file.
 
         Given ``admitted``, it takes no step, and holds no read, until its
         generation is admitted: a long first read would otherwise hold the
@@ -5433,9 +6299,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 if store is None or stop.is_set():
                                     code = "stopped" if stop.is_set() else "released"
                                     return
-                                head = store.snapshot()
-                                step = head is None or bool(head.pending)
-                                if head is not None and not step:
+                                head = self._activity_fact_status(store)
+                                if head is None:
+                                    code = "released"
+                                    return
+                                step = (
+                                    not self._activity_fact_ready
+                                    or not head.checked
+                                    or bool(head.pending)
+                                )
+                                if not step:
                                     stamp = self._activity_fact_stamp
                                     # A stamp for another version steps
                                     # without reading the revision.
@@ -5470,17 +6343,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                     finally:
                                         self._readiness_window.release()
                                     behind_since = None
-                                    head = store.snapshot()
+                                    head = self._activity_fact_status(store)
                         finally:
                             lease.release()
                             if held:
                                 self._activity_page_cache_lock.release()
-                        if head is not None and head.pending:
+                        if head is not None and not head.checked:
+                            # A start-up check grows what is pending as it
+                            # goes; each of its steps follows the last.
+                            least, stalls = None, 0
+                            pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
+                        elif head is not None and head.pending:
                             # Steps that stop shrinking what is pending back off.
-                            if least is not None and len(head.pending) >= least:
+                            if least is not None and head.pending >= least:
                                 stalls += 1
                             else:
-                                least, stalls = len(head.pending), 0
+                                least, stalls = head.pending, 0
                             if stalls < _ACTIVITY_CATCH_UP_STALLS:
                                 pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
                         elif head is not None:
@@ -5501,8 +6379,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             )
 
     def _project_activity_facts(
-        self, candidates: set[Candidate] | None, max_bytes: int
+        self, candidates: set[Candidate] | None
     ) -> dict[Candidate, ActivityFact]:
+        """Render ``candidates``' facts, or every candidate's given None."""
         facts: dict[Candidate, ActivityFact] = {}
         # Bounded exact-document reuse of cases and outcomes exists only while
         # this composition or reprojection runs (#1218).
@@ -5517,7 +6396,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 page_size=25,
                 _collect=facts,
                 _candidates=candidates,
-                _collect_max_bytes=max_bytes,
             )
             return facts
         finally:
@@ -5536,7 +6414,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> dict[str, object] | None:
         _validate_activity_query(search, event_type, occurred_after, page, page_size)
         store = self._activity_facts
-        if store is None:
+        if store is None or not self._activity_fact_ready:
             return None
         transaction = self._transaction("activity_facts", deferred=True)
         try:
@@ -5544,26 +6422,27 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             admitted = self._admit_activity_facts(store)
             if admitted is None:
                 return None
-            snapshot, identity = admitted
-            if snapshot.pending:
-                if self._activity_fact_retry:
+            status, identity = admitted
+            if not status.serving:
+                if status.checked and status.pending and self._activity_fact_retry:
                     raise _ActivityFactsBehind
                 return None
-            selected = [
-                fact
-                for fact in snapshot.ordered
-                if fact.occurred_at >= occurred_after
-                and (event_type == "all" or fact.event_type == event_type)
-                and (search is None or search in fact.search)
-            ]
-            total = len(selected)
-            page_count = max(1, (total + page_size - 1) // page_size)
-            page = min(page, page_count)
+            assert status.version is not None
+            # The count and the page are read in SQL at the admitted version;
+            # a publication since then serves the canonical page instead.
+            selected = store.page(
+                status.version,
+                search=search,
+                event_type=event_type,
+                occurred_after=occurred_after,
+                page=page,
+                page_size=page_size,
+            )
+            if selected is None:
+                return None
+            events, total, page, page_count = selected
             result: dict[str, object] = {
-                "events": [
-                    fact.event
-                    for fact in selected[(page - 1) * page_size : page * page_size]
-                ],
+                "events": events,
                 "report_documents": {},
                 "current_waiting": self._activity_current_waiting(),
                 "page": page,
@@ -5579,28 +6458,86 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         finally:
             transaction.rollback()
 
+    def _activity_fact_request_steps(self) -> None:
+        """Before a request serves the canonical page, take bounded steps of
+        this generation's unfinished facts for about
+        ``_ACTIVITY_REQUEST_STEP_SECONDS``, at least one.
+
+        A request holds the reader for its whole canonical read, and the
+        projector only steps while the reader is free, so requests in a row
+        would otherwise hold the build off for as long as they keep coming.
+        Steps are taken as the projector takes them: under the cache lock,
+        and only while the readiness window is free.
+        """
+        if self._activity_facts is None or self._activity_fact_ready:
+            return
+        with self._activity_page_cache_lock:
+            if not self._readiness_window.acquire(blocking=False):
+                return
+            try:
+                deadline = time.monotonic() + _ACTIVITY_REQUEST_STEP_SECONDS
+                while True:
+                    store = self._activity_facts
+                    if store is None:
+                        return
+                    try:
+                        self._activity_fact_step()
+                    except FieldEffectError:
+                        return
+                    except AdmissionClosedError:
+                        # Shutting down: the request fails as any other would.
+                        raise
+                    except Exception as error:
+                        # As in the projector, an unexpected failure is logged
+                        # without its values; this reader then serves the
+                        # canonical path, and the request is served (ADR-0117).
+                        self._activity_facts = None
+                        activity_projector_event(
+                            "unexpected", level="warning", error=type(error).__name__
+                        )
+                        return
+                    head = self._activity_fact_status(store)
+                    if (
+                        head is None
+                        or self._activity_fact_ready
+                        or time.monotonic() >= deadline
+                    ):
+                        return
+            finally:
+                self._readiness_window.release()
+
     @local_operation
     def _activity_fact_step(self) -> None:
-        """Project the next bounded share of pending candidates in its own read."""
+        """Take the next bounded step in its own read: one share of the
+        start-up check, or of the pending candidates."""
         store = self._activity_facts
         if store is None:
             return
         transaction = self._transaction("activity_fact_step", deferred=True)
         try:
             transaction.begin()
-            self._admit_activity_facts(store)
+            self._admit_activity_facts(store, step=True, scope=transaction)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         finally:
             transaction.rollback()
 
     def _admit_activity_facts(
-        self, store: ActivityFactStore
-    ) -> tuple[_Snapshot, _ActivityDatabaseIdentity] | None:
+        self,
+        store: ActivityFactStore,
+        *,
+        step: bool = False,
+        scope: TransactionScope | None = None,
+    ) -> tuple[ActivityFactStatus, _ActivityDatabaseIdentity] | None:
         """Refresh ``store`` from this reader's open read snapshot.
 
-        Returns the admitted state, which may still have candidates pending, or
-        None when this reader must serve the canonical projection instead.
+        Returns the admitted status, which may still have candidates pending
+        or not be this snapshot's to serve, or None when this reader must
+        serve the canonical projection from now on. ``step`` lets an unchecked
+        generation take the next step of its start-up check. Given the
+        outermost ``scope`` of that read, which nothing reads after this, the
+        store ends the read before it writes its file, so the file's commit
+        holds off no writer of this database (#2518).
         """
         self._connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
         revision = self._activity_projection_revision()
@@ -5617,20 +6554,36 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         prior = self._activity_fact_stamp
         if prior is not None and prior[0] == revision and prior[1] != identity:
             raise FieldEffectError("persistence")
-        snapshot = store.snapshot()
-        current = snapshot is not None and prior == (
-            revision,
-            identity,
-            snapshot.version,
+        released: list[FieldEffectError | None] = []
+
+        def release() -> None:
+            # The bytes are compared while the read still holds writers off,
+            # as they are below when the read stays open.
+            failure: FieldEffectError | None = None
+            try:
+                if identity != self._activity_database_identity():
+                    failure = FieldEffectError("persistence")
+            except FieldEffectError as error:
+                failure = error
+            self._connection.rollback()
+            released.append(failure)
+
+        head = store.status(self._activity_fact_borrower)
+        current = (
+            head is not None
+            and head.checked
+            and prior == (revision, identity, head.version)
         )
         try:
-            # A new borrower generation witnesses every row itself; an
-            # unchanged revision advances the re-verification sweep.
-            snapshot = store.refresh(
+            # A new borrower generation is checked against every row first;
+            # an unchanged revision advances the re-verification sweep.
+            status = store.refresh(
                 self._connection,
                 self._project_activity_facts,
-                full=prior is None,
-                unchanged=snapshot if current else None,
+                self._activity_fact_borrower,
+                unchanged=head.version if current and head is not None else None,
+                step=step,
+                release=None if scope is None or scope.nested else release,
             )
         except (
             FieldEffectError,
@@ -5653,15 +6606,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             self._activity_page_cache.clear()
             self._activity_page_cache_bytes = 0
             return None
-        if snapshot is None:
+        if status is None:
             self._activity_facts = None
             return None
-        if identity != self._activity_database_identity():
+        if released:
+            if released[0] is not None:
+                raise released[0]
+        elif identity != self._activity_database_identity():
             raise FieldEffectError("persistence")
-        # Witnesses admitted at this revision, pending or complete, are reused
-        # by the next read only while the revision and file stay the same.
-        self._activity_fact_stamp = revision, identity, snapshot.version
-        return snapshot, identity
+        if status.checked and status.current:
+            assert status.version is not None
+            # Witnesses admitted at this revision, pending or complete, are
+            # reused by the next read only while the revision and file stay.
+            self._activity_fact_stamp = revision, identity, status.version
+            if not status.pending:
+                self._activity_fact_ready = True
+        return status, identity
 
     def _field_effect_activity_page_once(
         self,
@@ -5674,6 +6634,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> dict[str, object]:
         """Return a bounded page, reusing only an exact-current projection."""
         if self._activity_facts is not None:
+            self._activity_fact_request_steps()
             result = self._activity_fact_page(
                 search=search,
                 event_type=event_type,
@@ -5761,7 +6722,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         page_size: int,
         _collect: dict[Candidate, ActivityFact] | None = None,
         _candidates: set[Candidate] | None = None,
-        _collect_max_bytes: int = 0,
     ) -> tuple[
         dict[str, object],
         tuple[int, int],
@@ -5787,68 +6747,25 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
-        # This is deliberately a read-only union over the existing immutable
-        # ledgers.  It neither broadens write authority nor invents a second
-        # audit store just for presentation. Each arm is its own module-level
-        # builder; ``events`` is deliberately rebound below from the union SQL
-        # text to the projected event list; both shapes are declared here.
-        guarded = search is not None and _collect is None
-        scalar = (
-            _ACTIVITY_REPORT_SCALARS
-            if guarded
-            else dict.fromkeys(_ACTIVITY_REPORT_SCALARS, "NULL")
-        )
-
-        # A candidate set names whole (source_kind, group identity) window
-        # partitions. Restricting each arm to its requested identities keeps
-        # every row of those partitions, so ranking the smaller relation is
-        # exact; the candidate predicate below still selects them (#1218).
-        def scope(kind: str, identity: str, joiner: str) -> str:
-            if _candidates is None:
-                return ""
-            return f" {joiner} {identity} IN (SELECT identity FROM requested WHERE kind='{kind}')"
-
-        events: str | list[dict[str, object]] = (
-            "\n            UNION ALL".join(arm(scope, scalar) for arm in _ACTIVITY_ARMS)
-            + "\n        "
-        )
         where = ["occurred_at>=?"]
         parameters: list[object] = [occurred_after]
-        requested = ""
-        if _candidates is not None:
-            requested = (
-                "requested(kind,identity) AS MATERIALIZED (SELECT json_extract(value,'$[0]'),"
-                "json_extract(value,'$[1]') FROM json_each(?)), "
-            )
         if event_type != "all":
             where.append("event_type=?")
             parameters.append(event_type)
-        predicate = " WHERE " + " AND ".join(where)
-        events = (
-            cast(str, events)
-            + "\n            UNION ALL"
-            + _isbn_refusal_arm(
-                _candidates is not None, _ACTIVITY_ISBN_TITLE if guarded else "NULL"
-            )
-            + "\n        "
-        )
-        projection = _activity_projection(requested, events)
+        predicate = " AND ".join(where)
 
         try:
-            if _candidates is not None:
-                # SQLite's text functions stop at NUL, so such an identity
-                # cannot name its partition exactly; the canonical path reads it.
-                if any("\x00" in identity for _, identity in _candidates):
-                    raise FieldEffectError("persistence")
-                parameters.insert(0, json.dumps(sorted(_candidates)))
+            # A witnessed identity holding a NUL is left to the canonical path.
+            if _candidates is not None and any(
+                "\x00" in identity for _, identity in _candidates
+            ):
+                raise FieldEffectError("persistence")
             if search is None:
                 rows, total, page_count, selected_page, oldest_included = (
-                    self._activity_ledger_page(
-                        projection, predicate, parameters, page, page_size
-                    )
+                    self._activity_ledger_page(predicate, parameters, page, page_size)
                 )
                 projected_events, report_documents, validated_reports = (
                     self._project_activity_rows(
@@ -5871,7 +6788,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     selected_page,
                     oldest_included,
                 ) = self._activity_search_page(
-                    projection,
                     predicate,
                     parameters,
                     search=search,
@@ -5881,7 +6797,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     scalar_limit=scalar_limit,
                     collect=_collect,
                     candidates=_candidates,
-                    collect_max_bytes=_collect_max_bytes,
                 )
             waiting = self._activity_current_waiting()
             result = {
@@ -5909,93 +6824,313 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except (FieldEffectError, ActivityFactCapacity, MetadataReportError):
+        except BaseException:
             transaction.rollback()
             raise
 
     def _activity_ledger_page(
         self,
-        projection: str,
         predicate: str,
         parameters: list[object],
         page: int,
         page_size: int,
     ) -> tuple[list[tuple[Any, ...]], int, int, int, int | None]:
         """Select one non-search page with its total and oldest included time."""
-        restored_columns = _restored_activity_columns()
-        # The page total is a window over the same immutable ledger
-        # projection as the selected rows.  The former count-then-page
-        # shape evaluated the expensive union twice for every ordinary
-        # Activity refresh.  An out-of-range page is deliberately a
-        # rare fallback: only then do we need its total before we know
-        # the clamped offset.
-        page_rows = self._connection.execute(
-            projection
+        try:
+            keys, total, oldest_included = self._ranked_ledger_page(
+                predicate, parameters, page, page_size
+            )
+        except _UnrankedKey:
+            keys, total, oldest_included = self._sorted_ledger_page(
+                predicate, parameters, page, page_size
+            )
+        page_count = max(1, (total + page_size - 1) // page_size)
+        rows = self._activity_rows(keys, guarded=False) if keys else []
+        return rows, total, page_count, min(page, page_count), oldest_included
+
+    def _activity_key_scan(
+        self, predicate: str, parameters: list[object]
+    ) -> sqlite3.Cursor:
+        """The selected keys in the order SQLite reads them, sorting nothing."""
+        return self._connection.execute(
+            _activity_keys(predicate) + _ACTIVITY_KEY_SCAN, parameters
+        )
+
+    def _ranked_ledger_page(
+        self,
+        predicate: str,
+        parameters: list[object],
+        page: int,
+        page_size: int,
+    ) -> tuple[list[tuple[str, str]], int, int | None]:
+        """Place one page's keys without ordering the history in SQLite.
+
+        A sort of every key spills the history into the container's 64 MiB
+        temp space (#2613). The keys are read unordered instead, and only the
+        page's keys, the last page's and, for a deep page, every key's time
+        are kept in memory. A deep page is read again between its times.
+        """
+        window: _RankedWindow[tuple[_RankedKey]] = _RankedWindow(
+            (page - 1) * page_size, page_size, _HELD_ACTIVITY_KEYS
+        )
+        with closing(self._activity_key_scan(predicate, parameters)) as scan:
+            keys = window.take((key,) for key in _ranked_keys(scan))
+        # The oldest included time is the last key's, as the whole union
+        # orders it; anything but an integer there refuses the ledger.
+        oldest_included = None if window.last is None else -window.last[0][0]
+        if window.total and type(oldest_included) is not int:
+            raise FieldEffectError("persistence")
+        if page > window.page_count():
+            keys = window.final_page()
+        elif window.total and not window.held:
+            newest, oldest, newer = window.page_times()
+            narrowed: _RankedWindow[tuple[_RankedKey]] = _RankedWindow(
+                window.offset - newer, page_size, _HELD_ACTIVITY_KEYS, held=True
+            )
+            with closing(
+                self._activity_key_scan(
+                    predicate + " AND occurred_at<=? AND occurred_at>=?",
+                    [*parameters, newest, oldest],
+                )
+            ) as scan:
+                keys = narrowed.take((key,) for key in _ranked_keys(scan))
+        return (
+            [_activity_key(key) for (key,) in keys],
+            window.total,
+            cast(int | None, oldest_included),
+        )
+
+    def _sorted_ledger_page(
+        self,
+        predicate: str,
+        parameters: list[object],
+        page: int,
+        page_size: int,
+    ) -> tuple[list[tuple[Any, ...]], int, int | None]:
+        """Select one page by SQLite's own order, for keys only it can place.
+
+        One window over the ordered keys finds the count, the oldest time and
+        the page's identities. An out-of-range page is a rare second pass:
+        only the total says which page is the last.
+        """
+
+        def select(page: int) -> tuple[list[tuple[Any, ...]], int, int | None]:
+            # Every selected row carries the count and the last key's time,
+            # the oldest included; a page past the end selects no row, so it
+            # reads them from the first.
+            statement = (
+                _activity_keys(predicate)
+                + "SELECT count(*) OVER whole,last_value(CASE WHEN "
+                "typeof(occurred_at)='integer' THEN occurred_at END) OVER whole,"
+                "source_kind,change_id FROM activity_keys WINDOW whole AS ("
+                + _ACTIVITY_KEY_ORDER.strip()
+                + " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
+                + _ACTIVITY_KEY_ORDER
+                + " LIMIT ? OFFSET ?"
+            )
+            rows = self._connection.execute(
+                statement, (*parameters, page_size, (page - 1) * page_size)
+            ).fetchall()
+            keys = [(row[2], row[3]) for row in rows]
+            if not rows and page > 1:
+                rows = self._connection.execute(
+                    statement, (*parameters, 1, 0)
+                ).fetchall()
+            total, oldest_included = (rows[0][0], rows[0][1]) if rows else (0, None)
+            if total and type(oldest_included) is not int:
+                raise FieldEffectError("persistence")
+            return keys, total, oldest_included
+
+        keys, total, oldest_included = select(page)
+        page_count = max(1, (total + page_size - 1) // page_size)
+        if total and page > page_count:
+            keys, _, _ = select(page_count)
+        return keys, total, oldest_included
+
+    def _activity_rows(
+        self, keys: list[tuple[Any, ...]], *, guarded: bool
+    ) -> list[tuple[Any, ...]]:
+        """Read the full-width row of each selected key, in the keys' order."""
+        requested, parameters = _requested_activity(keys)
+        projection = _activity_projection(
+            requested, _activity_events(scoped=True, guarded=guarded)
+        )
+        predicate = " WHERE " + _REQUESTED_ACTIVITY_PREDICATE
+        rows = self._connection.execute(
+            projection + _ACTIVITY_SELECT + predicate + _ACTIVITY_ORDER
+            if guarded
+            else projection
             + _SELECTED_ACTIVITY_PROJECTION
             + _ACTIVITY_SELECT.replace(
                 " FROM activity_events", ",report_target FROM activity_events"
-            ).replace(
-                " FROM activity_events",
-                ",count(*) OVER () AS activity_total,"
-                "min(occurred_at) OVER () AS oldest_included "
-                "FROM activity_events",
             )
             + predicate
-            + _ACTIVITY_ORDER
-            + " LIMIT ? OFFSET ?) SELECT "
-            + restored_columns
-            + ",event.activity_total,event.oldest_included"
+            + ") SELECT "
+            + _restored_activity_columns()
             + _RESTORED_ACTIVITY_PROJECTION,
-            (*parameters, page_size, (page - 1) * page_size),
-        ).fetchall()
-        if page_rows:
-            total = int(page_rows[0][-2])
-            oldest_included = page_rows[0][-1]
-            if type(oldest_included) is not int:
-                raise FieldEffectError("persistence")
-            rows = [row[:-2] for row in page_rows]
-            page_count = max(1, (total + page_size - 1) // page_size)
-            return rows, total, page_count, page, oldest_included
-        count_row = self._connection.execute(
-            projection
-            + "SELECT count(*),min(occurred_at) FROM activity_events"
-            + predicate,
             parameters,
-        ).fetchone()
-        if (
-            count_row is None
-            or type(count_row[0]) is not int
-            or count_row[0] < 0
-            or (count_row[1] is not None and type(count_row[1]) is not int)
-        ):
+        ).fetchall()
+        # Both reads rank whole partitions of one snapshot, so anything but the
+        # selected rows in their order is a ledger this read cannot trust.
+        if [
+            (row[13], row[15] if row[13] == "field_effect" else row[0]) for row in rows
+        ] != keys:
             raise FieldEffectError("persistence")
-        total = count_row[0]
-        oldest_included = count_row[1]
-        page_count = max(1, (total + page_size - 1) // page_size)
-        selected_page = min(page, page_count)
-        rows = (
-            []
-            if total == 0
-            else self._connection.execute(
-                projection
-                + _SELECTED_ACTIVITY_PROJECTION
-                + _ACTIVITY_SELECT.replace(
-                    " FROM activity_events",
-                    ",report_target FROM activity_events",
-                )
-                + predicate
-                + _ACTIVITY_ORDER
-                + " LIMIT ? OFFSET ?) SELECT "
-                + restored_columns
-                + _RESTORED_ACTIVITY_PROJECTION,
-                (*parameters, page_size, (selected_page - 1) * page_size),
-            ).fetchall()
+        return rows
+
+    def _searched_activity_batches(
+        self, predicate: str, parameters: list[object]
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        """Stream the history newest first, ordering only its keys."""
+        keys = self._connection.execute(
+            _activity_keys(predicate)
+            + "SELECT source_kind,change_id FROM activity_keys"
+            + _ACTIVITY_KEY_ORDER,
+            parameters,
         )
-        return rows, total, page_count, selected_page, oldest_included
+        while selected := keys.fetchmany(64):
+            yield self._activity_rows(selected, guarded=True)
+
+    def _collected_activity_batches(
+        self,
+        predicate: str,
+        parameters: list[object],
+        candidates: set[Candidate] | None,
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        """Stream the rows of ``candidates``, or of the whole history."""
+        requested, named = (
+            ("", []) if candidates is None else _requested_activity(sorted(candidates))
+        )
+        cursor = self._connection.execute(
+            _activity_projection(requested, _activity_events(scoped=bool(requested)))
+            + _SELECTED_ACTIVITY_PROJECTION
+            + _ACTIVITY_SELECT.replace(
+                " FROM activity_events", ",report_target FROM activity_events"
+            )
+            + " WHERE "
+            + predicate
+            + (" AND " + _REQUESTED_ACTIVITY_PREDICATE if requested else "")
+            + ") SELECT "
+            + _restored_activity_columns()
+            # Rows sharing a report reach the bounded parser reuse together;
+            # the fact store orders the facts.
+            + _RESTORED_ACTIVITY_PROJECTION.replace(
+                "ORDER BY ", "ORDER BY event.report_id,"
+            ),
+            (*named, *parameters),
+        )
+        while batch := cursor.fetchmany(64):
+            yield batch
+
+    def _searched_events(
+        self,
+        rows: list[tuple[Any, ...]],
+        search: str,
+        document_limit: int,
+        scalar_limit: int,
+    ) -> list[tuple[dict[str, object], str | None] | None]:
+        """Each row's event and report document if it matches, else None."""
+        events, documents, reports = self._project_activity_rows(
+            rows,
+            document_limit=document_limit,
+            scalar_limit=scalar_limit,
+            searched=True,
+        )
+        found: list[tuple[dict[str, object], str | None] | None] = []
+        for event in events:
+            report_id = event.get("report_id")
+            named = type(report_id) is str
+            if search not in activity_search_text(
+                event, reports.get(cast(str, report_id)) if named else None
+            ):
+                found.append(None)
+                continue
+            if type(event.get("occurred_at")) is not int:
+                raise FieldEffectError("persistence")
+            found.append(
+                (event, documents.get(cast(str, report_id)) if named else None)
+            )
+        return found
+
+    def _ranked_search_page(
+        self,
+        predicate: str,
+        parameters: list[object],
+        *,
+        search: str,
+        page: int,
+        page_size: int,
+        document_limit: int,
+        scalar_limit: int,
+    ) -> tuple[list[dict[str, object]], dict[str, str], int, int, int, int | None]:
+        """Render and match the corpus in the order SQLite reads it.
+
+        Every row is rendered either way, so the order only decides which
+        matches a page shows; `_RankedWindow` places them, with what they
+        rendered, as `_ranked_ledger_page` places keys (#2613).
+        """
+        oldest_included: int | None = None
+        Match: TypeAlias = tuple[_RankedKey, tuple[dict[str, object], str | None]]
+
+        def matched(predicate: str, parameters: list[object]) -> Iterator[Match]:
+            nonlocal oldest_included
+            with closing(self._activity_key_scan(predicate, parameters)) as scan:
+                ranked = _ranked_keys(scan)
+                # Each batch is read in the ledger's order, as `_activity_rows`
+                # checks it.
+                while batch := sorted(islice(ranked, 64)):
+                    rows = self._activity_rows(
+                        [_activity_key(key) for key in batch], guarded=True
+                    )
+                    for key, retained in zip(
+                        batch,
+                        self._searched_events(
+                            rows, search, document_limit, scalar_limit
+                        ),
+                        strict=True,
+                    ):
+                        if retained is not None:
+                            occurred_at = cast(int, retained[0]["occurred_at"])
+                            oldest_included = (
+                                occurred_at
+                                if oldest_included is None
+                                else min(oldest_included, occurred_at)
+                            )
+                            yield key, retained
+
+        window: _RankedWindow[Match] = _RankedWindow(
+            (page - 1) * page_size, page_size, _HELD_SEARCH_MATCHES
+        )
+        shown = window.take(matched(predicate, parameters))
+        page_count = window.page_count()
+        if page > page_count:
+            shown = window.final_page()
+        elif window.total and not window.held:
+            newest, oldest, newer = window.page_times()
+            narrowed: _RankedWindow[Match] = _RankedWindow(
+                window.offset - newer, page_size, _HELD_SEARCH_MATCHES, held=True
+            )
+            shown = narrowed.take(
+                matched(
+                    predicate + " AND occurred_at<=? AND occurred_at>=?",
+                    [*parameters, newest, oldest],
+                )
+            )
+        return (
+            [event for _, (event, _) in shown],
+            {
+                cast(str, event["report_id"]): document
+                for _, (event, document) in shown
+                if type(event.get("report_id")) is str and document is not None
+            },
+            window.total,
+            page_count,
+            min(page, page_count),
+            oldest_included,
+        )
 
     def _activity_search_page(
         self,
-        projection: str,
         predicate: str,
         parameters: list[object],
         *,
@@ -6006,41 +7141,49 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         scalar_limit: int,
         collect: dict[Candidate, ActivityFact] | None,
         candidates: set[Candidate] | None,
-        collect_max_bytes: int,
     ) -> tuple[list[dict[str, object]], dict[str, str], int, int, int, int | None]:
         """Stream, render and match the corpus, or collect its facts."""
+        if collect is None:
+            try:
+                return self._ranked_search_page(
+                    predicate,
+                    parameters,
+                    search=search,
+                    page=page,
+                    page_size=page_size,
+                    document_limit=document_limit,
+                    scalar_limit=scalar_limit,
+                )
+            except _UnrankedKey:
+                pass
         oldest_included: int | None = None
         matched: list[tuple[dict[str, object], str | None]] = []
         trailing: deque[tuple[dict[str, object], str | None]] = deque(maxlen=page_size)
         matched_count = 0
-        collected_bytes = 0
-        if candidates is not None:
-            predicate += (
-                " AND (source_kind,"
-                + _ACTIVITY_GROUP_IDENTITY
-                + ") IN (SELECT kind,identity FROM requested)"
-            )
-        query = projection + _ACTIVITY_SELECT + predicate + _ACTIVITY_ORDER
-        if collect is not None:
-            query = (
-                projection
-                + _SELECTED_ACTIVITY_PROJECTION
-                + _ACTIVITY_SELECT.replace(
-                    " FROM activity_events",
-                    ",report_target FROM activity_events",
-                )
-                + predicate
-                + ") SELECT "
-                + _restored_activity_columns()
-                # Rows sharing a report reach the bounded parser
-                # reuse together; the fact store orders the facts.
-                + _RESTORED_ACTIVITY_PROJECTION.replace(
-                    "ORDER BY ", "ORDER BY event.report_id,"
-                )
-            )
-        cursor = self._connection.execute(query, parameters)
-        while batch := cursor.fetchmany(64):
-            batch_events, batch_documents, reports = self._project_activity_rows(
+        batches = (
+            self._searched_activity_batches(predicate, parameters)
+            if collect is None
+            else self._collected_activity_batches(predicate, parameters, candidates)
+        )
+        for batch in batches:
+            if collect is None:
+                for retained in self._searched_events(
+                    batch, search, document_limit, scalar_limit
+                ):
+                    if retained is None:
+                        continue
+                    occurred_at = cast(int, retained[0]["occurred_at"])
+                    oldest_included = (
+                        occurred_at
+                        if oldest_included is None
+                        else min(oldest_included, occurred_at)
+                    )
+                    if (page - 1) * page_size <= matched_count < page * page_size:
+                        matched.append(retained)
+                    trailing.append(retained)
+                    matched_count += 1
+                continue
+            batch_events, _, reports = self._project_activity_rows(
                 batch,
                 document_limit=document_limit,
                 scalar_limit=scalar_limit,
@@ -6063,29 +7206,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         cast(str, event["event_type"]),
                         cast(str, event["event_id"]),
                     )
-                    collected_bytes += activity_fact_bytes(candidate, fact)
-                    if collected_bytes > collect_max_bytes:
-                        raise ActivityFactCapacity
                     collect[candidate] = fact
-                    continue
-                if search not in activity_search_text(event, report):
-                    continue
-                occurred_at = event.get("occurred_at")
-                if type(occurred_at) is not int:
-                    raise FieldEffectError("persistence")
-                oldest_included = (
-                    occurred_at
-                    if oldest_included is None
-                    else min(oldest_included, occurred_at)
-                )
-                report_document = (
-                    batch_documents.get(report_id) if type(report_id) is str else None
-                )
-                retained = (event, report_document)
-                if (page - 1) * page_size <= matched_count < page * page_size:
-                    matched.append(retained)
-                trailing.append(retained)
-                matched_count += 1
         total = matched_count
         page_count = max(1, (total + page_size - 1) // page_size)
         selected_page = min(page, page_count)
@@ -6258,6 +7379,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def claim_field_effect(
@@ -6277,10 +7401,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 raise FieldEffectError("claim_conflict")
             # An owner write on a case still waiting for its Book matching
             # check waits, unclaimed, even when the check began after the
-            # pre-claim guards ran (#1355, S10).
+            # pre-claim guards ran (#1355, S10). So does any write once its
+            # work's book link changed (#2246), and a change Automatic
+            # decided once its work was read again (#2325).
             if self._connection.execute(
                 "SELECT 1 FROM field_effects effect WHERE plan_id=? "
-                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
+                "AND json_valid(effect.document) AND ("
+                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + " OR "
+                + _LINK_UNREAD_EFFECT_SQL
+                + " OR "
+                + _READING_REPLACED_EFFECT_SQL
+                + ")",
                 (plan_id,),
             ).fetchone():
                 raise FieldEffectError("deferred")
@@ -6577,6 +7709,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
+        # A write that stopped trying, a description whose formatting can't be
+        # written, or a stopped cover waits for the owner's Try again or a new
+        # choice (#2245).
+        for connection, library, work_id, destination in self._connection.execute(
+            _STOPPED_WRITES_SQL, (configured, configured)
+        ).fetchall():
+            signals.append(
+                _operational_signal(
+                    "owner_action_required",
+                    "write_stopped",
+                    "field",
+                    connection=connection,
+                    library=library,
+                    work_id=work_id,
+                    field=destination,
+                )
+            )
         # A write suspension. A refused permission waits on the owner only
         # for a field they consented to write, and is read on its own so the
         # suspensions that clear by themselves never push it past the limit.
@@ -6663,70 +7812,35 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     )
                 )
             signals.extend(self._owner_stop_signals(configured))
+            # A stopped write is read only while its decision and case are
+            # current; one that stopped for the owner is read above (#2245).
             rows = self._connection.execute(
-                "SELECT connection_name,library_name,work_id,destination,state,document "
-                "FROM field_effects effect WHERE state NOT IN "
+                "SELECT connection_name,library_name,work_id,destination,state,"
+                "document FROM field_effects effect WHERE state NOT IN "
                 "('verified','superseded','abandoned') AND "
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
-                + " ORDER BY updated_at DESC,plan_id LIMIT 256"
+                + " AND (state!='stale' OR ("
+                + _STOPPED_WRITE_CURRENT_SQL
+                # A consent stop released its decision, which a later grant
+                # plans again: the stop is history (#2245).
+                + " AND json_extract(document,'$.failure')!='consent'"
+                + " AND NOT ("
+                + _STOPPED_FOR_OWNER_SQL
+                + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"
             ).fetchall()
             for connection, library, work_id, destination, state, document in rows:
-                operation = FieldEffectOperation.from_json(document)
-                failure = operation.failure
-                if failure in _OWNER_ACTION_FAILURES:
-                    kind, cause = "owner_action_required", "currentness_conflict"
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
-                elif failure == "backup":
-                    kind, cause = "backup_failure", "backup"
-                    scope = "library"
-                    signal_library, signal_work, signal_field = library, None, None
-                elif failure in {"capability", "target", "connection_exhausted"}:
-                    kind, cause = "service_incompatibility", "service_incompatibility"
-                    scope = "connection"
-                    signal_library, signal_work, signal_field = None, None, None
-                elif failure in {"authority", "consent", "consent_revoked"}:
-                    kind, cause = "field_suspended", "authority_unavailable"
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
-                elif state in {"claimed", "applying", "reconciling", "retryable"} or (
-                    failure == "connection"
-                ):
-                    kind, cause = (
-                        "automatic_recovery",
-                        ("reconciliation" if state == "reconciling" else "in_progress"),
-                    )
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
-                else:
-                    kind, cause = "healthy_activity", "planned"
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
+                failure = FieldEffectOperation.from_json(document).failure
+                kind, cause = _effect_signal(state, failure, destination)
+                library_scoped = (kind, cause) == ("backup_failure", "backup")
                 signals.append(
                     _operational_signal(
                         kind,
                         cause,
-                        scope,
+                        "library" if library_scoped else "field",
                         connection=connection,
-                        library=signal_library,
-                        work_id=signal_work,
-                        field=signal_field,
+                        library=library,
+                        work_id=None if library_scoped else work_id,
+                        field=None if library_scoped else destination,
                     )
                 )
             return {"signals": signals}

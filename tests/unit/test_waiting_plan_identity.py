@@ -57,26 +57,12 @@ from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecis
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.field_effects import CAPABILITY, Clock, _EffectEnvironment
 from tests.support.field_effects import effects as effects
+from tests.support.waiting_writes import decision_plans as _decision_plans
 from tests.unit.test_connection_replan import _automatic_tags_lane, _sent
 from tests.unit.test_cover_activation import _selected_cover
 from tests.unit.test_field_effects import audiobook_pair as audiobook_pair
 
 _SITES = ("library_revoke", "matrix_drop", "matrix_envelope", "grant_envelope")
-
-
-def _decision_plans(
-    repository: SQLiteMetadataReportRepository, decision_id: str
-) -> list[tuple[str, str, str | None]]:
-    return [
-        (operation.plan.plan_id, operation.state, operation.failure)
-        for operation in (
-            FieldEffectOperation.from_json(row[0])
-            for row in repository._connection.execute(
-                "SELECT document FROM field_effects WHERE decision_id=? ORDER BY rowid",
-                (decision_id,),
-            )
-        )
-    ]
 
 
 def _cleanup(
@@ -219,7 +205,8 @@ def test_a_ready_field_plan_under_a_withdrawn_consent_never_starts_waiting(
     effects: _EffectEnvironment, connection: str
 ) -> None:
     """A withdrawn consent outranks a lost connection (#1543); with the
-    connection up the same sequence already staled through `consent`."""
+    connection up the same sequence already staled through `consent`. The
+    stale releases its decision, so the next grant plans it again (#2245)."""
     decision, _, operation, lane = _automatic_tags_lane(effects)
     plan_id = operation.plan.plan_id
     sent = _sent(effects)
@@ -234,13 +221,15 @@ def test_a_ready_field_plan_under_a_withdrawn_consent_never_starts_waiting(
         "primary", (("ebooks", ("tags",)),), effects.clock()
     )
     effects.capabilities.category = "allowed"
+    assert sent == []
     lane.wake()
     lane._run_until_idle()
-    # The stale holds its decision as before: no second plan stands beside it.
-    assert _decision_plans(effects.repository, decision.decision_id) == [
-        (plan_id, "stale", "consent")
-    ]
-    assert sent == []
+    # The grant plans the decision again under its own consent, beside the
+    # closed plan, and writes it once.
+    (closed, replanned) = _decision_plans(effects.repository, decision.decision_id)
+    assert closed == (plan_id, "stale", "consent")
+    assert replanned[0] != plan_id and replanned[1:] == ("verified", None)
+    assert sent == [replanned[0]]
     _reopen(effects)
 
 

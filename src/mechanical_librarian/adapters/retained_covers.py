@@ -18,8 +18,15 @@ from typing import Protocol
 from mechanical_librarian.adapters.private_recovery import require_private_directory
 from mechanical_librarian.application.metadata_report import MetadataReportError
 
+# The bound a switch is admitted under: the originals still in use (#1363).
 MAXIMUM_RETAINED_ENTRIES = 2000
 MAXIMUM_RETAINED_BYTES = 2 * 1024 * 1024 * 1024
+# The folder's own guard is twice that, so released originals a kept restore
+# point's list still holds, at most the in-use set when its copy was taken,
+# fit beside the in-use set. Admission also checks every original not yet
+# removed against it, so the guard refuses only in a race (#1418).
+MAXIMUM_STORED_ENTRIES = 2 * MAXIMUM_RETAINED_ENTRIES
+MAXIMUM_STORED_BYTES = 2 * MAXIMUM_RETAINED_BYTES
 # The largest original the decoder and the recovery copy admit.
 MAXIMUM_ORIGINAL_BYTES = 8 * 1024 * 1024
 _ERROR = "retained cover unavailable"
@@ -33,14 +40,14 @@ class RetainedCoverStore:
     def __init__(
         self,
         root: Path,
-        maximum_entries: int = MAXIMUM_RETAINED_ENTRIES,
-        maximum_bytes: int = MAXIMUM_RETAINED_BYTES,
+        maximum_entries: int = MAXIMUM_STORED_ENTRIES,
+        maximum_bytes: int = MAXIMUM_STORED_BYTES,
     ) -> None:
         if (
             type(maximum_entries) is not int
             or type(maximum_bytes) is not int
-            or not 1 <= maximum_entries <= MAXIMUM_RETAINED_ENTRIES
-            or not 1 <= maximum_bytes <= MAXIMUM_RETAINED_BYTES
+            or not 1 <= maximum_entries <= MAXIMUM_STORED_ENTRIES
+            or not 1 <= maximum_bytes <= MAXIMUM_STORED_BYTES
         ):
             raise ValueError("retained cover configuration")
         self._root = root
@@ -123,7 +130,11 @@ class RetainedCoverStore:
         path = self._path(digest)
         require_private_directory(self._root, _ERROR)
         try:
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            # Non-blocking, so a pipe under the name is refused below rather
+            # than waited on for a writer.
+            descriptor = os.open(
+                path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+            )
         except OSError as error:
             raise ValueError(_ERROR) from error
         try:
@@ -147,8 +158,13 @@ class RetainedCoverStore:
         self.read(digest)
 
     def _digest(self, path: Path) -> str:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # Checked again on the open file: what was checked by name may have
+        # been replaced since, and a pipe opened without O_NONBLOCK blocks.
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        )
         try:
+            self._require_private_file(os.fstat(descriptor))
             hasher = hashlib.sha256()
             while chunk := os.read(descriptor, 1024 * 1024):
                 hasher.update(chunk)
@@ -223,8 +239,11 @@ class ContentAddressedOriginals:
 
 
 __all__ = [
+    "MAXIMUM_ORIGINAL_BYTES",
     "MAXIMUM_RETAINED_BYTES",
     "MAXIMUM_RETAINED_ENTRIES",
+    "MAXIMUM_STORED_BYTES",
+    "MAXIMUM_STORED_ENTRIES",
     "ContentAddressedOriginals",
     "RetainedCoverFull",
     "RetainedCoverStore",

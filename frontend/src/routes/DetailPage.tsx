@@ -1,8 +1,10 @@
+import { Isolates } from '../components/Isolates'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { FormattedDescription } from '../descriptionFormatting'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 
 import { MediaHealth } from '../components/MediaHealth'
 import type {
@@ -70,24 +72,30 @@ const descriptionWriteSentences = {
   applying: 'The write started.',
   reconciling: 'Checking the write started.',
   retryable: 'The write was set to try again.',
-  verified: 'Written to the library and checked.',
+  verified: 'Written to your library and checked.',
   stale: 'The write was closed before it finished.',
   superseded: 'The write was replaced by a later choice.',
   abandoned: 'The write was stopped.',
-  no_change_required: 'No change needed. The library already had this text.',
+  no_change_required: 'No change needed. Your library already had this text.',
 } satisfies Record<DescriptionState, string>
 // Advice events only ever carry the advice run's states.
 const descriptionAdviceSentences: Partial<Record<DescriptionState, string>> = {
   requested: 'Advice was requested.',
-  running: 'Advice writing started.',
-  succeeded: 'Advice was written.',
-  failed: 'Advice could not be written.',
+  running: 'The adviser started writing.',
+  succeeded: 'The adviser finished.',
+  failed: 'The adviser could not finish.',
   interrupted: 'Advice was interrupted.',
 }
 const coverOwnerSentences = {
   accept: 'You chose a proposed cover.',
   keep_current: 'You kept the current cover.',
   reject: 'You declined the cover change.',
+} as const
+// Whose choice the picture is; the entry's own sentence says what happened.
+const coverPictureAlt = {
+  accept: 'The cover you chose',
+  keep_current: 'The cover you kept',
+  automatic: 'The cover Automatic chose',
 } as const
 const coverPolicySentences = {
   recommended: 'The policy recommended a cover.',
@@ -126,12 +134,12 @@ function HistoryValue({
     <div className="diagnostic-value">
       <span>{label}</span>{' '}
       <FormattedDescription value={formatted}>
-        <p>{text}</p>
+        <p dir="auto">{text}</p>
       </FormattedDescription>
     </div>
   ) : (
     <p className="diagnostic-value">
-      <span>{label}</span> {text}
+      <span>{label}</span> <bdi>{text}</bdi>
     </p>
   )
 }
@@ -158,12 +166,12 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           // copy, else its visible text, else, unreadable, its text as written.
           item.formatted ? (
             <FormattedDescription value={item.formatted} className="description-advice-text">
-              <p className="description-advice-text">
+              <p className="description-advice-text" dir="auto">
                 {item.visibleText ?? item.candidate.output.description}
               </p>
             </FormattedDescription>
           ) : (
-            <p className="description-advice-text">
+            <p className="description-advice-text" dir="auto">
               {item.visibleText ?? item.candidate.output.description}
             </p>
           )
@@ -180,16 +188,21 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
     const valueless =
       item.category === 'owner' &&
       (item.outcome === 'withdraw' || item.outcome === 'pin' || item.outcome === 'unpin')
+    // A cover's values are its picture's internal ids, which no owner can
+    // read, so a cover choice shows no From, To or Kept line, and its sentence
+    // names the cover, as its reviewer entry does (#2177).
+    const cover = item.destination === 'cover'
+    const thing = cover ? 'cover' : 'value'
     // A keep after the case's own write wrote back what the case read before
     // it, so its From and To differ; a plain keep's match (#1523).
     const action =
       item.category === 'owner'
         ? item.outcome === 'accept'
-          ? 'You chose a proposed value.'
+          ? `You chose a proposed ${thing}.`
           : item.outcome === 'keep_current'
             ? !isRetention(item)
-              ? 'You went back to the value before your change.'
-              : 'You kept the current value.'
+              ? `You went back to the ${thing} before your change.`
+              : `You kept the current ${thing}.`
             : item.outcome === 'owner_entered'
               ? isClear(item.selectedValue)
                 ? clearedSentence(item.destination)
@@ -198,11 +211,13 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
                 ? 'You withdrew your choice.'
                 : item.outcome === 'pin' || item.outcome === 'unpin'
                   ? humanReasons[item.outcome]
-                  : 'You declined the proposed change.'
+                  : cover
+                    ? coverOwnerSentences.reject
+                    : 'You declined the proposed change.'
         : item.outcome === 'candidate'
-          ? 'Automatic chose a proposed value.'
+          ? `Automatic chose a proposed ${thing}.`
           : item.outcome === 'keep_current'
-            ? 'Automatic kept the current value.'
+            ? `Automatic kept the current ${thing}.`
             : 'Automatic left this field unchanged.'
     const previousFormatted = item.previousFormatted ?? null
     const selectedFormatted = item.selectedFormatted ?? null
@@ -217,7 +232,7 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           // A carried answer keeps the choice it was carried from (#2039).
           <p className="diagnostic-note">{keptFromSentence(item.keptFrom, item.destination)}</p>
         ) : null}
-        {isRetention(item) ? (
+        {cover ? null : isRetention(item) ? (
           <HistoryValue
             label="Kept"
             text={displayRetainedHistoryValue(item)}
@@ -279,7 +294,9 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
     return (
       <article className="diagnostic-entry">
         <h3>Book link</h3>
-        <p>{ownerLinkSentence(item)}</p>
+        <p>
+          <Isolates text={ownerLinkSentence(item)} />
+        </p>
       </article>
     )
   // The heading says what happened; a sentence under it would only repeat it
@@ -290,8 +307,21 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
         <h3>{transitionLabels[item.outcome]}</h3>
       </article>
     )
-  return (
-    <article className="diagnostic-entry">
+  return <CoverHistoryItem item={item} />
+}
+
+// A cover choice shows the picture of the cover it chose or kept beside its
+// entry; a picture that fails to load is left out, with no frame (#2276).
+function CoverHistoryItem({
+  item,
+}: {
+  item: Extract<HistoryView['items'][number], { category: 'cover' }>
+}) {
+  const [failedPicture, setFailedPicture] = useState<string | null>(null)
+  const picture =
+    item.pictureUrl !== undefined && item.pictureUrl !== failedPicture ? item.pictureUrl : null
+  const entry = (
+    <>
       <h3>{coverHistoryLabels[item.outcome]}</h3>
       <p>
         The cover reviewer
@@ -325,7 +355,32 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           ))}
         </ul>
       ) : null}
+    </>
+  )
+  return picture ? (
+    <article className="diagnostic-entry history-cover-entry">
+      <span className="library-cover-image history-cover-picture">
+        <img
+          src={picture}
+          // Only a choice or a keep names a picture (http.ts refuses others).
+          alt={
+            coverPictureAlt[
+              item.automaticOutcome
+                ? 'automatic'
+                : item.ownerOutcome === 'keep_current'
+                  ? 'keep_current'
+                  : 'accept'
+            ]
+          }
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedPicture(picture)}
+        />
+      </span>
+      <div>{entry}</div>
     </article>
+  ) : (
+    <article className="diagnostic-entry">{entry}</article>
   )
 }
 
@@ -431,16 +486,22 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
   if (!data.current)
     return (
       <section className="diagnostic-state diagnostic-limitation" data-route-focus tabIndex={-1}>
-        <h1>This review case is out of date</h1>
+        <h1>This review is out of date</h1>
         <p>Go back to the work to open the current one.</p>
       </section>
     )
   return (
     <>
       <header className="diagnostic-heading" data-route-focus tabIndex={-1}>
-        <h1>{data.title}</h1>
+        <h1>
+          <bdi>{data.title}</bdi>
+        </h1>
         <p className="diagnostic-authors">
-          {data.authors.length ? data.authors.join(', ') : 'Author details unavailable'}
+          {data.authors.length ? (
+            <bdi>{data.authors.join(', ')}</bdi>
+          ) : (
+            'Author details unavailable'
+          )}
         </p>
         <p className="diagnostic-origin">
           {data.target.libraryDisplayName ?? data.target.library} ·{' '}
@@ -490,10 +551,13 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
               <RecordingIdentityBasis
                 value={data.recordingIdentityBasis}
                 admission={data.recordingAdmissionBasis}
+                runtime={data.recordingMatchBasis ?? null}
                 scope={data.audiobookReviewScope}
                 offered={data.fields.filter(railOffers).map((field) => field.destination)}
               />
-              {data.mediaHealth.length ? <MediaHealth observations={data.mediaHealth} /> : null}
+              {data.mediaHealth.length || data.sidecarsSetAside.length ? (
+                <MediaHealth observations={data.mediaHealth} setAside={data.sidecarsSetAside} />
+              ) : null}
               {/* A field with nothing from the sources is left out; when every
                   field is empty, one line says so. */}
               {evidenceFields.length ? (

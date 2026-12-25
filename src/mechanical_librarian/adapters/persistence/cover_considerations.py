@@ -38,6 +38,7 @@ from mechanical_librarian.adapters.persistence.retained_covers import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
+    _OWNER_DECIDED_COVER_SQL,
     _OWNER_SELECTION_COPIES,
     _OWNER_SELECTION_COPY_JOIN_SQL,
 )
@@ -89,6 +90,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
     COVER_SELECTION_AUTHORITY_SCHEMA,
+    OWNER_COVER_EVENT_KINDS,
     HumanDecision,
     HumanDecisionError,
     keeps_unread_cover,
@@ -243,14 +245,14 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
 
         A case that owes no cover answer reads no comparison
         (`cover_answer_owed`). The rest runs under one savepoint: a refusal,
-        the comparison's evidence included, writes nothing and publication
-        commits, so the answer stays owed for the case's next comparison or
-        publication. Anything else is a defect and propagates, as at the
-        comparison's recording."""
+        the comparison's evidence included, only puts the check off, for the
+        schedule's retry, and publication commits (#2246). Anything else is a
+        defect and propagates, as at the comparison's recording."""
         from mechanical_librarian.adapters.persistence.cover_question_check import (
             CHECK_REFUSALS,
             check_cover_answer,
             cover_answer_owed,
+            put_off_refused_check,
         )
 
         if not cover_answer_owed(self._connection, review_case_id):
@@ -264,6 +266,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 )
         except CHECK_REFUSALS:
             self._connection.execute("ROLLBACK TO cover_published_check")
+            put_off_refused_check(self._connection, review_case_id, occurred_at)
         finally:
             self._connection.execute("RELEASE cover_published_check")
 
@@ -980,6 +983,20 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         return None if row is None else expand_cover_consideration(*row)
 
     @local_operation
+    def cover_consideration_decided(self, consideration_id: str) -> bool:
+        """Whether the owner kept, chose or left the cover on the comparison;
+        an automatic fill is no owner decision."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM cover_considerations consideration "
+                "WHERE consideration.consideration_id=? AND "
+                + _OWNER_DECIDED_COVER_SQL,
+                (consideration_id,),
+            ).fetchone()
+            is not None
+        )
+
+    @local_operation
     def current_cover_consideration_level(self, review_case_id: str) -> str | None:
         """The Book matching level the case's current comparison was made at."""
         row = self._connection.execute(
@@ -1071,7 +1088,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             result = call()
             transaction.commit()
             return result
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -1175,6 +1192,17 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             )
             if reviewer_asked:
                 count_reviewer_request(self._connection, "cover_observation")
+            # The owner's request to ask a failed answer again is met by a
+            # comparison that asked, or that holds no failed answer, so a
+            # projection that fails after it commits does not ask again under
+            # the same request; one that copied a failure keeps it for the
+            # next projection (#2289).
+            if reviewer_asked or value.get("reviewer_failure") is None:
+                self._connection.execute(
+                    "UPDATE review_preparation_work SET cover_reask=0 "
+                    "WHERE review_case_id=? AND cover_reask=1",
+                    (review_case_id,),
+                )
             self._connection.execute(
                 "DELETE FROM cover_automatic_held WHERE review_case_id=?",
                 (review_case_id,),
@@ -1182,16 +1210,16 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             self._retire_unwritten_automatic_cover(
                 review_case_id, value.get("policy_reference"), occurred_at
             )
-            # The record's unwritten cover from before the latest
-            # regeneration is checked against this comparison first, so
-            # Automatic's admission reads the pointer it leaves (#2154).
+            # The record's unwritten cover from an earlier case is checked
+            # against this comparison first, so Automatic's admission reads
+            # the pointer it leaves (#2154, #2240).
             self._check_cover_answer(value, occurred_at)
             self._admit_automatic_cover(document, occurred_at)
             transaction.commit()
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("cover consideration is unavailable") from error
-        except MetadataReportError:
+        except BaseException:
             transaction.rollback()
             raise
         return document
@@ -1231,11 +1259,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             return
         if consideration_id is None:
             raise HumanDecisionError("stale")
-        kind = {
-            "accept": "selected",
-            "keep_current": "kept_incumbent",
-            "reject": "no_action",
-        }.get(decision.outcome)
+        kind = OWNER_COVER_EVENT_KINDS.get(decision.outcome)
         if kind is None:
             raise HumanDecisionError("invalid_choice")
         existing = self._connection.execute(

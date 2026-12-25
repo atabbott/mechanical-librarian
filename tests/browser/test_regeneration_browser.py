@@ -32,7 +32,11 @@ from scripts.verify_playwright_browser import verify_playwright_browser
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -62,6 +66,7 @@ from tests.browser.test_review_browser import (
 )
 from tests.browser.text_size import set_root_text
 from tests.integration.test_owner_field_record import _regenerated
+from tests.integration.test_regeneration_notice import _confirmed_start
 from tests.integration.test_screens_across_regeneration import (
     _A,
     _AFTER,
@@ -75,6 +80,8 @@ from tests.integration.test_screens_across_regeneration import (
     _store,
 )
 from tests.support import consent_upgrade
+from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import FIXTURE
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.ports import ReservedPort
@@ -292,7 +299,7 @@ _NOTICE = "1 of your answers is asked again after the upgrade. The other one was
 # The restore point the run kept, with the day the server deletes it (#2187),
 # as Settings says it: on one line, in en-GB and UTC.
 _RESTORE_LINE = (
-    "A copy of the database from before the upgrade is kept until "
+    "A copy of the database from before the latest upgrade is kept until "
     f"{_KEPT_UNTIL.replace(' ', chr(0xA0))}. "
     "Delete it in Settings once you are satisfied."
 )
@@ -772,7 +779,7 @@ def test_a_carried_answer_says_in_history_which_choice_it_kept() -> None:
 
 
 _RESUME_FAILED = (
-    "Resume automatic handling did not finish. The fresh checks ended with failures."
+    "Resume automatic handling did not finish. The new check ended with failures."
 )
 
 
@@ -886,11 +893,32 @@ _COVER_KEPT = (
 )
 _COVER_QUESTION = "Which cover should this work use?"
 _COVER_PICTURE = f"The cover you chose on {_COVER_DAY}"
-# The first cover card's top, below the question's header.
+# The first cover card's top, below the question's reason line. The line
+# itself is measured from its bottom, because its words wrap by their length
+# alone: a held cover's short reason takes one line where the asked sentence
+# takes two at a phone's width (#2326).
 _FIRST_CARD_OFFSET = """() => {
-  const header = document.querySelector('header:has(h3.decision-question)')
+  const reason = document.querySelector('header:has(h3.decision-question) p')
   const card = document.querySelector('.library-cover-card')
-  return card.getBoundingClientRect().top - header.getBoundingClientRect().top
+  return card.getBoundingClientRect().top - reason.getBoundingClientRect().bottom
+}"""
+# Whether the earlier choice's picture sits within the reason line's first
+# line, beside the sentence's first word and no taller than the line, rather
+# than as a block of its own.
+_PICTURE_ON_ITS_LINE = """(picture) => {
+  const reason = picture.closest('p')
+  const line = parseFloat(getComputedStyle(reason).lineHeight)
+  const walker = document.createTreeWalker(reason, NodeFilter.SHOW_TEXT)
+  let text = walker.nextNode()
+  while (text && !text.data.trim()) text = walker.nextNode()
+  const range = document.createRange()
+  const start = text.data.search(/\\S/)
+  range.setStart(text, start)
+  range.setEnd(text, start + 1)
+  const word = range.getBoundingClientRect()
+  const box = picture.getBoundingClientRect()
+  const middle = (word.top + word.bottom) / 2
+  return box.height <= line + 1 && box.top <= middle && middle <= box.bottom
 }"""
 
 
@@ -916,7 +944,7 @@ def _cover_offset(
     case_id: str,
     width: int,
 ) -> float:
-    """The first cover card's offset below the question on the case page."""
+    """The first cover card's offset below the question's reason line on the case page."""
     with (
         _served(
             root,
@@ -999,10 +1027,12 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
             )
             offset = _asked_cover(page, f"asked-{width}")
             expect(reason).to_have_text(_COVER_ASKED)
-            # The asked sentence and its picture push the cards no lower than
-            # a waiting cover's own reason line does, at either width.
+            # The asked sentence and its picture add nothing between the
+            # reason line and the cards that a waiting cover's own reason line
+            # does not, at either width, and the picture keeps to its line.
             print(f"cover offsets at {width}: asked {offset}, waiting {baseline}")
             assert offset <= baseline + 1, (offset, baseline)
+            assert page.evaluate(_PICTURE_ON_ITS_LINE, picture.element_handle())
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
             # No internal name reaches the owner.
             assert "cover_" not in reason.inner_text()
@@ -1044,3 +1074,89 @@ def test_a_kept_cover_says_in_history_which_choice_it_kept(
             expect(line).to_be_visible()
             entry = page.locator("article.diagnostic-entry", has=line)
             expect(entry).to_contain_text("Cover")
+            # A cover's values are internal ids, so the entry shows none (#2177).
+            expect(entry).not_to_contain_text("cover_")
+            expect(entry.locator(".diagnostic-value")).to_have_count(0)
+            # The owner's Cover entry names no picture; the carried choice's
+            # comparison entry shows the cover it chose, loaded (#2276).
+            expect(entry.get_by_role("img")).to_have_count(0)
+            chosen = page.locator(
+                "article.diagnostic-entry",
+                has=page.get_by_role("heading", name="Cover chosen", exact=True),
+            )
+            expect(chosen).to_have_count(1)
+            picture = chosen.get_by_role("img", name="The cover you chose", exact=True)
+            expect(picture).to_have_count(1)
+            expect(chosen.get_by_role("img")).to_have_count(1)
+            page.wait_for_function(
+                "(image) => image.complete && image.naturalWidth > 0",
+                arg=picture.element_handle(),
+            )
+            for width in (1440, 390, 320):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+                # The picture sits at the entry's start, its text beside it.
+                frame = picture.bounding_box()
+                text = chosen.get_by_role("heading", name="Cover chosen").bounding_box()
+                assert frame is not None and text is not None
+                assert frame["x"] + frame["width"] <= text["x"], width
+
+
+_RESET_WORDS = ("the test shelf and its labels", "notes you made on test items")
+
+
+@pytest.mark.parametrize("width", (1440, 390))
+def test_the_notice_lists_what_a_confirmed_reset_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    """#2156: after the owner confirmed a start whose ledger migration reset
+    two test tables, Activity lists the step's words under "The upgrade
+    reset:", first, and the Attention rail counts them in one sentence
+    beside Dismiss, with no sideways scroll."""
+    root = tmp_path / "reset"
+    root.mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    database.write_bytes(FIXTURE.read_bytes())
+    database.chmod(0o600)
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=("cover_taste_profile_versions", "cover_taste_builds"),
+            reset_words=_RESET_WORDS,
+        ),
+        current=current + 1,
+    )
+    _confirmed_start(database, _NOW - 60)
+    with (
+        _served(root, database_name=database.name) as origin,
+        _page(width) as page,
+    ):
+        _login(page, origin)
+        page.goto(f"{origin}/activity")
+        notice = page.locator(".cm-upgrade-notice")
+        expect(notice).to_have_count(1)
+        listed = notice.locator(".cm-upgrade-notice-reset")
+        expect(listed.locator("p")).to_have_text("The upgrade reset:")
+        expect(listed.locator("li")).to_have_text(list(_RESET_WORDS))
+        assert notice.evaluate(
+            "(notice) => notice.querySelector('div > *') === "
+            "notice.querySelector('.cm-upgrade-notice-reset')"
+        )
+        for size in ("", "200%"):
+            set_root_text(page, size)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, size)
+        set_root_text(page, "")
+
+        page.goto(f"{origin}/library?lens=all&attention=open")
+        rail = page.get_by_label("Attention queue", exact=True)
+        in_rail = rail.locator(".cm-upgrade-notice")
+        expect(in_rail.locator("p")).to_have_text(
+            "The upgrade reset 2 things. Activity lists them."
+        )
+        expect(in_rail.locator("li")).to_have_count(0)
+        assert in_rail.evaluate(_BESIDE_DISMISS), width
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL), width

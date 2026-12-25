@@ -46,6 +46,7 @@ from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from tests.integration.test_owner_field_record import _regenerated
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.level_offers import field_of
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
@@ -54,7 +55,6 @@ from tests.support.owner_field_record import (
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_level_offer_binding import field_of
 from tests.unit.test_owner_answer_holds import _activate, _profile
 
 _ORIGIN = "https://review.test"
@@ -373,13 +373,15 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 6,
             )
             assert _notice(client) == {
-                "regeneration_id": str(pending.regeneration_id),
+                "regeneration_id": f"{pending.regeneration_id}-{pending.finished_at}",
                 "preparing": False,
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 6,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
+                "reset": [],
             }
 
             new_cases = {
@@ -396,13 +398,15 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 0,
             )
             assert _notice(client) == {
-                "regeneration_id": str(settled.regeneration_id),
+                "regeneration_id": f"{settled.regeneration_id}-{settled.finished_at}",
                 "preparing": False,
                 "kept": 3,
                 "asked_again": 3,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
+                "reset": [],
             }
 
             # Resume asked after the run, over A's carried title (one open
@@ -526,7 +530,7 @@ def _asked_again_answers_say_why(
             None,
             {**document, "picture_url": None},
         ), key
-        assert after["attention"][key] == ("This field needs your review.", document)
+        assert after["attention"][key] == ("This field needs your choice.", document)
 
 
 def _resume_offers_follow_the_record(

@@ -141,6 +141,14 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
 
     def current_cover_consideration_level(self, review_case_id: str) -> str | None: ...
 
+    def cover_answer_due(
+        self,
+        action: PipelineAction,
+        replay_reference: str | None,
+        ready_revision: int | None,
+        now: int,
+    ) -> bool: ...
+
     def review_case_kept(self, review_case_id: str) -> bool: ...
 
     def description_advice_store(self) -> DescriptionAdviceStore: ...
@@ -172,13 +180,17 @@ class ReviewPipelineStages:
         discovery_lock: threading.Lock,
         clock: Callable[[], int],
         google_burst_remaining: Callable[[], int | None] | None = None,
+        retry_after_remaining: Callable[[str, str], int | None] | None = None,
         admit_description: Callable[[ReviewPipelineRepository, PipelineAction], None]
         | None = None,
         prepare_description: DescriptionPreparation | None = None,
         observation_repository_factory: Callable[[], ReviewPipelineRepository]
         | None = None,
+        cover_observation_ready: Callable[[], int | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
+        self._retry_after_remaining = retry_after_remaining
+        self._cover_observation_ready = cover_observation_ready
         self._prepare_description = prepare_description
         self._admit_description = admit_description
         self._configuration = configuration
@@ -243,12 +255,34 @@ class ReviewPipelineStages:
                 if self._configuration.review is None
                 else cover_policy_of(self._configuration.review).reference
             ),
+            cover_comparison=self.cover_comparison,
             project=self.project,
             before_projection=self.prepare_advice,
             after_advance=self.after_advance,
             check_connection=self.check_connection,
             timing=timing,
         )
+
+    def cover_comparison(
+        self, repository: ReviewPipelineRepository
+    ) -> tuple[str, int | None] | None:
+        """The live cover replay reference and the ready reviewer's access
+        revision, which discovery holds each current cover against (#2289).
+
+        Reading them composes the cover service over ``repository`` and reads
+        reviewer access, either of which may fail: a reviewer save between
+        the two reads, a closed store. This is a last resort over both, and
+        it narrows no further, because discovery must not fail for it: a
+        failure leaves discovery the cover policy test alone, and the next
+        discovery reads them again.
+        """
+        if self._configuration.review is None or self._cover_observation_ready is None:
+            return None
+        try:
+            replay = self._cover_considerations(repository).replay_reference
+            return replay, self._cover_observation_ready()
+        except Exception:  # noqa: BLE001 - see the docstring
+            return None
 
     def discover(
         self, connection: str, library: str
@@ -332,6 +366,7 @@ class ReviewPipelineStages:
             generation=self._configuration.provider_recovery_generation,
             now=self._clock(),
             google_burst_remaining=self._google_burst_remaining,
+            retry_after_remaining=self._retry_after_remaining,
         )
 
     def _require_eligible_entry(self, action: PipelineAction) -> None:
@@ -544,6 +579,19 @@ class ReviewPipelineStages:
             if snapshot() is None:
                 return
             considerations = self._cover_considerations(pipeline_repository)
+            # A failed answer is asked again only when it is due, or the
+            # owner's Scan now or Retry asked for it: a Resume, a matching
+            # check or a failed projection's retry pays for no question.
+            reask_failed = cast(
+                "ReviewStageRepository", pipeline_repository
+            ).cover_answer_due(
+                action,
+                considerations.replay_reference,
+                None
+                if self._cover_observation_ready is None
+                else self._cover_observation_ready(),
+                self._clock(),
+            )
             prepare_cover_consideration(
                 None,
                 considerations,
@@ -558,6 +606,7 @@ class ReviewPipelineStages:
                         "ReviewStageRepository", pipeline_repository
                     ).atomic_cover_preparation,
                 ),
+                reask_failed=reask_failed,
             )
         except ReviewAdmissionStaleError as error:
             raise ReviewPipelineError("stale") from error

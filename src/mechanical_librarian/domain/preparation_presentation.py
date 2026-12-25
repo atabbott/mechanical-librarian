@@ -47,6 +47,8 @@ class PreparationTrigger(StrEnum):
     MATCHING_CHANGED = "matching_changed"
     # An owner linked, changed or withdrew a work's book link (#1477).
     BOOK_LINKED = "book_linked"
+    # A reviewer save made covers due to be compared again (#2289).
+    REVIEWER_CHANGED = "reviewer_changed"
 
 
 TERMINAL_PREPARATION_STATES = frozenset(

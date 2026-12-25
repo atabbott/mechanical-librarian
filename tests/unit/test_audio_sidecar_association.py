@@ -50,6 +50,7 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioSidecarStrippedLimit,
 )
 from mechanical_librarian.domain.audio_sidecar_association import (
+    _EDITION_FIELDS,
     TARGET_SCANNED_EXTENSIONS,
     AudioAssociationContext,
     FileAssociationEvidence,
@@ -349,6 +350,87 @@ def test_a_hostile_json_document_is_dropped_whole(document: str) -> None:
     assert all(reading.facts == () for reading in interpretation.sidecars)
 
 
+@pytest.mark.parametrize(
+    ("surface", "name", "line"),
+    (
+        (_NFO, "book.nfo", "Narrator" + " " * 56 + ":" + " " * 20_000 + "x" * 513),
+        (_CUE, "book.cue", "TITLE" + " " * 400_000 + "x" * 513),
+    ),
+    ids=("nfo", "cue"),
+)
+def test_a_padded_line_is_read_in_one_pass(
+    surface: AudioEvidenceSurface, name: str, line: str
+) -> None:
+    """A padded line is read in time."""
+    started = time.monotonic()
+    [reading] = _interpret(AudioSidecar(surface, name, line)).sidecars
+    assert time.monotonic() - started < 0.5
+    assert reading.facts == ()
+    assert reading.title is None
+
+
+@pytest.mark.parametrize(
+    ("line", "narrators"),
+    (
+        ("Narrator: Example Narrator", [_NARRATOR]),
+        ("  Narrator \t:  Example Narrator  ", [_NARRATOR]),
+        ("Narrator" + " " * 57 + ": Example Narrator", [_NARRATOR]),
+        ("Narrator:" + "x" * 280, ["x" * 280]),
+        ("Narrator:Example Narrator" + " " * 496, [_NARRATOR]),
+        ("Narrator:Example Narrator" + " " * 496 + ".", []),
+        ("Narrator:", []),
+        ("Narrator:" + " " * 600, []),
+        ("N" + "a" * 64 + ": Example Narrator", []),
+        ("Narrator Example Narrator", []),
+    ),
+    ids=(
+        "plain",
+        "spaced",
+        "key_past_its_width_in_spaces",
+        "widest_fact",
+        "value_at_512",
+        "value_at_513",
+        "no_value",
+        "only_spaces",
+        "key_past_its_width",
+        "no_colon",
+    ),
+)
+def test_an_nfo_line_is_read_at_its_bounds(line: str, narrators: list[str]) -> None:
+    [reading] = _interpret(AudioSidecar(_NFO, "book.nfo", line)).sidecars
+    assert [fact.observed_value for fact in reading.facts] == narrators
+
+
+@pytest.mark.parametrize(
+    ("line", "narrators"),
+    (
+        ('REM NARRATOR "Example Narrator"', [_NARRATOR]),
+        ("  REM \t NARRATOR \t Example Narrator", [_NARRATOR]),
+        ("REM NARRATOR " + "x" * 280, ["x" * 280]),
+        ("REM NARRATOR Example Narrator" + " " * 496, [_NARRATOR]),
+        ("REM NARRATOR Example Narrator" + " " * 496 + ".", []),
+        ("REM NARRATOR", []),
+        ("REM NARRATOR" + " " * 600, []),
+        ("REM NARRATORS Example Narrator", []),
+        ("REMNARRATOR Example Narrator", []),
+    ),
+    ids=(
+        "quoted",
+        "spaced",
+        "widest_fact",
+        "value_at_512",
+        "value_at_513",
+        "no_value",
+        "only_spaces",
+        "another_key",
+        "no_space_after_rem",
+    ),
+)
+def test_a_cue_line_is_read_at_its_bounds(line: str, narrators: list[str]) -> None:
+    [reading] = _interpret(AudioSidecar(_CUE, "book.cue", line)).sidecars
+    assert [fact.observed_value for fact in reading.facts] == narrators
+
+
 def test_the_last_duplicate_json_key_wins() -> None:
     document = '{"asin": "%s", "asin": "%s"}' % (_OTHER_ASIN, _ASIN)
     [reading] = _interpret(
@@ -442,6 +524,14 @@ def test_a_collection_beside_one_of_its_volumes_is_collection() -> None:
     )
     assert outcome.refusals == (_R.COLLECTION,)
     assert outcome.facts == ()
+
+
+def test_a_volume_naming_its_series_position_belongs() -> None:
+    """#2545: the series is called a trilogy; the document is its first volume."""
+    outcome = _one(
+        _reading("metadata.opf", _OPF, title=f"{_TITLE} (Synth Trilogy, #1)")
+    )
+    assert outcome.refusals == ()
 
 
 def test_a_collection_failing_the_predicate_is_other_book() -> None:
@@ -559,6 +649,21 @@ def test_another_editions_sidecar_loses_its_edition_facts_only() -> None:
     )
     assert outcome.refusals == (_R.OTHER_EDITION,)
     assert _fields(outcome) == {_F.SERIES, _F.SERIES_SEQUENCE, _F.DESCRIPTION}
+
+
+def test_the_edition_fields_are_the_ones_media_health_names() -> None:
+    """Media health's other-edition sentence lists these four fields (#1795).
+
+    `sidecarSetAsideSentence` in `frontend/src/labels.ts` says "its ASIN,
+    narrators, performance and language were not used", so a field
+    added to or removed from this set changes that sentence too.
+    """
+    assert _EDITION_FIELDS == {
+        _F.ASIN,
+        _F.CONTRIBUTOR,
+        _F.PERFORMANCE_TYPE,
+        _F.LANGUAGE,
+    }
 
 
 def test_a_sidecar_asin_equal_to_the_embedded_one_is_kept() -> None:
@@ -1267,19 +1372,20 @@ def test_the_association_context_accepts_nullable_title_and_file_list() -> None:
 @pytest.mark.parametrize(
     ("target", "stated", "echo"),
     (
-        ("EN", "en", False),
-        ("en", "EN", False),
+        ("EN", "en", True),
+        ("en", "EN", True),
         ("en", "en", True),
         ("en", "en-GB", True),
         ("XQ", "xq", True),
     ),
-    ids=("unread_target", "unread_sidecar", "equal", "one_class", "both_unread"),
+    ids=("upper_target", "upper_sidecar", "equal", "one_class", "both_unread"),
 )
 def test_a_case_only_language_echo_needs_equal_recognition(
     target: str, stated: str, echo: bool
 ) -> None:
     """Codex R1: an echo restores the target's value for refusals, so a case-only
-    match counts only where both spellings refuse alike."""
+    match counts only where both spellings refuse alike. Tags are read in any
+    case (#2251), so `EN` and `en` now refuse alike."""
     context = _context(language=target)
     assert target_echo(context, _F.LANGUAGE, stated, ()) is echo
 

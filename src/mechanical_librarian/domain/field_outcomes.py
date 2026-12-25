@@ -16,10 +16,19 @@ from mechanical_librarian.domain.language_names import (
     language_name_class,
 )
 
-_LANGUAGE_TAG = re.compile(
+# The canonical spelling: what a library's own language list must use.
+_CANONICAL_LANGUAGE_TAG = re.compile(
     r"^(?P<language>[a-z]{2,3})"
     r"(?:-(?P<script>[A-Z][a-z]{3}))?"
     r"(?:-(?P<region>[A-Z]{2}|[0-9]{3}))?$"
+)
+# Tags are case-insensitive (RFC 5646 2.1.1), and files write them in every
+# case, so evidence is read in any case and recased (#2251). The classes are
+# spelled out: IGNORECASE would also match the Kelvin sign and long s.
+_LANGUAGE_TAG = re.compile(
+    r"^(?P<language>[A-Za-z]{2,3})"
+    r"(?:-(?P<script>[A-Za-z]{4}))?"
+    r"(?:-(?P<region>[A-Za-z]{2}|[0-9]{3}))?$"
 )
 
 # Derived from the Library of Congress ISO 639-2 UTF-8 code list. Each alias
@@ -82,9 +91,9 @@ def language_identity(value: str) -> LanguageIdentity | None:
     if match is None:
         named = language_name_class(value)
         return None if named is None else LanguageIdentity(*named, None)
-    base = _ISO_639_ALIASES.get(match["language"])
-    script = match["script"]
-    region = match["region"]
+    base = _ISO_639_ALIASES.get(match["language"].lower())
+    script = None if match["script"] is None else match["script"].title()
+    region = None if match["region"] is None else match["region"].upper()
     if (
         base is None
         or (script is not None and script not in _SCRIPTS)
@@ -107,6 +116,21 @@ def language_equivalence_class(value: str) -> tuple[str, str | None] | None:
     if identity is None or language_is_unknown(value):
         return None
     return identity.base, identity.script
+
+
+def language_canonical_tag(value: str) -> str | None:
+    """The canonical spelling of one supported tag, recased only (`EN-us` is
+    `en-US`, `ENG` is `eng`), or None for a refused tag (#2251). A name that is
+    also a tag, such as `Lao`, reads as that tag; callers try the name first."""
+    match = _LANGUAGE_TAG.fullmatch(value)
+    if match is None or language_identity(value) is None:
+        return None
+    parts = [match["language"].lower()]
+    if match["script"] is not None:
+        parts.append(match["script"].title())
+    if match["region"] is not None:
+        parts.append(match["region"].upper())
+    return "-".join(parts)
 
 
 def language_canonical_name(value: str) -> str | None:
@@ -137,7 +161,7 @@ def library_languages_valid(value: object) -> bool:
         return False
     classes = []
     for tag in value:
-        if type(tag) is not str or _LANGUAGE_TAG.fullmatch(tag) is None:
+        if type(tag) is not str or _CANONICAL_LANGUAGE_TAG.fullmatch(tag) is None:
             return False
         identity = language_identity(tag)
         if identity is None or identity.base in _NOT_LIBRARY_LANGUAGES:
@@ -169,6 +193,7 @@ __all__ = [
     "language_equivalence_class",
     "language_identity",
     "language_canonical_name",
+    "language_canonical_tag",
     "language_outcomes_compatible",
     "library_languages_valid",
     "publisher_statement_valid",

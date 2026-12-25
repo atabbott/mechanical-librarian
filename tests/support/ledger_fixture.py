@@ -9,7 +9,8 @@ the shipped build can write:
 - the owner's answers of each outcome, one carried to a later case and
   carried `settled` once written, through a write a targeted read confirms;
 - Resume, a suspended destination, a held one and its step, Automatic's
-  write and the no-change row of its next decision, with the value it kept;
+  write and the no-change row of its next decision, with the value it kept,
+  and the owner's change of that value in Audiobookshelf;
 - owner cover choices, one written (its pointer and cleanup), and the taste
   profile built from them;
 - an identifiers file import with its link, and an authored description;
@@ -612,6 +613,11 @@ def generate(root: Path) -> Path:
         assert resume(library.root, library.case_id(), "authors", 36)
         _reread(library, 37)
         _write_pending(library, root / "automatic", 39, send=False)
+        # The owner then changes the authors by hand in Audiobookshelf: the
+        # next read records the change, which holds the field from Automatic
+        # until the owner's answer below (ADR-0085, Amendment 7).
+        library.held.write(TargetDestination.AUTHORS, ("Hand Typed Author",))
+        _reread(library, 40)
         # Owner cover choices: the first is written, so its write's cleanup
         # stays; the run closes the others' planned writes and keeps every
         # pointer (#2154).
@@ -688,7 +694,9 @@ def generate(root: Path) -> Path:
     repository = open_repository(database)
     try:
         notices = repository.regeneration_notice_store()
-        assert notices.dismiss_regeneration_notice(1, REGENERATED_AT + 1)
+        assert notices.dismiss_regeneration_notice(
+            1, REGENERATED_AT, REGENERATED_AT + 1
+        )
     finally:
         repository.close()
     return database

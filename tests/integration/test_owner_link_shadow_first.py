@@ -40,7 +40,6 @@ from mechanical_librarian.application.owner_link_preparation import (
     resettled_owner_link,
 )
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
-from mechanical_librarian.domain import proposal_set, reviewer_decision_summary
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -57,6 +56,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
+    candidate_admission_basis,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -72,7 +72,12 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.integration.test_owner_link_preparation import (
+from tests.support import owner_link_preparation as prep
+from tests.support.audiobook_providers import payload
+from tests.support.cover_producers import _preview
+from tests.support.genre_reports import publish_genre_case
+from tests.support.hardcover_evidence import books_envelope, hardcover_answer
+from tests.support.linked_books import (
     EDITION_LINK,
     WORK_LINK,
     _hardcover,
@@ -80,52 +85,19 @@ from tests.integration.test_owner_link_preparation import (
     _open_library,
     _volume,
 )
-from tests.support import owner_link_preparation as prep
-from tests.support.audiobook_providers import payload
-from tests.support.cover_producers import _preview
-from tests.support.genre_reports import publish_genre_case
-from tests.support.hardcover_evidence import books_envelope, hardcover_answer
+from tests.support.metadata_report_doubles import audio_result
 from tests.support.owner_link_audiobooks import (
+    _LEAD_EDITION,
     AUDIO_AUTHOR,
     AUDIO_TITLE,
+    LEAD_ASIN,
     _audio_report,
+    _audnexus,
     _DescriptorObserver,
+    _ungated,
 )
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
-
-LEAD_ASIN = "B0SYNL0NG3"
-
-
-_LEAD_EDITION = {
-    "id": 77,
-    "book_id": 4321,
-    "asin": LEAD_ASIN,
-    "audio_seconds": 58_200,
-    "image": None,
-    "language": None,
-    "contributions": [
-        {
-            "id": 7,
-            "contribution": "Author",
-            "author": {"id": 9, "name": AUDIO_AUTHOR},
-        },
-        {
-            "id": 8,
-            "contribution": "Narrator",
-            "author": {"id": 10, "name": "Ilsa Brandt"},
-        },
-    ],
-}
-
-
-def _ungated() -> ExitStack:
-    """Every shadow-first gate opened: the link's records count as any other."""
-    stack = ExitStack()
-    for module in (proposal_set, reviewer_decision_summary, cover_identity):
-        stack.enter_context(
-            mock.patch.object(module, "owner_link_reached", return_value=None)
-        )
-    return stack
+from tests.support.review_web_doubles import review_web_context
 
 
 def _decisions(report: MetadataReport) -> dict[str, tuple[str, str]]:
@@ -199,7 +171,10 @@ def _cover_outcomes(report: MetadataReport) -> list[str]:
 # --- Ebook: a Hardcover work link, Google Books by ISBN and by the anchor ---
 
 
-def _ebook_report(tmp_path: Path) -> MetadataReport:
+def _ebook_report(
+    tmp_path: Path, *, isbn_record: tuple[str, str] = (LINKED_TITLE, LINKED_AUTHOR)
+) -> MetadataReport:
+    """One linked ebook; `isbn_record` is the title and author Google states."""
     path = prep._store(tmp_path)
     prep._link(path, "ebooks", "ebook", WORK_LINK)
     isbn = LocalClaim.create(
@@ -223,9 +198,7 @@ def _ebook_report(tmp_path: Path) -> MetadataReport:
             ProviderBinding(
                 "google_books",
                 True,
-                lambda: prep._google(
-                    [], lambda _: _volume(LINKED_TITLE, LINKED_AUTHOR)
-                ),
+                lambda: prep._google([], lambda _: _volume(*isbn_record)),
                 authority="google_books",
             ),
         ),
@@ -279,6 +252,16 @@ def test_an_ebook_work_link_decides_nothing_on_what_only_it_reached(
         assert not set(_cover_outcomes(report)) & _LINK_OUTCOMES
 
 
+def test_an_isbn_record_naming_the_items_own_book_is_not_the_links(
+    tmp_path: Path,
+) -> None:
+    report = _ebook_report(tmp_path, isbn_record=(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR))
+    google = prep._provider(report, "google_books")
+    assert [
+        owner_link_reached(report, google, value) for value in google.candidates
+    ] == [None]
+
+
 # --- Audiobook: a Hardcover work link, Audible search and the Audnexus feed --
 
 
@@ -318,6 +301,65 @@ def test_an_audiobook_work_link_publishes_and_decides_nothing_it_alone_reached(
         recommendation == "recommend_candidate"
         for recommendation, _ in ungated.values()
     )
+
+
+_OWN_ASIN = "B0SYNE7P1K"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "basis"),
+    ((970, "target"), (60, None)),
+    ids=("the_recording", "another_running_time"),
+)
+def test_a_record_the_files_own_asin_kept_is_not_the_links(
+    tmp_path: Path, minutes: int, basis: str | None
+) -> None:
+    # The file names its product itself, so what a source answers about that
+    # ASIN is the item's own evidence, even with a running time that keeps it
+    # from being taken as the recording.
+    def audnexus(request: httpx.Request) -> httpx.Response:
+        answer = _audnexus(request)
+        if answer.status_code != 200:
+            return answer
+        return httpx.Response(200, json={**answer.json(), "runtimeLengthMin": minutes})
+
+    report = _audio_report(
+        tmp_path,
+        audio=audio_result(
+            (
+                (ClaimKind.ASIN, _OWN_ASIN, "embedded_tag", None),
+                (ClaimKind.DURATION, "58200.000", "embedded_tag", None),
+            )
+        ),
+        audnexus=audnexus,
+    )
+    provider = prep._provider(report, "audnexus")
+    (candidate,) = provider.candidates
+    assert candidate_admission_basis(provider, candidate) == basis
+    assert owner_link_reached(report, provider, candidate) is None
+
+
+def test_a_record_the_items_own_title_also_admits_is_not_the_links(
+    tmp_path: Path,
+) -> None:
+    # The library's title and author differ from the linked record's in case
+    # alone, so its own ASIN's product is admitted without the anchor.
+    report = _audio_report(
+        tmp_path,
+        current={
+            TargetDestination.TITLE: AUDIO_TITLE.upper(),
+            TargetDestination.AUTHORS: (AUDIO_AUTHOR,),
+            TargetDestination.ASIN: _OWN_ASIN,
+        },
+    )
+    assert report.owner_link is not None
+    assert report.owner_link.anchor == (AUDIO_TITLE, (AUDIO_AUTHOR,))
+    provider = prep._provider(report, "audnexus")
+    reached = {
+        value.identity: owner_link_reached(report, provider, value)
+        for value in provider.candidates
+    }
+    assert reached[f"audnexus-book-{_OWN_ASIN}"] is None
 
 
 def test_hardcover_link_audio_editions_feed_the_asin_sources_as_link_reached(
@@ -814,6 +856,33 @@ def test_automatic_genres_decide_nothing_only_the_link_reached(
     assert outcome["candidate_id"] is not None
     assert "would_admit" not in outcome
     assert destination in decided
+
+
+def test_preview_results_load_with_a_value_only_the_link_supports(
+    tmp_path: Path,
+) -> None:
+    """The route answers, without the stored note no page shows (#2231)."""
+    (tmp_path / "state").mkdir(mode=0o700)
+    report = _genre_report(tmp_path, "owner_link")
+    path = tmp_path / "state" / "policy.sqlite3"
+    with closing(open_repository(path, cross_thread=True)) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        stored = json.loads(repository.persist_shadow_outcome(case_id, 4))
+        notes = [value.pop("would_admit", None) for value in stored["outcomes"]]
+        assert any(notes)
+        del stored["schema_version"]
+        served: Any = repository
+        context = review_web_context(lambda *_: served)
+        web = next(context)
+        try:
+            web.login()
+            response = web.client.get(
+                "/api/v1/metadata-policy/preview-mode/outcomes?limit=10"
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["items"] == [{**stored, "evaluated_at": 4}]
+        finally:
+            next(context, None)
 
 
 @pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])

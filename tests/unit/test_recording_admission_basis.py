@@ -36,6 +36,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     carried_asin_precedence,
     recording_admission_basis,
     recording_identity_basis,
+    recording_match_basis,
 )
 from mechanical_librarian.domain.metadata_report import (
     ALTERNATIVE_ADMISSION_BASES,
@@ -284,6 +285,27 @@ def _candidate(
     )
 
 
+def _in_language(candidate: ProviderCandidate, language: str) -> ProviderCandidate:
+    """`candidate` as a product that also states the language it is read in."""
+    provider = candidate.identity.split("-", 1)[0]
+    return replace(
+        candidate,
+        claims=(
+            *candidate.claims,
+            ProviderClaim.create(
+                provider=provider,
+                candidate=candidate.identity,
+                kind=ClaimKind.LANGUAGE,
+                value=language,
+                state=FieldState.VALID,
+                scope=ClaimScope.EDITION,
+                applicability="not_applicable",
+                raw_order=len(candidate.claims),
+            ),
+        ),
+    )
+
+
 def _answer(
     plan: MetadataDiscoveryPlan,
     lane: MetadataDiscoveryLane,
@@ -372,6 +394,7 @@ def _report(
     narrators: tuple[str, ...] = (),
     asin: str | None = None,
     companion: CompanionEbook | None = None,
+    library_languages: tuple[str, ...] = (),
 ) -> MetadataReport:
     return MetadataReport.create(
         target=TargetFacts(
@@ -388,6 +411,7 @@ def _report(
         ),
         audio=audio,
         companion=companion,
+        library_languages=library_languages,
     )
 
 
@@ -1199,6 +1223,94 @@ def test_a_discovery_title_replays_only_on_the_carried_lane() -> None:
     assert not replays(asserted)
 
 
+def test_target_never_replays_where_no_work_was_compared() -> None:
+    """A carried lookup the target names no work for has no target route."""
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        asin_lane_admission_basis_replays,
+    )
+
+    report = _carried(_candidate("audible", (_CARRIED,)), _LEAF_AUDIO)
+    (observation,) = report.providers
+    (candidate,) = observation.candidates
+    lane = next(
+        value for value in observation.lanes if value.kind is ProviderQueryKind.ASIN
+    )
+
+    def replays(work: tuple[str, tuple[str, ...]] | None) -> bool:
+        return asin_lane_admission_basis_replays(
+            "target",
+            lane,
+            candidate,
+            target=report.target,
+            local_claims=report.local_claims,
+            audio=report.audio,
+            providers=report.providers,
+            work=work,
+            companion=report.companion,
+            library_languages=report.library_languages,
+        )
+
+    assert replays(target_work_identity_context(report.target))
+    assert not replays(None)
+
+
+@pytest.mark.parametrize(("language", "replays"), [("en", True), ("de", False)])
+def test_the_corroborated_route_replays_the_echoed_language_refusal(
+    language: str, replays: bool
+) -> None:
+    """The rule's language refusal reads an echoed sidecar language (#1481).
+
+    The file's only language was an `.opf` that repeated the target's, so
+    association withheld it. A product read in another language is still
+    another recording, so `target` does not replay for it.
+    """
+    from mechanical_librarian.domain.audio_inspection import AudioInspectionField
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        asin_lane_admission_basis_replays,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        AudioSidecarBinding,
+        AudioSidecarDigest,
+        AudioSidecarKind,
+    )
+
+    report = _carried(_RELATED, _audio(), title=_DECORATED, narrators=(_NARRATOR,))
+    (observation,) = report.providers
+    lane = next(
+        value for value in observation.lanes if value.kind is ProviderQueryKind.ASIN
+    )
+    assert report.audio is not None
+    target = replace(
+        report.target,
+        fields=tuple(
+            TargetField(field.destination, TargetFieldState.VALUE, "en")
+            if field.destination is TargetDestination.LANGUAGE
+            else field
+            for field in report.target.fields
+        ),
+    )
+    echo = AudioSidecarDigest(
+        "book.opf",
+        "c" * 64,
+        AudioSidecarKind.OPF,
+        AudioSidecarBinding.TRACK,
+        echoed=(AudioInspectionField.LANGUAGE,),
+    )
+
+    assert replays is asin_lane_admission_basis_replays(
+        "target",
+        lane,
+        _in_language(observation.candidates[0], language),
+        target=target,
+        local_claims=report.local_claims,
+        audio=replace(report.audio, sidecars=(echo,)),
+        providers=report.providers,
+        work=target_work_identity_context(target),
+        companion=report.companion,
+        library_languages=report.library_languages,
+    )
+
+
 def test_a_linked_route_replays_the_echoed_narrator_refusal() -> None:
     """The linked route's narrator refusal reads an echoed narrator (#1481).
 
@@ -1209,7 +1321,7 @@ def test_a_linked_route_replays_the_echoed_narrator_refusal() -> None:
     from mechanical_librarian.domain.audiobook_corroboration import (
         asin_lane_admission_basis_replays,
     )
-    from tests.unit.test_carried_recording_admission import _narrator_echo_audio
+    from tests.support.carried_recordings import _narrator_echo_audio
 
     report = _companion_report()
     lane, product = next(
@@ -1391,6 +1503,21 @@ def test_the_note_is_said_only_for_a_recording_scope_without_a_chapter_basis() -
     from tests.support.proposal_evidence import _real_tigers_corroboration_report
 
     assert recording_admission_basis(_real_tigers_corroboration_report()) is None
+
+
+@pytest.mark.parametrize(("language", "said"), [("en", True), ("de", False)])
+def test_a_product_the_library_languages_refuse_is_not_said_to_be_found(
+    language: str, said: bool
+) -> None:
+    """A lane kept the product, but the report admits no recording by it."""
+    claims = _claims(carried=None)
+    kept = _in_language(_candidate("audible", (_CARRIED,), title=_LEAF), language)
+    observation = _observe(_plan(claims, _LEAF_AUDIO), work={"path_leaf": (kept,)})
+    report = _report(claims, (observation,), _LEAF_AUDIO, library_languages=("en",))
+
+    assert {kept.identity: "path_leaf"} == _derived(report)
+    assert (recording_admission_basis(report) is not None) is said
+    _assert_scope_invariant(report)
 
 
 def test_the_companion_isbn_shown_is_the_one_the_epub_states() -> None:
@@ -1809,3 +1936,17 @@ def test_a_retry_keeps_a_work_lane_value_its_own_copy_never_earned() -> None:
     assert before.to_data() == after.to_data()
     successor = _report(claims, (merged,), _LEAF_AUDIO)
     assert _derived(_replayed(successor)) == _derived(source)
+
+
+def test_an_alternative_route_names_the_recording_its_note_names() -> None:
+    """Why the recording was accepted names the product the route note names (#1300)."""
+    report = _companion_report()
+    admission = recording_admission_basis(report)
+    basis = recording_match_basis(report)
+
+    assert admission is not None and basis is not None
+    assert (admission["provider"], admission["candidate"]) == (
+        basis["provider"],
+        basis["candidate"],
+    )
+    assert basis["title_match"] is None and basis["series_name"] is None

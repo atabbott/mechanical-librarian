@@ -77,6 +77,21 @@ def sqlite_busy(error: sqlite3.Error) -> bool:
     return type(code) is int and code & 0xFF in (5, 6)
 
 
+def released_plain_busy(error: BaseException, scope: TransactionScope) -> bool:
+    """Whether a failure is plain ``SQLITE_BUSY`` after a proven release.
+
+    Only a scope that no longer owns a transaction, on a connection outside
+    any, leaves the database exactly as it was. Any other code, an extended
+    busy code, or a release that cannot be read is not (#2463, #2466).
+    """
+    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+        return False
+    try:
+        return not scope.started and not scope._connection.in_transaction
+    except sqlite3.Error:
+        return False
+
+
 def _deny_sqlite(*_args: object) -> int:
     return sqlite3.SQLITE_DENY
 
@@ -199,6 +214,22 @@ def _unwind_savepoint(
                 return True, failure
             failure = failure or error
     return False, failure
+
+
+def _query_only_transaction_ended(connection: sqlite3.Connection) -> bool:
+    """Report that SQLite itself ended a query-only connection's transaction.
+
+    A full disk or an I/O fault makes SQLite roll back the whole transaction,
+    every savepoint with it. Elsewhere a missing savepoint may hide an
+    enclosing caller's lost writes; a query-only connection held none, so the
+    ended transaction is its proven clean state (#2249).
+    """
+    try:
+        return not connection.in_transaction and connection.execute(
+            "PRAGMA query_only"
+        ).fetchone() == (1,)
+    except BaseException:
+        return False
 
 
 class LocalOperationLease:
@@ -417,7 +448,11 @@ class TransactionScope:
             if self._nested
             else _unwind_outer(self._connection)
         )
-        authority_releasable = cleanup_proven or _revoke_connection(self._connection)
+        authority_releasable = (
+            cleanup_proven
+            or (self._nested and _query_only_transaction_ended(self._connection))
+            or _revoke_connection(self._connection)
+        )
         release_error: BaseException | None = None
         if authority_releasable:
             if self._lock is not None:

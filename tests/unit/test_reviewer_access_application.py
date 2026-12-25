@@ -618,6 +618,36 @@ def test_the_current_ledger_fixture_reads_its_lab_choices_without_transport(
         connection.close()
 
 
+def test_cover_observation_ready_names_the_revision_only_with_a_keyed_observer() -> (
+    None
+):
+    """The cover reviewer is ready, at the access revision, only while a
+    cover observer is selected and its engine's key is kept (#2289)."""
+    operations, _calls, _keys = _lab_operations()
+    assert operations.cover_observation_ready() is None
+    revision = operations.configure_lab(
+        "openai", 1, "openai-key", "gpt_luna", "description_rewrite"
+    ).revision
+    # A key for another task alone leaves no cover observer.
+    assert operations.cover_observation_ready() is None
+    revision = operations.configure_openrouter(
+        expected_revision=revision, api_key="secret-key", model="example/vision"
+    ).revision
+    assert operations.cover_observation_ready() == revision
+    revision = operations.configure_lab(
+        "anthropic", revision, "anthropic-key", "claude_sonnet", "cover_observation"
+    ).revision
+    assert operations.cover_observation_ready() == revision
+    revision = operations.clear_lab("anthropic", revision).revision
+    assert operations.cover_observation_ready() is None
+    revision = operations.configure_openrouter(
+        expected_revision=revision, api_key="", model="example/vision"
+    ).revision
+    assert operations.cover_observation_ready() == revision
+    operations.clear_openrouter(expected_revision=revision)
+    assert operations.cover_observation_ready() is None
+
+
 def test_clearing_openrouter_is_immediate_and_removes_its_mapping() -> None:
     operations, _openrouter = _operations()
     operations.configure_openrouter(

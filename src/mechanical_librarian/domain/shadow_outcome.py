@@ -47,11 +47,14 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
 from mechanical_librarian.domain.rich_metadata_preview import (
+    RICH_PREVIEW_DESTINATIONS,
     RichFieldPreview,
+    RichMetadataPreview,
     compile_rich_metadata_preview,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_QUALIFICATION_CANDIDATE_SHA256,
+    held_isbn_refusal,
 )
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
@@ -214,6 +217,9 @@ _RICH_REFUSAL_REASONS = {
             "manifestation_verification_required",
             "policy_option_unavailable",
             "option_evidence_unavailable",
+            # A file-stated ISBN held until its own record exists (#2253).
+            "file_isbn_unqualified",
+            "file_page_isbn_unqualified",
         }
     ),
     "asin": frozenset(
@@ -462,36 +468,6 @@ def _audiobook_destination(identity: str | None, policy_destination: str) -> str
     return "automatic" if identity is not None and identity in passing else "ask"
 
 
-def audiobook_effect_route(
-    report: MetadataReport,
-    destination: str,
-    category: str,
-    option: str,
-    current: object,
-    desired: object,
-    policy_destination: str,
-    *,
-    change_alone: bool = False,
-) -> tuple[str, str | None]:
-    """Where a recording's effect goes, and the identity it would go under.
-
-    Beside a recording only the owner's band keeps, an effect is asked. With
-    `change_alone` the kind of change answers by itself, for a caller that
-    withholds the link's values its own way (#2220).
-
-    The stored outcome and the policy preview both read this, so a preview
-    never shows Automatic writing what it leaves to the owner (#2230).
-    """
-    identity = _audiobook_policy_identity(
-        destination, category, option, current, desired
-    )
-    decides = change_alone or recording_identity_decides(report)
-    return (
-        _audiobook_destination(identity if decides else None, policy_destination),
-        identity,
-    )
-
-
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -545,19 +521,22 @@ def _withdrawn_audiobook_identity(
     return False
 
 
-def _rich_field_outcome(
+def _rich_field_decision(
     preview: RichFieldPreview,
     *,
     category: str,
     destination: str,
     policy_destination: str,
-    proposal_id: str,
-    catalogue_sha256: str,
-    policy_option: str | None = None,
-    requested_destination: str | None = None,
-    link_only: bool = False,
-    owner_band: bool = False,
-) -> ShadowFieldOutcome:
+    option: str,
+    requested_destination: str | None,
+    link_only: bool,
+    owner_band: bool,
+) -> tuple[str, str, str | None, str | None]:
+    """A rich field's disposition, reason, candidate and would-admit note.
+
+    The policy preview reads the same answer, so it never shows a write the
+    stored outcome leaves to the owner (#2231).
+    """
     candidate_id = (
         preview.source_candidate_id if preview.outcome == "projected" else None
     )
@@ -567,9 +546,18 @@ def _rich_field_outcome(
     would_admit = None
     if link_only and policy_destination == "automatic" and candidate_id is not None:
         would_admit, candidate_id = candidate_id, None
-    # The acting option is the preview's own unless a recording's tranche
-    # identity is the one governing this destination.
-    option = preview.option if policy_option is None else policy_option
+    # An ISBN the file states waits for its own qualification record: until
+    # then Automatic abstains and says why, and the owner may still choose it
+    # (ADR-0080 amendment, #2253).
+    held = (
+        held_isbn_refusal(preview.reason)
+        if destination == "isbn"
+        and policy_destination == "automatic"
+        and candidate_id is not None
+        else None
+    )
+    if held is not None:
+        candidate_id = None
     disposition = (
         "ignore"
         if policy_destination == "ignore"
@@ -594,6 +582,8 @@ def _rich_field_outcome(
     )
     if would_admit is not None:
         reason_code = "owner_link_unqualified"
+    elif held is not None:
+        reason_code = held
     elif (
         (requested_destination or policy_destination) == "automatic"
         and disposition in {"abstention", "manual"}
@@ -611,6 +601,35 @@ def _rich_field_outcome(
             in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
             else "automatic_unqualified"
         )
+    return disposition, reason_code, candidate_id, would_admit
+
+
+def _rich_field_outcome(
+    preview: RichFieldPreview,
+    *,
+    category: str,
+    destination: str,
+    policy_destination: str,
+    proposal_id: str,
+    catalogue_sha256: str,
+    policy_option: str | None = None,
+    requested_destination: str | None = None,
+    link_only: bool = False,
+    owner_band: bool = False,
+) -> ShadowFieldOutcome:
+    # The acting option is the preview's own unless a recording's tranche
+    # identity is the one governing this destination.
+    option = preview.option if policy_option is None else policy_option
+    disposition, reason_code, candidate_id, would_admit = _rich_field_decision(
+        preview,
+        category=category,
+        destination=destination,
+        policy_destination=policy_destination,
+        option=option,
+        requested_destination=requested_destination,
+        link_only=link_only,
+        owner_band=owner_band,
+    )
     action_id = "action_" + _digest(
         {
             "candidate_id": candidate_id,
@@ -748,8 +767,6 @@ class _RichRouting:
     rich_fields: tuple[tuple[str, str], ...]
     rich_routes: dict[str, tuple[str, str | None]]
     series_preserved: bool
-    subtitle_identity: str | None
-    subtitle_destination: str
     carried_subtitle: object
     # Rich categories whose projected value cites only records the owner's
     # link or its anchor reached (#1477, S26).
@@ -758,8 +775,18 @@ class _RichRouting:
     owner_band: bool = False
 
 
+def _current_values(report: MetadataReport) -> dict[str, object]:
+    """The canonical current value of each destination, by name."""
+    return {
+        key.value: value.to_data()["value"]
+        if value.state is TargetFieldState.VALUE
+        else None
+        for key, value in canonical_target_fields(report.target.fields).items()
+    }
+
+
 def _rich_routing(
-    policy: ResolvedMetadataPolicy,
+    preview: RichMetadataPreview,
     report: MetadataReport,
     proposal: ProposalSet,
     *,
@@ -767,7 +794,6 @@ def _rich_routing(
     options: dict[str, str],
     current_values: dict[str, object],
     media_kind: str,
-    work_identity_level: WorkIdentityLevel,
 ) -> _RichRouting:
     # The rich projection owns these destinations end to end, so the
     # deterministic decision policy's answer for them is not read at all.
@@ -777,17 +803,7 @@ def _rich_routing(
     rich_destinations = {"series", "genres", "tags", "description", "isbn"}
     if media_kind == "audiobook":
         rich_destinations = rich_destinations | {"asin", "explicit"}
-    rich = {
-        value.field: value
-        for value in (
-            # The live projection's call is exactly as it was.
-            compile_rich_metadata_preview(policy, report, proposal)
-            if work_identity_level is WorkIdentityLevel.IDENTIFIER
-            else compile_rich_metadata_preview(
-                policy, report, proposal, work_identity_level=work_identity_level
-            )
-        ).fields
-    }
+    rich = {value.field: value for value in preview.fields}
     # Each rich destination's routing is settled before any decision is
     # projected, because a recording's title strip reads whether the same
     # outcome set elects a series fill (#1252).
@@ -803,30 +819,42 @@ def _rich_routing(
             else ()
         ),
     )
+    # A projected value is left to the owner when it cites only records the
+    # link reached, or when a member of its list only they support (#2331).
     link_only = frozenset(
         category
         for category, value in rich.items()
         if value.outcome == "projected"
-        and owner_link_only(report, value.source_evidence_references)
+        and owner_link_only(
+            report,
+            value.source_evidence_references,
+            RICH_PREVIEW_DESTINATIONS[category],
+            value.desired_value,
+            value.current_value,
+        )
     )
     # Beside a recording only the owner's band keeps, a rich value is asked,
     # except one only the link reached: that keeps its route, and
-    # `_rich_field_outcome` withholds it naming the link (#2220).
+    # `_rich_field_decision` withholds it naming the link (#2220).
     owner_band = bool(owner_band_recordings(report))
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
         rich_destination = destinations[rich_category]
         rich_option: str | None = None
         if media_kind == "audiobook":
-            rich_destination, identity = audiobook_effect_route(
-                report,
+            identity = _audiobook_policy_identity(
                 rich_field,
                 rich_category,
                 options[rich_category],
                 current_values[rich_field],
                 rich[rich_category].desired_value,
+            )
+            rich_destination = _audiobook_destination(
+                identity
+                if recording_identity_decides(report)
+                or (owner_band and rich_category in link_only)
+                else None,
                 rich_destination,
-                change_alone=owner_band and rich_category in link_only,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
         rich_routes[rich_category] = (rich_destination, rich_option)
@@ -860,6 +888,10 @@ def _rich_routing(
             subtitle_identity if not owner_band or "subtitle" in link_only else None,
             subtitle_destination,
         )
+    rich_routes["subtitle"] = (
+        subtitle_destination,
+        None if subtitle_identity is None else subtitle_identity.split(":", 1)[1],
+    )
     carried_subtitle = (
         split_subtitle
         if options["subtitle"] == "corroborated_split"
@@ -873,12 +905,52 @@ def _rich_routing(
         rich_fields=rich_fields,
         rich_routes=rich_routes,
         series_preserved=series_preserved,
-        subtitle_identity=subtitle_identity,
-        subtitle_destination=subtitle_destination,
         carried_subtitle=carried_subtitle,
         link_only=link_only,
         owner_band=owner_band,
     )
+
+
+def rich_fields_left_to_owner(
+    preview: RichMetadataPreview,
+    policy: ResolvedMetadataPolicy,
+    report: MetadataReport,
+    proposal: ProposalSet,
+) -> dict[str, str]:
+    """The changes a rich preview projects that Automatic leaves to the owner.
+
+    Each is named by policy category with the reason its stored outcome
+    records, so a policy preview shows what Automatic will do (#2231).
+    """
+    destinations, options = dict(policy.destinations), dict(policy.options)
+    routing = _rich_routing(
+        preview,
+        report,
+        proposal,
+        destinations=destinations,
+        options=options,
+        current_values=_current_values(report),
+        media_kind=proposal.media_kind,
+    )
+    left: dict[str, str] = {}
+    for category, destination in (*routing.rich_fields, ("subtitle", "subtitle")):
+        field = routing.rich[category]
+        if field.outcome != "projected" or destinations[category] != "automatic":
+            continue
+        route, option = routing.rich_routes[category]
+        disposition, reason_code, *_ = _rich_field_decision(
+            field,
+            category=category,
+            destination=destination,
+            policy_destination=route,
+            option=field.option if option is None else option,
+            requested_destination="automatic",
+            link_only=category in routing.link_only,
+            owner_band=routing.owner_band,
+        )
+        if disposition != "candidate":
+            left[category] = reason_code
+    return left
 
 
 def _decision_policy_route(
@@ -991,6 +1063,33 @@ def _would_admit_reference(value: object) -> str | None:
     return value["alternative_reference"]
 
 
+def _title_without_authority(
+    decision: ShadowDecision,
+    *,
+    category: str | None,
+    policy_destination: str,
+    media_kind: str,
+) -> bool:
+    """Whether Automatic has nothing to write this new title under.
+
+    A title that carries no combination is written only by an elected ebook
+    title operation, which has its own category, or as a recording's uniquely
+    supported title. Storage refuses any other and suspends automatic titles
+    for every book, so it is left to the owner instead (#2635).
+    """
+    return (
+        decision.destination == "title"
+        and decision.recommendation == "recommend_candidate"
+        and not decision.combination_ids
+        and category == "title_layout"
+        and policy_destination == "automatic"
+        and not (
+            media_kind == "audiobook"
+            and decision.reason_code == "unique_supported_candidate"
+        )
+    )
+
+
 def _decision_field_outcome(
     decision: ShadowDecision,
     *,
@@ -998,21 +1097,29 @@ def _decision_field_outcome(
     category: str | None,
     policy_option: str | None,
     policy_destination: str,
+    withheld: bool = False,
 ) -> ShadowFieldOutcome:
-    """The disposition and identity of one decision's outcome."""
+    """The disposition and identity of one decision's outcome.
+
+    A withheld decision abstains, naming no candidate.
+    """
+    candidate_id = None if withheld else decision.candidate_id
+    reason_code = "no_eligible_action" if withheld else decision.reason_code
     if policy_destination == "ignore":
         disposition = "ignore"
     elif policy_destination == "ask":
         disposition = "manual"
     elif policy_destination == "unsupported" or category is None:
         disposition = "unsupported"
+    elif withheld:
+        disposition = "abstention"
     elif decision.recommendation == "recommend_candidate":
         disposition = "candidate"
     elif decision.recommendation == "recommend_keep_current":
         disposition = "keep_current"
-    elif decision.reason_code in CONFLICT_REASONS:
+    elif reason_code in CONFLICT_REASONS:
         disposition = "conflict"
-    elif decision.reason_code == "unsupported_destination":
+    elif reason_code == "unsupported_destination":
         disposition = "unsupported"
     else:
         disposition = "abstention"
@@ -1027,7 +1134,7 @@ def _decision_field_outcome(
     qualification_candidate_id = "qualification_candidate_" + _digest(
         {
             "action_id": decision.action_id,
-            "candidate_id": decision.candidate_id,
+            "candidate_id": candidate_id,
             "catalogue_sha256": catalogue_sha256,
             "citation_ids": list(decision.citation_ids),
             "combination_ids": list(decision.combination_ids),
@@ -1036,7 +1143,7 @@ def _decision_field_outcome(
     )
     field_data = {
         "action_id": decision.action_id,
-        "candidate_id": decision.candidate_id,
+        "candidate_id": candidate_id,
         "citation_ids": list(decision.citation_ids),
         "combination_ids": list(decision.combination_ids),
         "destination": decision.destination,
@@ -1046,7 +1153,7 @@ def _decision_field_outcome(
         "policy_option": policy_option,
         "proposal_id": decision.proposal_id,
         "qualification_candidate_id": qualification_candidate_id,
-        "reason_code": decision.reason_code,
+        "reason_code": reason_code,
         "rule_id": rule_id,
         **(
             {}
@@ -1068,10 +1175,10 @@ def _decision_field_outcome(
         policy_destination,
         disposition,
         decision.action_id,
-        decision.candidate_id,
+        candidate_id,
         decision.citation_ids,
         decision.combination_ids,
-        decision.reason_code,
+        reason_code,
         rule_id,
         qualification_candidate_id,
         decision.would_admit,
@@ -1095,7 +1202,6 @@ def _rich_and_subtitle_outcomes(
         routing.rich_fields,
         routing.rich_routes,
     )
-    subtitle_identity = routing.subtitle_identity
     fields: list[ShadowFieldOutcome] = []
     # `ReviewCase.proposals` builds every entry itself, so "proposal_id" is
     # always the `"review_proposal_" + sha256` string it composed.
@@ -1131,20 +1237,17 @@ def _rich_and_subtitle_outcomes(
             or title_layout_subtitle.disposition != "candidate"
         )
     ):
+        subtitle_destination, subtitle_option = rich_routes["subtitle"]
         fields.append(
             _rich_field_outcome(
                 rich["subtitle"],
                 category="subtitle",
                 destination="subtitle",
                 requested_destination=destinations["subtitle"],
-                policy_destination=routing.subtitle_destination,
+                policy_destination=subtitle_destination,
                 proposal_id=proposals["subtitle"],
                 catalogue_sha256=catalogue_sha256,
-                policy_option=(
-                    None
-                    if subtitle_identity is None
-                    else subtitle_identity.split(":", 1)[1]
-                ),
+                policy_option=subtitle_option,
                 link_only="subtitle" in routing.link_only,
                 owner_band=routing.owner_band,
             )
@@ -1218,25 +1321,23 @@ class ShadowOutcomeSet:
             raise ShadowOutcomeError("shadow outcome source is invalid")
         destinations = dict(policy.destinations)
         options = dict(policy.options)
-        targets = canonical_target_fields(report.target.fields)
-        current_values = {
-            key.value: value.to_data()["value"]
-            if value.state is TargetFieldState.VALUE
-            else None
-            for key, value in targets.items()
-        }
+        current_values = _current_values(report)
         fields: list[ShadowFieldOutcome] = []
         title_layout_subtitle: ShadowFieldOutcome | None = None
         routed = _reason_routed_proposals(case)
         routing = _rich_routing(
-            policy,
+            # The live projection's call is exactly as it was.
+            compile_rich_metadata_preview(policy, report, proposal)
+            if work_identity_level is WorkIdentityLevel.IDENTIFIER
+            else compile_rich_metadata_preview(
+                policy, report, proposal, work_identity_level=work_identity_level
+            ),
             report,
             proposal,
             destinations=destinations,
             options=options,
             current_values=current_values,
             media_kind=media_kind,
-            work_identity_level=work_identity_level,
         )
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:
@@ -1258,6 +1359,12 @@ class ShadowOutcomeSet:
                 category=category,
                 policy_option=policy_option,
                 policy_destination=policy_destination,
+                withheld=_title_without_authority(
+                    decision,
+                    category=category,
+                    policy_destination=policy_destination,
+                    media_kind=media_kind,
+                ),
             )
             if decision.destination == "subtitle":
                 title_layout_subtitle = field_outcome
@@ -1460,5 +1567,5 @@ __all__ = [
     "ShadowFieldOutcome",
     "ShadowOutcomeError",
     "ShadowOutcomeSet",
-    "audiobook_effect_route",
+    "rich_fields_left_to_owner",
 ]

@@ -108,6 +108,17 @@ def test_an_isbn_election_elects_the_form_with_the_article():
     assert "Example Title" not in {value.value.value for value in result.alternatives}
 
 
+def test_the_packages_own_article_does_not_dissent_from_an_isbn_election():
+    # The package's title is what the election corrects, so only a source or
+    # the book's opening pages can state a second article.
+    result = _isbn_title("A Example Title", ("The Example Title",))
+
+    assert (ProposalOutcome.PROPOSE_CHANGE, (EVIDENCE_LED_TITLE_REASON,)) == (
+        result.outcome,
+        result.reasons,
+    )
+
+
 @pytest.mark.parametrize(
     "other",
     (
@@ -129,21 +140,26 @@ def test_a_title_differing_in_anything_else_still_conflicts(other):
     assert other in {value.value.value for value in result.alternatives}
 
 
-def test_the_bare_form_is_never_offered_as_a_replacement_for_the_article():
+@pytest.mark.parametrize(
+    ("current", "bare"),
+    (("The Plain Work", "Plain Work"), ("An Island Work", "Island Work")),
+    ids=("the", "an"),
+)
+def test_the_bare_form_is_never_offered_as_a_replacement_for_the_article(current, bare):
     # Only the current title carries the article: the bare provider form names
     # the same title and preserves it.
     result = _title_result(
-        current="The Plain Work",
-        local="Plain Work",
+        current=current,
+        local=bare,
         providers=(
-            consensus_provider_title("open_library", "Plain Work"),
-            consensus_provider_title("hardcover", "Plain Work"),
+            consensus_provider_title("open_library", bare),
+            consensus_provider_title("hardcover", bare),
         ),
     )
 
     assert ProposalOutcome.KEEP is result.outcome
     (kept,) = result.alternatives
-    assert ("The Plain Work", ProposalAssessment.PRESERVES_TARGET) == (
+    assert (current, ProposalAssessment.PRESERVES_TARGET) == (
         kept.value.value,
         kept.assessment,
     )
@@ -164,6 +180,21 @@ def test_a_bare_form_beside_two_articles_joins_neither():
     }
 
 
+def test_a_bare_form_beside_two_articles_is_the_current_title_once():
+    result = _title_result(
+        current="The Plain Work",
+        providers=(
+            consensus_provider_title("open_library", "The Plain Work"),
+            consensus_provider_title("hardcover", "A Plain Work"),
+            consensus_provider_title("google_books", "Plain Work"),
+        ),
+    )
+
+    assert [("A Plain Work", 1), ("The Plain Work", 3)] == sorted(
+        (value.value.value, len(value.correlations)) for value in result.alternatives
+    )
+
+
 def test_another_article_never_replaces_the_current_one():
     result = _title_result(
         current="The Plain Work",
@@ -182,7 +213,8 @@ def test_another_article_never_replaces_the_current_one():
     (("Plain’s Work", "Plain's Work"), ("Plain's Work", "Plain's Work")),
     ids=("one_each", "both_straight"),
 )
-def test_a_curly_apostrophe_is_still_its_own_title(providers):
+def test_a_title_keeps_its_apostrophe_beside_the_other(providers):
+    """Accepted 2026-12-25 (#2638)."""
     result = _title_result(
         current="Plain’s Work",
         providers=tuple(
@@ -194,7 +226,7 @@ def test_a_curly_apostrophe_is_still_its_own_title(providers):
     )
 
     assert ProposalOutcome.PROPOSE_CHANGE is not result.outcome
-    assert "Plain’s Work" in {value.value.value for value in result.alternatives}
+    assert ["Plain’s Work"] == [value.value.value for value in result.alternatives]
 
 
 def test_a_current_title_without_the_article_is_given_it():
@@ -395,7 +427,7 @@ def test_stacked_bracketed_isbns_stay_competing():
     assert ProposalOutcome.PROPOSE_CHANGE is not result.outcome
 
 
-def test_an_article_kept_for_the_current_title_keeps_a_different_apostrophe():
+def test_a_title_keeps_its_article_and_apostrophe_beside_a_bare_form():
     result = _title_result(
         current="The Plain’s Work",
         local="The Plain’s Work",
@@ -405,6 +437,4 @@ def test_an_article_kept_for_the_current_title_keeps_a_different_apostrophe():
         ),
     )
 
-    offered = [value.value.value for value in result.alternatives]
-    assert len(offered) == len(set(offered))
-    assert "Plain's Work" in offered
+    assert ["The Plain’s Work"] == [value.value.value for value in result.alternatives]

@@ -1,4 +1,6 @@
+import { Isolates } from '../components/Isolates'
 import { useQueryClient } from '@tanstack/react-query'
+import { useQuery as useOptionalQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -6,6 +8,7 @@ import type { ReactNode, RefObject } from 'react'
 
 import { ApiError } from '../api/http'
 import type {
+  CoverCalibrationView,
   CoverTab,
   CoversTab,
   CoversView as CoversPage,
@@ -24,10 +27,11 @@ import {
   submitCover,
 } from '../coverDecision'
 import type { Failure, Outcome } from '../coverDecision'
-import { tasteQuery } from '../coverPicks'
+import { calibrationQuery, picksDue, picksOffered, readySet, tasteQuery } from '../coverPicks'
+import { audioMedia, showKeeps, useSwitchedShow } from '../coverShow'
 import { formatClock } from '../dates'
 import type { ReviewField } from '../fieldDecision'
-import { coverFaultCodes, coverFaultLabel, coverReasonLine } from '../labels'
+import { coverFaultLabel, coverReasonLine, isolated } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
@@ -37,7 +41,6 @@ import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, libraryRoute, usePreparation, useReviewContext } from '../router'
-import { Dropdown } from '../components/Dropdown'
 import { ListPager, ListSearch } from '../components/ListControls'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { StatusPill } from '../components/StatusPill'
@@ -106,7 +109,7 @@ const subscribeWide = (change: () => void) => {
 
 const size = (cover: { width: number; height: number }) =>
   `${String(cover.width)} × ${String(cover.height)} px`
-const audiobook = (work: CoverWorkView) => ['m4b', 'm4a', 'mp3', 'audio'].includes(work.media_kind)
+const audiobook = (work: CoverWorkView) => audioMedia(work.media_kind)
 /** The measured rule's reason a row carries: its switch, its suggestion or its hold. */
 const rowFault = (work: CoverWorkView) =>
   work.group === 'auto'
@@ -153,11 +156,11 @@ const focusBook = (reviewCaseId: string) =>
 
 const outcomeCopy = (outcome: Outcome, title: string) =>
   ({
-    switched: `Switched ${title}.`,
-    kept: `Kept ${title}.`,
-    changed: `Changed ${title}.`,
-    put_back: `Put back ${title}.`,
-    skipped: `Skipped ${title}.`,
+    switched: `Switched ${isolated(title)}.`,
+    kept: `Kept ${isolated(title)}.`,
+    changed: `Changed ${isolated(title)}.`,
+    put_back: `Put back ${isolated(title)}.`,
+    skipped: `Skipped ${isolated(title)}.`,
   })[outcome]
 const donePills = {
   switched: 'Changed',
@@ -475,10 +478,12 @@ function SwitchedRow({
             search={bookSearch(work.review_case_id)}
             data-cover-index={index}
           >
-            {work.title}
+            <bdi>{work.title}</bdi>
           </Link>
         </h3>
-        <p>{byline(work)}</p>
+        <p>
+          <bdi>{byline(work)}</bdi>
+        </p>
         <p>{switchedLead(switched.at, new Date())}</p>
         {switched.taste ? (
           <p>{`Taste profile version\u00a0${String(switched.taste.version)}`}</p>
@@ -543,8 +548,12 @@ function QueueItem({
       >
         <CoverImage cover={work.cover} unreadable={work.unreadable_cover} quiet />
         <span>
-          <strong>{work.title}</strong>
-          <small>{byline(work)}</small>
+          <strong>
+            <bdi>{work.title}</bdi>
+          </strong>
+          <small>
+            <bdi>{byline(work)}</bdi>
+          </small>
           {/* The 48 px frame is too small for the words, so the state is read here. */}
           {work.cover ? null : (
             <small>{work.unreadable_cover ? 'Image unavailable' : 'No cover'}</small>
@@ -639,8 +648,12 @@ function CoverWall({
               >
                 {done[work.review_case_id] ? 'Reviewed' : groupLabels[work.group]}
               </StatusPill>
-              <strong>{work.title}</strong>
-              <small>{work.authors.join(', ')}</small>
+              <strong>
+                <bdi>{work.title}</bdi>
+              </strong>
+              <small>
+                <bdi>{work.authors.join(', ')}</bdi>
+              </small>
               <CoverStateText work={work} />
             </button>
           </li>
@@ -775,24 +788,31 @@ function useCoverQueue(
   tab: CoverTab,
   inList: boolean,
   setNotice: (notice: string | null) => void,
-  searching: { pending: boolean; automatic: (search: object) => void },
+  searching: {
+    pending: boolean
+    automatic: (search: object) => void
+    /** Whether a typed search has yet to reach the address, read now. */
+    drafting: () => boolean
+  },
 ) {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
   const router = useRouter()
   const { http } = useReviewContext()
   const queryClient = useQueryClient()
-  // One page of the tab, as the address names it: its search and cursor. The
-  // page on screen stays while the next one reads (#2194).
+  // One page of the tab, as the address names it: its search, Switched's
+  // Show and cursor. The page on screen stays while the next one reads
+  // (#2194, #2383).
   const q = search.q ?? ''
+  const show = search.show ?? ''
   const cursor = search.cursor ?? ''
-  const pageId = `${q}\u0000${cursor}`
+  const pageId = `${q}\u0000${show}\u0000${cursor}`
   const pages = useQuery({
-    queryKey: ['covers', tab, q, cursor] as const,
+    queryKey: ['covers', tab, q, show, cursor] as const,
     queryFn: (context) =>
       http.getCovers(
         tab,
-        { ...(cursor ? { cursor } : {}), ...(q ? { q } : {}) },
+        { ...(cursor ? { cursor } : {}), ...(q ? { q } : {}), ...(show ? { show } : {}) },
         context.signal,
         queryWorkClass(context),
       ),
@@ -843,7 +863,11 @@ function useCoverQueue(
     staleTime: 15_000,
     retry: false,
   })
-  const selected = listed ?? (linked.isSuccess ? linked.data.items[0] : undefined) ?? keep?.work
+  // Switched's Show holds for a book read on its own too: one picked from the
+  // last list while a new Show reads is not the filter's (#2383).
+  const fits = (work: CoverWorkView) => tab !== 'switched' || !show || showKeeps(work, show)
+  const linkedWork = linked.isSuccess ? linked.data.items[0] : undefined
+  const selected = listed ?? (linkedWork && fits(linkedWork) ? linkedWork : undefined) ?? keep?.work
   // A book picked while the next page reads is held once that page is on screen.
   if (
     selected !== undefined &&
@@ -913,8 +937,8 @@ function useCoverQueue(
   // or tab: the outcome is still recorded, but only the book still open
   // moves on, so a slow answer never takes over the comparison in use.
   // After a choice or a skip the next book opens, so one tap moves on.
-  // `among` is the rows a filter leaves; `open` says the address names the book.
-  const advance = (work: CoverWorkView, outcome: Outcome, among = ordered, open = true) => {
+  // `open` says the address names the book.
+  const advance = (work: CoverWorkView, outcome: Outcome, open = true) => {
     setNotice(outcomeCopy(outcome, work.title))
     if (outcome !== 'skipped') {
       setDone((current) => ({ ...current, [work.review_case_id]: outcome }))
@@ -933,27 +957,62 @@ function useCoverQueue(
       void queryClient.invalidateQueries({ queryKey: ['library'] })
       recordCounts()
     }
-    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
+    const current = router.state.location.search as {
+      tab?: CoversTab
+      cover?: string
+      q?: string
+      show?: string
+      cursor?: string
+    }
     const cover = open ? work.review_case_id : undefined
     if ((current.tab ?? 'decide') !== tab || current.cover !== cover) return
+    // A new Show, search or page since the decision lists other books: the
+    // open one stays, and the next is the owner's to pick.
+    if (`${current.q ?? ''}\u0000${current.show ?? ''}\u0000${current.cursor ?? ''}` !== pageId)
+      return
     if (tab === 'all') {
       select(undefined)
       focusBook(work.review_case_id)
       return
     }
-    const index = among.indexOf(work)
-    const next = among.slice(index + 1).find((item) => marked[item.review_case_id] === undefined)
+    const index = ordered.indexOf(work)
+    const next = ordered.slice(index + 1).find((item) => marked[item.review_case_id] === undefined)
     if (!next && !open) return
     // Switched keeps its last book open, with focus on Change, once none is left.
     select(next?.review_case_id ?? (tab === 'switched' ? work.review_case_id : undefined))
   }
-  const replaced = (reviewCaseId: string) => {
+  // A Reload answer can arrive after the owner has moved to another page,
+  // search, book, filter or tab: the replacement opens only while the book
+  // it was asked for is still the one open, as a decision's answer does
+  // (#2241). The address names that book, except on Switched, which can
+  // show a row with none named; `shown` then says whether it still shows it
+  // (the owner may since have picked that same row), and the page must be
+  // the same, since a new one shows the last one's rows until it reads. A
+  // search still being typed has not reached the address yet, but it will
+  // close the book when it does, so its answer is refused too.
+  const replaced = (from: string, to: string, shown?: () => boolean) => {
+    const current = router.state.location.search as {
+      tab?: CoversTab
+      cover?: string
+      q?: string
+      show?: string
+      cursor?: string
+    }
+    if ((current.tab ?? 'decide') !== tab || searching.drafting()) return
+    if (!shown) {
+      if (current.cover !== from) return
+    } else if (
+      (current.cover !== undefined && current.cover !== from) ||
+      `${current.q ?? ''}\u0000${current.show ?? ''}\u0000${current.cursor ?? ''}` !== pageId ||
+      !shown()
+    )
+      return
     setNotice(null)
-    select(reviewCaseId, true)
+    select(to, true)
   }
   const firstOpen = ordered.find((work) => marked[work.review_case_id] === undefined)
-  // A selection the tab no longer holds is dropped, so a phone never shows
-  // neither the list nor a book.
+  // A selection the tab, or Switched's Show, no longer holds is dropped, so a
+  // phone never shows neither the list nor a book.
   useEffect(() => {
     if (
       inList &&
@@ -961,7 +1020,7 @@ function useCoverQueue(
       !listed &&
       !keep &&
       linked.isSuccess &&
-      linked.data.items.length === 0
+      (linkedWork === undefined || !fits(linkedWork))
     )
       select(undefined, true)
   })
@@ -987,7 +1046,7 @@ function useCoverQueue(
   // before the page answers cancels it, so no book takes focus.
   const turning = useRef<{ tab: CoverTab; page: string } | null>(null)
   const turn = (to: string | null) => {
-    turning.current = { tab, page: `${q}\u0000${to ?? ''}` }
+    turning.current = { tab, page: `${q}\u0000${show}\u0000${to ?? ''}` }
     void navigate({
       resetScroll: false,
       search: (current) => {
@@ -1081,75 +1140,35 @@ function CoverQueue({
   )
 }
 
-/**
- * Switched's Show filter: its rows by the taste profile version or the
- * measured rule that switched them; fills only under All (#1363 Q14, #1372
- * PR 5 E1). Component state, not a URL parameter; it filters the page shown.
- */
-function useSwitchedShow(works: readonly CoverWorkView[]) {
-  const [show, setShow] = useState('all')
-  const versions = [
-    ...new Set(
-      works.flatMap((work) =>
-        work.group === 'auto' && work.switched?.taste ? [work.switched.taste.version] : [],
-      ),
-    ),
-  ]
-    .sort((left, right) => right - left)
-    .map((version) => ({
-      value: `taste-${String(version)}`,
-      label: `Taste profile version\u00a0${String(version)}`,
-    }))
-  const faults = coverFaultCodes.flatMap((code) => {
-    const first = works.find((work) => work.group === 'auto' && work.switched?.reason === code)
-    const label = first ? coverFaultLabel(code, audiobook(first)) : null
-    return label === null ? [] : [{ value: code, label }]
-  })
-  const options = [...versions, ...faults]
-  const shown = options.some((option) => option.value === show) ? show : 'all'
-  const matches = (work: CoverWorkView) =>
-    shown === 'all' ||
-    (shown.startsWith('taste-')
-      ? `taste-${String(work.switched?.taste?.version)}` === shown
-      : work.switched?.reason === shown)
-  const control = options.length ? (
-    <div className="covers-show">
-      <span aria-hidden="true">Show</span>
-      <Dropdown
-        ariaLabel="Show"
-        compact
-        value={shown}
-        options={[{ value: 'all', label: 'All' }, ...options]}
-        onChange={setShow}
-      />
-    </div>
-  ) : null
-  return { control, rows: works.filter(matches) }
-}
-
-/** Whether To decide offers picks: a taste model, no profile, fewer than 25 picks. */
-const picksDue = (taste: TasteProfileRead) =>
-  taste.configured && taste.profile === null && taste.chosen < taste.required
-
 /** Covers' picks in the tabs' place, once the taste read says where the owner is. */
 function CoverPicks({
   taste,
+  ready,
   onEnd,
 }: {
   taste: UseQueryResult<TasteProfileRead>
+  ready: UseQueryResult<CoverCalibrationView>
   onEnd: (end: CalibrationEnd) => void
 }) {
   const navigate = useNavigate({ from: '/library' })
-  // Picks open only as Start offers them (S9): a typed or kept link while no
-  // taste model is set up, a profile exists or 25 picks count goes back to
-  // To decide. Judged on the first read only, so the 25th pick still ends here.
+  // Picks open only as Start offers them (S9, #2384): a typed or kept link
+  // while no taste model is set up, a profile exists, 25 picks count or too
+  // few works are ready to finish them goes back to To decide. Judged on the
+  // first reads only, so the 25th pick still ends here. A re-read of the set
+  // under way settles first, and one that failed admits nothing.
   const [admitted, setAdmitted] = useState<boolean | null>(null)
-  if (admitted === null && taste.data) setAdmitted(picksDue(taste.data))
+  if (
+    admitted === null &&
+    taste.data &&
+    (!picksDue(taste.data) || (!ready.isPending && !ready.isFetching))
+  )
+    setAdmitted(picksOffered(taste.data, readySet(ready)))
   useEffect(() => {
     if (admitted === false)
       void navigate({ replace: true, search: { lens: 'all', view: 'covers', tab: 'decide' } })
   }, [admitted, navigate])
-  return admitted === false ? null : taste.data ? (
+  // The picks screen opens only once admitted, so it never shows a set it then leaves.
+  return admitted === false ? null : taste.data && admitted ? (
     <CoverCalibration
       taste={taste.data}
       // Only a read that answered counts: a failed one keeps the old count.
@@ -1194,24 +1213,35 @@ export default function CoversView() {
   // and a new search starts at the first page (#2194).
   const searchInput = useRef<HTMLInputElement>(null)
   const revealWorkspace = useRef(false)
-  const { queryText, runSearch, submitSearch, searchPending, expectAutomaticSelection } =
-    useLibrarySearchNavigation({
-      urlQuery: search.q ?? '',
-      searchIdentity: librarySearchIdentity(search),
-      navigate,
-      revealWorkspace,
-      // A new search closes the open book: it may not match (#2194).
-      dropOnSearch: ['cover'],
-    })
+  const {
+    queryText,
+    runSearch,
+    submitSearch,
+    searchPending,
+    searchDrafting,
+    expectAutomaticSelection,
+  } = useLibrarySearchNavigation({
+    urlQuery: search.q ?? '',
+    searchIdentity: librarySearchIdentity(search),
+    navigate,
+    revealWorkspace,
+    // A new search closes the open book: it may not match (#2194).
+    dropOnSearch: ['cover'],
+  })
   const queue = useCoverQueue(tab, inList, setNotice, {
     pending: searchPending,
     automatic: expectAutomaticSelection,
+    drafting: searchDrafting,
   })
   const { pages, works, selectedId, listed, linked, selected, select, ordered, marked } = queue
-  // While no taste profile exists, To decide offers 25 picks (#1372 S9).
+  // While no taste profile exists, To decide offers 25 picks (#1372 S9) once
+  // enough works are ready to finish them (#2384).
   const tasteRead = useQuery(tasteQuery(http))
-  const profileDue = tasteRead.data !== undefined && picksDue(tasteRead.data)
-  const offerPicks = inList && tab === 'decide' && profileDue
+  const readyRead = useOptionalQuery({
+    ...calibrationQuery(http),
+    enabled: tasteRead.data !== undefined && picksDue(tasteRead.data),
+  })
+  const offerPicks = inList && tab === 'decide' && picksOffered(tasteRead.data, readySet(readyRead))
   const startRef = useRef<HTMLButtonElement>(null)
   // After picks end on To decide, focus stays on Start rather than the book
   // that opens beside the list; the next book the owner opens takes it.
@@ -1226,14 +1256,11 @@ export default function CoversView() {
       search: { lens: 'all', view: 'covers', tab: next, ...(search.q ? { q: search.q } : {}) },
     })
   }
-  // A Show that leaves out the open row closes it (#2194).
-  const switched = useSwitchedShow(works)
-  // A Show that leaves out the open row closes it (#2194).
-  const hidden =
-    tab === 'switched' && selected && works.includes(selected) && !switched.rows.includes(selected)
-  useEffect(() => {
-    if (hidden) select(undefined, true)
-  })
+  const switched = useSwitchedShow(
+    tab === 'switched' ? pages.data : undefined,
+    tab === 'switched' && pages.isSuccess && !pages.isPlaceholderData,
+    selected,
+  )
   const endPicks = (end: CalibrationEnd) => {
     if (end.kind === 'done') {
       setFocusBuild(true)
@@ -1250,7 +1277,7 @@ export default function CoversView() {
       key={work.review_case_id}
       work={work}
       onRecorded={(outcome) => queue.advance(work, outcome)}
-      onReplaced={queue.replaced}
+      onReplaced={(successor) => queue.replaced(work.review_case_id, successor)}
       focusTitle={!holdFocus}
       {...(inQueue
         ? {
@@ -1287,10 +1314,14 @@ export default function CoversView() {
   const isWide = useSyncExternalStore(subscribeWide, wide, () => true)
   const switchedShown =
     tab === 'switched'
-      ? (selected ??
-        switched.rows.find((work) => marked[work.review_case_id] === undefined) ??
-        switched.rows[0])
+      ? (selected ?? works.find((work) => marked[work.review_case_id] === undefined) ?? works[0])
       : undefined
+  // The row Switched shows now, for a Reload answer that arrives later. A
+  // narrow screen shows no row until one is picked.
+  const switchedNow = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    switchedNow.current = isWide || selected ? switchedShown?.review_case_id : undefined
+  })
   // To decide, Kept and Switched show the list or the open book on a narrow
   // screen; All and Taste profile keep the list column above their own.
   const opened = inList && tab !== 'all' && selected !== undefined
@@ -1338,7 +1369,7 @@ export default function CoversView() {
     </>
   ) : tab === 'switched' ? (
     <ul className="covers-side-list">
-      {switched.rows.map((work) => (
+      {works.map((work) => (
         <QueueItem
           key={work.review_case_id}
           work={work}
@@ -1369,7 +1400,7 @@ export default function CoversView() {
   ) : (
     <>
       <p className="covers-notice" role="status">
-        {notice}
+        {notice === null ? null : <Isolates text={notice} />}
       </p>
       {selectedId && !listed && linked.isError ? (
         <div className="covers-failure" role="alert">
@@ -1421,10 +1452,16 @@ export default function CoversView() {
                     now === switchedShown.review_case_id ? undefined : switchedShown.review_case_id,
                   )
                 }
-                onRecorded={(o) =>
-                  queue.advance(switchedShown, o, switched.rows, Boolean(selected))
+                onRecorded={(o) => queue.advance(switchedShown, o, Boolean(selected))}
+                onReplaced={(successor) =>
+                  queue.replaced(
+                    switchedShown.review_case_id,
+                    successor,
+                    selected
+                      ? undefined
+                      : () => switchedNow.current === switchedShown.review_case_id,
+                  )
                 }
-                onReplaced={queue.replaced}
               />
             </ul>
           </>
@@ -1447,7 +1484,7 @@ export default function CoversView() {
         </div>
       </header>
       {picks ? (
-        <CoverPicks taste={tasteRead} onEnd={endPicks} />
+        <CoverPicks taste={tasteRead} ready={readyRead} onEnd={endPicks} />
       ) : (
         <>
           {offerPicks ? (

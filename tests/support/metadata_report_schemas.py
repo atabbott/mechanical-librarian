@@ -52,6 +52,7 @@ from mechanical_librarian.domain.metadata_report import (
     lane_dispatch_outcome,
     report_content_address,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES
 from mechanical_librarian.domain.proposal_set import (
     POLICY_VERSION,
 )
@@ -375,10 +376,41 @@ def retained_report_as_current(document: str) -> MetadataReport:
     return MetadataReport.from_json(canonical_json(data))
 
 
+# Every producer before #2252 derived no offer rule.
+_OFFER_RULE_FACT_STEPS = (
+    (",has_owner_decision_actions,offer_rule) ", ",has_owner_decision_actions) "),
+    (
+        ","
+        + persistence_schema._offer_rule_sql(
+            "NEW.document",
+            "json_extract(" + persistence_schema._LIVE_ALTERNATIVES_SQL + ")",
+        ),
+        "",
+    ),
+)
+PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
+    persistence_schema._REVIEW_CASE_FIELD_FACTS_INSERT_SQL
+)
+for _now, _then in _OFFER_RULE_FACT_STEPS:
+    assert PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.count(_now) == 1, _now
+    PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
+        PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(_now, _then)
+    )
+assert "offer_rule" not in PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL
+PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL = (
+    persistence_schema._REVIEW_CASE_FIELD_FACTS_SQL.replace(
+        "offer_rule TEXT CHECK(offer_rule IS NULL OR offer_rule IN ("
+        + ",".join(f"'{rule}'" for rule in OFFER_RULES)
+        + ")), ",
+        "",
+    )
+)
+assert "offer_rule" not in PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL
+
 # Every producer before #1310 queued a choice its policy settles and a
 # single-source choice, so its review-case field-fact trigger lacks both clauses.
 PRE_1310_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
-    persistence_schema._REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(
+    PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(
         "AND NOT "
         + persistence_schema._policy_settles_choice_sql("NEW.proposal_set_id")
         + " ",
@@ -417,8 +449,15 @@ assert (
 )
 
 
+# Every producer before #2289 kept no owner's request to ask a failed cover
+# answer again.
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
+)
+assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0
+
 # Every producer before #2198 kept no backoff on a failed work.
-WITHOUT_BACKOFF_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_BACKOFF_REVIEW_WORK_SQL = WITHOUT_COVER_REASK_REVIEW_WORK_SQL.replace(
     "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
     "failed_retry_at INTEGER DEFAULT 0 "
     "CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), ",
@@ -811,7 +850,46 @@ _RECORD_ANSWER_STEPS = (
         "",
     ),
 )
+# Nor did an offer rule keep a field's choice, its abstention or a subtitle's
+# combination review from asking (#2252).
+_OFFER_RULE_ATTENTION_STEPS = (
+    (
+        "(result.unresolved_choice=1 AND "
+        + review_sql._NO_OFFER_RULE_SQL
+        + " AND NOT ",
+        "(result.unresolved_choice=1 AND NOT ",
+    ),
+    (
+        review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL,
+        "result.manual_bibliographic_attention=1",
+    ),
+    (
+        review_sql._SHADOW_ABSTENTION_SQL,
+        review_sql._SHADOW_ABSTENTION_SQL.removeprefix(
+            "(" + review_sql._NO_OFFER_RULE_SQL + " AND "
+        )[:-1],
+    ),
+)
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a value changed in Audiobookshelf ask its field (ADR-0085,
+    # Amendment 7).
+    (
+        " OR " + review_sql.library_edit_item_hold_sql("c", "result.destination"),
+        "",
+    ),
+    *_OFFER_RULE_ATTENTION_STEPS,
+    # Nor did a cover the cover check asked again keep the case's own choice
+    # from settling it (#2289).
+    (
+        "OR (result.destination='cover' AND "
+        + review_sql._COVER_ASKED_AGAIN_SQL
+        + ")) ",
+        "",
+    ),
+    (
+        " AND (COALESCE((SELECT decision.outcome",
+        " AND COALESCE((SELECT decision.outcome",
+    ),
     # Nor did a cover the cover check asked again keep a pointer from
     # settling it (#2154).
     (" AND NOT " + review_sql._COVER_ASKED_AGAIN_SQL, ""),
@@ -850,9 +928,53 @@ _DESCRIPTION_GUARD_STEP = (
 )
 
 
+# Nor did a field fact's offer rule refresh Attention, for it had none, or
+# the outcome set that says why Automatic abstained (#2252).
+_OFFER_RULE_GUARD_STEPS = (
+    (",offer_rule ON review_case_field_facts", " ON review_case_field_facts"),
+    (" OR OLD.offer_rule IS NOT NEW.offer_rule COLLATE BINARY", ""),
+    (",outcome_set_id ON shadow_outcome_field_facts", " ON shadow_outcome_field_facts"),
+    (" OR OLD.outcome_set_id IS NOT NEW.outcome_set_id COLLATE BINARY", ""),
+)
+
+
+def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
+    """Field facts without their offer rule again, and every trigger that
+    derived or watched it as it read before (#2252)."""
+    kept = []
+    for name, sql in connection.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name"
+    ).fetchall():
+        then = sql
+        for now, before in (
+            *_OFFER_RULE_FACT_STEPS,
+            *_OFFER_RULE_ATTENTION_STEPS,
+            *_OFFER_RULE_GUARD_STEPS,
+        ):
+            then = then.replace(now, before)
+        if then != sql:
+            kept.append((name, then))
+    for name, _ in kept:
+        connection.execute("DROP TRIGGER " + name)
+    connection.execute("ALTER TABLE review_case_field_facts DROP COLUMN offer_rule")
+    for _, sql in kept:
+        connection.execute(sql)
+    assert connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='review_case_field_facts'"
+    ).fetchone() == (PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL,)
+    assert not connection.execute(
+        "SELECT name FROM sqlite_schema WHERE instr(sql,'offer_rule')>0 "
+        "OR instr(sql,'OLD.outcome_set_id')>0"
+    ).fetchall()
+
+
 def pre_2038_record_attention_sql(sql: str) -> str:
     """Attention SQL as producers before #2038 wrote it over manual holds."""
-    for now, then in (*_RECORD_ATTENTION_STEPS, _DESCRIPTION_GUARD_STEP):
+    for now, then in (
+        *_RECORD_ATTENTION_STEPS,
+        _DESCRIPTION_GUARD_STEP,
+        *_OFFER_RULE_GUARD_STEPS,
+    ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql
     return sql
@@ -867,9 +989,9 @@ assert all(
     >= 1
     for now, _ in _RECORD_ATTENTION_STEPS
 )
-assert any(
-    _DESCRIPTION_GUARD_STEP[0] in sql
-    for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS
+assert all(
+    any(step[0] in sql for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS)
+    for step in (_DESCRIPTION_GUARD_STEP, *_OFFER_RULE_GUARD_STEPS)
 )
 _PRE_2038_ATTENTION_CLEAR_SQL = pre_2038_record_attention_sql(
     review_sql._REVIEW_FIELD_ATTENTION_CLEAR_SQL
@@ -880,6 +1002,7 @@ _RECORD_ATTENTION_OBJECTS = (
     "owner_field_answers_",
     "owner_field_events_",
     "carry_outcomes_",
+    "owner_library_edits_",
 )
 
 
@@ -1108,7 +1231,8 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155) or a field's hold steps (#2188) either."""
+    request count (#2155), a field's hold steps (#2188) or the changes
+    noticed in Audiobookshelf (#2367) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1117,6 +1241,7 @@ def undo_2038_tables(
         "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
+        "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
@@ -1233,7 +1358,7 @@ _KEPT_COVER_SQL = " AND NOT " + review_sql._VERIFIED_CURRENT_COVER_SQL
 # Nor did they split a cover the measured rules hold or suggest (#1363): a
 # manually ready comparison asked unless its current cover was kept.
 MEASURED_COVER_ATTENTION_SQL = PRE_1346_REVIEW_FIELD_ATTENTION_REASON_SQL.partition(
-    "OR " + review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL
+    "OR result.manual_bibliographic_attention=1"
 )[0]
 MANUAL_READY_COVER_ATTENTION_SQL = (
     "result.has_owner_decision_actions=1 AND (result.unresolved_choice=1 "
@@ -1305,12 +1430,14 @@ assert PRIOR_AUTOMATIC_DECISIONS_SQL != persistence_schema._AUTOMATIC_DECISIONS_
 
 # Every producer before #1573 had four preparation triggers; confirming
 # Automatic reopened preparation under title recovery, and neither Book
-# matching (#1355) nor a book link (#1477) had a trigger of its own.
+# matching (#1355), a book link (#1477) nor a reviewer change (#2289) had a
+# trigger of its own.
 PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL = (
     persistence_schema._REVIEW_PREPARATION_PRESENTATION_SQL.replace(
-        "'title_recovery','automatic_confirmed','matching_changed','book_linked')",
+        "'title_recovery','automatic_confirmed','matching_changed','book_linked',"
+        "'reviewer_changed')",
         "'title_recovery')",
-    ).replace("trigger_ordinal BETWEEN 0 AND 6", "trigger_ordinal BETWEEN 0 AND 3")
+    ).replace("trigger_ordinal BETWEEN 0 AND 7", "trigger_ordinal BETWEEN 0 AND 3")
 )
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("'title_recovery')") == 1
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("BETWEEN 0 AND 3") == 1
@@ -1356,16 +1483,25 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_value_flag_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1522's name forms.
+    .replace(
+        "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+        "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+        + persistence_schema._report_name_form_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """The open-time fact comparison those producers' stores answer."""
-    (derived, stored), *unchanged = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    """The open-time fact comparison those producers' stores answer: none of
+    them had #1522's name forms, the last pair."""
+    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     return (
         (
             _without_match_state(derived, "mr.document")

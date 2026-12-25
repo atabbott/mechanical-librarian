@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -35,8 +37,12 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.rich_metadata_preview import RichFieldPreview
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
-from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from mechanical_librarian.domain.shadow_outcome import (
+    ShadowFieldOutcome,
+    ShadowOutcomeSet,
+)
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from tests.support.audiobook_reports import (
     audio_local_claims,
@@ -45,6 +51,7 @@ from tests.support.audiobook_reports import (
     qualified_audiobook,
     synthetic_audiobook_bibliographic_report,
     synthetic_audiobook_original_date_report,
+    synthetic_audiobook_product_lookup_report,
 )
 from tests.support.cover_producers import adapter_cover_value
 from tests.support.evidence_led_titles import isbn_title_report
@@ -550,13 +557,39 @@ _CURRENT_ORDER = (("Reading Order", "2"), ("Umbrella", "5"))
 _OTHER_ORDER = _CURRENT_ORDER[::-1]
 
 
-def _series_recording(
-    current: tuple[tuple[str, str], ...], *sources: tuple[tuple[str, str], ...]
+def _with_current(
+    source: MetadataReport,
+    destination: TargetDestination,
+    current: str | tuple[str, ...] | tuple[TargetSeries, ...] | None,
 ) -> MetadataReport:
-    """A recording with this series list, and one admitted product per source."""
+    """The report with this current value, or as it is without one."""
+    return MetadataReport.create(
+        target=replace(
+            source.target,
+            fields=tuple(
+                TargetField(field.destination, TargetFieldState.VALUE, current)
+                if field.destination is destination and current
+                else field
+                for field in source.target.fields
+            ),
+        ),
+        file=source.file,
+        local_claims=source.local_claims,
+        local_reasons=source.local_reasons,
+        providers=source.providers,
+        audio=source.audio,
+    )
+
+
+def _recording(
+    destination: TargetDestination,
+    current: str | tuple[str, ...] | tuple[TargetSeries, ...] | None,
+    *sources: tuple[tuple[ClaimKind, str], ...],
+) -> MetadataReport:
+    """A recording with this current value, and one admitted product per source."""
     claims = audio_local_claims()
     providers = []
-    for (provider, authority), memberships in zip(
+    for (provider, authority), stated in zip(
         (("catalogue", "audible_catalog"), ("registry", "audnexus")),
         sources,
         strict=False,
@@ -578,14 +611,7 @@ def _series_recording(
                             applicability="not_applicable",
                             raw_order=len(product.claims) + order,
                         )
-                        for order, (kind, value) in enumerate(
-                            pair
-                            for name, sequence in memberships
-                            for pair in (
-                                (ClaimKind.SERIES, name),
-                                (ClaimKind.SERIES_SEQUENCE, sequence),
-                            )
-                        )
+                        for order, (kind, value) in enumerate(stated)
                     ),
                 ),
             ),
@@ -598,25 +624,67 @@ def _series_recording(
             )
         )
     source = corroborated_audiobook_report()
-    return MetadataReport.create(
-        target=replace(
-            source.target,
-            fields=tuple(
-                TargetField(
-                    field.destination,
-                    TargetFieldState.VALUE,
-                    tuple(TargetSeries(*member) for member in current),
-                )
-                if field.destination is TargetDestination.SERIES and current
-                else field
-                for field in source.target.fields
-            ),
+    return _with_current(
+        MetadataReport.create(
+            target=source.target,
+            file=source.file,
+            local_claims=claims,
+            local_reasons=source.local_reasons,
+            providers=tuple(providers),
+            audio=source.audio,
         ),
-        file=source.file,
-        local_claims=claims,
-        local_reasons=source.local_reasons,
-        providers=tuple(providers),
-        audio=source.audio,
+        destination,
+        current,
+    )
+
+
+def _series_recording(
+    current: tuple[tuple[str, str], ...], *sources: tuple[tuple[str, str], ...]
+) -> MetadataReport:
+    return _recording(
+        TargetDestination.SERIES,
+        tuple(TargetSeries(*member) for member in current),
+        *(
+            tuple(
+                pair
+                for name, sequence in memberships
+                for pair in (
+                    (ClaimKind.SERIES, name),
+                    (ClaimKind.SERIES_SEQUENCE, sequence),
+                )
+            )
+            for memberships in sources
+        ),
+    )
+
+
+def _preview_and_stored(
+    report: MetadataReport, draft: MetadataPolicyProfile, destination: str
+) -> tuple[RichFieldPreview, ShadowFieldOutcome]:
+    """One field as the preview shows it and as its outcome is stored."""
+    library = report.target.library
+    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
+    (case,) = preview.libraries[0].comparisons
+    row = next(field for field in case.fields if field.destination == destination)
+
+    policy = resolve_policy(draft, library)
+    proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
+    review = ReviewCase.create(proposal, report)
+    stored = ShadowOutcomeSet.create(
+        review,
+        decide_shadow_packet(
+            ShadowReviewPacket.create(
+                review, proposal, report, include_policy_ignored=True
+            )
+        ),
+        policy,
+        2,
+        report,
+        proposal,
+        media_kind=review.media_kind,
+    )
+    return row.draft, next(
+        outcome for outcome in stored.outcomes if outcome.destination == destination
     )
 
 
@@ -624,9 +692,6 @@ def _series_recording(
 @pytest.mark.parametrize(
     ("option", "current", "sources", "left_to_owner"),
     (
-        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER,), True),
-        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER), True),
-        ("replace_qualified", _OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER), True),
         (
             "replace_qualified",
             (("Reading Order", "2"),),
@@ -648,9 +713,6 @@ def _series_recording(
         ),
     ),
     ids=(
-        "one_source_reorders",
-        "two_sources_reorder",
-        "sources_differ_on_order",
         "replace_only_adds",
         "fill",
         "replace",
@@ -671,35 +733,15 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     a change Automatic is offered for is left to the owner too (#2220).
     """
     if close_link:
-        for module in (policy_application, shadow_outcome):
-            monkeypatch.setattr(module, "recording_identity_decides", lambda _: False)
-            monkeypatch.setattr(module, "owner_band_recordings", lambda _: {"linked"})
+        monkeypatch.setattr(
+            shadow_outcome, "recording_identity_decides", lambda _: False
+        )
+        monkeypatch.setattr(
+            shadow_outcome, "owner_band_recordings", lambda _: {"linked"}
+        )
     report = _series_recording(current, *sources)
-    library = report.target.library
-    draft = _draft({"series": option}, {"series": "automatic"})
-    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
-    (case,) = preview.libraries[0].comparisons
-    row = next(field for field in case.fields if field.destination == "series").draft
-
-    policy = resolve_policy(draft, library)
-    proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
-    review = ReviewCase.create(proposal, report)
-    stored = next(
-        outcome
-        for outcome in ShadowOutcomeSet.create(
-            review,
-            decide_shadow_packet(
-                ShadowReviewPacket.create(
-                    review, proposal, report, include_policy_ignored=True
-                )
-            ),
-            policy,
-            2,
-            report,
-            proposal,
-            media_kind=review.media_kind,
-        ).outcomes
-        if outcome.destination == "series"
+    row, stored = _preview_and_stored(
+        report, _draft({"series": option}, {"series": "automatic"}), "series"
     )
 
     assert row.desired_value
@@ -713,4 +755,225 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
         ("manual", True)
         if left_to_owner
         else ("manual" if close_link else "candidate", False)
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "sources"),
+    (
+        (_CURRENT_ORDER, (_OTHER_ORDER,)),
+        (_CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER)),
+        (_OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER)),
+    ),
+    ids=("one_source_reorders", "two_sources_reorder", "sources_differ_on_order"),
+)
+def test_a_list_that_only_reorders_the_series_is_no_change(
+    current: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[tuple[str, str], ...], ...],
+) -> None:
+    """Even under Replace, the preview and the stored outcome keep it (#2364)."""
+    row, stored = _preview_and_stored(
+        _series_recording(current, *sources),
+        _draft({"series": "replace_qualified"}, {"series": "automatic"}),
+        "series",
+    )
+
+    assert (row.outcome, row.reason) == ("no_op", "unchanged")
+    assert row.desired_value == row.current_value
+    assert stored.disposition == "keep_current"
+
+
+_SPACE_AND_SHIPS = ((ClaimKind.TAG, "Space"), (ClaimKind.TAG, "Ships"))
+_TIDE = ((ClaimKind.SUBTITLE, "A Novel of the Tide"),)
+
+
+def _isbn_recording(current: str | None) -> MetadataReport:
+    """A recording whose one admitted product states an ISBN."""
+    return _with_current(
+        synthetic_audiobook_product_lookup_report(
+            (
+                {
+                    "asin": "B000000001",
+                    "title": "Synthetic Journey",
+                    "authors": [{"name": "Example Author"}],
+                    "narrators": [{"name": "Example Narrator"}],
+                    "isbn": "9781250077004",
+                    "runtimeLengthMin": 970,
+                },
+            ),
+            recording_runtime="58200.000",
+        ),
+        TargetDestination.ISBN,
+        current,
+    )
+
+
+def _described_recording(recording_runtime: str | None) -> MetadataReport:
+    """A recording described by a product only its running time can admit."""
+    return synthetic_audiobook_product_lookup_report(
+        (
+            {
+                "asin": "B000000001",
+                "title": "Synthetic Journey",
+                "authors": [{"name": "Example Author"}],
+                "narrators": [{"name": "Example Narrator"}],
+                "summary": "A voyage reveals a hidden city.",
+                "runtimeLengthMin": 970,
+            },
+        ),
+        recording_runtime=recording_runtime,
+    )
+
+
+@pytest.mark.parametrize(
+    ("category", "option", "destination", "report", "left_to_owner"),
+    (
+        *(
+            pytest.param(
+                "tags",
+                option,
+                "tags",
+                lambda current=current: _recording(
+                    TargetDestination.TAGS, current, _SPACE_AND_SHIPS
+                ),
+                left,
+                id=f"tags_{option}_{name}",
+            )
+            for option, name, current, left in (
+                ("fill_empty", "fill", (), False),
+                ("add", "fill", (), True),
+                ("add", "add", ("Old",), False),
+                ("replace", "fill", (), True),
+                ("replace", "add", ("Space",), True),
+                ("replace", "replace", ("Old",), True),
+            )
+        ),
+        *(
+            pytest.param(
+                "subtitle",
+                option,
+                "subtitle",
+                lambda: _recording(TargetDestination.SUBTITLE, None, _TIDE, _TIDE),
+                left,
+                id=f"subtitle_{option}_fill",
+            )
+            for option, left in (("fill_empty", False), ("replace_descriptive", True))
+        ),
+        *(
+            pytest.param(
+                "isbn_form",
+                option,
+                "isbn",
+                lambda current=current: _isbn_recording(current),
+                left,
+                id=f"isbn_{option}_{name}",
+            )
+            for option, name, current, left in (
+                ("preserve_exact", "fill", None, False),
+                ("preserve_exact", "reformat", "1250077005", True),
+                ("preserve_exact", "replace", "9780593135204", True),
+                ("prefer_isbn13", "replace", "9780593135204", False),
+            )
+        ),
+        *(
+            pytest.param(
+                "asin",
+                "preserve_exact",
+                "asin",
+                lambda current=current: _recording(
+                    TargetDestination.ASIN, current, (), ()
+                ),
+                left,
+                id=f"asin_{name}",
+            )
+            for name, current, left in (
+                ("fill", None, False),
+                ("another_recording", "B0SYNE7P9Z", True),
+                ("invalid", "not-an-asin", True),
+            )
+        ),
+        *(
+            pytest.param(
+                "description_fill",
+                "safe_plain_text",
+                "description",
+                lambda runtime=runtime: _described_recording(runtime),
+                left,
+                id=f"description_{name}",
+            )
+            for name, runtime, left in (
+                ("admitted_recording", "58200.000", False),
+                ("no_admitted_recording", None, True),
+            )
+        ),
+    ),
+)
+def test_the_preview_leaves_a_field_to_the_owner_where_its_stored_outcome_does(
+    category: str,
+    option: str,
+    destination: str,
+    report: Callable[[], MetadataReport],
+    left_to_owner: bool,
+) -> None:
+    """Automatic is offered for some changes to a recording's field, not all (#2231)."""
+    draft = _draft({category: option}, {category: "automatic"})
+    row, stored = _preview_and_stored(report(), draft, destination)
+
+    assert row.desired_value
+    assert row.desired_value != row.current_value
+    if left_to_owner:
+        assert ("suggested", "automatic_unqualified") == (row.outcome, row.reason)
+        assert ("manual", "automatic_unqualified") == (
+            stored.disposition,
+            stored.reason_code,
+        )
+    else:
+        assert ("projected", "candidate") == (row.outcome, stored.disposition)
+
+
+@pytest.mark.parametrize(
+    ("case", "held", "sentence"),
+    (
+        (
+            "source",
+            "file_isbn_unqualified",
+            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+        (
+            "page",
+            "file_page_isbn_unqualified",
+            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+    ),
+)
+def test_the_preview_leaves_a_file_stated_isbn_to_the_owner_with_its_value(
+    case: str, held: str, sentence: str
+) -> None:
+    """A held file-stated ISBN reads as the owner's, value and reason shown (#2253)."""
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    report = file_stated_isbn_report(case)
+    draft = _draft({"isbn_form": "preserve_exact"}, {"isbn_form": "automatic"})
+    library = report.target.library
+    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
+    (comparison,) = preview.libraries[0].comparisons
+    row = next(field for field in comparison.fields if field.destination == "isbn")
+    _, stored = _preview_and_stored(report, draft, "isbn")
+
+    assert ("suggested", FILE_STATED_ISBN, held) == (
+        row.draft.outcome,
+        row.draft.desired_value,
+        row.draft.reason,
+    )
+    assert ("ask", json.dumps(FILE_STATED_ISBN)) == policy_application._cell(
+        row.draft, "automatic"
+    )
+    assert sentence == row.to_data()["draft"]["refusal"]
+    assert ("abstention", held, None) == (
+        stored.disposition,
+        stored.reason_code,
+        stored.candidate_id,
     )

@@ -8,6 +8,8 @@
 - Supersedes: ADR-0073's audiobook cover replacement test, and the matching
   audiobook paragraph of ADR-0059
 - Superseded by: none
+- Amended by: [ADR-0096](0096-owner-chosen-work-identity-strictness.md)
+  (accepted 2026-11-15: the eligible set and its order)
 
 ## Context
 
@@ -299,3 +301,100 @@ decisions.
   snapshot does not persist is reported as not replayable, never inferred.
 - The owner-run qualification held by #1418 before any rule-made switch is
   automatic.
+
+## Amendment: room for kept originals (#1418)
+
+- Status: accepted (2026-12-24, the owner's own answer), as drafted; decision 4's added sentence accepted separately the same day.
+
+It replaces, in "Retained replaced covers and revert", the 2,000-entry and
+2 GiB bound as the measure of a full store, and the sentence that switching
+settles near 1,000 kept originals. In decision 2 of ADR-0108's 30-day
+amendment (#2187), "the names in the artifact store and the retained-cover
+store when it was taken" becomes the names in the artifact store and, of the
+retained-cover store, only the originals the copy can still put back.
+
+1. **The restore point's list.** A copy's list names a kept original only
+   when the copied database can still put it back. One already released when
+   the copy is taken is not named, so no later copy holds it again.
+   Restoring the copy would only remove it.
+2. **Room.** A switch is admitted while the store has room: fewer than 2,000
+   originals and under 2 GiB, counted over originals that can still be put
+   back, writes in progress and removals that ran out of attempts. A released
+   original that a restore point holds is not counted. It is removed when the
+   restore point is deleted or lapses.
+3. **Bytes on the review list.** The list keeps the originals of the newest
+   1,000 verified automatic switches within 1.5 GiB, newest first.
+4. **The store's own guard.** The write-time guard rises to 4,000 originals
+   and 4 GiB, so held originals never refuse a switch decision 2 admitted.
+   A switch is also admitted only while every original not yet removed, held
+   ones included, fits this guard, so a restore point with no readable list,
+   or more than one copy held at once, makes switches suggestions instead of
+   refused writes.
+5. **Removals tried again.** A removal that failed three times is tried
+   again once a day.
+
+**Effect on the product boundary.** With very large covers, Put back reaches
+fewer than 1,000 switches. While a restore point is held, the store can use
+about 4 GiB, twice the earlier bound. No database version moves and no clean
+rebuild is needed.
+
+**Validation.** With released originals held by a restore point, the store
+still has room for a switch; without this change the same test reports none.
+A copy's list leaves out a present original the database has released, and a
+database that cannot say which it uses leaves the copy without a list, keeping
+every file. A removal out of attempts still takes its place, is tried again a
+day later and frees it once it succeeds, and the list stays within its byte
+budget.
+
+## Amendment: the omnibus rule has no input yet (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This qualifies rule 5, "One volume's cover is never eligible for an omnibus".
+The rule is built and tested on its own, but it never applies. The caller
+always says that the book is not an omnibus, and nothing marks a candidate
+cover as one volume's. Such a cover, if it is confirmed for the book, can be
+suggested for an omnibus, or fill an empty ebook cover, like any other.
+
+This has been so since the rules were activated (#1840, 2026-11-14), which
+listed it as a known limit. The rule itself stands. #2385 tracks giving it an
+input, as a condition of qualifying automatic cover replacement (#1418). This
+note records the gap because the record did not. No owner decision was found
+on record before 2026-12-24.
+
+Resolved by the amendment below (#2385).
+
+## Amendment: what counts as an omnibus and as one volume's cover (2026-12-24, #2385)
+
+- Status: accepted (2026-12-25, the owner's own answer), as drafted.
+
+This amends rule 5 under "One deterministic stage".
+
+A work is an omnibus when its library title is marked as a collection by the
+closed word list that
+[ADR-0096](0096-owner-chosen-work-identity-strictness.md) uses to keep an
+omnibus apart from its volumes: omnibus, trilogy, collection, box set,
+complete, books, volumes, a number range such as 1-3, and others. It is not
+one when the title names one volume, or when the library's series, the file,
+its tags or its sidecars state a single series position, such as 2 or 2.5. A
+title names one volume when it has book, volume, vol., part or # followed by a
+single number, a number word from one to twelve, or a Roman numeral, such as
+"Book 2", "Book One" or "Part II". The number must not start a range, so "Book
+1-3" does not name one volume.
+
+A candidate cover is one volume's when every provider record it comes from
+that states a title has one volume's title. A record's title is one volume's
+when the word list does not mark it, or when it names one volume in the same
+way as a library title. So "The Example Trilogy, Book 1" and "Example Book One
+(The Example Trilogy #1)" are one volume's titles, though both contain
+"trilogy". For a cover of an exact or related edition the record's edition
+title is read first, then its work title; any other cover is read by its work
+title. A cover with no titled record behind it, such as the file's own cover,
+is never one volume's.
+
+For an omnibus, the stage leaves one volume's cover out, so it never fills,
+replaces or is suggested. The owner can still choose it by hand.
+
+The EPUB opening pages' "omnibus" fact is not used. It is recorded whenever
+the word appears, so it cannot tell an omnibus from a part of one, and the
+report does not keep it.

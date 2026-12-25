@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -35,13 +36,20 @@ from mechanical_librarian.domain.metadata_report import (
 from tests.integration.test_owner_field_record import _read_back
 from tests.support.audiobook_reports import admitted_audiobook_report
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     request_resume,
 )
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, prepared
-from tests.unit.test_owner_answer_holds import SOURCES, _activate, _profile, _store
+from tests.unit.test_owner_answer_holds import (
+    SOURCES,
+    _activate,
+    _automatic,
+    _profile,
+    _store,
+)
 
 
 def _outcomes(store: OwnerStore) -> list[tuple[str, str, int, str | None]]:
@@ -296,6 +304,65 @@ def test_withdrawing_a_carried_answer_restores_its_root_not_carried(
     store.close()
 
 
+def test_withdrawing_a_carried_answer_its_root_wrote_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A carried copy is written wherever its chain was: the title an earlier
+    case's answer wrote cannot be taken back through the copy on the later
+    case, and the record keeps the copy (ADR-0108)."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    store.write(accepted)
+    store.publish(rewritten(report, title=SOURCES, publisher="Changed Elsewhere"))
+    ((_, outcome, _, carried_id),) = _outcomes(store)
+    assert outcome == "carried"
+
+    with pytest.raises(HumanDecisionError, match="decision_written"):
+        store.decide("withdraw")
+
+    assert _record(store)[0] == carried_id
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_genres_put_back_after_a_write_are_carried_unwritten(tmp_path: Path) -> None:
+    """The owner puts back genres only the write before them removed: a value
+    the case offers because the field held it before its latest verified
+    write. A later case that asks the same question offers it too, so the
+    unwritten answer is carried and waits to be written there."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    store.publish(report)
+    store.write(
+        store.decide(
+            "owner_entered",
+            {"kind": "list", "value": ["Fantasy"]},
+            destination="genres",
+        )
+    )
+    store.publish(rewritten(report, genres=("Fantasy",)))
+    entered = store.decide(
+        "owner_entered", {"kind": "list", "value": ["Drama"]}, destination="genres"
+    )
+
+    later = store.publish(
+        rewritten(report, genres=("Fantasy",), publisher="Changed Elsewhere")
+    ).review_case_id
+
+    case, outcome, _, carried_id = _outcomes(store)[-1]
+    assert (case, outcome) == (later, "carried")
+    carried = _carried(store, str(carried_id))
+    assert (carried.carried_from, carried.selected_value, carried.application) == (
+        entered.decision_id,
+        {"kind": "list", "value": ["Drama"]},
+        "apply",
+    )
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
 def test_the_retry_runs_a_check_the_projection_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -370,6 +437,85 @@ def test_a_plan_in_flight_defers_until_the_schedule_sweep(tmp_path: Path) -> Non
         == 0
     )
     assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_carried_answer_starts_from_the_write_its_case_landed_meanwhile(
+    tmp_path: Path,
+) -> None:
+    """ADR-0108, step 4: a carried answer's write follows what the case's
+    episode last wrote. Automatic's write of the first case is sent but its
+    read-back fails; the owner answers on a later case, and the work returns
+    to the first one before the read-back confirms the write. The answer
+    carried there follows that write and starts from the value it left."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    first = store.publish(report).review_case_id
+    (automatic,) = _automatic(store, "genres")
+    sent = store.plan(automatic).plan
+    store.target.fail_read_after_apply_for.add(sent.plan_id)
+    assert store.service.apply(sent.plan_id).state == "reconciling"
+
+    store.publish(_publisher_changed(report))
+    entered = store.decide(
+        "owner_entered", {"kind": "list", "value": ["Mystery"]}, destination="genres"
+    )
+    waiting = store.plan(entered, seed=False).plan
+    assert store.publish(report).review_case_id == first
+    assert [outcome for _, outcome, *_ in _outcomes(store)] == ["deferred"]
+
+    store.target.fail_reads_for.clear()
+    store.service.recover_startup()
+    assert store.repository.get_field_effect(sent.plan_id).state == "verified"
+    assert store.service.apply(waiting.plan_id).state == "stale"
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((case, outcome, _, carried_id),) = _outcomes(store)
+    assert (case, outcome) == (first, "carried")
+    carried = _carried(store, str(carried_id))
+    assert carried.follows == automatic.decision_id
+    written = store.write(carried).plan
+    assert (written.pre_value, written.desired_value) == (
+        ["Fantasy", "Mystery"],
+        ["Mystery"],
+    )
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_an_answer_equal_to_the_write_its_case_landed_is_asked_again(
+    tmp_path: Path,
+) -> None:
+    """#1523 S5: an entry equal to the value the case's own write left is
+    refused as unchanged. The owner types that value on a later case while the
+    first case's write has no read-back; once it is confirmed, the entry is
+    not carried to the first case and the owner is asked again there."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    first = store.publish(report).review_case_id
+    (automatic,) = _automatic(store, "genres")
+    sent = store.plan(automatic).plan
+    store.target.fail_read_after_apply_for.add(sent.plan_id)
+    assert store.service.apply(sent.plan_id).state == "reconciling"
+
+    store.publish(_publisher_changed(report))
+    entered = store.decide(
+        "owner_entered",
+        {"kind": "list", "value": ["Fantasy", "Mystery"]},
+        destination="genres",
+    )
+    waiting = store.plan(entered, seed=False).plan
+    assert store.publish(report).review_case_id == first
+    store.target.fail_reads_for.clear()
+    store.service.recover_startup()
+    assert store.repository.get_field_effect(sent.plan_id).state == "verified"
+    assert store.service.apply(waiting.plan_id).state == "stale"
+
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (first, "invalid")
+    ]
     store.close()
 
 
@@ -588,7 +734,7 @@ def test_an_answer_on_the_tidied_case_is_carried_at_the_next_case(
     question, so it is asked once. The same question under new proposal ids,
     as after a regeneration, is `test_decision_question`'s; the whole flow
     across the offline command is the shared regeneration proof (packet 7)."""
-    from tests.unit.test_decision_question import _DECORATED, _title_report
+    from tests.support.decorated_titles import _DECORATED, _title_report
 
     report = _title_report("Plain Work", _DECORATED, ("Plain Work", "Plain Work"))
     store = OwnerStore(tmp_path, None)
@@ -616,14 +762,16 @@ def test_an_answer_on_the_tidied_case_is_carried_at_the_next_case(
     store.close()
 
 
+@pytest.mark.parametrize("scan_start", [False, True], ids=["recovery", "scan_start"])
 def test_recovery_and_scan_start_retry_the_question_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan_start: bool
 ) -> None:
     """A refused or never-run check is retried at startup and dormant start
     (the pipeline's recovery, after it has reset the pipeline) for every
     library, and at scan start for the library the scan reads (ADR-0108).
     The retry itself then finds the owed case: here a check whose carry was
-    refused on the later case."""
+    refused on the later case. It names the case it settled, since the writer
+    may have walked already (#2246)."""
     from mechanical_librarian.adapters.persistence import decisions, metadata_reports
 
     calls: list[object] = []
@@ -666,9 +814,44 @@ def test_recovery_and_scan_start_retry_the_question_check(
         ] == []
 
         calls.clear()
-        library.pipeline.recover()
+        announced: list[tuple[str, str | None]] = []
+        library.pipeline.attach_updates(
+            lambda topic, case: announced.append((topic, case))
+        )
+        if scan_start:
+            library.pipeline.request("primary", "ebooks")
+            assert library.pipeline.run_next(1)
+            assert calls[0] == (("primary", "ebooks"), False, 1)
+        else:
+            library.pipeline.recover()
+            assert calls == [(None, False, 1)]
 
-        assert calls == [(None, False, 1)]
+        # The writer reads each case "library" names, so it plans the carry.
+        # An open page of the case hears it too. Activity's row for a carried
+        # answer changes only once the writer plans it.
+        case = library.case_id()
+        settled = announced.index(("library", case))
+        assert announced[settled + 1] == ("case", case)
+        if not scan_start:
+            assert announced == [("library", case), ("case", case)]
+            # Asked again, the answer's own row in Activity says so.
+            announced.clear()
+            library.pipeline._retry_question_checks(
+                cast(
+                    "Any",
+                    SimpleNamespace(
+                        retry_question_checks=lambda _library, _at, *, settled: settled(
+                            case, True
+                        )
+                    ),
+                ),
+                None,
+            )
+            assert announced == [
+                ("library", case),
+                ("case", case),
+                ("activity", None),
+            ]
         assert root._connection.execute(
             "SELECT outcome FROM carry_outcomes WHERE review_case_id=?",
             (library.case_id(),),

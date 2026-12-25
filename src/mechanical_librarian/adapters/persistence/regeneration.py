@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -47,6 +48,7 @@ from mechanical_librarian.adapters.persistence.crash_recovery import (
     _cleanup_scratch,
     recover_private_bindings,
 )
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _OWNER_ACTION_FAILURES,
     FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
@@ -62,6 +64,7 @@ from mechanical_librarian.adapters.persistence.ledger_migrations import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_existing_database,
+    open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     _UNCLOSED,
@@ -76,6 +79,13 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     held_copies,
     list_name,
     restore_point_list,
+)
+from mechanical_librarian.adapters.persistence.retained_covers import (
+    retained_covers_in_use,
+)
+from mechanical_librarian.adapters.persistence.reviewer_access import (
+    ReviewerAccessStore,
+    ReviewerAccessStoreError,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     DERIVED_VERSION,
@@ -95,6 +105,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerMigrationRequired,
     MetadataReportError,
     PersistedStateRefusal,
@@ -109,6 +120,7 @@ from mechanical_librarian.application.regenerate_derived import (
     Reason,
     Refusal,
     RegenerationRefusal,
+    ResetPending,
     WorkField,
 )
 from mechanical_librarian.domain.field_effect import (
@@ -159,6 +171,10 @@ _COUNT_KEYS = (
     "covers_unwritten",
     "derived_objects_dropped",
     "derived_objects_recreated",
+    # 1 when the run was a start's own rebuild of derived state the open
+    # refused (#2462), so the next start does not rebuild it again. An audit
+    # row written before it has no such key.
+    "rebuilt_at_start",
     "stopped_for_owner",
     # Writes that may have reached Audiobookshelf, kept for their read-back
     # (#2200). An audit row written before it has no such key.
@@ -182,6 +198,23 @@ def _full(error: BaseException | None) -> bool:
             return error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_FULL
         error = error.__cause__ or error.__context__
     return False
+
+
+def _schema_cookie(connection: sqlite3.Connection) -> int:
+    (cookie,) = connection.execute("PRAGMA schema_version").fetchone()
+    return int(cookie)
+
+
+def _saved(connection: sqlite3.Connection, began: int) -> bool:
+    """The failed transaction's change is in the database: its schema
+    cookie, read outside any transaction, is not the one it began with.
+    False when the database cannot be read."""
+    if connection.in_transaction:
+        return False
+    try:
+        return _schema_cookie(connection) != began
+    except sqlite3.Error:
+        return False
 
 
 def _space(parent: int, database: int) -> tuple[int, int]:
@@ -255,6 +288,8 @@ def _validate_ledger_structure(connection: sqlite3.Connection) -> None:
             raise RegenerationRefusal(Refusal.LEDGER_ALTERED) from None
     except DerivedRegenerationRequired:
         pass
+    except LedgerAltered:
+        raise RegenerationRefusal(Refusal.LEDGER_ALTERED) from None
     except PersistedStateRefusal:
         raise
     except MetadataReportError as error:
@@ -350,8 +385,9 @@ def _validate_ledger_content(
     private copy: the ledger's objects at its own format, every ledger row
     copied before its triggers exist, then, with foreign keys enforced, the
     pending migrations and this build's derived objects and seed rows, and
-    the open's content validation, offline. The copy is rolled back and
-    removed; the database is never written."""
+    the open's content validation, offline, with its read of reviewer
+    access. The copy is rolled back and removed; the database is never
+    written."""
     version = _ledger_format(connection)
     build = build_partition()
     objects = ledger_objects_at(version, LEDGER_FORMAT_VERSION, build.ledger_objects)
@@ -381,19 +417,54 @@ def _validate_ledger_content(
             migrate_ledger(scratch, version, LEDGER_FORMAT_VERSION)
             _recreate_derived(scratch, build)
             _validate_schema_contents(scratch, offline=True)
+            # The open reads reviewer access after its content validation.
+            try:
+                ReviewerAccessStore(scratch).snapshot()
+            except ReviewerAccessStoreError as error:
+                raise MetadataReportError(_STOPPED) from error
             scratch.execute("ROLLBACK")
         finally:
             scratch.close()
 
 
 class SQLiteRegenerationStore:
-    """Admit the application database for one regeneration."""
+    """Admit the application database for one regeneration.
+
+    A pending reset's digest is keyed with a secret this store makes and
+    never shows (#2156): the container's start keeps one store, so the page
+    and the attempt after it compare within one process, and the digest the
+    page shows names no fingerprint of the ledger's rows."""
 
     def __init__(self, database: Path, clock: Callable[[], int]) -> None:
         self._database = database
         self._clock = clock
+        self._reset_key = secrets.token_bytes(32)
 
-    def admit(self) -> SQLiteRegenerationSession:
+    def open_refuses(self) -> bool:
+        """Whether the server's open refuses the database for its content
+        (#2462): an absent, held or unreadable database, or a refusal the
+        command's own admission shares, is not that."""
+        try:
+            if not self._database.exists():
+                return False
+            repository = open_repository(
+                self._database, create=False, recover_stale_bindings=True
+            )
+        except (PersistedStateRefusal, DatabaseInUse, OSError):
+            return False
+        except MetadataReportError:
+            return True
+        repository.close()
+        return False
+
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> SQLiteRegenerationSession:
+        """With `refused`, the server's open refused this build's database:
+        admission checks it as for a run that regenerates, and the run's
+        audit row says it was the start's own rebuild (#2462). `checking` is
+        called once admission knows a run is needed, before the reserve and
+        the dry run, its long and memory-hungry part (#2574)."""
         path = self._database
         if not os.path.lexists(path):
             raise RegenerationRefusal(Refusal.NO_DATABASE)
@@ -432,10 +503,18 @@ class SQLiteRegenerationStore:
         connection: sqlite3.Connection | None = None
         try:
             with _named_failures(binding.parent_descriptor, binding.descriptor):
-                connection, held = self._admitted(binding)
+                connection, held = self._admitted(
+                    binding, refused=refused, checking=checking
+                )
             # Admission is never lent to a dependent: no schema attestation.
             session = SQLiteRegenerationSession(
-                connection, binding, self._clock, started_at, held
+                connection,
+                binding,
+                self._clock,
+                started_at,
+                held,
+                self._reset_key,
+                refused=refused,
             )
         except BaseException:
             if connection is not None:
@@ -447,6 +526,9 @@ class SQLiteRegenerationStore:
     @staticmethod
     def _admitted(
         binding: _LinuxDatabaseBinding,
+        *,
+        refused: bool,
+        checking: Callable[[], None],
     ) -> tuple[sqlite3.Connection, _HeldCopy | None]:
         """Validation points 2 and 3 over the bound database; the connection
         they admit, ready for the run, and the held restore point the
@@ -462,14 +544,16 @@ class SQLiteRegenerationStore:
             for pragma in (
                 "PRAGMA foreign_keys=ON",
                 "PRAGMA journal_mode=DELETE",
-                "PRAGMA synchronous=FULL",
+                "PRAGMA synchronous=EXTRA",
                 "PRAGMA busy_timeout=5000",
             ):
                 connection.execute(pragma)
             held = None
             # A database of this build has nothing to regenerate: the run
             # writes nothing, so it needs neither the reserve nor the copy.
-            if not _up_to_date(connection):
+            # One the open refused is regenerated, so it needs both.
+            if refused or not _up_to_date(connection):
+                checking()
                 # The scratch copy is the run's first write: the free-space
                 # refusal comes before it, never a full volume met while copying.
                 free, needed = _space(binding.parent_descriptor, binding.descriptor)
@@ -758,6 +842,41 @@ _STOPPED_SQL = (
 )
 
 
+def _reset_pending(connection: sqlite3.Connection, key: bytes) -> ResetPending | None:
+    """What the pending migrations reset, or None when no step resets
+    (#2156). The digest binds the confirmation to the ledger's rows as they
+    stand, both formats and each step's tables and words; in store mode the
+    stored owner password verifier comes with it, for the page to check.
+    The page shows the digest to anyone who loads it, so it is an
+    HMAC-SHA-256 under the store's own `key`: without the key it says
+    nothing of the rows, not even whether two ledgers are the same."""
+    version = _ledger_format(connection)
+    steps = ledger_migrations.steps_from(version, LEDGER_FORMAT_VERSION) or ()
+    if not any(step.resets for step in steps):
+        return None
+    bound = {
+        "ledger": _ledger_digests(connection, _ledger_objects(connection)),
+        "source": version,
+        "target": LEDGER_FORMAT_VERSION,
+        "steps": [
+            [step.source, list(step.resets), list(step.reset_words)] for step in steps
+        ],
+    }
+    verifier = connection.execute(
+        "SELECT value FROM owner_setting_secrets "
+        "WHERE field_id='owner.password.verifier'"
+    ).fetchone()
+    # The page lists a word two steps share once, as the notice does; the
+    # digest still binds each step's own words.
+    return ResetPending(
+        tuple(dict.fromkeys(word for step in steps for word in step.reset_words)),
+        hmac.new(key, _canonical_json(bound).encode(), hashlib.sha256).hexdigest(),
+        owner_verifier=(
+            verifier[0] if verifier is not None and type(verifier[0]) is str else None
+        ),
+    )
+
+
 def _ledger_owners(connection: sqlite3.Connection) -> str:
     """The owner answers' carry chains as the stored ledger holds them.
     Admission reads the ledger at its own format, before the chain migrates
@@ -779,8 +898,13 @@ class SQLiteRegenerationSession:
         clock: Callable[[], int],
         started_at: int,
         held: _HeldCopy | None,
+        reset_key: bytes,
+        *,
+        refused: bool = False,
     ) -> None:
         self._connection = connection
+        self._reset_key = reset_key
+        self._refused = refused
         self._binding = binding
         self._clock = clock
         self._started_at = started_at
@@ -789,12 +913,17 @@ class SQLiteRegenerationSession:
         self._backup_sha256: str | None = None
         # The retained copy's name while earlier copies are kept beside it.
         self._kept_beside: str | None = None
+        # A `COMMIT` that failed after the change was saved.
+        self._unfinished = False
 
     def close(self) -> None:
         try:
             self._connection.close()
         finally:
             self._binding.close()
+        if self._unfinished:
+            # The change is saved; the error came after it (`_exclusive`).
+            raise MetadataReportError("the saved run's commit did not finish")
 
     def _named_failures(self) -> AbstractContextManager[None]:
         return _named_failures(
@@ -807,6 +936,19 @@ class SQLiteRegenerationSession:
         objects."""
         with self._named_failures():
             return _up_to_date(self._connection)
+
+    def rebuilt_at_start(self) -> bool:
+        """The derived state is from this build's own rebuild at a start
+        whose open refused it: no regeneration ran since, so another would
+        leave the same."""
+        with self._named_failures():
+            row = self._connection.execute(
+                "SELECT regeneration.build_version,json_extract("
+                "regeneration.counts_document,'$.rebuilt_at_start') "
+                "FROM derived_regenerations regeneration JOIN ledger_meta meta "
+                "ON regeneration.derived_epoch_after=meta.derived_epoch"
+            ).fetchone()
+        return row is not None and row[0] == __version__ and row[1] == 1
 
     def free_space(self) -> tuple[int, int]:
         """Free space counts the held restore point admission found the run
@@ -921,6 +1063,7 @@ class SQLiteRegenerationSession:
             tuple(retirable),
             self._reports(),
             backup_held(self._binding.parent_descriptor),
+            _reset_pending(connection, self._reset_key),
         )
 
     def _reports(self) -> tuple[LibraryReport, ...]:
@@ -1085,7 +1228,11 @@ class SQLiteRegenerationSession:
         """Write the new copy's list under the scratch copy's name, which the
         rename has freed and crash recovery cleans, sync it and rename it in
         beside the copy."""
-        document = restore_point_list(self._binding.parent_descriptor, self._clock())
+        document = restore_point_list(
+            self._binding.parent_descriptor,
+            self._clock(),
+            retained_covers_in_use(self._connection),
+        )
         created = os.open(
             _SCRATCH_COPY,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -1160,19 +1307,50 @@ class SQLiteRegenerationSession:
     def _exclusive(self, work: Callable[[], _Result]) -> _Result:
         """Run `work` in one `BEGIN EXCLUSIVE` transaction after the verified
         backup; any failure rolls it back, and a full volume is the
-        free-space refusal."""
+        free-space refusal.
+
+        A `COMMIT` can fail after it wrote the database, when deleting the
+        journal failed. The run then reads the database again, which rolls
+        a journal left behind back, so what it reports is what the file
+        keeps. Every run's transaction changes the schema, so a schema
+        cookie that differs from the one the transaction began with means
+        the change is saved: the run goes on as saved and `close` reports
+        that it could not finish closing. If that read fails too, the
+        rollback it started may be part done: `close` keeps the journal and
+        the next run rolls it back before anything else."""
         if self._backup_sha256 is None:
             raise MetadataReportError("regeneration has no verified backup")
         connection = self._connection
+        # The finished work and the cookie it began with, once it reaches
+        # `COMMIT`.
+        committing: tuple[_Result, int] | None = None
         with self._named_failures():
             try:
                 connection.execute("PRAGMA secure_delete=FAST")
                 connection.execute("BEGIN EXCLUSIVE")
+                began = _schema_cookie(connection)
                 result = work()
+                committing = (result, began)
                 connection.execute("COMMIT")
             except Exception as error:
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK")
+                unrolled: sqlite3.Error | None = None
+                try:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                except sqlite3.Error as rollback:
+                    unrolled = rollback
+                # Read after the rollback, so the cookie is the one the
+                # file keeps.
+                if committing is not None and _saved(connection, committing[1]):
+                    self._unfinished = True
+                    return committing[0]
+                if committing is not None or unrolled is not None:
+                    # A journal still here after a failed commit or rollback
+                    # belongs to a rollback that did not finish: `close` keeps
+                    # it for the next run to roll back (`recover_private_bindings`).
+                    self._binding.keep_journal = True
+                if unrolled is not None:
+                    raise unrolled from error
                 if _full(error):
                     # Rolled back; the retained copy is kept (step 5).
                     raise _no_space(
@@ -1259,6 +1437,7 @@ class SQLiteRegenerationSession:
             "derived_schema_digest FROM ledger_meta WHERE singleton=1"
         ).fetchone()
         counts = dict.fromkeys(_COUNT_KEYS, 0)
+        counts["rebuilt_at_start"] = int(self._refused)
         counts["derived_objects_dropped"] = _drop_derived(
             connection,
             ledger_objects_at(before[0], LEDGER_FORMAT_VERSION, build.ledger_objects),
@@ -1335,12 +1514,19 @@ class SQLiteRegenerationSession:
                 json.dumps(counts, sort_keys=True, separators=(",", ":")),
             ),
         )
+        # A reset of the record leaves no answer to ask again (#2156).
+        resets = {
+            table
+            for step in ledger_migrations.steps_from(before[0], LEDGER_FORMAT_VERSION)
+            or ()
+            for table in step.resets
+        }
         _record_set_aside(
             connection,
             int(audit.lastrowid or 0),
             closed,
             counts["policy_transitions_settled"] > 0,
-            inspection.reports,
+            () if "owner_field_answers" in resets else inspection.reports,
         )
         _validate_schema(connection)
 

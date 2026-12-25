@@ -72,7 +72,7 @@ def _clear_clauses(start: str, stop: str | None) -> str:
 # automatic-decision clause is left out, so a field Automatic kept stays
 # listed; its description and cover clauses cannot fire on a series.
 _OWNER_DECISION_CLEAR_SQL = _clear_clauses(
-    " AND COALESCE((SELECT decision.outcome FROM human_decisions decision ",
+    " AND (COALESCE((SELECT decision.outcome FROM human_decisions decision ",
     "AND NOT EXISTS (SELECT 1 FROM current_description_decisions ",
 )
 _SUSPENSION_CLEAR_SQL = _clear_clauses(

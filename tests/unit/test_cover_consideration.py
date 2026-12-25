@@ -211,6 +211,275 @@ def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -
     assert projected["reviewer_access_revision"] == 7
 
 
+def _revisioned_service(
+    case: _Case,
+    revision: list[int],
+    reviewer: object,
+    model: str = "example/vision",
+    **options: Any,
+) -> CoverConsiderationService:
+    """A dynamic-dispatch service whose access revision the test moves."""
+    profile = b"openrouter-profile"
+    return CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=lambda: ReviewerDispatch(
+            revision[0], "openrouter", model, profile, cast("ReviewRunner", reviewer)
+        ),
+        reviewer_identity=lambda: (revision[0], "openrouter", model, profile),
+        reviewer_revision_current=lambda value: value == revision[0],
+        **options,
+    )
+
+
+def test_a_kept_answer_reused_at_a_new_level_is_bound_to_the_live_revision(
+    case: _Case,
+) -> None:
+    """A Book matching level change after a save that left the observer as it
+    was reuses the stored answer through the staged path (#1355) bound to
+    the live access revision, so the fence admits it (#2289); a save made
+    after it was captured is still refused."""
+    dispatches: list[int] = []
+
+    def reviewer(*args: object) -> str:
+        dispatches.append(1)
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    revision = [7]
+    case_id = "review_case_" + "l" * 64
+    report = case.report.to_json()
+    _revisioned_service(
+        case, revision, reviewer, provider_fetching=lambda _report: False
+    ).ensure(case_id, report, case.proposal)
+    revision[0] = 8
+    service = _revisioned_service(
+        case,
+        revision,
+        reviewer,
+        work_identity_level=WorkIdentityLevel.TITLE_AND_CREATOR,
+        provider_fetching=lambda _report: False,
+    )
+
+    stale = service.observe(service.prepare_observation(case_id, report))
+    assert stale.reviewer_access_revision == 8
+    revision[0] = 9
+    with pytest.raises(CoverConsiderationError, match="stale"):
+        service.ensure(case_id, report, case.proposal, reviewer_evidence=stale)
+
+    evidence = service.observe(service.prepare_observation(case_id, report))
+    assert evidence.reviewer_access_revision == 9
+    stored = service.ensure(case_id, report, case.proposal, reviewer_evidence=evidence)
+    current = json.loads(case.store.current[case_id])
+    assert (current["consideration_id"], current["reviewer_access_revision"]) == (
+        stored["consideration_id"],
+        9,
+    )
+    assert dispatches == [1]
+
+
+@pytest.mark.parametrize("path", ["staged", "direct"])
+def test_a_failed_answer_asked_again_at_a_new_level_is_not_reused(
+    case: _Case, path: str
+) -> None:
+    """A Book matching level change reuses a failed answer only while it is
+    not to be asked again: when preparation asks it again (#2289), through
+    the staged path or the service's own, the reviewer is asked rather than
+    the failure copied with a new time. A completed answer is reused
+    either way.
+
+    Negative control: with failed answers reused whatever preparation
+    asks, the reviewer is not asked and the failure is copied."""
+    dispatches: list[int] = []
+    failing = [True]
+
+    def reviewer(*args: object) -> str:
+        dispatches.append(1)
+        if failing[0]:
+            raise RuntimeError("synthetic reviewer failure")
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    revision = [7]
+    case_id = "review_case_" + "f" * 64
+    report = case.report.to_json()
+    levels = iter(
+        (
+            WorkIdentityLevel.TITLE_AND_CREATOR,
+            WorkIdentityLevel.TITLE_AND_CREATOR_EXACT,
+            WorkIdentityLevel.TITLE_AND_CREATOR,
+            WorkIdentityLevel.TITLE_AND_CREATOR_EXACT,
+        )
+    )
+
+    def compare(reask_failed: bool) -> dict[str, object]:
+        service = _revisioned_service(
+            case,
+            revision,
+            reviewer,
+            work_identity_level=next(levels),
+            provider_fetching=lambda _report: False,
+        )
+        if path == "direct":
+            return service.ensure(
+                case_id, report, case.proposal, reask_failed=reask_failed
+            )
+        evidence = service.observe(
+            service.prepare_observation(case_id, report, reask_failed=reask_failed)
+        )
+        return service.ensure(
+            case_id,
+            report,
+            case.proposal,
+            reviewer_evidence=evidence,
+            reask_failed=reask_failed,
+        )
+
+    _revisioned_service(
+        case, revision, reviewer, provider_fetching=lambda _report: False
+    ).ensure(case_id, report, case.proposal)
+    assert dispatches == [1]
+    assert json.loads(case.store.current[case_id])["reviewer_failure"] is not None
+
+    # Not due: the failure is reused at the new level, with no request.
+    compare(reask_failed=False)
+    assert dispatches == [1]
+    # Due or asked for: the reviewer is asked, and now answers.
+    failing[0] = False
+    compared = compare(reask_failed=True)
+    assert dispatches == [1, 1]
+    assert compared["reviewer_status"] == "completed"
+    # A completed answer is reused at a new level whatever preparation asks.
+    compare(reask_failed=True)
+    compare(reask_failed=False)
+    assert dispatches == [1, 1]
+
+
+def test_the_owners_retry_does_not_reuse_a_failed_answer(case: _Case) -> None:
+    """The owner's Retry asks a failed answer again rather than copy it to a
+    new Book matching level (#2289): its observation is prepared with
+    ``reask_failed``, which `_reused_evidence` honours (above).
+
+    Negative control: with Retry not passed through, the observation is
+    prepared without it and a failure is copied."""
+    from unittest.mock import ANY, Mock
+
+    from mechanical_librarian.application.review_application import (
+        prepare_cover_consideration,
+    )
+
+    cover = Mock(spec=CoverConsiderationService)
+    cover.current.return_value = None
+    cover.latest_id.return_value = None
+    cover.prepare_observation.side_effect = RuntimeError("captured")
+    report = case.report.to_json()
+    with pytest.raises(RuntimeError, match="captured"):
+        prepare_cover_consideration(
+            None,
+            cover,
+            "review_case_" + "t" * 64,
+            serialized=lambda call: call(),
+            retry=True,
+            snapshot=lambda: (report, "proposal", False),
+        )
+    cover.prepare_observation.assert_called_once_with(ANY, report, reask_failed=True)
+
+
+def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
+    case: _Case,
+) -> None:
+    """A reviewer save that moves only the access revision makes no
+    comparison out of date (#2289); a changed model does."""
+    dispatches: list[int] = []
+
+    def reviewer(*args: object) -> str:
+        dispatches.append(1)
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    revision = [7]
+    service = _revisioned_service(case, revision, reviewer)
+    case_id = "review_case_" + "r" * 64
+    first = service.ensure(case_id, case.report.to_json(), case.proposal)
+    reference = service.replay_reference
+
+    revision[0] = 8
+    assert service.replay_reference == reference
+    assert service.existing(case_id, case.report.to_json()) is not None
+    assert (
+        service.ensure(case_id, case.report.to_json(), case.proposal)[
+            "consideration_id"
+        ]
+        == first["consideration_id"]
+    )
+    assert json.loads(case.store.current[case_id])["reviewer_access_revision"] == 7
+    assert dispatches == [1]
+
+    changed = _revisioned_service(case, revision, reviewer, "example/other")
+    assert changed.replay_reference != reference
+    assert changed.existing(case_id, case.report.to_json()) is None
+    assert (
+        changed.ensure(case_id, case.report.to_json(), case.proposal)["supersedes_id"]
+        == first["consideration_id"]
+    )
+    assert dispatches == [1, 1]
+
+
+def test_preparation_asks_a_failed_answer_again_unless_the_owner_decided(
+    case: _Case,
+) -> None:
+    """A current comparison whose reviewer answer failed is reused by every
+    reader, and compared again only by preparation's ``reask_failed``, and
+    never once the owner decided on it (#2289)."""
+    answers = ["fail", "answer"]
+
+    def reviewer(*args: object) -> str:
+        if answers.pop(0) == "fail":
+            raise RuntimeError("contained reviewer exited")
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    service = _revisioned_service(case, [7], reviewer)
+    case_id = "review_case_" + "s" * 64
+    report = case.report.to_json()
+    failed = service.ensure(case_id, report, case.proposal)
+    assert failed["reviewer_status"] == "failed"
+    assert service.existing(case_id, report) is not None
+    assert service.ensure(case_id, report, case.proposal) == failed
+
+    case.store.decided.add(str(failed["consideration_id"]))
+    assert service.existing(case_id, report, reask_failed=True) is not None
+    assert service.ensure(case_id, report, case.proposal, reask_failed=True) == failed
+    assert answers == ["answer"]
+
+    case.store.decided.clear()
+    assert service.existing(case_id, report, reask_failed=True) is None
+    asked = service.ensure(case_id, report, case.proposal, reask_failed=True)
+    assert asked["reviewer_status"] == "completed"
+    assert asked["supersedes_id"] == failed["consideration_id"]
+    assert answers == []
+    # A completed answer is reused, whoever reads it.
+    assert service.existing(case_id, report, reask_failed=True) == asked
+
+
 class _Case:
     """The coupled service, store and clock a `setUp` used to carry."""
 
@@ -2188,13 +2457,28 @@ def test_a_verified_work_route_cover_never_gains_automatic_authority(
         assert offered["match_reason"] == "matched_book"
         assert repository.get_review_case_decisions(case_id) == ()
 
-        # Even a consideration claiming the cover selectable mints nothing.
+        # The policy elects nothing while the recording is not admitted (#2239).
         document = repository.current_cover_consideration_document(case_id)
         assert document is not None
         forged = json.loads(document)
         policy_report = json.loads(forged["policy_report_document"])
-        assert policy_report["owner_ready"] is True
-        assert policy_report["actual_target_state"] == "confirmed"
+        assert (
+            policy_report["status"],
+            policy_report["recommended_candidate_reference"],
+            policy_report["acceptable_candidate_references"],
+            policy_report["owner_ready"],
+            policy_report["actual_target_state"],
+        ) == ("abstained", None, [], False, "unknown")
+
+        # Even a consideration claiming the cover recommended and selectable
+        # mints nothing.
+        policy_report |= {
+            "status": "recommended",
+            "recommended_candidate_reference": offered["reference"],
+            "acceptable_candidate_references": [offered["reference"]],
+            "owner_ready": True,
+        }
+        forged["policy_report_document"] = json.dumps(policy_report)
         for row in forged["candidates"]:
             if row["incumbent"] is False:
                 row["selectable"] = True
@@ -3001,3 +3285,24 @@ def test_a_current_cover_whose_sources_name_another_book_is_held(
     assert fault_free["stage"]["issues"] == (
         ["current_contradicted"] if outcome == "hold" else []
     )
+
+
+def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
+    tmp_path,
+) -> None:
+    """The copy would share the current cover's identity, which is not confirmed,
+    so the undersized cover takes the confirmed candidate instead (#1363)."""
+    from tests.support.cover_producers import incumbent_identity
+
+    with incumbent_identity("plausible_match"):
+        policy = _policy_over(
+            tmp_path,
+            incumbent_size=(200, 300),
+            incumbent_duplicate_size=(1200, 1800),
+        )
+
+    assert (policy["stage"]["outcome"], policy["stage"]["reason"]) == (
+        "replace",
+        "below_floor",
+    )
+    assert policy["acceptable_candidate_references"] == [policy["stage"]["choice"]]

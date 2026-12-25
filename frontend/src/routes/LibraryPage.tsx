@@ -54,7 +54,7 @@ import { useOpenedWork } from '../openedWork'
 import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
 
-import type { ReviewField } from '../fieldDecision'
+import { completionRecorded, type ReviewField } from '../fieldDecision'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
@@ -64,6 +64,7 @@ import { ReviewKeys } from './ReviewKeys'
 import { useStaleCoverReview } from './StaleCoverReview'
 import { useCoverPrepareFailure } from '../coverChoices'
 import { FieldDecisionCanvas, ReloadCase } from './FieldDecisionCanvas'
+import { seriesSetAside } from '../recordingMatch'
 import { fieldDecisionMode, ownerOutcome } from '../fieldDecisionMode'
 import { PreparationDetail } from './PreparationDetail'
 import {
@@ -181,7 +182,11 @@ export default function LibraryPage({
   const activeFieldButton = useRef<HTMLButtonElement>(null)
   const fieldRail = useRef<HTMLElement>(null)
   const advanceFocus = useRef(false)
-  const advanceScroll = useRef<number | null>(null)
+  // The page position to keep when the open work shows another field: Safari
+  // shortens the page while the field's canvas is replaced, which moves it (#2590).
+  const advanceScroll = useRef<{ reviewCaseId: string; destination: string; top: number } | null>(
+    null,
+  )
   const advancePresentation = useRef<{
     destination: string
     source: string
@@ -249,7 +254,8 @@ export default function LibraryPage({
     }
   } | null>(null)
   const [completionInspection, setCompletionInspection] = useState<string | null>(null)
-  const [ownerCommand, setOwnerCommand] = useState<string | null>(null)
+  // By case: a command on another work leaves this one's status shown (#2527).
+  const [ownerCommands, setOwnerCommands] = useState<Readonly<Record<string, string | null>>>({})
   // What the owner is told on the case they were moved to when theirs was
   // superseded under them, and the case whose field heading takes focus (M4).
   const [ownerNotice, setOwnerNotice] = useState<{
@@ -291,6 +297,7 @@ export default function LibraryPage({
     changeAttentionSearch,
     submitSearch,
     expectAutomaticSelection,
+    searchRequestedFromRef,
   } = useLibrarySearchNavigation({ urlQuery, searchIdentity, navigate, revealWorkspace })
   const selectedReviewCaseId = search.preview ?? ''
   const [selectedWork, keepWork] = useOpenedWork(search.work, currentWorks)
@@ -532,7 +539,9 @@ export default function LibraryPage({
     onAdvance: async (field) => {
       const advancing = field !== selected?.destination
       advanceFocus.current = advancing
-      advanceScroll.current = advancing ? window.scrollY : null
+      advanceScroll.current = advancing
+        ? { reviewCaseId: selectedReviewCaseId, destination: field, top: window.scrollY }
+        : null
       const presented = advancing
         ? new Promise<void>((resolve) => {
             advancePresentation.current = {
@@ -576,7 +585,7 @@ export default function LibraryPage({
         setCompletionInspection(null)
         setComplete({
           id: selectedReviewCaseId,
-          fields: fields.filter((field) => field.humanDecision !== null),
+          fields: fields.filter(completionRecorded),
           priorAttention: new Set(
             // A retained rail is the previous search's queue, not a prefix of the next one.
             (activeQueueIndex < 0 || attention.isPlaceholderData
@@ -605,7 +614,7 @@ export default function LibraryPage({
           setOwnerNotice({
             caseId: successor,
             destination: command.destination,
-            text: 'Not recorded: the work changed. Review it again.',
+            text: 'Not recorded. The work changed. Review it again.',
           })
           // A pin pressed in the No change panel has no tab: the owner stays
           // on their field and the panel says it on the successor.
@@ -650,7 +659,7 @@ export default function LibraryPage({
   })
   const staleCoverNotice = staleCover.notice
   const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.attention ?? ''}:${search.preparation ?? ''}`
-  useRouteReadyFocus(routeIdentity, true)
+  useRouteReadyFocus(routeIdentity, true, searchRequestedFromRef)
   // Where focus was when the address chose a run: the page itself on arrival,
   // or the control that chose it.
   const preparationChosenFrom = useRef<Element | null>(null)
@@ -868,11 +877,16 @@ export default function LibraryPage({
       revealWorkspace.current = false
   }, [search.attention, search.preview, search.work, selectedDetailReady, selectedReadError])
   useLayoutEffect(() => {
-    if (advanceScroll.current === null) return
-    const top = advanceScroll.current
+    const kept = advanceScroll.current
+    if (kept === null) return
     advanceScroll.current = null
-    window.scrollTo({ top })
-  }, [selected?.destination])
+    if (
+      kept.reviewCaseId === selectedReviewCaseId &&
+      kept.destination === selected?.destination &&
+      window.scrollY !== kept.top
+    )
+      window.scrollTo({ top: kept.top })
+  }, [selected?.destination, selectedReviewCaseId])
   const automaticHandling = useAutomaticHandling(selected, selectedReviewCaseId)
   const attentionFocus = useAttentionRail(search.attention, {
     rail: attentionRail,
@@ -932,7 +946,7 @@ export default function LibraryPage({
       setComplete(null)
       setCompletionInspection(null)
     }
-    void navigate({
+    return navigate({
       resetScroll: !revealWorkspace.current && !(field && reviewCaseId === selectedReviewCaseId),
       search: (current) => {
         const next = { ...current, preview: reviewCaseId }
@@ -953,7 +967,7 @@ export default function LibraryPage({
     if (retained) return
     revealWorkspace.current = compactWidth()
     if (work.reviewCaseId) {
-      selectCase(work.reviewCaseId)
+      void selectCase(work.reviewCaseId)
       return
     }
     setComplete(null)
@@ -1018,6 +1032,8 @@ export default function LibraryPage({
       },
     })
   }
+  const setOwnerCommand = (key: string | null) =>
+    setOwnerCommands((current) => ({ ...current, [selectedReviewCaseId]: key }))
   const choose = (
     field: ReviewField,
     outcome: DecisionCommand['outcome'],
@@ -1297,19 +1313,21 @@ export default function LibraryPage({
                   void detail.refetch()
                 }}
               >
-                {/* The lock's sentence names Reload current case (#1584). */}
+                {/* The lock's sentence names Reload this work (#1584). */}
                 {controller.messageFor(search.field ?? selected?.destination ?? '') === undefined
                   ? 'Try again'
-                  : 'Reload current case'}
+                  : 'Reload this work'}
               </button>{' '}
             </p>
           ) : !detail.data.current ? (
             <div className="library-selection">
-              <h2>{displayedIdentity.title}</h2>
+              <h2>
+                <bdi>{displayedIdentity.title}</bdi>
+              </h2>
               {staleCoverNotice ?? (
                 <p role="alert">
-                  This review case is out of date. Choose the work again in Works to open the
-                  current one.
+                  This review is out of date. Choose the work again in Works to open the current
+                  one.
                 </p>
               )}
             </div>
@@ -1328,7 +1346,7 @@ export default function LibraryPage({
                 address={detail.data.target}
               />
               {detail.data.comparisonNotices.length ? (
-                <aside className="comparison-notice" aria-label="Provider comparison condition">
+                <aside className="comparison-notice" aria-label="Source notice">
                   {detail.data.comparisonNotices.map((notice) => (
                     <p key={notice}>{notice}</p>
                   ))}
@@ -1354,7 +1372,15 @@ export default function LibraryPage({
                 centreFieldRail={centreFieldRail}
                 onSelectField={(destination) => {
                   if (complete?.id === selectedReviewCaseId) setCompletionInspection(destination)
-                  selectCase(selectedReviewCaseId, destination)
+                  if (destination !== selected?.destination)
+                    advanceScroll.current = {
+                      reviewCaseId: selectedReviewCaseId,
+                      destination,
+                      top: window.scrollY,
+                    }
+                  selectCase(selectedReviewCaseId, destination).catch(() => {
+                    advanceScroll.current = null
+                  })
                 }}
                 onShowMore={() => {
                   setRevealFocusDestination(omittedFields[0]?.destination ?? null)
@@ -1391,13 +1417,13 @@ export default function LibraryPage({
                   }
                   inspect={(destination) => {
                     setCompletionInspection(destination)
-                    selectCase(selectedReviewCaseId, destination)
+                    void selectCase(selectedReviewCaseId, destination)
                   }}
                   reviewNextWork={() => {
                     if (!nextWork) return
                     setComplete(null)
                     setCompletionInspection(null)
-                    selectCase(nextWork.id, nextWork.destination, {
+                    void selectCase(nextWork.id, nextWork.destination, {
                       cursor: nextWork.attentionCursor,
                     })
                   }}
@@ -1409,6 +1435,7 @@ export default function LibraryPage({
                   mode={selectedMode}
                   reviewCaseId={selectedReviewCaseId}
                   mediaKind={detail.data.target.mediaKind}
+                  seriesSetAside={seriesSetAside(detail.data)}
                   controller={controller}
                   inspectingCompletion={complete?.id === selectedReviewCaseId}
                   backToCompletion={() => setCompletionInspection(null)}
@@ -1416,7 +1443,7 @@ export default function LibraryPage({
                   toggleChoiceEvidence={toggleChoiceEvidence}
                   choose={choose}
                   coverPrepareFailure={coverPrepareFailure}
-                  ownerCommand={ownerCommand}
+                  ownerCommand={ownerCommands[selectedReviewCaseId] ?? null}
                   setOwnerCommand={setOwnerCommand}
                   ownerNotice={ownerNotice}
                   automaticHandling={automaticHandling}
@@ -1424,7 +1451,7 @@ export default function LibraryPage({
                   reloading={detail.isFetching}
                 />
               ) : (
-                <p>This work has no fields requiring a decision.</p>
+                <p>Nothing to decide for this work.</p>
               )}
               {/* With no canvas on screen its Reload is offered here (#1346). */}
               {controller.reloadRequired &&
@@ -1476,11 +1503,11 @@ export default function LibraryPage({
                 ? !summary.isError
                   ? 'Counting works…'
                   : search.q
-                    ? `Matching: ${workCount(data?.counts.attention ?? 0)} needing a decision`
+                    ? `Matching: ${workCount(data?.counts.attention ?? 0)} needing you`
                     : 'Count unavailable'
                 : !search.q
-                  ? `${workCount(summaryAttention)} ${summaryAttention === 1 ? 'needs' : 'need'} a decision`
-                  : `Matching: ${(data?.counts.attention ?? 0).toLocaleString('en-US')} of ${workCount(summaryAttention)} needing a decision`
+                  ? `${workCount(summaryAttention)} ${summaryAttention === 1 ? 'needs' : 'need'} you`
+                  : `Matching: ${(data?.counts.attention ?? 0).toLocaleString('en-US')} of ${workCount(summaryAttention)} needing you`
           }
           attention={attention}
           attentionItems={attentionItems}
@@ -1489,6 +1516,7 @@ export default function LibraryPage({
           attentionHeading={attentionHeading}
           selected={selected}
           closeAttention={closeAttention}
+          clearSearch={() => runSearch('')}
           selectFromQueue={selectFromQueue}
           restartSentence={railRestartSentence}
         />

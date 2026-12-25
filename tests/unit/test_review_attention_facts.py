@@ -82,6 +82,8 @@ _PARENTS = {
     ),
     "cover_considerations": (("current_cover_considerations", "consideration_id"),),
     "automatic_cover_selections": (("automatic_cover_pointers", "selection_id"),),
+    # Why Automatic abstained, which an offer rule answers or not (#2252).
+    "shadow_decision_outcomes": (("shadow_outcome_field_facts", "outcome_set_id"),),
 }
 # A parent whose child's validation, not a foreign key, names it: the case's
 # chosen description names a decision of one half (#2038).
@@ -312,7 +314,7 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         "field fact insert",
         (("review_case_field_facts", "insert"),),
         lambda: run(
-            "INSERT INTO review_case_field_facts VALUES(?,?,?,?,?)", saved["field"]
+            "INSERT INTO review_case_field_facts VALUES(?,?,?,?,?,?)", saved["field"]
         ),
     )
     quiet = _quiet(connection, "isbn")
@@ -905,6 +907,27 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         "the pinned answer leaves the record",
         (("owner_field_answers", "delete"),),
         lambda: run(f"DELETE FROM owner_field_answers {key}", (pinned,)),
+    )
+    # A value changed in Audiobookshelf asks the quiet field
+    # again (ADR-0085, Amendment 7).
+    yield (
+        "a value changed in Audiobookshelf asks",
+        (("owner_library_edits", "insert"),),
+        lambda: run(
+            "INSERT INTO owner_library_edits(edit_id,connection_name,library_name,"
+            "item_id,destination,ordinal,basis_kind,basis_id,basis_version,"
+            "observed_version,observed_value_document,review_case_id,recorded_at) "
+            "SELECT ?,connection_name,library_name,item_id,'isbn',?,'write',"
+            "'plan',?,?,'\"Typed\"',review_case_id,1 "
+            "FROM current_review_case_lineages WHERE review_case_id=?",
+            (
+                "library_edit_" + _hex("edited"),
+                next_ordinal(connection),
+                "a" * 64,
+                "b" * 64,
+                pinned,
+            ),
+        ),
     )
 
 

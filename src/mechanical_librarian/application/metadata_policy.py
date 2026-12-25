@@ -12,7 +12,6 @@ from mechanical_librarian.application.review_cases import ReviewCaseError
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audiobook_corroboration import (
     owner_band_recordings,
-    recording_identity_decides,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
@@ -61,7 +60,7 @@ from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import (
     CONFLICT_REASONS,
     ShadowOutcomeSet,
-    audiobook_effect_route,
+    rich_fields_left_to_owner,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 
@@ -99,6 +98,21 @@ class PolicyContentionError(MetadataReportError):
             raise MetadataReportError("metadata policy contention is invalid")
         self.condition = condition
         super().__init__(message)
+
+
+class PolicyDraftNotFoundError(MetadataReportError):
+    """No policy has the identity asked for, which is not a store fault."""
+
+
+def _storable_text(value: object) -> bool:
+    """Text the store can hold: not empty, and with no lone surrogate."""
+    if type(value) is not str or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class AutomaticSafetyRepository(Protocol):
@@ -152,10 +166,8 @@ class AutomaticSafetyControls:
     def suspend(
         self, reason: str, updated_at: int, category: str | None = None
     ) -> AutomaticSafetyState:
-        if (
-            type(reason) is not str
-            or not reason
-            or (category is not None and (type(category) is not str or not category))
+        if not _storable_text(reason) or not (
+            category is None or _storable_text(category)
         ):
             raise MetadataPolicyApplicationError("automatic safety is invalid")
         current = self.state()
@@ -440,6 +452,19 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]: ...
 
 
+# Why Automatic leaves a value it could name to the owner, in the stored
+# outcome's own words. A file-stated ISBN is held until its record exists
+# (#2253).
+_LEFT_TO_OWNER_REASONS: Final = frozenset(
+    {
+        "automatic_unqualified",
+        "owner_link_unqualified",
+        "file_isbn_unqualified",
+        "file_page_isbn_unqualified",
+    }
+)
+
+
 def _cell(side: RichFieldPreview, setting: str) -> tuple[str, str | None]:
     """What the owner reads a policy doing to one field: what happens and the value.
 
@@ -464,7 +489,7 @@ def _cell(side: RichFieldPreview, setting: str) -> tuple[str, str | None]:
             else ("none", None)
         )
     # A value left to the owner, or a conflict left to them with none.
-    if side.reason == "automatic_unqualified" or (
+    if side.reason in _LEFT_TO_OWNER_REASONS or (
         side.outcome == "suggested" and side.desired_value in (None, "")
     ):
         return ("ask", desired if side.desired_value not in (None, "") else None)
@@ -543,11 +568,12 @@ def _outcome_fields(
     previews = []
     for destination, field in fields:
         outcome, target = outcomes.get(destination), targets[destination]
+        # A value only the owner's link supports is withheld and still offered.
+        link_only = outcome is not None and outcome.would_admit is not None
         desired = (
-            values.get(outcome.candidate_id)
+            values.get(outcome.candidate_id or outcome.would_admit or "")
             if outcome is not None
-            and outcome.candidate_id is not None
-            and outcome.disposition in {"candidate", "manual"}
+            and outcome.disposition in {"abstention", "candidate", "manual"}
             else None
         )
         # Review asks the owner to settle a conflict even with no value chosen.
@@ -560,7 +586,7 @@ def _outcome_fields(
         asked = conflict or (
             desired is not None
             and outcome is not None
-            and outcome.disposition == "manual"
+            and (outcome.disposition == "manual" or link_only)
         )
         previews.append(
             (
@@ -582,6 +608,8 @@ def _outcome_fields(
                     if settings[field] == "ignore"
                     else outcome.reason_code
                     if conflict and outcome is not None
+                    else "owner_link_unqualified"
+                    if asked and link_only and settings[field] == "automatic"
                     else "automatic_unqualified"
                     if asked and settings[field] == "automatic" and not owner_band
                     else None,
@@ -742,49 +770,32 @@ def _owner_reading(
     report: MetadataReport,
     proposal: ProposalSet,
 ) -> RichMetadataPreview:
-    """One work's rich preview as the owner reads it."""
-    preview = _kept_without_alternative(
-        compile_rich_metadata_preview(policy, report, proposal), proposal
-    )
-    if proposal.media_kind != "audiobook":
-        return preview
-    return replace(
-        preview,
-        fields=tuple(_left_to_owner(field, policy, report) for field in preview.fields),
-    )
+    """One work's rich preview as the owner reads it.
 
-
-def _left_to_owner(
-    field: RichFieldPreview, policy: ResolvedMetadataPolicy, report: MetadataReport
-) -> RichFieldPreview:
-    """Read a recording's write as left to the owner where its outcome is.
-
-    No value is written for an audiobook with no admitted recording, or one
-    only the owner's link keeps (#2220). Automatic never writes some series
-    changes either, such as one that only reorders the current list (#2230),
-    and that stays their reason whoever keeps the recording.
+    A change the stored outcome leaves to the owner is read as theirs, for its
+    reason (#2231). Beside a recording only their link keeps, what stops
+    Automatic is the link, so an offered change names no reason (#2220).
     """
-    setting = dict(policy.destinations)[field.field]
-    if field.outcome != "projected" or setting != "automatic":
-        return field
-    if (
-        field.field == "series"
-        and audiobook_effect_route(
-            report,
-            "series",
-            "series",
-            field.option,
-            field.current_value,
-            field.desired_value,
-            setting,
-            change_alone=True,
-        )[0]
-        != "automatic"
-    ):
-        return replace(field, outcome="suggested", reason="automatic_unqualified")
-    if not recording_identity_decides(report):
-        return replace(field, outcome="suggested", reason=None)
-    return field
+    preview = compile_rich_metadata_preview(policy, report, proposal)
+    left = rich_fields_left_to_owner(preview, policy, report, proposal)
+    return _kept_without_alternative(
+        replace(
+            preview,
+            fields=tuple(
+                replace(
+                    field,
+                    outcome="suggested",
+                    reason=left[field.field]
+                    if left[field.field] in _LEFT_TO_OWNER_REASONS
+                    else None,
+                )
+                if field.field in left
+                else field
+                for field in preview.fields
+            ),
+        ),
+        proposal,
+    )
 
 
 def _library_impact(
@@ -1181,7 +1192,7 @@ class PolicyNotebook:
 
     def read(self, policy_id: object) -> MetadataPolicyProfile:
         if type(policy_id) is not str or not policy_id.startswith("policy_"):
-            raise MetadataPolicyApplicationError("policy draft is unavailable")
+            raise MetadataPolicyApplicationError("policy draft is not found")
         try:
             profile = MetadataPolicyProfile.from_data(
                 json.loads(self._repository.get_metadata_policy_draft(policy_id))
@@ -1191,6 +1202,8 @@ class PolicyNotebook:
             return profile
         except MetadataPolicyApplicationError:
             raise
+        except PolicyDraftNotFoundError as error:
+            raise MetadataPolicyApplicationError("policy draft is not found") from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy draft is unavailable"
@@ -1458,6 +1471,14 @@ class PolicyNotebook:
             return self._repository.acknowledge_metadata_policy_transition(
                 transition_id, acknowledged_at
             )
+        except PolicyContentionError as error:
+            # The change was replaced, never existed, or is still running, so
+            # sending the same request again cannot succeed (#2579).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "policy transition is stale"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy transition is unavailable"

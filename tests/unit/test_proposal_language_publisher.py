@@ -917,6 +917,28 @@ def test_a_class_without_a_named_script_keeps_its_admitted_form() -> None:
     assert "en-Shui" == result.alternatives[0].value.value
 
 
+@pytest.mark.parametrize(
+    ("values", "name"),
+    ((("EN", "en"), "English"), (("En",), "English"), (("EN-US", "en-gb"), "English")),
+)
+def test_a_language_code_in_any_case_fills_its_display_name(values, name) -> None:
+    """#2251: a code in capitals or mixed case is that language."""
+    result = _language_result(None, *values)
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert 1 == len(result.alternatives)
+    assert name == result.alternatives[0].value.value
+
+
+@pytest.mark.parametrize("value", ("EN-SHUI", "en-shui", "EN-Shui"))
+def test_a_tag_without_a_name_is_written_in_canonical_case(value) -> None:
+    """#2251: evidence in any case is read, but only `en-Shui` is written."""
+    result = _language_result(None, value)
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert "en-Shui" == result.alternatives[0].value.value
+
+
 def test_a_current_display_name_is_preserved_exactly() -> None:
     result = _language_result("English", "en", "eng")
 
@@ -925,7 +947,10 @@ def test_a_current_display_name_is_preserved_exactly() -> None:
     assert ProposalAssessment.PRESERVES_TARGET is result.alternatives[0].assessment
 
 
-@pytest.mark.parametrize("current", ("en", "eng", "en-GB", "english", "ENGLISH"))
+@pytest.mark.parametrize(
+    "current",
+    ("en", "eng", "en-GB", "english", "ENGLISH", "EN", "En", "en-us", "EN-GB"),
+)
 def test_a_current_language_in_another_spelling_is_offered_its_name(current) -> None:
     result = _language_result(current, "en", "eng")
 
@@ -938,7 +963,13 @@ def test_a_current_language_in_another_spelling_is_offered_its_name(current) -> 
 
 @pytest.mark.parametrize(
     ("current", "values"),
-    (("fr", ("en",)), ("French", ("english",)), ("zh-Hant", ("zh-Hans",))),
+    (
+        ("fr", ("en",)),
+        ("French", ("english",)),
+        ("zh-Hant", ("zh-Hans",)),
+        ("NL", ("en",)),
+        ("nl", ("ENG",)),
+    ),
 )
 def test_a_current_language_of_another_class_is_never_respelled(
     current, values

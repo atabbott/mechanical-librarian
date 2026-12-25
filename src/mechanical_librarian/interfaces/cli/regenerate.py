@@ -1,4 +1,5 @@
-"""The container's argument vectors and `regenerate-derived`'s words.
+"""The container's argument vectors and start lines, and `regenerate-derived`'s
+words.
 
 The entrypoint accepts exactly three argument vectors (ADR-0108): none (the
 server), `regenerate-derived` and `regenerate-derived --retire-pending`.
@@ -60,6 +61,29 @@ REFUSALS = {
         "changed. Start the build that made it, or restore your backup of /data."
     ),
 }
+# The lines a start prints instead of a traceback (#2379). The reason stays
+# out of them, as for every other startup refusal. Settings it cannot read:
+CONFIGURATION_UNREADABLE = (
+    "Mechanical Librarian could not read its settings from /data/config.json "
+    "and did not start. Correct the file, then restart Mechanical Librarian."
+)
+SETUP_SETTINGS_UNREADABLE = (
+    "Mechanical Librarian could not read the settings it needs to start and "
+    "did not start. Check the file mounted at /run/secrets/review-bootstrap.json, "
+    "then restart Mechanical Librarian."
+)
+# A store-mode volume that is no install, setup or clean rebuild first boot
+# knows, and a /data that is not a folder the container's user owns:
+VOLUME_UNRECOGNISED = (
+    "Mechanical Librarian could not use what is in /data and did not start. "
+    "Restore your backup of /data, or on a new install empty /data, then "
+    "restart Mechanical Librarian."
+)
+VOLUME_UNUSABLE = (
+    "Mechanical Librarian did not start and changed nothing, because /data is "
+    "not a folder owned by user {uid}. Give that user the folder mounted at "
+    "/data, then restart Mechanical Librarian."
+)
 # Any other stop with nothing changed; nothing internal is ever printed.
 FAILED = (
     "Regeneration could not continue, so nothing was changed. Run "
@@ -151,6 +175,20 @@ REGENERATED_AS_LISTED = (
 INDEXES_UPDATED = (
     "Updated in place. Your answers, settings, write history and prepared work "
     "are kept, and no library will be read again. Start the server."
+)
+# A pending migration resets what it cannot keep (#2156): the command names
+# what, and the owner finishes the upgrade on the waiting page.
+RESETS = "Nothing was changed. This upgrade resets what it cannot keep:"
+RESET_KEEPS = "Your settings, write permissions, API keys and owner password are kept."
+RESET_FINISH = (
+    "Start the container, then finish the upgrade on its page with the owner "
+    "password. To keep everything as it is, start the previous build."
+)
+# After a saved run's own line, when it could not release the database: the
+# server's open recovers what is left (#2180).
+NOT_CLOSED = (
+    "regenerate-derived could not finish closing the database. Starting the "
+    "server finishes it."
 )
 
 
@@ -256,8 +294,9 @@ def _regenerated(outcome: Outcome) -> list[str]:
 
 def render(outcome: Outcome, write: Callable[[str], object]) -> int:
     """Print what happened, one line per call, and return the exit status:
-    0 regenerated, updated in place or nothing to do, 1 a refusal or a
-    report."""
+    0 regenerated, updated in place or nothing to do, 1 a refusal, a report
+    or a pending reset. A saved run that could not release the database adds one line
+    and is still 0 (#2180)."""
     lines: list[str]
     if outcome.kind == "refused":
         assert outcome.refusal is not None
@@ -279,10 +318,16 @@ def render(outcome: Outcome, write: Callable[[str], object]) -> int:
             [STILL_WAITING, *_waiting_lines(outcome.items)] if outcome.items else []
         )
         lines = [*waiting, *_reports(outcome, done=False), GO_AHEAD]
+    elif outcome.kind == "reset":
+        assert outcome.reset is not None
+        words = [f"  {word}" for word in outcome.reset.words]
+        lines = [RESETS, *words, RESET_KEEPS, RESET_FINISH]
     elif outcome.kind == "indexes_updated":
         lines = [INDEXES_UPDATED]
     else:
         lines = _regenerated(outcome)
+    if not outcome.closed:
+        lines.append(NOT_CLOSED)
     for line in lines:
         write(line + "\n")
     return (

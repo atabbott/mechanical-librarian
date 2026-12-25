@@ -13,11 +13,19 @@ Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
 Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
-amends preparation.
+amends preparation. Issue #2566 reads back, rather than closes, such a plan
+whose request may have reached Audiobookshelf: see item 4 of
+[Consent across policy activation](#consent-across-policy-activation).
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
 Issue #2200 amends reconciliation for a write kept across an upgrade: see
 [Read-back across an upgrade](#read-back-across-an-upgrade).
+Issue #2245 amends writes that stopped: see
+[Writes that stopped](#writes-that-stopped).
+
+[ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26) amends what
+a regeneration does to authority and waiting plans: see its [Effect on other
+decisions](0108-ledger-and-derived-state.md#effect-on-other-decisions).
 
 ## Context
 
@@ -87,8 +95,10 @@ connection is cleared and the decision is planned again into the same plan, rest
 to the state the stale interrupted with its attempt, claim token, and whole
 history, and every guard runs again in order. A withdrawn permission or field
 then stales through its own code. The third such re-plan of one decision is the
-last: the next connection stale is `connection_exhausted` and terminal, so a
-missing item stops instead of waiting forever. A decision that met the lost
+last: the next connection stale is `connection_exhausted`, so a missing item
+stops waiting for its connection; it is then tried again as a stopped write,
+and once its wait has passed it is its library's probe, so the lost connection
+clears when the service answers (#2245). A decision that met the lost
 connection before it had a plan waits the same way: its library's probe
 alternates between its waiting plans and that decision's own item, and once the
 connection is reached the decision is planned for the first time through every
@@ -173,6 +183,13 @@ library's write permission and the product then showed writes as calm.
    Preparation closes the same way, in the transaction that admits or retires
    a work, every plan of that work still waiting on a case other than its
    current one, since such a case can return only as a new episode (#1658).
+   A plan among these whose history reached `applying`, so that its request
+   may have reached Audiobookshelf, is not closed unread: in the same
+   transaction it moves to `reconciling` (`restart_readback`) with its read
+   pending and its authority withdrawn, and is reconciled as
+   [Read-back across an upgrade](#read-back-across-an-upgrade) says. It is
+   never sent again, and no other plan writes the field until that read
+   settles (#2566).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
 
@@ -234,7 +251,8 @@ nothing lifted it.
    pending decisions are planned. Each change keeps its three tries, counted
    at the claim as before this amendment, so a try whose last read before the
    write fails still counts; the hold only spaces them out, and only one
-   change is tried per lift while the answers continue.
+   change is tried per lift while the answers continue. Once a change has
+   stopped, each later round allows one send (#2245).
 6. A hold recorded before this amendment reads as the first step and lifts an
    hour after its last answer, on the first pass after the upgrade. A plan
    that a hold had already made stale before this amendment stays stale.
@@ -248,6 +266,46 @@ written (`not_applied`), or a third value. A lost connection keeps it waiting
 for its connection with no attempt limit and nothing recorded, and
 withdrawing authority or consent never closes it unread. It is never sent
 again.
+
+### Writes that stopped
+
+Amended by #2245, because a write that stopped after its tries kept its
+decision and nothing planned it again, so the field was never written and
+nothing said so.
+
+1. A write that stops after its last try, after three faults from the
+   service, on a failed backup check, on a refused permission or field, after
+   its third re-plan for a lost connection, or on an authority check while its
+   decision is still current and its case is still the work's current case, is
+   tried again. A cover is not: one whose write failed waits to be chosen
+   again.
+2. It is tried again on the curve of
+   [Server errors around a write](#server-errors-around-a-write): an hour after
+   it stopped, twice as long after each further stop, up to a day, then once a
+   day. Each round allows one send and every guard runs again at the claim.
+3. While the owner's own pause or suspension holds, a permission waits to be
+   restored, or the work has not been read with its current book link, the
+   write spends no rounds. Once the permission is restored, its stopped
+   writes are tried on the next pass.
+4. After 12 rounds the write stops trying and waits for the owner. Activity
+   offers Try again, which sends it once more; choosing the field again also
+   plans it. A round or a Try again runs only while the plan's history has
+   room for one more round's events within the 100 that Activity reads;
+   after that the write waits for the field to be chosen again.
+5. A description whose formatting cannot be written is not tried again,
+   because the same check refuses it each time. It waits for the owner at
+   once.
+6. This replaces "terminal" for `connection_exhausted` above: the missing item
+   still stops waiting for its connection, but is tried on this curve. A
+   removed item retires its case, and the try then stops on its authority.
+   A change still has its three tries before its first stop.
+7. A write stopped before this amendment is not tried again: the upgrade that
+   brings it regenerates derived state, which withdraws the old write's
+   authority, and the new build plans the field from its own decisions.
+8. A write that stopped because consent was withdrawn releases its decision,
+   as a lost connection's does, so granting consent again plans it under the
+   new consent, as [Consent across policy activation](#consent-across-policy-activation)
+   already describes.
 
 ## Consequences
 
@@ -270,3 +328,17 @@ proof that cannot be induced safely or repeatably through the service.
 The database remains pre-release exact-current under ADR-0013. No migration,
 release, deployment, tag, package publication, or production-service authority
 is created by this decision.
+
+## Amendment: there is no `verifying` state (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This corrects "Startup recovers only claimed, applying, verifying, or
+reconciling work". No plan has ever had a `verifying` state. Startup recovers
+`claimed`, `applying` and `reconciling` plans, and their persisted actions and
+cleanup obligations.
+
+A plan is in one of nine states: `planned`, `claimed`, `applying`,
+`reconciling`, `retryable`, `verified`, `stale`, `superseded` or `abandoned`.
+The record changes because the word was a mistake and adding the state would
+serve nothing. No owner decision was found on record before 2026-12-24.

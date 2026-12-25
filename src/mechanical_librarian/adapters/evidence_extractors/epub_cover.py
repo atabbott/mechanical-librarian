@@ -9,7 +9,9 @@ import sys
 import threading
 from dataclasses import dataclass
 
+from mechanical_librarian.adapters.child_confinement import protect_spawning_process
 from mechanical_librarian.adapters.evidence_extractors.process import (
+    _STDOUT_LIMIT,
     _minimal_environment,
     _stop,
 )
@@ -44,15 +46,41 @@ def _close_descriptor(descriptor: int) -> int:
     return -1
 
 
+def _drain_answer(
+    descriptor: int, answer: bytearray, process: subprocess.Popen[bytes]
+) -> None:
+    """Read the child's answer, at most one read past its bound.
+
+    A child that answers past the bound is stopped there, and the caller
+    refuses what was read.
+    """
+    while len(answer) <= _STDOUT_LIMIT:
+        try:
+            chunk = os.read(descriptor, 65_536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        answer.extend(chunk)
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
 def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCover:
     control_read = -1
     control_write = -1
     cover_read = -1
     cover_write = -1
+    answer_read = -1
+    answer_write = -1
     process: subprocess.Popen[bytes] | None = None
     reader: threading.Thread | None = None
     reader_started = False
+    answer_reader: threading.Thread | None = None
     cover = bytearray()
+    answer = bytearray()
     overflow = [False]
     try:
         if len(expected_digest) != 64 or any(
@@ -61,6 +89,7 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
             raise ValueError
         control_read, control_write = os.pipe()
         cover_read, cover_write = os.pipe()
+        answer_read, answer_write = os.pipe()
         context = json.dumps(
             {
                 "capability": "cover",
@@ -78,6 +107,7 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
             },
             separators=(",", ":"),
         ).encode()
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -92,7 +122,7 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
             ],
             pass_fds=(descriptor, control_read, cover_write),
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdout=answer_write,
             stderr=subprocess.DEVNULL,
             close_fds=True,
             env=_minimal_environment(),
@@ -102,6 +132,13 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
         )
         control_read = _close_descriptor(control_read)
         cover_write = _close_descriptor(cover_write)
+        answer_write = _close_descriptor(answer_write)
+        starting = threading.Thread(
+            target=_drain_answer, args=(answer_read, answer, process), daemon=True
+        )
+        starting.start()
+        # Joined in cleanup only once it has started.
+        answer_reader = starting
 
         def drain() -> None:
             while True:
@@ -122,11 +159,18 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
         reader = threading.Thread(target=drain)
         reader.start()
         reader_started = True
-        stdout, _ = process.communicate(context, timeout=_WALL_SECONDS)
+        process.communicate(context, timeout=_WALL_SECONDS)
         reader.join(timeout=1.0)
-        if process.returncode or reader.is_alive() or overflow[0]:
+        answer_reader.join(timeout=1.0)
+        if (
+            process.returncode
+            or reader.is_alive()
+            or answer_reader.is_alive()
+            or overflow[0]
+            or len(answer) > _STDOUT_LIMIT
+        ):
             raise ValueError
-        value = json.loads(stdout)
+        value = json.loads(bytes(answer))
         if type(value) is not dict:
             raise ValueError
         state_value = value["state"]
@@ -164,7 +208,12 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
         ):
             raise ValueError
         data = bytes(cover)
-        if not data or value["length"] != len(data) or len(data) > _MAX_COVER_BYTES:
+        if (
+            not data
+            or type(value["length"]) is not int
+            or value["length"] != len(data)
+            or len(data) > _MAX_COVER_BYTES
+        ):
             raise ValueError
         return DeclaredEpubCover(
             cover_source_id(CoverSourceKind.EPUB, value["identity"]),
@@ -181,7 +230,9 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
         OSError,
         ValueError,
         KeyError,
-        json.JSONDecodeError,
+        # An answer of the wrong shape, or nested past the parser's depth.
+        TypeError,
+        RecursionError,
     ):
         return DeclaredEpubCover(
             cover_source_id(CoverSourceKind.EPUB, "invalid"),
@@ -199,6 +250,10 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
                         pass
         control_read = _close_descriptor(control_read)
         cover_write = _close_descriptor(cover_write)
+        answer_write = _close_descriptor(answer_write)
+        if answer_reader is not None:
+            answer_reader.join(timeout=1.0)
+        answer_read = _close_descriptor(answer_read)
         if reader is not None and reader_started:
             reader.join(timeout=1.0)
             if reader.is_alive():

@@ -70,7 +70,7 @@ export const effectSummary = (field: ReviewField) => {
   if (advice?.selection) {
     if (advice.application_outcome === 'verified')
       return {
-        state: 'Applied and verified',
+        state: 'Written and checked',
         detail: 'Activity lists it.',
       }
     if (advice.application_outcome === 'no_change_required')
@@ -247,12 +247,12 @@ export const formattedNoWayBack = (field: ReviewField) =>
   field.restoreUnavailable === true
 // Said under the question, and when the store refuses a keep of it (#1424).
 export const formattedNoWayBackSentence =
-  'The earlier description has a link or formatting Mechanical Librarian can’t write, so restore it in Audiobookshelf.'
+  'The earlier description has a link or formatting Mechanical Librarian cannot write, so restore it in Audiobookshelf.'
 // Why a field this case wrote offers no way back to the value it read, said
 // under the question (#1523, #1424).
 export const noWayBackSentence = (field: ReviewField) =>
   noWayBack(field)
-    ? `The ${destinationPhrase(field.destination)} ${destinationIsPlural(field.destination) ? 'were' : 'was'} empty before your change, and ${destinationIsPlural(field.destination) ? 'they' : 'it'} can’t be emptied.`
+    ? `The ${destinationPhrase(field.destination)} ${destinationIsPlural(field.destination) ? 'were' : 'was'} empty before your change, and ${destinationIsPlural(field.destination) ? 'they' : 'it'} cannot be emptied.`
     : formattedNoWayBack(field)
       ? formattedNoWayBackSentence
       : null
@@ -338,6 +338,12 @@ export const recordedAnswer = (field: ReviewField, pinShown: boolean) => {
     value: formatted ?? decisionValue(field),
   }
 }
+
+// What Review complete lists: the owner's decisions, and an adviser's
+// description the owner chose, which is recorded as its selection and may
+// have no decision beside it. One Automatic chose is not the owner's (#2227).
+export const completionRecorded = (field: ReviewField) =>
+  field.humanDecision !== null || authoredOwnerRecorded(field)
 
 export const completionOutcome = (field: ReviewField) =>
   authoredOwnerRecorded(field)

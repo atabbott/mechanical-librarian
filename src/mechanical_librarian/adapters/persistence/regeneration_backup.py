@@ -3,7 +3,8 @@ cover files, its day and its delete (ADR-0108, #2164, #2187).
 
 The command keeps its verified copy in `regeneration-backup` beside the
 database, and beside it `epoch-<n>.files`, the cover files in the artifact
-store and the retained-cover store when the copy was taken. While a copy is
+store and, of the retained-cover store, only the originals the copy can still
+put back, when the copy was taken (#1418). While a copy is
 kept, the copy and those stores are a pair: the artifact sweep keeps every
 file a held copy's list names and retained-cover removals skip those
 originals, for every caller; a copy without a readable list keeps every
@@ -155,16 +156,25 @@ def _names_in(parent: int, *path: str, pattern: re.Pattern[str]) -> list[str]:
             os.close(descriptor)
 
 
-def restore_point_list(parent_descriptor: int, taken_at: int) -> bytes:
+def restore_point_list(
+    parent_descriptor: int, taken_at: int, retained_in_use: frozenset[str]
+) -> bytes:
     """The list a copy taken now keeps beside it: the cover files in the
-    artifact store and the retained-cover store under the database's folder,
-    as the sweep and the removals name them. An `OSError` means no list."""
+    artifact store, as the sweep names them, and the originals in the
+    retained-cover store that the copy can still put back. An original the
+    copy has already released is left out: restoring the copy would only
+    remove it again, and naming it would hold it through every later copy
+    (#1418). An `OSError` means no list."""
     document = {
         "artifacts": _names_in(parent_descriptor, "artifacts", pattern=_ARTIFACT),
         "format": _LIST_FORMAT,
-        "retained": _names_in(
-            parent_descriptor, "private", "retained-covers", pattern=_RETAINED
-        ),
+        "retained": [
+            name
+            for name in _names_in(
+                parent_descriptor, "private", "retained-covers", pattern=_RETAINED
+            )
+            if name in retained_in_use
+        ],
         "taken_at": taken_at,
     }
     return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
@@ -289,6 +299,19 @@ def restore_point_revision(parent_descriptor: int) -> str | None:
     if not backup_held(parent_descriptor):
         return None
     return _revision(parent_descriptor)
+
+
+def restore_point_holds(parent_descriptor: int, epoch: int) -> bool:
+    """Whether the restore point still holds the copy taken at `epoch`,
+    `epoch-<epoch>.sqlite3` (#2195); False when nothing is kept, or the
+    folder cannot be read as one the command keeps."""
+    if not backup_held(parent_descriptor):
+        return False
+    try:
+        with _opened_folder(parent_descriptor) as directory:
+            return f"epoch-{epoch}.sqlite3" in held_copies(directory)
+    except (OSError, RegenerationRefusal):
+        return False
 
 
 @dataclass(frozen=True)
@@ -518,6 +541,7 @@ __all__ = [
     "lapse_restore_point",
     "list_name",
     "restore_point_deletes_at",
+    "restore_point_holds",
     "restore_point_list",
     "restore_point_revision",
 ]

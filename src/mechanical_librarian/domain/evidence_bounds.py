@@ -39,11 +39,17 @@ _FORBIDDEN_CODEPOINTS = re.compile(
 # The same set's ASCII members: for ASCII text it decides exactly what the
 # whole class does, at a fraction of the scan (#1202).
 _FORBIDDEN_ASCII_CODEPOINTS = re.compile("[\x00-\x1f\x7f]")
+# The last alternative is a URL that carries its credentials: a scheme, `://`,
+# then `user:password@`.  A run of scheme characters is entered only at its
+# first character and its quantifiers never give back, so each text is read in
+# one pass; it matches the texts the plain form matched
+# (tests/unit/test_evidence_bounds.py holds the two equal).
 _CREDENTIAL_PATTERN = re.compile(
     r"(?i)(?:"
     r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+"
     r"|\b(?:sk-(?:proj-)?[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{10,}|akia[0-9a-z]{12,})\b"
-    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"
+    r"|(?<![a-z0-9+.-])(?:[0-9+.-]|(?<=\w)[a-z])*+"
+    r"\b[a-z][a-z0-9+.-]*+://[^/\s:@]+:[^/\s@]+@"
     r")"
 )
 _BARE_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+([a-z0-9._~+/=-]{8,})(?=\s|$)")
@@ -103,6 +109,13 @@ def validate_text(value: object, label: str, maximum: int) -> str:
     return value
 
 
+def has_forbidden_codepoints(value: str) -> bool:
+    """Whether `value` holds a control, bidirectional or other codepoint that
+    `validate_text` refuses."""
+    pattern = _FORBIDDEN_ASCII_CODEPOINTS if value.isascii() else _FORBIDDEN_CODEPOINTS
+    return pattern.search(value) is not None
+
+
 def validate_code(value: object, label: str) -> str:
     text = validate_text(value, label, MAX_CODE_LENGTH)
     if any(
@@ -116,6 +129,19 @@ def validate_code(value: object, label: str) -> str:
 def validate_projection_text(value: object, label: str, maximum: int) -> str:
     text = validate_text(value, label, maximum)
     return _validate_projection_safety(text, label)
+
+
+def validate_source_description(value: object, label: str, maximum: int) -> str:
+    """Admit a source's plain-text description, whose line breaks are kept.
+
+    Each line break is a single line feed (accepted 2026-12-25, #2637). The
+    text is held to the same checks as any other source value, read with a
+    space where each line ends, so a break admits nothing a space would not.
+    """
+    if type(value) is not str:
+        raise EvidenceValueError(f"{label} must be non-empty trimmed text")
+    validate_projection_text(value.replace("\n", " "), label, maximum)
+    return value
 
 
 def validate_incumbent_description(value: object, label: str, maximum: int) -> str:
@@ -160,9 +186,15 @@ def validate_formatted_description(value: object, label: str, maximum: int) -> s
     It passes the incumbent description checks, which also read it with its
     tags removed, carries at least one tag, and every tag it carries is a
     bare tag of the closed set: no other `<` or `>` is left once they are
-    removed, since the copy's text is escaped.
+    removed, since the copy's text is escaped. Every character reference
+    decodes, so `formatted_description_text` never fails on an admitted copy.
     """
     text = validate_incumbent_description(value, label, maximum)
+    try:
+        formatted_description_text(text)
+    except ValueError as error:
+        # Python reads no decimal reference of thousands of digits (#2495).
+        raise EvidenceValueError(f"{label} is not a formatted copy") from error
     bare = _FORMATTED_TAG_PATTERN.sub("", text)
     if bare == text or "<" in bare or ">" in bare or not _well_nested(text):
         raise EvidenceValueError(f"{label} is not a formatted copy")
@@ -354,8 +386,38 @@ def replace_forbidden_codepoints(value: str) -> str:
     return _FORBIDDEN_CODEPOINTS.sub(REPLACEMENT_CHARACTER, value)
 
 
+def is_source_text_sentinel(value: str) -> bool:
+    """`value` reads as the marker that stands for withheld source text."""
+    return _SOURCE_TEXT_SENTINEL.fullmatch(value) is not None
+
+
+# The fixed contributor roles a book's own evidence names
+# (opening-ebook-evidence.md). A contributor keeps all of them, joined with
+# `+`, which can pass the free-text role bound: every one is 94 characters.
+BIBLIOGRAPHIC_ROLES = frozenset(
+    {
+        "author",
+        "editor",
+        "translator",
+        "illustrator",
+        "foreword",
+        "designer",
+        "photographer",
+        "cartographer",
+        "adapter",
+        "other",
+    }
+)
+
+
+def _joined_bibliographic_roles(value: str) -> bool:
+    roles = value.split("+")
+    return len(set(roles)) == len(roles) and set(roles) <= BIBLIOGRAPHIC_ROLES
+
+
 def validate_role_projection(value: object, label: str = "contributor role") -> str:
-    """Accept a bounded public role or one exact source-text sentinel."""
+    """Accept a bounded public role, distinct fixed roles joined with `+`,
+    or one exact source-text sentinel."""
 
     if type(value) is not str:
         raise EvidenceValueError(f"{label} must be text")
@@ -363,6 +425,8 @@ def validate_role_projection(value: object, label: str = "contributor role") -> 
         return value
     if _SOURCE_TEXT_SENTINEL_PREFIX.match(value):
         raise EvidenceValueError(f"{label} has a malformed source-text sentinel")
+    if _joined_bibliographic_roles(value):
+        return value
     return validate_projection_text(value, label, 64)
 
 

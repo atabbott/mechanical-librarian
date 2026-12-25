@@ -1126,6 +1126,8 @@ class CoverConsiderationStore(Protocol):
         self, review_case_id: str, limit: int = 50
     ) -> tuple[dict[str, object], ...]: ...
 
+    def cover_consideration_decided(self, consideration_id: str) -> bool: ...
+
 
 ReviewRunner = Callable[
     [bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]], str
@@ -1310,7 +1312,9 @@ class CoverConsiderationService:
             None if self._reviewer_identity is None else self._reviewer_identity()
         )
         result = policy.reference, self._replay_reference(identity, policy, level)
-        if self._policy is not policy or self._level is not level:
+        # By value: a Settings save that leaves the policy alone still publishes
+        # a new, equal one, and nothing captured here has moved (#2627).
+        if self._policy != policy or self._level is not level:
             raise CoverConsiderationError("stale")
         return result
 
@@ -1354,8 +1358,11 @@ class CoverConsiderationService:
             "schema_version": SCHEMA_VERSION,
             "work_identity_level": level.value,
         }
+        # The access revision is not a member (#2289): a save that leaves the
+        # cover observer's engine, model and profile as they were makes no
+        # comparison out of date. The ADR-0062 fence still binds each
+        # observation to its revision through `ensure` and the store.
         if dynamic_identity is not None:
-            value["reviewer_access_revision"] = dynamic_identity[0]
             value["reviewer_engine"] = dynamic_identity[1]
             value["reviewer_model"] = dynamic_identity[2]
         if self._reviewer_unavailable_reason is not None:
@@ -1379,7 +1386,11 @@ class CoverConsiderationService:
         )
 
     def existing(
-        self, review_case_id: str, report_document: str
+        self,
+        review_case_id: str,
+        report_document: str,
+        *,
+        reask_failed: bool = False,
     ) -> dict[str, object] | None:
         report = MetadataReport.from_json(report_document)
         provider_fetching = self._provider_fetching(report)
@@ -1391,7 +1402,18 @@ class CoverConsiderationService:
                 provider_fetching=provider_fetching,
             ),
         )
-        return None if document is None else self._project(document, current=True)
+        if document is None or (reask_failed and self._asked_again(document)):
+            return None
+        return self._project(document, current=True)
+
+    def _asked_again(self, document: str) -> bool:
+        """Whether preparation asks the reviewer again rather than reuse this
+        current comparison (#2289): its reviewer answer failed, and the owner
+        has not decided on it."""
+        value = json.loads(document)
+        return value["reviewer_failure"] is not None and not (
+            self._store.cover_consideration_decided(str(value["consideration_id"]))
+        )
 
     def latest_id(self, review_case_id: str) -> str | None:
         document = self._store.latest_cover_consideration_document(review_case_id)
@@ -1424,9 +1446,10 @@ class CoverConsiderationService:
             return None
 
     def prepare_observation(
-        self, review_case_id: str, report_document: str
+        self, review_case_id: str, report_document: str, *, reask_failed: bool = False
     ) -> _ObservationRequest:
-        """Capture bounded observer inputs while mutable product state is serialized."""
+        """Capture bounded observer inputs while mutable product state is
+        serialized. With ``reask_failed`` a failed answer is not reused."""
         report = MetadataReport.from_json(report_document)
         packet = self._packet(report_document, report)
         if packet is None or report.file.format in AUDIO_FILE_FORMATS:
@@ -1441,6 +1464,7 @@ class CoverConsiderationService:
             packet.document,
             report,
             None if self._reviewer_identity is None else self._reviewer_identity(),
+            reuse_failure=not reask_failed,
         )
         if reused is not None:
             return _ObservationRequest(
@@ -1534,6 +1558,8 @@ class CoverConsiderationService:
         packet_document: str,
         report: MetadataReport,
         dynamic_identity: tuple[int, str, str, bytes] | None,
+        *,
+        reuse_failure: bool = True,
     ) -> _ReviewerEvidence | None:
         """The case's stored observer output, when only the level changed (#1355).
 
@@ -1543,7 +1569,8 @@ class CoverConsiderationService:
         observer contract, profile, reviewer identity and policy. Only identity
         and policy adjudication then run again, and no reviewer request is
         made, whatever the stored reviewer status was, unless providers were
-        still fetching when it was made.
+        still fetching when it was made, or its answer failed and preparation
+        asks a failed answer again (not ``reuse_failure``, #2289).
         """
         previous = self._store.latest_cover_consideration_document(review_case_id)
         if previous is None:
@@ -1566,6 +1593,7 @@ class CoverConsiderationService:
             or value["packet_document"] != packet_document
             or value["replay_reference"]
             != self._replay_reference(dynamic_identity, self._policy, saved_level)
+            or (not reuse_failure and value["reviewer_failure"] is not None)
         ):
             return None
         replay_reference = self._replay_reference(
@@ -1584,7 +1612,11 @@ class CoverConsiderationService:
             cast("str | None", value["reviewer_engine"]),
             cast("str | None", value["reviewer_model"]),
             self._reviewer_profile if dynamic_identity is None else dynamic_identity[3],
-            cast("int | None", value["reviewer_access_revision"]),
+            # The replay reference no longer names the access revision
+            # (#2289), so an answer kept across a save that left the observer
+            # as it was is bound to the live revision; a later save is still
+            # refused by the fence.
+            None if dynamic_identity is None else dynamic_identity[0],
             replay_reference,
         )
 
@@ -1772,6 +1804,7 @@ class CoverConsiderationService:
         *,
         retry: bool = False,
         reviewer_evidence: _ReviewerEvidence | None = None,
+        reask_failed: bool = False,
     ) -> dict[str, object]:
         report = MetadataReport.from_json(report_document)
         provider_fetching = self._provider_fetching(report)
@@ -1800,7 +1833,9 @@ class CoverConsiderationService:
             existing = self._store.current_cover_consideration(
                 review_case_id, replay_digest
             )
-            if existing is not None:
+            if existing is not None and not (
+                reask_failed and self._asked_again(existing)
+            ):
                 return self._project(existing, current=True)
 
         previous = self._store.latest_cover_consideration_document(review_case_id)
@@ -1817,6 +1852,7 @@ class CoverConsiderationService:
             previous_id,
             reviewer_evidence,
             provider_fetching,
+            reask_failed,
         )
         persisted = self._store.record_cover_consideration(
             document,
@@ -1849,9 +1885,11 @@ class CoverConsiderationService:
         supersedes_id: str | None,
         reviewer_evidence: _ReviewerEvidence | None,
         provider_fetching: bool,
+        reask_failed: bool,
     ) -> tuple[str, bool]:
         """The consideration's document, and whether the reviewer was sent
-        its question live."""
+        its question live; with ``reask_failed`` a failed answer is not
+        reused."""
         packet = self._packet(report_document, report)
 
         evidence = reviewer_evidence
@@ -1877,6 +1915,7 @@ class CoverConsiderationService:
                     None
                     if self._reviewer_identity is None
                     else self._reviewer_identity(),
+                    reuse_failure=not reask_failed,
                 ) or self._observe_packet(replay_digest, packet)
             observation_document = evidence.observation_document
             reviewer_status = evidence.reviewer_status

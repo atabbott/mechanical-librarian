@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Callable, Literal, Protocol, cast
 
@@ -165,6 +166,9 @@ class FieldEffectRepository(Protocol):
         failure: str | None = None,
     ) -> FieldEffectOperation: ...
     def set_field_effect_paused(self, paused: bool, changed_at: int) -> None: ...
+    def retry_stopped_field_effect(
+        self, plan_id: str, changed_at: int
+    ) -> FieldEffectOperation: ...
     def field_effect_paused(self) -> bool: ...
     def revoke_field_effect_authority(
         self, decision_id: str, changed_at: int
@@ -659,6 +663,16 @@ class GuardedFieldApplication:
             return None
         return plan
 
+    def retry_stopped(self, plan_id: str) -> FieldEffectOperation:
+        """Make a write that stopped trying retryable for one more send.
+
+        The owner asks for it from Activity once the write has stopped
+        `FIELD_EFFECT_RETRY_ROUNDS` times; the scheduler sends it through
+        every guard, and a failure stops it again at once (#2245). Any other
+        write is refused as `not_retryable`.
+        """
+        return self._repository.retry_stopped_field_effect(plan_id, self._clock())
+
     def apply(
         self, plan_id: str, affected_review_case_ids: set[str] | None = None
     ) -> FieldEffectOperation:
@@ -746,9 +760,16 @@ class GuardedFieldApplication:
             # unchanged so a pause, revocation, suspension, or storage fault is
             # never reported to callers or history as a lost race.
             self._discard_cover_capture(plan)
-            raise GuardedApplicationError(
-                error.code if isinstance(error, FieldEffectError) else "claim_failed"
-            ) from error
+            code = error.code if isinstance(error, FieldEffectError) else "claim_failed"
+            # Automatic paused or suspended since the guards ran: the claim
+            # refused its authority (a description's as its binding), and the
+            # plan waits unclaimed, as selection now passes it by. A fault
+            # reading that leaves the claim's own refusal standing.
+            if code in {"authority", "authority_binding"}:
+                with suppress(FieldEffectError):
+                    if self._repository.field_effect_deferred(plan.plan_id):
+                        code = "deferred"
+            raise GuardedApplicationError(code) from error
         return self._execute_claimed(operation, affected_review_case_ids)
 
     def _discard_cover_capture(self, plan: FieldEffectPlan) -> None:
@@ -922,6 +943,9 @@ class GuardedFieldApplication:
                 )
                 self._recover_cleanup(result)
                 return result
+            # A change whose work's book link changed meanwhile, or one
+            # Automatic decided whose work was read again, is kept, not
+            # ended: it waits, and meets every guard again (#2246, #2325).
             if (
                 all(
                     self._authority.current(member.authority)
@@ -933,8 +957,8 @@ class GuardedFieldApplication:
                     for member in (operation.plan, operation.plan.subtitle_plan())
                     if member is not None
                 )
-                and operation.attempt < 3
-            ):
+                or self._repository.field_effect_deferred(plan_id)
+            ) and operation.attempt < 3:
                 return self._repository.complete_field_effect_reconciliation(
                     plan_id, "retryable", "not_applied", self._clock()
                 )
@@ -1147,9 +1171,10 @@ class GuardedFieldApplication:
     ) -> FieldEffectOperation | None:
         """Evaluate current guards in their fixed order without claiming."""
         plan = operation.plan
-        # Authority withdrawn only for now, by a posture outside Automatic or
-        # a case retired until it returns as itself, is not consumed as a
-        # stale: the plan waits, unclaimed, for the ordinary guards (#1568).
+        # Authority withdrawn only for now, by a posture outside Automatic, a
+        # case retired until it returns as itself, a book link not read yet
+        # or a new report not admitted yet, is not consumed as a stale: the
+        # plan waits, unclaimed, for the ordinary guards (#1568, #2246, #2325).
         if self._repository.field_effect_deferred(plan.plan_id):
             raise GuardedApplicationError("deferred")
         if self._repository.field_effect_restore_refused(plan):
@@ -1215,6 +1240,10 @@ class GuardedFieldApplication:
             if capability.digest != member.capability_digest:
                 return self._stale(operation, "capability")
             if not self._authority.current(member.authority):
+                # It may have been withdrawn only for now since the first
+                # guard, while the capability was observed.
+                if self._repository.field_effect_deferred(plan.plan_id):
+                    raise GuardedApplicationError("deferred")
                 # Reclassifying under another Book matching level retires the
                 # old consideration's authority too; name the cause (#1355).
                 return self._stale_unless_landed(

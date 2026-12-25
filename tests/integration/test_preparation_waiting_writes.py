@@ -10,8 +10,8 @@ good. Preparation therefore closes it in the transaction that admits or retires
 the work, with a cover's cleanup. A write on the work's current case, including
 one that returned as itself, keeps waiting and is still written once. A
 scheduled search that changes nothing moves the work past nothing, and one
-that changes the proposals moves on exactly as a requested refresh does
-(ADR-0102).
+that changes the proposals, or read a book link the owner changed while it was
+queued, moves on exactly as a requested refresh does (ADR-0102).
 
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases build the same pipeline
@@ -38,7 +38,11 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     next_research_slot,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.field_effects import TargetEffectResult
+from mechanical_librarian.application.field_effects import (
+    GuardedApplicationError,
+    TargetEffectResult,
+    TargetServiceUnavailable,
+)
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineRepository,
@@ -61,17 +65,19 @@ from tests.integration.test_policy_activation_waiting_writes import (
     _activate_cover_policy,
     _cover_case,
     _cover_lane,
-    _FieldLane,
-    _owner_decision_id,
     _reopen_fields,
 )
 from tests.support.author_evidence import author_report
 from tests.support.owner_field_record import hold_root
+from tests.support.owner_links import WORK_LINK, read_under, set_link
 from tests.support.owner_values import rewritten
 from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import library as library
 from tests.support.prepared_library import prepared
+from tests.support.waiting_writes import FieldLane as _FieldLane
+from tests.support.waiting_writes import decision_plans as _decision_plans
+from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
 from tests.unit.test_record_lookup import _Hardcover, _hc_book
 from tests.unit.test_record_lookup import _prepare as _record_prepare
 from tests.unit.test_record_lookup import _store as _record_store
@@ -79,7 +85,6 @@ from tests.unit.test_unmatched_recording_research import _restamped
 from tests.unit.test_waiting_plan_identity import (
     _cleanup,
     _CoverLane,
-    _decision_plans,
     _signals,
     _waiting_cover,
 )
@@ -251,6 +256,78 @@ def test_a_rescan_that_replaces_the_case_closes_a_waiting_field_write(
         case_after,
     )
     _assert_field_closed(library, lane, decision_id, waiting_id)
+    _reopen_fields(library, tmp_path)
+
+
+def _pass(lane: _FieldLane, library: _Library) -> None:
+    """One later pass of the write worker; a refused claim ends it."""
+    library.now[0] += 1
+    lane.scheduler.wake()
+    try:
+        lane.scheduler._run_until_idle()
+    except GuardedApplicationError:
+        pass
+
+
+def test_a_rescan_that_replaces_the_case_reads_back_a_sent_field_write(
+    library: _Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that may have landed is read back, not closed unread (#2566).
+
+    Its request reached Audiobookshelf, the answer was lost, and the
+    connection with it, so it waits as `stale`; the rescan then moves the
+    work to another case.
+    """
+    decision_id = _owner_decision_id(library)
+    lane = _FieldLane(library, tmp_path)
+    library.now[0] = 13
+    lane.scheduler.schedule()
+    ((plan_id, _, _),) = _decision_plans(library.root, decision_id)
+    lane.target.seed(lane.scheduler._repository.get_field_effect(plan_id).plan)
+    lane.target.ambiguous_next = "desired"
+    reachable = [True]
+    read, apply = lane.target.read, lane.target.apply
+
+    def unreachable_read(plan: FieldEffectPlan) -> Any:
+        if not reachable[0]:
+            raise TargetServiceUnavailable("connection", "connection_unavailable")
+        return read(plan)
+
+    def lost(plan: FieldEffectPlan) -> TargetEffectResult:
+        result = apply(plan)
+        reachable[0] = reachable[0] and plan.plan_id != plan_id
+        return result
+
+    lane.target.read = unreachable_read  # type: ignore[method-assign]  # reason: the lost connection after the send is the seam under test.
+    lane.target.apply = lost  # type: ignore[method-assign]  # reason: only the first send loses its answer and the connection.
+    _pass(lane, library)
+    lane.capability.category = "connection_unavailable"
+    _pass(lane, library)
+    assert _decision_plans(library.root, decision_id) == [(plan_id, *_WAITING)]
+    case_before = library.case_id()
+    monkeypatch.setattr(
+        library.pipeline,
+        "_extract",
+        _publishing(rewritten(library.report, title="Another title")),
+    )
+
+    _rescan(library, 30)
+
+    assert library.case_id() != case_before
+    assert _decision_plans(library.root, decision_id) == [
+        (plan_id, "reconciling", "restart_readback")
+    ]
+    for _ in range(3):
+        _pass(lane, library)
+    assert _decision_plans(library.root, decision_id) == [
+        (plan_id, "reconciling", "restart_readback")
+    ]
+    reachable[0] = True
+    lane.capability.category = "allowed"
+    for _ in range(4):
+        _pass(lane, library)
+    assert _decision_plans(library.root, decision_id) == [(plan_id, "verified", None)]
+    assert lane.sent.count(plan_id) == 1
     _reopen_fields(library, tmp_path)
 
 
@@ -644,6 +721,7 @@ def _search_again(
     monkeypatch: pytest.MonkeyPatch,
     *,
     scheduled: bool,
+    while_queued: Callable[[], None] = lambda: None,
 ) -> int:
     """Prepare the unchanged work again: at its slot, or on a refresh request."""
     work_id = str(_work(library)[0])
@@ -665,6 +743,7 @@ def _search_again(
         2,
     )
     library.now[0] = at
+    while_queued()
     library.drain()
     return at
 
@@ -717,6 +796,67 @@ def test_a_scheduled_search_that_changes_nothing_keeps_the_waiting_write(
     assert library.root.get(again.report_id)
     lane.reconnect()
     assert lane.sent == [waiting_id]
+    _reopen_fields(library, tmp_path)
+
+
+@pytest.mark.parametrize("owner", [False, True], ids=["automatic", "owner"])
+def test_a_search_queued_before_the_link_changed_ends_the_waiting_change(
+    library: _Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: bool
+) -> None:
+    """The owner links the book while its search is queued. The planned change
+    waits for that reading, then closes unsent though the search proposes the
+    same, and what the new case decides is written once (#2246, ADR-0104)."""
+    if owner:
+        _owner_decision_id(library)
+    else:
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("authors",), 12
+        )
+    lane = _FieldLane(library, tmp_path)
+    # Beside preparation, as installed, so an owner's answer is carried once
+    # the closed change no longer defers it (ADR-0108).
+    lane.scheduler._scan_progress = lambda *_: None
+    library.now[0] = 13
+    lane.scheduler.schedule()
+    case_before = library.case_id()
+
+    def operations() -> list[FieldEffectOperation]:
+        return [
+            FieldEffectOperation.from_json(document)
+            for (document,) in library.root._connection.execute(
+                "SELECT document FROM field_effects ORDER BY rowid"
+            )
+        ]
+
+    (planned,) = operations()
+    origin = "human" if owner else "automatic_policy"
+    assert (planned.state, planned.plan.authority.origin) == ("planned", origin)
+    lane.target.seed(planned.plan)
+
+    def link_the_book() -> None:
+        set_link(library.root._connection, library.report, WORK_LINK)
+        lane.reconnect()
+        assert (operations(), lane.sent) == ([planned], [])
+
+    _search_again(
+        library,
+        read_under(_restamped(library.report, 1), WORK_LINK),
+        monkeypatch,
+        scheduled=True,
+        while_queued=link_the_book,
+    )
+    assert library.case_id() != case_before
+    lane.reconnect()
+
+    closed, written = operations()
+    assert closed.plan == planned.plan
+    assert (closed.state, closed.failure) in {
+        ("stale", "authority"),
+        ("superseded", "authority_superseded"),
+    }
+    assert written.plan.authority.review_case_id == library.case_id()
+    assert written.plan.authority.origin == origin
+    assert (written.state, lane.sent) == ("verified", [written.plan.plan_id])
     _reopen_fields(library, tmp_path)
 
 

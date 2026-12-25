@@ -37,6 +37,7 @@ from mechanical_librarian.domain.readable_activity import (
     AUTOMATIC_AUTHORITY_UNAVAILABLE,
     EVIDENCE_LIMIT,
     ISBN_REFUSAL_REASONS,
+    RETRY_WAITING,
     ReadableChange,
     chooser_label,
     destination_label,
@@ -50,6 +51,7 @@ from mechanical_librarian.domain.readable_activity import (
     value_text,
     went_back_change,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 
 __all__ = [
     "ACTIVITY_CATEGORIES",
@@ -58,6 +60,7 @@ __all__ = [
     "activity_search_text",
     "readable_activity_event",
     "project_readable_activity_event",
+    "say_last_try",
 ]
 
 ACTIVITY_CATEGORIES = ("owner", "automatic", "policy", "recovery")
@@ -74,20 +77,20 @@ class ActivityResult(StrEnum):
     WITHDRAWN = "Withdrawn"
     PINNED = "Pinned"
     UNPINNED = "Unpinned"
-    COVER_ADVICE_COMPLETED = "Cover advice completed"
-    COVER_ADVICE_UNAVAILABLE = "Cover advice unavailable"
-    COVER_ADVICE_FAILED = "Cover advice failed"
+    COVER_ADVICE_COMPLETED = "Cover review completed"
+    COVER_ADVICE_UNAVAILABLE = "Cover review unavailable"
+    COVER_ADVICE_FAILED = "Cover review failed"
     OWNER_COVER_CHOICE_RECORDED = "Your cover choice recorded"
     MANUAL_COVER_RETRY = "Cover retried by you"
     NO_CHANGE_NEEDED = "No change needed"
-    APPLYING = "Applying"
+    APPLYING = "Writing"
     PREPARING = "Preparing"
     PLANNED = "Planned"
     CHECKING = "Checking"
     WAITING_TO_RETRY = "Waiting to retry"
-    VERIFIED = "Verified"
+    VERIFIED = "Written and checked"
     CLOSED = "Closed"
-    ITEM_CHANGED = "Closed because the item changed"
+    ITEM_CHANGED = "Closed because the work changed"
     MATCHING_CHANGED = "Closed because Book matching changed"
     REPLACED = "Replaced"
     STOPPED = "Stopped"
@@ -186,6 +189,25 @@ class ActivityProjectionError(ValueError):
     """An event's declared report identity or target does not agree."""
 
 
+def say_last_try(event: dict[str, object]) -> None:
+    """Say what happened on its latest try on a stopped write tried again.
+
+    The recorded row says why its write stopped. While the `retry_waiting`
+    note says it is tried again, that cause must not read as the end of the
+    change (#2245); the note is current state, so this runs where it is read.
+    """
+    failure = event.get("failure")
+    evidence = event.get("evidence")
+    if type(failure) is not str or type(evidence) is not list:
+        return
+    event["evidence"] = [
+        {**fact, "value": failure_reason(failure, RETRY_WAITING)}
+        if type(fact) is dict and fact.get("label") == "What happened"
+        else fact
+        for fact in evidence
+    ]
+
+
 def project_readable_activity_event(
     event: dict[str, object], report: MetadataReport | None
 ) -> None:
@@ -244,7 +266,7 @@ def activity_result_label(state: str, failure: object = None) -> ActivityResult:
 
     A change stopped only by a lost connection is still waiting to be prepared
     again, so it reads as waiting rather than as a stopped stale (#1402). One
-    that closed because the item changed says so, without claiming nothing was
+    that closed because the work changed says so, without claiming nothing was
     written: an earlier attempt may have landed (#1542).
     """
     if (state, failure) == ("stale", "connection"):
@@ -375,7 +397,7 @@ def _write_facts(
                 # A waiting change and an ended one both say what happened;
                 # the summary carries the result word (#1402, #1765).
                 "label": "What happened",
-                "value": failure_reason(failure),
+                "value": failure_reason(failure, state),
             },
             {"label": "Chosen by", "value": chosen},
         ]
@@ -491,11 +513,11 @@ def _decision_facts(
         # A withdrawal records that no owner decision stands, so nothing of
         # this field was chosen or left unchanged by it (ADR-0085).
         return ReadableChange(
-            "Withdrawn", f"Withdrew the {destination_label(destination)} decision"
+            "Withdrawn", f"Withdrew the {destination_label(destination)} choice"
         ), [
             _value_fact("Current value", destination, current, current_form),
             chosen,
-            {"label": "Outcome", "value": "The earlier decision no longer applies"},
+            {"label": "Outcome", "value": "The earlier choice no longer applies"},
         ]
     if state == "pin":
         return ReadableChange(
@@ -603,14 +625,14 @@ def _automatic_facts(
 
 def _cover_facts(state: str) -> tuple[ReadableChange, list[dict[str, str]]]:
     described = {
-        "completed": ("Cover advice ready", "Mechanical Librarian", "Ready to review"),
+        "completed": ("Cover review ready", "Mechanical Librarian", "Ready to review"),
         "unavailable": (
-            "Cover advice unavailable",
+            "Cover review unavailable",
             "Mechanical Librarian",
-            "No cover advice could be produced",
+            "The cover review gave no result",
         ),
         "failed": (
-            "Cover advice failed",
+            "Cover review failed",
             "Mechanical Librarian",
             "No cover was changed",
         ),
@@ -871,7 +893,7 @@ def readable_activity_event(
     elif source_kind == "degraded":
         degraded_reason = cast(str, record.get("degraded_reason", ""))
         unavailable = {
-            AUTOMATIC_AUTHORITY_UNAVAILABLE: "The automatic decision it records can no longer be read",
+            AUTOMATIC_AUTHORITY_UNAVAILABLE: "The automatic choice it records can no longer be read",
         }.get(degraded_reason, "Details cannot be read")
         change = ReadableChange(
             "Details unavailable", "Recorded details are unavailable"
@@ -950,4 +972,4 @@ def activity_search_text(
                 value = change.get(key)
                 if type(value) is str:
                     values.append(value)
-    return "\n".join(values).casefold()
+    return search_fold("\n".join(values))

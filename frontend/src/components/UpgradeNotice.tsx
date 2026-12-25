@@ -1,3 +1,4 @@
+import { Isolates } from './Isolates'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
@@ -12,7 +13,7 @@ import type {
   UpgradeNoticeView,
 } from '../api/http'
 import { bookSearch } from '../coverDecision'
-import { destinationLabel, destinationPhrase, listPhrase } from '../labels'
+import { destinationLabel, destinationPhrase, isolated, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useKeptUntil } from '../restorePointDay'
@@ -26,9 +27,13 @@ import { Button } from './Button'
  * how many writes Audiobookshelf may have received just before it (#2200),
  * whether a policy check was stopped, how many questions the reviewer was
  * asked, which fields the new version writes for the first time and that a
- * restore point is kept. The Attention rail says one sentence only, never the
- * writes: the new fields' when there are any, or else the first (#2155,
- * #2184). Both places read one query, so a dismissal in either hides it in
+ * restore point is kept, while it still holds the copy this upgrade took
+ * (#2195). When an upgrade's ledger migrations reset anything, Activity lists
+ * what, first, in the server's own words (#2156). The lists cover every
+ * upgrade since the last dismissed notice.
+ * The Attention rail says one sentence only, never the
+ * writes: the new fields' when there are any, or else the first, which
+ * counts what was reset when anything was (#2155, #2184, #2156). Both places read one query, so a dismissal in either hides it in
  * both.
  */
 const upgradeNoticeKey = ['upgrade-notice'] as const
@@ -75,6 +80,13 @@ const upgradeNoticeCopy = {
     things === 1
       ? 'The upgrade set aside 1 thing you had started. Activity lists it.'
       : `The upgrade set aside ${count(things)} things you had started. Activity lists them.`,
+  // What the upgrade's ledger migrations reset (#2156): the server's words
+  // follow as a list.
+  reset: 'The upgrade reset:',
+  resetBrief: (things: number) =>
+    things === 1
+      ? 'The upgrade reset 1 thing. Activity lists it.'
+      : `The upgrade reset ${count(things)} things. Activity lists them.`,
   resumeClosed: 'Resume automatic handling was closed for these fields, and each is asked again:',
   descriptionAsked:
     'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
@@ -99,8 +111,8 @@ const upgradeNoticeCopy = {
   // `day` is Settings' day, on one line, until it passes (#2187).
   restorePointKept: (day: string | null) =>
     day === null
-      ? 'A copy of the database from before the upgrade is kept.'
-      : `A copy of the database from before the upgrade is kept until ${day}.`,
+      ? 'A copy of the database from before the latest upgrade is kept.'
+      : `A copy of the database from before the latest upgrade is kept until ${day}.`,
   // Fields an upgrade allowed where the owner had given write permission (#2184).
   alsoWrites: (fields: string) =>
     `Mechanical Librarian now also writes the ${fields} in each library with write permission.`,
@@ -179,17 +191,24 @@ const SetAsideWork = ({
   const text =
     item.title === null
       ? upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
-      : `${item.title}${upgradeNoticeCopy.workField(field)}`
+      : `${isolated(item.title)}${upgradeNoticeCopy.workField(field)}`
+  // One run inside the row's flex box, so a title in an element of its own
+  // wraps with the words after it (#2558).
+  const line = (
+    <span>
+      <Isolates text={text} />
+    </span>
+  )
   return (
     <li {...focusable}>
       {item.review_case_id === null ? (
-        <span>{text}</span>
+        <span>{line}</span>
       ) : (
         <Link
           to="/library"
           search={{ ...bookSearch(item.review_case_id), field: item.destination }}
         >
-          {text}
+          {line}
         </Link>
       )}
     </li>
@@ -279,13 +298,14 @@ export const UpgradeNotice = ({
     onError: () => queryClient.invalidateQueries({ queryKey: upgradeNoticeKey }),
   })
   const notice = query.data?.notice
-  // The restore point is read only while a notice is shown, from the query
-  // Settings already keeps current, so a delete there changes the notice too.
+  // The restore point is read only while a notice is shown that says it
+  // still holds this upgrade's own copy (#2195), from the query Settings
+  // already keeps current, so a delete there changes the notice too.
   const restorePoint = useQuery({
     queryKey: ['restore-point'],
     queryFn: (context) => http.getRestorePoint(context.signal, queryWorkClass(context)),
     retry: false,
-    enabled: !!notice,
+    enabled: !!notice?.restore_point_kept,
   })
   const keptDay = useKeptUntil(restorePoint.data?.deletes_at ?? null)
   const untitled = notice?.set_aside.some((item) => item.title === null) ?? false
@@ -294,12 +314,15 @@ export const UpgradeNotice = ({
   const copy = upgradeNoticeCopy
   const counted = noticeSentences(notice, showAllKept) ?? []
   const things = notice.set_aside_total + (notice.policy_check_settled ? 1 : 0)
+  const reset = notice.reset
+  // Activity lists what was reset above the sentences; the rail counts it.
   const lead = [
+    ...(brief && reset.length >= 1 ? [copy.resetBrief(reset.length)] : []),
     ...(things >= 1 ? [brief ? copy.setAsideBrief(things) : copy.setAside(things)] : []),
     ...counted,
   ]
   const added = alsoWrites(notice)
-  const kept = !!restorePoint.data?.revision
+  const kept = notice.restore_point_kept && !!restorePoint.data?.revision
   // The Attention rail leaves out the writes read back after the upgrade:
   // only Activity says them, first in its tail (#2200).
   const tail = [
@@ -310,7 +333,7 @@ export const UpgradeNotice = ({
     ...(notice.reviewer_requests >= 1 ? [copy.reviewerRequests(notice.reviewer_requests)] : []),
     ...(added ? [added] : []),
   ]
-  if (lead.length === 0 && tail.length === 0 && !kept) return null
+  if (reset.length === 0 && lead.length === 0 && tail.length === 0 && !kept) return null
   const groups = setAsideGroups
     .map(([kind, sentence]) => ({
       kind,
@@ -343,6 +366,16 @@ export const UpgradeNotice = ({
           <p>{added ?? lead[0] ?? tail[0] ?? copy.restorePointKept(keptDay)}</p>
         ) : (
           <>
+            {reset.length ? (
+              <div className="cm-upgrade-notice-group cm-upgrade-notice-reset">
+                <p>{copy.reset}</p>
+                <ul>
+                  {reset.map((word) => (
+                    <li key={word}>{word}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {lead.length ? <p>{lead.join(' ')}</p> : null}
             {groups.map((group) => (
               <SetAsideGroup

@@ -1,9 +1,16 @@
-"""The settings authority and catalogue entry preparation-pipeline tests share."""
+"""The settings authority, catalogue entry and application configuration
+preparation-pipeline tests share."""
 
 from __future__ import annotations
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.application.catalogue import CatalogueEntry
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    LibraryConfiguration,
+    ReviewWebConfiguration,
+    TargetConnectionConfiguration,
+)
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
@@ -65,4 +72,23 @@ def entry(item_id: str, file_identity: str) -> CatalogueEntry:
         f"/{item_id}.epub",
         "epub",
         "books",
+    )
+
+
+def _pipeline_configuration() -> ApplicationConfiguration:
+    return ApplicationConfiguration(
+        (
+            TargetConnectionConfiguration(
+                "primary", "https://example.invalid", "/run/target-token"
+            ),
+        ),
+        (LibraryConfiguration("ebooks", "primary", "library-1", "book", None, ()),),
+        (),
+        (),
+        review=ReviewWebConfiguration(
+            "https://review.example.invalid",
+            "/run/owner-password",
+            tls_certificate_file="/synthetic/review.crt",
+            tls_private_key_file="/synthetic/review.key",
+        ),
     )
