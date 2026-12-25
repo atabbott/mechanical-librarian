@@ -31,16 +31,19 @@ from tests.support.proposal_evidence import (
 from tests.support.shadow_packets import _packet, _rebuild
 
 
-def _title_writes(tmp_path: Path, current: str, source: str) -> list[object]:
+def _title_outcomes(
+    tmp_path: Path, current: str, source: str
+) -> list[tuple[object, object]]:
     report = isbn_title_report(current=current, titles=(source,))
     repository = open_repository(tmp_path / "state.sqlite3")
     try:
         publish_title_case(repository, report)
         return [
-            json.loads(row[0]).get("operation")
+            (document.get("operation"), document.get("outcome"))
             for row in repository._connection.execute(
                 "SELECT document FROM automatic_decisions WHERE destination='title'"
             )
+            for document in (json.loads(row[0]),)
         ]
     finally:
         repository.close()
@@ -51,8 +54,6 @@ def _title_writes(tmp_path: Path, current: str, source: str) -> list[object]:
     (
         pytest.param("Die Räuber", "Die Rauber", id="german_marks"),
         pytest.param("Die Räuber", "Die Rauber: Ein Schauspiel", id="added_words"),
-        pytest.param("Chłopi", "Chlopi", id="polish_letters"),
-        pytest.param("Søster", "Soster", id="danish_letters"),
         pytest.param("Kırmızı", "Kirmizi", id="turkish_dotless_i"),
         pytest.param("ガラスの塔", "カラスの塔", id="japanese_voicing"),
         pytest.param("Чайка", "Chaika", id="russian_script"),
@@ -63,7 +64,22 @@ def _title_writes(tmp_path: Path, current: str, source: str) -> list[object]:
 def test_one_source_never_takes_marks_or_script_from_a_title(
     tmp_path: Path, current: str, source: str
 ) -> None:
-    assert _title_writes(tmp_path, current, source) == []
+    assert _title_outcomes(tmp_path, current, source) == []
+
+
+@pytest.mark.parametrize(
+    "current,source",
+    (
+        pytest.param("Chłopi", "Chlopi", id="polish_letters"),
+        pytest.param("Søster", "Soster", id="danish_letters"),
+        pytest.param("Die Räuber", "Die Raeuber", id="spelled_out"),
+    ),
+)
+def test_a_letter_spelled_another_way_keeps_the_title_unasked(
+    tmp_path: Path, current: str, source: str
+) -> None:
+    """The source names the same title, so nothing is written or asked (#2790)."""
+    assert _title_outcomes(tmp_path, current, source) == [(None, "keep_current")]
 
 
 @pytest.mark.parametrize(
@@ -78,7 +94,7 @@ def test_one_source_never_takes_marks_or_script_from_a_title(
 def test_a_title_that_keeps_every_mark_is_still_written(
     tmp_path: Path, current: str, source: str
 ) -> None:
-    assert _title_writes(tmp_path, current, source) != []
+    assert _title_outcomes(tmp_path, current, source) != []
 
 
 @pytest.mark.parametrize(

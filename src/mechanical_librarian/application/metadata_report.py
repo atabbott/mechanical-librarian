@@ -142,6 +142,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderRequestAccounting,
     ProviderStatus,
+    ProviderWorkIdentitySetAdmission,
     PublicationDateRelation,
     RecordingCorroboration,
     RecordingLookupHint,
@@ -180,6 +181,7 @@ from mechanical_librarian.domain.metadata_report import (
     provider_lane_candidate_reference,
     recording_corroboration,
     recording_variant_conflict,
+    spelled_another_way,
     starvation_backed,
     surviving_discovery_titles,
     target_performance_claims,
@@ -4012,6 +4014,12 @@ def qualify_provider_observation(
     listed-translation lift (#1878). Only the catalogue's ladder walk sets
     them, on its asserted lane: `corroborate` once its exact walk admitted
     nothing, `lift` once its whole walk did.
+
+    A title spelled another way (#2790) is the last reading of all, so an
+    answer admitted that way stands only where the replay, which reads with
+    everything, keeps it that way too. On the catalogue's asserted lane that
+    is the walk's last pass alone: an earlier one would end the walk before
+    the readings that come first.
     """
     observation = _requested_asin_checked(observation, lookup)
     if lookup.kind is ProviderQueryKind.RECORD:
@@ -4072,21 +4080,31 @@ def qualify_provider_observation(
     )
     rule = lookup.recording_corroboration
     catalogue = asserted_band and observation.authority == CORROBORATED_RULE_AUTHORITY
-    set_admission = provider_candidate_set_work_identity_admission(
-        observation.candidates,
-        lookup.title or "",
-        lookup.authors,
-        observation.dispatch_lineage,
-        audiobook=lookup.audio is not None,
-        band_claims=lookup.local_claims if asserted_band else None,
-        corroboration=rule if corroborate and catalogue else None,
-        lift=lift,
-        leading_number=catalogue,
-        library_languages=lookup.library_languages,
-        echoed_languages=lookup.echoed_languages,
-        narrators=() if rule is None else rule.narrators,
+
+    def read(
+        candidates: tuple[ProviderCandidate, ...], *, corroborate: bool, lift: bool
+    ) -> ProviderWorkIdentitySetAdmission:
+        return provider_candidate_set_work_identity_admission(
+            candidates,
+            lookup.title or "",
+            lookup.authors,
+            observation.dispatch_lineage,
+            audiobook=lookup.audio is not None,
+            band_claims=lookup.local_claims if asserted_band else None,
+            corroboration=rule if corroborate and catalogue else None,
+            lift=lift,
+            leading_number=catalogue,
+            library_languages=lookup.library_languages,
+            echoed_languages=lookup.echoed_languages,
+            narrators=() if rule is None else rule.narrators,
+        )
+
+    set_admission = read(observation.candidates, corroborate=corroborate, lift=lift)
+    premature = spelled_another_way(set_admission.transformation) and (
+        (catalogue and not (corroborate and lift))
+        or read(set_admission.candidates, corroborate=True, lift=True) != set_admission
     )
-    if not set_admission.admitted:
+    if premature or not set_admission.admitted:
         return _refused_work_answer(
             observation,
             tuple(

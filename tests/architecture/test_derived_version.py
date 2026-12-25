@@ -131,6 +131,11 @@ PINNED: dict[int, tuple[str, int]] = {
     # another language refuses what the English one does (#2784;
     # fixed-conservative-v58).
     44: ("2b155779a3c16da2940e1103687243a57abc0128f43f7deae323bd5d8dda6823", 2784),
+    # A title or author spelled another way in the same script is matched, and
+    # the library's spelling stands (#2790; metadata-report-v91,
+    # fixed-conservative-v59). A title is never moved behind its article
+    # automatically (#2796; decision policy v32).
+    45: ("a1eab4d7956318f2d637f90f0cbe3eb24706a20068d654308e2b20f6e0bb775e", 2790),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

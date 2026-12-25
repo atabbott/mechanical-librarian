@@ -100,6 +100,7 @@ from mechanical_librarian.domain.work_identity import (
     CORROBORATED_TITLE_PRODUCTION,
     PRODUCER_CREDIT_SUFFIXES,
     PROVIDER_UNABRIDGED_APPLICATION,
+    SCRIPT_SPELLING_PRODUCTION,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
@@ -137,8 +138,10 @@ if TYPE_CHECKING:
 # source lists inside its authors is a translator claim keeping the credit as
 # listed (`listed_credit`), no longer an author (#1878). v90: an audiobook's
 # iTunes lane keeps every listing that matches, where v89 refused a page of
-# several, so a set v89 kept as refused no longer replays (#2640).
-REPORT_SCHEMA = "metadata-report-v90"
+# several, so a set v89 kept as refused no longer replays (#2640). v91: a
+# product whose title or authors another spelling makes equal is admitted
+# (`script_spelling`), so a set v90 refused no longer replays (#2790).
+REPORT_SCHEMA = "metadata-report-v91"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -5695,6 +5698,8 @@ def provider_candidate_set_work_identity_admission(
     def admit(
         tight: Callable[[ProviderCandidate], bool],
         lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+        *,
+        respelled: bool = False,
     ) -> ProviderWorkIdentitySetAdmission:
         before = as_listed(tight)
         return _provider_candidate_set_work_identity_admission(
@@ -5711,11 +5716,42 @@ def provider_candidate_set_work_identity_admission(
             ),
             audiobook=audiobook,
             lifted=lambda candidate: before(candidate) or lifted(candidate),
+            respelled=respelled,
         )
 
+    def another_spelling() -> ProviderWorkIdentitySetAdmission:
+        """The last reading of all: titles spelled another way (#2790).
+
+        It admits none where another product would be admitted alone, so two
+        that tie in an earlier reading still refuse the set.
+        """
+        found = admit(lambda _candidate: False, respelled=True)
+        for other in candidates if found.admitted else ():
+            if (
+                other not in found.candidates
+                and provider_candidate_set_work_identity_admission(
+                    (other,),
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    audiobook=audiobook,
+                    band_claims=band_claims,
+                    corroboration=corroboration,
+                    leading_number=leading_number,
+                    library_languages=library_languages,
+                    echoed_languages=echoed_languages,
+                    narrators=narrators,
+                    lift=True,
+                ).admitted
+            ):
+                return ProviderWorkIdentitySetAdmission(False)
+        return found
+
     unwidened = admit(lambda _candidate: False)
-    if unwidened.admitted or band_claims is None:
+    if unwidened.admitted:
         return unwidened
+    if band_claims is None:
+        return another_spelling()
     # Imported here: the corroboration module imports this one, and it alone
     # owns the tight band (ADR-0064).
     from mechanical_librarian.domain.audiobook_corroboration import (
@@ -5728,7 +5764,7 @@ def provider_candidate_set_work_identity_admission(
 
     local = local_claim_runtime_seconds(band_claims)
     if local is None:
-        return unwidened
+        return another_spelling()
 
     def tight_reading(
         provider_minutes: bool,
@@ -5806,7 +5842,7 @@ def provider_candidate_set_work_identity_admission(
         admission = reading()
         if admission.admitted:
             return admission
-    return admission
+    return another_spelling()
 
 
 def _corroborated_set_admission(
@@ -5859,16 +5895,19 @@ def _corroborated_set_admission(
             if not _provider_candidate_has_work_identity_veto(
                 candidate, lifted=as_listed(candidate) or lifted(candidate)
             )
-            and provider_candidate_work_identity_admission(
-                candidate,
-                local_title,
-                local_authors,
-                dispatch_lineage,
-                audiobook=True,
-                runtime_tight=tight(candidate),
-                leading_number=True,
-                translation_lifted=lifted(candidate),
+            and (
+                admission := provider_candidate_work_identity_admission(
+                    candidate,
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    audiobook=True,
+                    runtime_tight=tight(candidate),
+                    leading_number=True,
+                    translation_lifted=lifted(candidate),
+                )
             ).admitted
+            and not spelled_another_way(admission.transformation)
         )
 
     before = admitted_by(lambda _candidate: False)
@@ -6005,18 +6044,24 @@ def provider_candidate_set_exact_work_identity_admission(
     audiobook: bool = False,
 ) -> ProviderWorkIdentitySetAdmission:
     """Admit one exact candidate work without requiring WORK dispatch lineage."""
-    return _provider_candidate_set_work_identity_admission(
-        candidates,
-        lambda candidate: provider_candidate_exact_work_identity_admission(
-            candidate, local_title, local_authors, audiobook=audiobook
-        ),
-        audiobook=audiobook,
-        lifted=lambda candidate: (
-            listed_exact_reading_admission(
-                candidate, local_title, local_authors
-            ).admitted
-        ),
-    )
+
+    def admit(respelled: bool) -> ProviderWorkIdentitySetAdmission:
+        return _provider_candidate_set_work_identity_admission(
+            candidates,
+            lambda candidate: provider_candidate_exact_work_identity_admission(
+                candidate, local_title, local_authors, audiobook=audiobook
+            ),
+            audiobook=audiobook,
+            lifted=lambda candidate: (
+                listed_exact_reading_admission(
+                    candidate, local_title, local_authors
+                ).admitted
+            ),
+            respelled=respelled,
+        )
+
+    as_spelled = admit(False)
+    return as_spelled if as_spelled.admitted else admit(True)
 
 
 def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
@@ -6028,14 +6073,24 @@ def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
     )
 
 
+def spelled_another_way(lineage: WorkTitleTransformationLineage | None) -> bool:
+    """Whether a product agreed only by another spelling of its script (#2790)."""
+    return lineage is not None and lineage.production == SCRIPT_SPELLING_PRODUCTION
+
+
 def _provider_candidate_set_work_identity_admission(
     candidates: tuple[ProviderCandidate, ...],
     admit_candidate: Callable[[ProviderCandidate], WorkIdentityAdmission],
     *,
     audiobook: bool = False,
     lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+    respelled: bool = False,
 ) -> ProviderWorkIdentitySetAdmission:
     """Apply one semantic admission entry point to an exact candidate set.
+
+    A product that agrees only by another spelling (#2790) is left out unless
+    `respelled` holds, which a caller sets only once every other reading of
+    the set refused, so it never displaces or blocks another product.
 
     A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
@@ -6081,7 +6136,9 @@ def _provider_candidate_set_work_identity_admission(
             blocked_work_identities.add(work_identity)
             continue
         admission = admit_candidate(candidate)
-        if admission.admitted:
+        if admission.admitted and (
+            respelled or not spelled_another_way(admission.transformation)
+        ):
             qualified.setdefault(work_identity, []).append(
                 (candidate, admission.transformation)
             )
@@ -10752,6 +10809,7 @@ __all__ = [
     "candidate_asins",
     "provider_candidate_exact_work_identity_admission",
     "provider_candidate_work_identity_admission",
+    "spelled_another_way",
     "provider_candidate_set_exact_work_identity_admission",
     "provider_candidate_set_work_identity_admission",
     "ProviderWorkIdentitySetAdmission",
