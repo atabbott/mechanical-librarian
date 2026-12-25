@@ -1,13 +1,30 @@
 # Data privacy
 
-Mechanical Librarian keeps the owner's library metadata and the evidence
-needed to explain and recover every change. All of it is private application
-state under `/data`. There is no retention period, pruning, purge or selective
-export, except that held provider answers past a size ceiling are removed: reports, ProposalSets, cases, decisions and Activity events are
-append-only, and recovery or deletion works on whole databases. Anyone who can read the volume or a backup can read everything,
-including secrets in store mode. Store `/data` and its backups as private,
-owner-only state with encryption at rest
-([backups and recovery](../operations/backups-and-recovery.md)).
+Mechanical Librarian keeps the owner's library metadata and the evidence needed
+to explain and recover every change. All of it is private application state
+under `/data`. Reports, ProposalSets, cases, decisions and Activity events are
+append-only, with no retention period, pruning, purge or selective export. A
+[regeneration](../operations/upgrades.md#upgrading) keeps the owner's
+decisions, every write and every "no change required" row, and drops everything
+else in the application database that preparation and Automatic made. Recovery
+or deletion works on whole databases. Anyone who can read the volume or a
+backup can read everything, including secrets in store mode. Store `/data` and
+its backups as private, owner-only state with encryption at rest ([backups and
+recovery](../operations/backups-and-recovery.md)).
+
+These are removed by age, count or size:
+
+- kept provider answers, reviewer answers and cover downloads, past each
+  store's [size ceiling](#what-is-retained);
+- the original an automatic cover switch replaced, once newer switches push it
+  past the most recent 1,000 or past 1.5 GiB ([prior cover
+  bytes](#prior-cover-bytes));
+- the [restore point](../operations/upgrades.md#the-restore-point), 30 days
+  after its newest copy;
+- a store moved to `/data/set-aside/`, at a start 30 days or more after the
+  move;
+- expired sign-in sessions, and failed sign-in attempts older than five
+  minutes.
 
 The security invariants behind these rules are in [security](security.md).
 Where each store lives is in [SQLite topology](sqlite-topology.md).
@@ -154,8 +171,8 @@ No store, log, diagnostic, support bundle or API response contains:
 - the Open Library contact email anywhere except the settings and that
   provider's requests (it is also kept out of every report identity and
   fingerprint);
-- reviewer job files, raw streams, reasoning or auth state outside the
-  reviewer directory;
+- reviewer job files, raw streams, reasoning or auth state, except what an
+  earlier build left in `/data/reviewer`;
 - a [Find this book](../product/find-this-book.md) search's text, results or
   cover previews. They are held only in server memory, for the session that
   searched, for 15 minutes, and a new search, logout or restart discards
@@ -245,7 +262,10 @@ The product sends no telemetry. It contacts only:
 
 ## What surfaces show
 
-All owner surfaces need a session and are `private, no-store`.
+All owner surfaces need a session and are `private, no-store`, except cover
+previews in Library and in a cover comparison, other than a retained
+original's. Those are `private, max-age=31536000, immutable`, so the browser
+can show a viewed cover for up to a year, also after logout.
 
 - **Library, Attention and review** show the owner's own metadata and evidence.
 - **Library progress** returns counts only: works per lens in total and per

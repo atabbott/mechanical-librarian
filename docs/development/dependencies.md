@@ -77,12 +77,13 @@ licence files.
   paths, a `PATCH` on `/api/items/{id}/media`, or a `POST` on
   `/api/items/{id}/cover`. The Hardcover token goes only to the fixed GraphQL
   URL. An optional Google Books API key, from the provider's secret file or a
-  stored owner credential, goes only to the fixed Google Books URL as the `key`
-  query parameter. Every other provider client, and the raw-cover read, is
-  credential-free. Each reviewer engine builds its own client
-  (`adapters/reviewers/transport.py`), pinned to `https://openrouter.ai`,
-  `https://api.anthropic.com` or `https://api.openai.com` with redirects
-  refused and `trust_env=False`; it alone carries that service's key.
+  stored owner credential, goes only to the fixed Google Books URL in the
+  `X-Goog-Api-Key` header, never in the URL. Every other provider client, and
+  the raw-cover read, is credential-free. Each reviewer engine builds its own
+  client (`adapters/reviewers/transport.py`), pinned to
+  `https://openrouter.ai`, `https://api.anthropic.com` or
+  `https://api.openai.com` with redirects refused and `trust_env=False`; it
+  alone carries that service's key.
 
   HTTPX performs a write; it does not authorise one. Consent, backup
   readiness, exact-current plan validation, read-back verification and audit
@@ -371,9 +372,8 @@ not look up OpenSSF Scorecard results, and it does not check advisories: those s
 register.
 
 CodeQL's default setup analyses Python, TypeScript and workflows on every
-pull request and push. The owner adds `dependency-review` and the CodeQL
-checks to the default-branch ruleset; until then they report but do not block
-a merge.
+pull request and push. The default-branch ruleset requires `dependency-review`
+and CodeQL's `Analyze` checks to pass before a merge.
 
 Not covered: triage and fixes, extra secret scanning, SBOMs and container
 image scanning.
@@ -388,8 +388,8 @@ deployment or registry secret; all dependencies are public.
 Beyond the update policy above:
 
 - only the `pep621` (Python, with `uv.lock`), `npm`, `dockerfile` and
-  `github-actions` managers are enabled, plus one `custom.regex` manager for
-  the gate's OSV scanner image;
+  `github-actions` managers are enabled, plus `custom.regex` managers for the
+  gate's OSV scanner image and the `Dockerfile`'s FFmpeg version;
 - Renovate pull requests get no Actions secrets or deployment authority;
 - the gate scans `uv.lock` against OSV on every pull request and push to
   `main` (see the scanning boundary in
