@@ -1513,7 +1513,7 @@ describe('owner settings route', () => {
     const row = within(await findReviewerRow('Description adviser'))
     expect(
       await row.findByText(
-        `Mechanical Librarian reached its limit of 3,000 description suggestions a day at ${formatWhen(reached, new Date())}. Books are prepared without them, and the books left out are asked for again after ${formatWhen(resume, new Date())}.`,
+        `Mechanical Librarian reached its daily limit of 3,000 description suggestions at ${formatWhen(reached, new Date())}. Books are prepared without them until ${formatWhen(resume, new Date())}. Each suggestion left out is then asked for again.`,
       ),
     ).toBeVisible()
     expect(within(reviewerRow('Cover reviewer')).queryByText(/reached its limit/u)).toBeNull()

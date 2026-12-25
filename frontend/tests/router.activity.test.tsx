@@ -6309,20 +6309,20 @@ describe('owner language in Activity (#1286)', () => {
     [
       'cover comparisons',
       ['cover_observation'],
-      'Cover comparisons reached the daily limit',
-      'Mechanical Librarian reached its limit of 5,000 cover comparisons a day at {reached}. Books are prepared without them, and the works left out are compared after {resume}.',
+      'Cover comparisons reached their daily limit',
+      'Mechanical Librarian reached its daily limit of 5,000 cover comparisons at {reached}. Books are prepared without them until {resume}. Each comparison left out is then asked for again.',
     ],
     [
       'description suggestions',
       ['description_rewrite'],
-      'Description suggestions reached the daily limit',
-      'Mechanical Librarian reached its limit of 5,000 description suggestions a day at {reached}. Books are prepared without them, and the books left out are asked for again after {resume}.',
+      'Description suggestions reached their daily limit',
+      'Mechanical Librarian reached its daily limit of 5,000 description suggestions at {reached}. Books are prepared without them until {resume}. Each suggestion left out is then asked for again.',
     ],
     [
       'both',
       ['cover_observation', 'description_rewrite'],
       'Reviewer questions reached their daily limits',
-      'Cover comparisons and description suggestions reached their daily limits today. Books are prepared without them, and what was left out is asked for again after {resume}.',
+      'Books are prepared without cover comparisons and description suggestions until {resume}. Each one left out is then asked for again.',
     ],
   ] as const)(
     'says a reviewer task reached its daily limit: %s',
@@ -6373,7 +6373,7 @@ describe('owner language in Activity (#1286)', () => {
     }
     renderRoute('/activity', http)
     expect(await screen.findByRole('heading', { name: 'Anthropic is out of credit' })).toBeVisible()
-    expect(screen.queryByText('Cover comparisons reached the daily limit')).toBeNull()
+    expect(screen.queryByText('Cover comparisons reached their daily limit')).toBeNull()
     expect(screen.queryByText(/cover comparisons a day/u)).toBeNull()
     expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
   })

@@ -23,8 +23,8 @@ export const dailyLimitParagraph = (limit: ReviewerLimit, now: Date) => {
   const reached = reachedTime(limit.reached_at, now)
   const resume = formatWhen(limit.resumes_at, now)
   return limit.task === 'cover_observation'
-    ? `Mechanical Librarian reached its limit of ${count(limit.limit)} cover comparisons a day at ${reached}. Books are prepared without them, and the works left out are compared after ${resume}.`
-    : `Mechanical Librarian reached its limit of ${count(limit.limit)} description suggestions a day at ${reached}. Books are prepared without them, and the books left out are asked for again after ${resume}.`
+    ? `Mechanical Librarian reached its daily limit of ${count(limit.limit)} cover comparisons at ${reached}. Books are prepared without them until ${resume}. Each comparison left out is then asked for again.`
+    : `Mechanical Librarian reached its daily limit of ${count(limit.limit)} description suggestions at ${reached}. Books are prepared without them until ${resume}. Each suggestion left out is then asked for again.`
 }
 
 // Activity's status condition, after a reviewer out of credit. It sends the
@@ -35,16 +35,16 @@ export const activityLimitCopy = (limits: readonly ReviewerLimit[], now: Date) =
   if (limits.length > 1)
     return {
       heading: 'Reviewer questions reached their daily limits',
-      paragraph: `Cover comparisons and description suggestions reached their daily limits today. Books are prepared without them, and what was left out is asked for again after ${formatWhen(
+      paragraph: `Books are prepared without cover comparisons and description suggestions until ${formatWhen(
         Math.max(...limits.map((limit) => limit.resumes_at)),
         now,
-      )}.`,
+      )}. Each one left out is then asked for again.`,
     }
   return {
     heading:
       only.task === 'cover_observation'
-        ? 'Cover comparisons reached the daily limit'
-        : 'Description suggestions reached the daily limit',
+        ? 'Cover comparisons reached their daily limit'
+        : 'Description suggestions reached their daily limit',
     paragraph: dailyLimitParagraph(only, now),
   }
 }
