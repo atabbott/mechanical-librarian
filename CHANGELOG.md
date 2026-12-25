@@ -1427,6 +1427,9 @@ brackets are GitHub issues.
   `İstanbul`, and `KIZIL` finds `Kızıl`. This holds in Library, Covers,
   Activity and Duplicates. Other accents still count: `Rauber` does not
   find `Räuber` (#2556).
+- A title ending in an ISBN is now compared without it after a tab or any
+  other space too. One like "The FortISBN 978..." is left whole: t, n, r, f
+  or v before "ISBN" was taken as a separator (#2667).
 - Hebrew and Arabic titles, authors and offered values now show their
   punctuation and numbers on the correct side. A title ending in "?" showed
   the mark before its first word, and one starting with a number showed the

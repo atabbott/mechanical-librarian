@@ -1951,10 +1951,10 @@ def _election_isbn_component(title: str) -> tuple[str, str] | None:
             else None
         )
     match = re.fullmatch(
-        r"(?P<title>.+?)[\\t\\n\\r\\f\\v ]+"
-        r"(?P<label>isbn(?:-1[03])?)[\\t\\n\\r\\f\\v ]*[:#-]?"
-        r"[\\t\\n\\r\\f\\v ]*(?P<value>[0-9Xx][0-9Xx -]{7,20})"
-        r"[\\t\\n\\r\\f\\v ]*",
+        r"(?P<title>.+?)[\t\n\r\f\v ]+"
+        r"(?P<label>isbn(?:-1[03])?)[\t\n\r\f\v ]*[:#-]?"
+        r"[\t\n\r\f\v ]*(?P<value>[0-9Xx][0-9Xx -]{7,20})"
+        r"[\t\n\r\f\v ]*",
         title,
         re.IGNORECASE,
     )
