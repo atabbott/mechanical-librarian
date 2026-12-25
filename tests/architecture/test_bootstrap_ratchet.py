@@ -72,7 +72,11 @@ ENTRY_POINTS = {
     # the upgrade and the waiting page to wait_for_upgrade, which gives a
     # reset's confirmation one more attempt: one import, the store named once
     # and two lambdas (straight-line wiring).
-    "container.py": 121,
+    # 145 since #2379 prints one line instead of a traceback for unreadable
+    # settings, an unrecognised volume and a /data the container's user does
+    # not own: imports, four except clauses, one exception class and the
+    # volume check's try (the lines live in interfaces/cli/regenerate.py).
+    "container.py": 145,
     "container_health.py": 110,
 }
 CEILING = {
@@ -169,7 +173,10 @@ CEILING = {
     # directory and closes it where it is owned: the activation's close, the
     # generation's own file when no activation holds one, and store mode's
     # close once served.
-    "composition.py": 3290,
+    # Then +12 since #2386's _file_mode_configuration names a missing file for
+    # the four by-hand commands and #2380 opens review-activity's recovery
+    # store read-only: one helper, one keyword (straight-line wiring).
+    "composition.py": 3302,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -186,7 +193,8 @@ DEF_COUNT = {
     # description identity to application. 103 since #1700 shared one
     # generation builder between the store and file modes. 104 since #2108's
     # _StoreRuntimeActivation.close, which closes the Activity facts file.
-    "composition.py": 104,
+    # 105 since #2386's _file_mode_configuration, a one-call helper.
+    "composition.py": 105,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.

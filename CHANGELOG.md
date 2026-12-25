@@ -1124,6 +1124,25 @@ brackets are GitHub issues.
   asked again. This happened if another source had already failed at the
   earlier search. Such a search now changes nothing and is tried again within
   the week (#2357).
+- **Ledger migration.** Automatic no longer writes over a value you changed by
+  hand in Audiobookshelf after Mechanical Librarian wrote it or found it
+  already right. Automatic decides nothing for that field until you answer, and
+  the field is asked with the Audiobookshelf value as current. Your answer then
+  holds it like any other until Resume automatic handling. A change by another
+  tool counts the same, and covers are unchanged (#2367).
+- **Derived regeneration required.** A field asked because its value was
+  changed in Audiobookshelf is listed in Attention. Its question says
+  `This value was changed in Audiobookshelf, so it is left to you.` (#2367).
+- A start on a database whose records were changed by hand or by another
+  tool no longer stops with a traceback. It says the records do not match
+  this build and nothing was changed, as `regenerate-derived` does. A start
+  that cannot read `/data/config.json`, or store mode's setup settings at
+  `/run/secrets/review-bootstrap.json`, also stops with one line (#2379).
+- `policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+  read their settings only from the `--config` file. Without that file, as
+  on a store-mode install, each now says it needs a configuration file,
+  names the path, says it runs only in file mode, and exits 3. They printed
+  "Review server failed safely." and exited 1 (#2386).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
@@ -1133,9 +1152,18 @@ brackets are GitHub issues.
 - Automatically apply ready description advice no longer writes adviser text
   with nothing visible in it, which could leave a description blank. You can
   still choose that text yourself (#2347).
+- A description holding a character code that Mechanical Librarian cannot turn
+  into a character no longer stops the reading. A book whose description advice
+  holds one now opens. That advice shows as text that can't be read safely and
+  cannot be chosen. A source description holding one is recorded as unusable,
+  and the rest of that source's answer is still read (#2491).
 - `regenerate-derived` stops with nothing changed when the database's
   reviewer access record is one the server would refuse, instead of
   regenerating a database that then cannot be opened (#2415).
+- An upgrade of a large database stopped while its commit was finishing could
+  leave a database every later start refused, asking you to restore a backup.
+  The next start now rolls the interrupted upgrade back and runs it again
+  (#2519).
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).
@@ -1727,6 +1755,11 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- The container's health check now allows a start 10 minutes before it can be
+  reported unhealthy, up from 1 minute: a start checks the whole database, and
+  on a large library a normal start was reported unhealthy part-way through. A
+  container that shows the waiting page is `starting` for those 10 minutes
+  (#2492).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

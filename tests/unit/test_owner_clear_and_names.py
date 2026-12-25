@@ -21,7 +21,7 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import LedgerAltered
 from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
     RecordHumanDecision,
@@ -291,6 +291,8 @@ def test_a_store_built_before_the_empty_kind_is_refused(
     open_repository(path).close()
     monkeypatch.setattr(schema, "_HUMAN_DECISIONS_SQL", current)
     before = path.read_bytes()
-    with pytest.raises(MetadataReportError, match="incompatible"):
+    # Same ledger format, ledger table stored differently: an altered ledger
+    # (#2379).
+    with pytest.raises(LedgerAltered):
         open_repository(path, create=False)
     assert path.read_bytes() == before
