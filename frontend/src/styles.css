@@ -29,6 +29,8 @@ html[data-masthead='static'] { --sticky-top:.75rem; scroll-padding-top:.5rem; }
 html[data-masthead='static'] .masthead { position:relative; }
 body { margin:0; color:var(--ink); background:var(--page); overflow-wrap:break-word; }
 button, input, select { max-width:100%; font:inherit; }
+/* A hint is text: the browser's own grey falls short of 4.5:1 on the night fields and on Reading Paper. */
+::placeholder { color:var(--soft); opacity:1; }
 button, a { touch-action:manipulation; }
 a { color:var(--accent-strong); }
 a.button-primary { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; }
@@ -2357,7 +2359,7 @@ button.work-action-pill { position:relative; min-height:0; padding:.18rem .55rem
 /* The pill keeps a 44px target without growing its row. */
 .work-action-pill::after { content:''; position:absolute; inset:-.75rem 0; }
 .work-more { position:relative; display:inline-flex; }
-.work-more-list { position:absolute; top:calc(100% - .25rem); right:0; z-index:20; min-width:12rem; max-width:calc(100vw - 2rem); margin:0; padding:.35rem; list-style:none; border:1px solid var(--line-strong); border-radius:.65rem; background:var(--surface-strong); box-shadow:var(--shadow); }
+.work-more-list { position:absolute; top:calc(100% - .25rem); right:0; z-index:20; min-width:min(12rem,calc(100vw - 4rem)); max-width:calc(100vw - 2rem); margin:0; padding:.35rem; list-style:none; border:1px solid var(--line-strong); border-radius:.65rem; background:var(--surface-strong); box-shadow:var(--shadow); }
 .work-more-list[hidden] { display:none; }
 .work-more-list a { display:flex; align-items:center; min-height:2.75rem; padding:.6rem .85rem; border-radius:.5rem; color:var(--accent-strong); font-size:.875rem; font-weight:650; }
 .work-more-list a:hover { background:var(--accent-soft); }
