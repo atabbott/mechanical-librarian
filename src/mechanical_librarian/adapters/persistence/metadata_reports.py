@@ -3959,7 +3959,7 @@ def open_repository(
             binding.require_current()
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA journal_mode=DELETE")
-        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA synchronous=EXTRA")
         connection.execute("PRAGMA busy_timeout=5000")
         if request_cache:
             connection.execute(f"PRAGMA cache_size=-{_REQUEST_PAGE_CACHE_KIB}")

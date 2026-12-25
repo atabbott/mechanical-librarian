@@ -1077,6 +1077,12 @@ brackets are GitHub issues.
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
+- A power cut no longer undoes the last step you saved. The database kept its
+  undo file until the disk had recorded the removal, up to a few seconds
+  later, so an answer, a pause or a setup step the page had confirmed could be
+  gone after the restart, and a change that had reached Audiobookshelf could
+  read "Prepared change closed" in Activity. Each save now waits for that
+  record too (#2587).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is

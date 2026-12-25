@@ -139,7 +139,7 @@ class SQLiteReviewSessionRepository:
                 raise MetadataReportError(
                     "review session database is unavailable or incompatible"
                 )
-            connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA synchronous=EXTRA")
             connection.execute("PRAGMA busy_timeout=5000")
             if created_identity is None:
                 # The first read applies the journal of a creation stopped as
