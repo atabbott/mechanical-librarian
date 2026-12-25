@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -298,10 +299,10 @@ def test_a_pending_state_holds_exact_facts_and_is_never_served(
         admissions: list[object] = []
         admit = activity._admit_activity_facts
 
-        def counted(store: ActivityFactStore, **options: bool) -> object:
+        def counted(store: ActivityFactStore, **options: Any) -> object:
             admitted = admit(store, **options)
             admissions.append(admitted)
-            steps.append(options.get("step", False))
+            steps.append(bool(options.get("step", False)))
             return admitted
 
         steps: list[bool] = []

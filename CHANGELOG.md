@@ -533,6 +533,12 @@ brackets are GitHub issues.
   after a start or upgrade, or is switched off. It now reads only what the
   page needs. Pages show what they showed before, and no rebuild is needed
   (#2507).
+- Activity pages and searches now answer on a long history (about 10,000 works
+  and up) while the Activity facts file is being checked or built after a start
+  or upgrade. Before, every Activity page and search failed with an error for
+  those minutes, about seven at 10,000 works, because the read could not fit in
+  the container's temporary space. Pages and results are the same as before,
+  and no rebuild is needed (#2613).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1108,6 +1114,11 @@ brackets are GitHub issues.
   "Reloading did not help. Check that the Mechanical Librarian service is
   running, then reload." The reload now asks for the page's files afresh.
   Pages load as fast as before (#2596).
+- In Firefox and Safari, moving keyboard focus to a control that sits behind
+  the floating bar for unsaved changes now scrolls the control clear of it.
+  The control used to stay partly covered, as with "Save cover settings" and
+  the Audiobook operations choices on Policy, Curation. Chrome already did
+  this and is unchanged (#2672).
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
