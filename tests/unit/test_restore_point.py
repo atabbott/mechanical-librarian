@@ -1031,6 +1031,20 @@ def test_a_restamp_counts_the_day_from_now_and_keeps_the_revision(
     assert _deletes_at(root) == _seconds(after.st_ctime_ns) + _DAYS
 
 
+def test_a_restamp_never_moves_the_day_earlier(root: Path, tmp_path: Path) -> None:
+    """After the clock stepped back, a copy whose arrival is already later
+    than now keeps it, so its day never comes sooner (#2769)."""
+    folder = _seed(root, "empty_folder")
+    copy = _copy(folder, 0, _LONG_AGO)
+    listed = _list(folder, 0, taken_at=_LONG_AGO)
+    before = _ctimes(tmp_path)
+    earliest = min(copy.lstat().st_ctime, listed.lstat().st_ctime)
+    time.sleep(0.05)
+    with _parent(root) as parent:
+        restamp_restore_point(parent, clock=lambda: earliest - 86_400)
+    assert _ctimes(tmp_path) == before
+
+
 @pytest.mark.parametrize(
     "case",
     [

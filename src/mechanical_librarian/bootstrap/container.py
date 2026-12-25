@@ -31,7 +31,10 @@ from mechanical_librarian.application.regenerate_derived import (
     upgrade_on_start,
     wait_for_upgrade,
 )
-from mechanical_librarian.application.restore_point_lapse import sample_process_clock
+from mechanical_librarian.application.restore_point_lapse import (
+    process_clock_stepped,
+    sample_process_clock,
+)
 from mechanical_librarian.bootstrap.composition import (
     run_review_server,
     serve_upgrade_waiting,
@@ -129,7 +132,11 @@ def _serve() -> None:
                 grace_seconds=STOP_GRACE_SECONDS,
                 confirmation=confirmation,
             )
-            or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
+            or set_aside_stores(
+                DATA,
+                grace_seconds=STOP_GRACE_SECONDS,
+                clock_stepped=process_clock_stepped,
+            )
         ),
         lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
     ):

@@ -1904,3 +1904,80 @@ def test_a_restamp_leaves_a_set_aside_folder_it_does_not_make(
     assert {
         str(path): path.lstat().st_ctime_ns for path in (data, *data.rglob("*"))
     } == before
+
+
+def test_a_restamp_never_moves_a_copy_s_arrival_earlier(tmp_path: Path) -> None:
+    """After the clock stepped back, a folder whose arrival is already later
+    than now keeps it, so its 30 days never shrink (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{STAMP}"
+    copy.mkdir(mode=0o700)
+    arrived = copy.lstat().st_ctime_ns
+    time.sleep(0.05)
+    volume = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        store_set_aside.restamp_set_aside(
+            volume, clock=lambda: arrived / 1_000_000_000 - DAY
+        )
+        assert copy.lstat().st_ctime_ns == arrived
+        store_set_aside.restamp_set_aside(volume)
+    finally:
+        os.close(volume)
+    assert copy.lstat().st_ctime_ns > arrived
+
+
+@pytest.mark.parametrize("stepped", [True, False], ids=["stepped", "steady"])
+def test_a_start_after_a_clock_step_renews_old_copies_before_it_deletes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stepped: bool
+) -> None:
+    """A start that sees a clock step forward first renews each copy set
+    aside earlier, so one whose name and arrival both read 30 days old under
+    the stepped clock counts 30 days from now and is kept (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    (copy / "file").write_bytes(b"x")
+    arrived = copy.lstat().st_ctime
+    time.sleep(0.05)
+
+    assert (
+        set_aside_stores(
+            data, clock=lambda: arrived + 30 * DAY, clock_stepped=lambda: stepped
+        )
+        is None
+    )
+
+    if stepped:
+        assert os.listdir(folder) == [copy.name]
+        assert copy.lstat().st_ctime > arrived
+        assert _events(capsys) == []
+    else:
+        assert os.listdir(folder) == []
+        assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]
+
+
+def test_a_failing_step_question_counts_as_no_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    arrived = copy.lstat().st_ctime
+
+    def clock_stepped() -> bool:
+        raise OSError("lost")
+
+    assert (
+        set_aside_stores(
+            data, clock=lambda: arrived + 30 * DAY, clock_stepped=clock_stepped
+        )
+        is None
+    )
+    assert os.listdir(folder) == []
+    assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]

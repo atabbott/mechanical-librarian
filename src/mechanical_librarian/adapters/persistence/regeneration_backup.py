@@ -27,6 +27,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -386,24 +387,29 @@ def restore_point_deletes_at(parent_descriptor: int) -> int | None:
     return max(taken) + RESTORE_POINT_DAYS * 86_400
 
 
-def restamp_restore_point(parent_descriptor: int) -> None:
+def restamp_restore_point(
+    parent_descriptor: int, *, clock: Callable[[], float] = time.time
+) -> None:
     """Renew the status-change time of each held copy and its list, so the
     day counts from now: after the clock stepped forward while serving, a
     copy taken under the clock that was behind keeps its 30 days. Each file
     is set to the mode it has, so its contents, mode and modification time,
-    and so the restore point's revision, are unchanged. An unsafe or
-    unreadable folder, or a file that is not a regular file of ours, is left
-    as it is."""
+    and so the restore point's revision, are unchanged. A file whose
+    status-change time is already now or later, as after the clock stepped
+    back, is left as it is, so a renewal never moves the day earlier. An
+    unsafe or unreadable folder, or a file that is not a regular file of
+    ours, is left as it is too."""
+    now = clock()
     try:
         with _opened_folder(parent_descriptor) as directory:
             copies, lists = _held(directory)
             for name in (*copies, *sorted(lists)):
-                _restamp(directory, name)
+                _restamp(directory, name, now)
     except (OSError, RegenerationRefusal):
         return
 
 
-def _restamp(directory: int, name: str) -> None:
+def _restamp(directory: int, name: str, now: float) -> None:
     try:
         descriptor = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
@@ -412,7 +418,11 @@ def _restamp(directory: int, name: str) -> None:
         return
     try:
         information = os.fstat(descriptor)
-        if stat.S_ISREG(information.st_mode) and information.st_uid == os.geteuid():
+        if (
+            stat.S_ISREG(information.st_mode)
+            and information.st_uid == os.geteuid()
+            and information.st_ctime < now
+        ):
             os.fchmod(descriptor, stat.S_IMODE(information.st_mode))
     except OSError:
         return

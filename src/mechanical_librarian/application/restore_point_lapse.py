@@ -10,11 +10,14 @@ deletes, or tries and fails, writes one `restore_point_lapse` event; one with
 nothing due writes none.
 
 Before deciding, each check asks one watcher shared by the whole process
-whether the wall clock stepped forward since the last check, of this
-generation or an earlier one (#2769). After a step it first renews when each
-kept copy arrived, the restore point's and the set-aside ones, so a copy
-taken while the clock was behind keeps its 30 days from the step. A renewal
-that fails is ignored: the day stays as the copies record it.
+whether the wall clock stepped forward and the step is not yet renewed, seen
+by this check, by an earlier one of this generation or another, or at the
+container's start (#2769). After such a step it first renews when each kept
+copy arrived, the restore point's and the set-aside ones, so a copy taken
+while the clock was behind keeps its 30 days from the step. A renewal that
+fails leaves the step for the next check, of this generation or the next,
+and that check deletes nothing, so nothing is deleted while a seen step is
+not yet renewed.
 """
 
 from __future__ import annotations
@@ -53,9 +56,11 @@ def _elapsed() -> float:
 
 
 class ClockSteps:
-    """Whether the wall clock stepped forward since the last sample: it moved
-    more than a minute further than the elapsed time. The first sample, a
-    clock that moves with the elapsed time, and a step back are not."""
+    """Whether the wall clock stepped forward and the step is not yet
+    renewed. A sample is a step when the wall clock moved more than a minute
+    further than the elapsed time since the sample before it; the first
+    sample, a clock that moves with the elapsed time, and a step back are
+    not. A step stays pending until `renewed`, whichever caller saw it."""
 
     def __init__(
         self,
@@ -67,15 +72,24 @@ class ClockSteps:
         self._elapsed = elapsed
         self._lock = Lock()
         self._previous: tuple[float, float] | None = None
+        self._pending = False
 
     def forward_step(self) -> bool:
+        """Take a sample; True while a step, this one or an earlier one, is
+        not yet renewed."""
         with self._lock:
             sample = (self._wall(), self._elapsed())
             previous, self._previous = self._previous, sample
-        if previous is None:
-            return False
-        moved = sample[0] - previous[0]
-        return moved - (sample[1] - previous[1]) > _STEP_SECONDS
+            if previous is not None:
+                moved = sample[0] - previous[0]
+                if moved - (sample[1] - previous[1]) > _STEP_SECONDS:
+                    self._pending = True
+            return self._pending
+
+    def renewed(self) -> None:
+        """The kept copies were renewed after the pending step."""
+        with self._lock:
+            self._pending = False
 
 
 # One watcher for the process, so a generation served after a settings save
@@ -86,8 +100,21 @@ _PROCESS_STEPS = ClockSteps()
 def sample_process_clock() -> None:
     """Take the process watcher's first sample when the container starts,
     before an upgrade may take a restore point, so a step during the upgrade
-    or while the waiting page shows is seen at the first check."""
-    _PROCESS_STEPS.forward_step()
+    or while the waiting page shows is seen at the first check. A watcher
+    that fails is ignored, as a check ignores it."""
+    with contextlib.suppress(Exception):
+        _PROCESS_STEPS.forward_step()
+
+
+def process_clock_stepped() -> bool:
+    """Whether the process watcher has a step not yet renewed, taking a
+    sample. The start asks before it deletes old set-aside copies, so each
+    counts from the step; the step stays pending for the restore point's
+    first check. False when the watcher fails."""
+    try:
+        return _PROCESS_STEPS.forward_step()
+    except Exception:
+        return False
 
 
 class RestorePointLapse:
@@ -148,11 +175,20 @@ class RestorePointLapse:
     def check(self) -> int:
         """One check: delete the restore point if its day has come. Returns
         the seconds until the next check."""
-        # A failed renewal leaves the day the copies record, and never stops
-        # the check.
-        with contextlib.suppress(Exception):
-            if self._steps.forward_step():
+        # A watcher that fails counts as no step and never stops the check.
+        try:
+            stepped = self._steps.forward_step()
+        except Exception:
+            stepped = False
+        if stepped:
+            try:
                 self._restamp()
+            except Exception:
+                # The step stays pending for the next check, and nothing is
+                # deleted before it is renewed. Nothing is logged.
+                return _HOUR
+            with contextlib.suppress(Exception):
+                self._steps.renewed()
         try:
             deleted = self._lapse()
         except AdmissionClosedError:
@@ -182,4 +218,9 @@ class RestorePointLapse:
         return _HOUR
 
 
-__all__ = ["ClockSteps", "RestorePointLapse", "sample_process_clock"]
+__all__ = [
+    "ClockSteps",
+    "RestorePointLapse",
+    "process_clock_stepped",
+    "sample_process_clock",
+]

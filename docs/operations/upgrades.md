@@ -312,8 +312,8 @@ kept, and asks once more. Either delete removes the copies, their lists and
 their folder and changes nothing else. A copy counts from the latest of the
 time its list records, its file time and when it reached the volume, so
 copying or restoring the folder only moves the day later. If the container's
-clock jumps forward by more than a minute while the server runs, each copy
-counts from then, so a copy taken while the clock was behind is still kept
+clock jumps forward by more than a minute after the container started, each
+copy counts from then, so a copy taken while the clock was behind is still kept
 30 days. A delete that is
 interrupted leaves the newest copy whole, which Settings offers again, or
 nothing. Unused cover files are then removed as usual: released cover
@@ -468,7 +468,8 @@ scan fills the catalogue, pending provider retries are lost, every browser
 signs in again, and kept answers and covers are asked for or downloaded again.
 Each folder is deleted at a later start once 30 days old, counted from the
 later of the time in its name and when it reached the volume, and from a
-clock jump forward the server saw, as for the restore point. Until then a
+clock jump forward the container saw since it started, as for the restore
+point. Until then a
 cover-download copy holds up to 8 GiB of covers, and the fresh store grows
 beside it; delete its folder to free the space sooner.
 A provider-response, reviewer-answer or cover-download database with a

@@ -22,10 +22,10 @@ These are removed by age, count or size:
   bytes](#prior-cover-bytes));
 - the [restore point](../operations/upgrades.md#the-restore-point), 30 days
   after its newest copy was taken or reached the volume, whichever is later,
-  or after a forward jump of the clock the server saw;
+  or after a forward jump of the clock the container saw;
 - a store moved to `/data/set-aside/`, at a start 30 days or more after the
   move or after it reached the volume, whichever is later, or after a forward
-  jump of the clock the server saw;
+  jump of the clock the container saw;
 - expired sign-in sessions, and failed sign-in attempts older than five
   minutes.
 

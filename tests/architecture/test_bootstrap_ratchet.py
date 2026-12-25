@@ -86,7 +86,11 @@ ENTRY_POINTS = {
     # 168 since #2769 samples the clock before the upgrade, so a clock step
     # during it is seen by the restore point's first check: one import and
     # one call (straight-line wiring).
-    "container.py": 168,
+    # 175 since #2769 renews set-aside copies after a clock step before the
+    # start deletes old ones: the watcher's import wrapped over four lines and
+    # the set-aside call over five, for one more name and one parameter
+    # (straight-line wiring).
+    "container.py": 175,
     # 115 since the probe reads the store-mode bootstrap from the container's
     # variables when no file is mounted: two imports, the resolver's import
     # wrapped over four lines, and one parameter (straight-line wiring).

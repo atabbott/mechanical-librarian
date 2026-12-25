@@ -302,7 +302,8 @@ def test_only_a_step_forward_of_over_a_minute_renews_the_copies_first(
     clocks.move(wall, elapsed)
     assert lapse.check() == 60
     assert calls == ["lapse", *(["restamp"] if renewed else []), "lapse"]
-    # A step is seen once: the next check compares with this one.
+    # A step is seen until it is renewed: after the renewal the next check
+    # compares with this one and renews nothing.
     calls.clear()
     clocks.move(3600, 3600)
     lapse.check()
@@ -320,19 +321,30 @@ def test_only_a_step_forward_of_over_a_minute_renews_the_copies_first(
     ],
     ids=["os_error", "unsafe", "admission_closed", "report_error"],
 )
-def test_a_failed_renewal_neither_stops_the_check_nor_is_logged(
+def test_a_failed_renewal_deletes_nothing_and_is_tried_again_unlogged(
     error: Exception, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fail() -> None:
-        raise error
+    """A renewal that fails leaves the step pending: that check deletes
+    nothing and waits the hour, and the next one renews first."""
+    failures = [error]
+
+    def fail_once() -> None:
+        if failures:
+            raise failures.pop()
 
     clocks = _Clocks()
     calls: list[str] = []
-    lapse = _recorded(calls, clocks.steps(), fail)
+    lapse = _recorded(calls, clocks.steps(), fail_once)
     lapse.check()
     clocks.move(86_400, 0)
+    assert lapse.check() == 3600
+    assert calls == ["lapse", "restamp"]
+    clocks.move(3600, 3600)
     assert lapse.check() == 60
-    assert calls == ["lapse", "restamp", "lapse"]
+    assert calls == ["lapse", "restamp", "restamp", "lapse"]
+    clocks.move(3600, 3600)
+    lapse.check()
+    assert calls == ["lapse", "restamp", "restamp", "lapse", "lapse"]
     assert _events(capsys) == []
 
 
@@ -344,6 +356,52 @@ def test_a_watcher_that_fails_does_not_stop_the_check() -> None:
     lapse = _recorded(calls, ClockSteps(wall=wall, elapsed=lambda: 0.0))
     assert lapse.check() == 60
     assert calls == ["lapse"]
+
+
+def test_a_watcher_that_fails_to_clear_its_step_does_not_stop_the_check() -> None:
+    class Unclearable(ClockSteps):
+        def renewed(self) -> None:
+            raise OSError("lost")
+
+    clocks = _Clocks()
+    calls: list[str] = []
+    lapse = _recorded(
+        calls, Unclearable(wall=lambda: clocks.wall, elapsed=lambda: clocks.elapsed)
+    )
+    lapse.check()
+    clocks.move(86_400, 0)
+    assert lapse.check() == 60
+    assert calls == ["lapse", "restamp", "lapse"]
+
+
+def test_a_step_the_stopping_generation_could_not_renew_is_renewed_by_the_next(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The next generation's lapse can check before the one it replaces
+    stops. When the stopping one sees the step but its renewal is refused as
+    admission closes, it deletes nothing, and the next generation's check
+    renews before it decides even though it sees no new step."""
+    clocks = _Clocks()
+    steps = clocks.steps()
+    stopping: list[str] = []
+    serving: list[str] = []
+
+    def closed() -> None:
+        raise AdmissionClosedError
+
+    old = _recorded(stopping, steps, closed)
+    new = _recorded(serving, steps)
+    old.check()
+    clocks.move(40 * 86_400, 60)
+    assert old.check() == 3600
+    assert stopping == ["lapse", "restamp"]
+    clocks.move(1, 1)
+    assert new.check() == 60
+    assert serving == ["restamp", "lapse"]
+    clocks.move(3600, 3600)
+    new.check()
+    assert serving == ["restamp", "lapse", "lapse"]
+    assert _events(capsys) == []
 
 
 def test_every_generation_shares_the_process_watcher(
@@ -408,3 +466,46 @@ def test_a_step_after_the_container_started_is_seen_at_the_first_check(
         clock=lambda: _NOW,
     ).check()
     assert calls == ["restamp", "lapse"]
+
+
+def test_a_watcher_that_fails_does_not_stop_the_container_s_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def wall() -> float:
+        raise OSError("lost")
+
+    monkeypatch.setattr(
+        restore_point_lapse,
+        "_PROCESS_STEPS",
+        ClockSteps(wall=wall, elapsed=lambda: 0.0),
+    )
+    restore_point_lapse.sample_process_clock()
+    assert restore_point_lapse.process_clock_stepped() is False
+
+
+def test_a_step_the_start_sees_stays_for_the_first_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The start asks before it deletes old set-aside copies; the step it
+    sees is still renewed at the restore point's first check."""
+    clocks = _Clocks()
+    monkeypatch.setattr(restore_point_lapse, "_PROCESS_STEPS", clocks.steps())
+    restore_point_lapse.sample_process_clock()
+    assert restore_point_lapse.process_clock_stepped() is False
+    clocks.move(wall=40 * 86_400, elapsed=600)
+    assert restore_point_lapse.process_clock_stepped() is True
+    clocks.move(wall=1, elapsed=1)
+    calls: list[str] = []
+
+    def lapse() -> bool:
+        calls.append("lapse")
+        return False
+
+    RestorePointLapse(
+        lapse=lapse,
+        deletes_at=lambda: None,
+        restamp=lambda: calls.append("restamp"),
+        clock=lambda: _NOW,
+    ).check()
+    assert calls == ["restamp", "lapse"]
+    assert restore_point_lapse.process_clock_stepped() is False

@@ -2123,16 +2123,19 @@ the copy was deleted at once.
    volume, by a copy, a move or a restore, and no program can set it back.
 2. **Set-aside folder.** A folder is deleted at the first start 30 days after
    the later of the time in its name and the folder's status-change time.
-3. **Clock steps.** While a server generation serves, each check of the
-   restore point compares how far the container's clock moved since the
-   previous check, in this generation or an earlier one of the same process,
-   with the time that passed. When the clock moved more than a minute further,
-   the check first sets each copy, each list and each set-aside folder to the
-   permissions it already has. That renews the status-change time and nothing
-   else, so each counts 30 days from then. The container takes its first
-   reading when it starts, before an upgrade may take a restore point. A
-   renewal that fails leaves the times as they were.
-4. A clock that ran ahead, or steps back, only moves the day later.
+3. **Clock steps.** The container reads its clock when it starts, before an
+   upgrade may take a restore point. Each later check of the restore point,
+   in any server generation of that process, compares how far the clock moved
+   since the previous reading with the time that passed. When the clock moved
+   more than a minute further, the check first sets each copy, each list and
+   each set-aside folder to the permissions it already has. That renews the
+   status-change time and nothing else, so each counts 30 days from then. A
+   start that sees such a step renews the set-aside folders the same way
+   before it deletes any. Until a renewal after a step succeeds, the restore
+   point is not deleted.
+4. A renewal never moves a time earlier: a copy or folder whose status-change
+   time is already ahead of the clock is left as it is. A clock that ran
+   ahead, or steps back, only moves the day later.
 
 **Effect on the product boundary.** Copies are kept longer, never shorter.
 Settings shows the later day. Nothing in the library or the ledger changes.

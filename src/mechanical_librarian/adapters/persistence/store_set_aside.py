@@ -183,11 +183,15 @@ def set_aside_stores(
     clock: Callable[[], float] = time.time,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    clock_stepped: Callable[[], bool] = lambda: False,
 ) -> Waiting | None:
     """Move each store of another schema aside; None to go on to the server.
 
     Taking the volume's lock is retried once a second for `grace_seconds`,
-    as the upgrade does; `in_use` after that, with nothing moved. A failed
+    as the upgrade does; `in_use` after that, with nothing moved. Once the
+    lock is held, when `clock_stepped` says the clock stepped forward (False
+    when it fails), each copy set aside earlier is renewed to count its 30
+    days from now before old copies are deleted. A failed
     move is `set_aside_unfinished` while a partial folder holds a moved file
     or an earlier move could not be synced, so no store opens beside a
     half-moved one; `no_space` on a full volume; and otherwise None, the
@@ -205,6 +209,11 @@ def set_aside_stores(
                 if monotonic() >= deadline:
                     raise
                 sleep(1)
+        stepped = False
+        with contextlib.suppress(Exception):
+            stepped = clock_stepped()
+        if stepped:
+            restamp_set_aside(volume)
         _set_aside(data, clock())
     except BlockingIOError:
         reason = Waiting.IN_USE
@@ -354,13 +363,18 @@ def _tidy(data: Path, folder: Path, now: float) -> None:
         os.close(descriptor)
 
 
-def restamp_set_aside(parent_descriptor: int) -> None:
+def restamp_set_aside(
+    parent_descriptor: int, *, clock: Callable[[], float] = time.time
+) -> None:
     """Renew the status-change time of each copy's folder in the set-aside
     folder under the opened volume, so it counts 30 days from now: the
     server calls this after the clock stepped forward. Each folder is set to
-    the mode it has, so nothing else changes. Only the private folders this
-    module makes are touched; an absent or unreadable folder is left as it
-    is."""
+    the mode it has, so nothing else changes. A folder whose status-change
+    time is already now or later, as after the clock stepped back, is left as
+    it is, so a renewal never shortens its wait. Only the private folders
+    this module makes are touched; an absent or unreadable folder is left as
+    it is."""
+    now = clock()
     try:
         folder = os.open(SET_ASIDE, _DIRECTORY, dir_fd=parent_descriptor)
     except OSError:
@@ -370,21 +384,21 @@ def restamp_set_aside(parent_descriptor: int) -> None:
             return
         for entry in os.listdir(folder):
             if _FOLDER.fullmatch(entry):
-                _restamp(folder, entry)
+                _restamp(folder, entry, now)
     except OSError:
         return
     finally:
         os.close(folder)
 
 
-def _restamp(folder: int, entry: str) -> None:
+def _restamp(folder: int, entry: str, now: float) -> None:
     try:
         descriptor = os.open(entry, _DIRECTORY, dir_fd=folder)
     except OSError:
         return
     try:
         information = os.fstat(descriptor)
-        if _private(information):
+        if _private(information) and information.st_ctime < now:
             os.fchmod(descriptor, stat.S_IMODE(information.st_mode))
     except OSError:
         return
