@@ -13,7 +13,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -328,7 +328,11 @@ class FakeReviewRepository:
         raise MetadataReportError("automatic posture qualification is unavailable")
 
     def previous_field_values(
-        self, _connection: str, _library: str, _work_id: str
+        self,
+        _connection: str,
+        _library: str,
+        _work_id: str,
+        _reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self.previous_values
 
@@ -948,7 +952,7 @@ class FakeReviewRepository:
             )
         ]
         if lens != "needs_attention":
-            query = None if search is None else search.casefold()
+            query = None if search is None else _review_casefold(search)
             rows.extend(
                 (None, report)
                 for report in self.browse_without_cases
@@ -960,30 +964,35 @@ class FakeReviewRepository:
                 and (
                     query is None
                     or query
-                    in " ".join(
-                        (
-                            report.target.current_title or "",
-                            " ".join(
-                                value
-                                for field in report.target.fields
-                                if field.destination is TargetDestination.AUTHORS
-                                and type(field.value) is tuple
-                                for value in cast(tuple[str, ...], field.value)
-                            ),
-                            next(
-                                (
-                                    label
-                                    for connection, library, label in library_labels
-                                    if (connection, library)
-                                    == (report.target.connection, report.target.library)
+                    in _review_casefold(
+                        " ".join(
+                            (
+                                report.target.current_title or "",
+                                " ".join(
+                                    value
+                                    for field in report.target.fields
+                                    if field.destination is TargetDestination.AUTHORS
+                                    and type(field.value) is tuple
+                                    for value in cast(tuple[str, ...], field.value)
                                 ),
-                                "",
-                            ),
-                            report.target.library,
-                            report.target.item,
-                            report.file.format,
+                                next(
+                                    (
+                                        label
+                                        for connection, library, label in library_labels
+                                        if (connection, library)
+                                        == (
+                                            report.target.connection,
+                                            report.target.library,
+                                        )
+                                    ),
+                                    "",
+                                ),
+                                report.target.library,
+                                report.target.item,
+                                report.file.format,
+                            )
                         )
-                    ).casefold()
+                    )
                 )
             )
         rows.sort(

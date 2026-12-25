@@ -86,6 +86,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _withdrawn_automatic_sql,
     asked_again_document_sql,
     carry_waiting_sql,
+    library_edit_held_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
@@ -239,6 +240,9 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         except Exception as error:
             transaction.rollback()
             raise MetadataReportError("review snapshot is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def read_staged_description_preparation(
@@ -617,6 +621,22 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     + _withdrawn_automatic_sql(":case", "decision.destination")
                     + " ORDER BY decision.destination",
                     {"case": review_case_id},
+                )
+            ),
+            # Fields a value changed in Audiobookshelf holds against
+            # Automatic (ADR-0085, Amendment 7).
+            "library_edit_destinations": tuple(
+                row[0]
+                for row in self._connection.execute(
+                    "SELECT edit.destination FROM current_review_case_lineages "
+                    "edit_case JOIN owner_library_edits edit "
+                    "ON edit.connection_name=edit_case.connection_name "
+                    "AND edit.library_name=edit_case.library_name "
+                    "AND edit.item_id=edit_case.item_id "
+                    "WHERE edit_case.review_case_id=? AND "
+                    + library_edit_held_sql("edit")
+                    + " ORDER BY edit.destination",
+                    (review_case_id,),
                 )
             ),
             "covered_decision_ids": tuple(

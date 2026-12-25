@@ -294,6 +294,9 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("regeneration notice is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def dismiss_regeneration_notice(
         self, regeneration_id: int, finished_at: int, dismissed_at: int
@@ -336,12 +339,12 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
             )
             transaction.commit()
             return dismissed
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("regeneration notice is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
 
 __all__ = ["SQLiteRegenerationNoticeStore", "count_reviewer_request"]

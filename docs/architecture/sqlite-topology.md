@@ -50,9 +50,9 @@ tables stay separate is recorded in
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
   also moves every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-response and
-  catalogue databases are created `0600` and must be owned by the runtime
-  user. The application and catalogue databases refuse a parent directory
+- **Owner-only files.** The application, session, provider-response,
+  provider-recovery and catalogue databases are created `0600` and must be
+  owned by the runtime user. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and
@@ -90,14 +90,22 @@ hold as much again before it spills to `/tmp`. Each generation has its own
 such connection, closed when its requests drain. Every other connection keeps
 SQLite's 2 MiB default.
 
+A sort is not the only use of `/tmp`. In a large library every Covers list
+read, in any of its views, builds its list of works there and frees it when it
+ends. The space grows with the number of works and with how many of them have
+a listed switch: about 3 MiB at 10,000 works with no cover writes, 7 MiB with
+a cover write for each, and 61 MiB at 50,000 works with one for each, against
+the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
+
 The Activity reader and the shadow preview use their own settings, described
 below.
 
-Connections register SQL functions: `ml_casefold` folds search and browse
-keys, `ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
-`ml_name_form_digest` key a name form, `ml_cover_consideration_current`
-decides cover currentness and `ml_pin_fingerprint` fingerprints a pin. A
-report insert needs the first four.
+Connections register SQL functions: `ml_casefold` folds the case, spacing and
+Unicode form of search and browse keys and reads Turkish `İ` and `ı` as `i`,
+`ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
+`ml_name_form_digest` key a name form, `ml_cover_consideration_current` decides
+cover currentness and `ml_pin_fingerprint` fingerprints a pin. A report insert
+needs the first four.
 
 ### Opening and file binding
 
@@ -300,6 +308,10 @@ All application persistence goes through one re-entrant transaction scope
 - A consistent read uses a deferred `BEGIN`, so one response reads one
   snapshot. Library, Attention, Activity, policy preview and shadow preview
   read this way.
+- Any exception that ends the work rolls its scope back, not only the ones a
+  handler translates. An architecture test refuses a handler that rolls back
+  for some exceptions and lets others past. The other stores follow the same
+  rule.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
   proven. A full disk or an I/O fault makes SQLite end the whole transaction
@@ -382,7 +394,8 @@ rendered from. It grants no authority and feeds no write.
   a lower mark, a reused key or an unexplained count re-witnesses the table.
 - Each read re-verifies the next 256 insert-only rows in a rolling sweep,
   finding an in-place edit that keeps mark and count; a clean step also
-  renders 16 stored events again.
+  renders the next 16 events its witnesses or order rows name again, so an
+  event changed or removed in the file is found.
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
@@ -405,9 +418,16 @@ rendered from. It grants no authority and feeds no write.
 Trigger classification reads the live schema with `pragma_table_list`
 (SQLite 3.37 or later).
 
-Activity also keeps its last prepared counts and the permission check's plan
-examples (a read of at most 100 rows) on that connection and serves them only
-while the revision and file identity are unchanged. A refusal is never kept.
+Activity also keeps its last prepared counts, its count of stopped writes to
+retry and the permission check's plan examples (a read of at most 100 rows) on
+that connection. It serves them while the revision and file identity are
+unchanged, or when only Library visits have committed since (#2517): a visit
+writes `library_visit` alone, which none of the three reads. The visit reads the
+file's change counter and identity under its write lock and, once committed,
+records on the root binding that its commit alone followed. The reader compares
+the state it reads under its own shared lock. Any other commit, a file whose
+identity moved or a reader with no binding counts again. A refusal is never
+kept.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A
@@ -474,6 +494,9 @@ lock:
    journal sync leaves: an empty journal, an unsynced (zeroed) header, and one
    record torn at a write boundary at the end of an unsynced segment
    ([ADR-0078 Amendment 1](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-1-admit-what-a-killed-write-leaves-before-its-journal-sync-2026-11-26)).
+   It also admits the synced header without records that a commit's final
+   journal sync can leave, only as the last of two or more segments
+   ([Amendment 2](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-2-admit-a-synced-last-header-with-no-records-2026-12-25)).
 3. It copies the database and journal into an owner-only scratch directory,
    verifies the copies by digest, lets SQLite roll the copy back, and runs full
    read-only schema validation on the result.
@@ -637,15 +660,15 @@ See [Current book catalogue](../operations/catalogue.md).
 
 ## Changing the topology
 
-Every apparent duplication in the application database has a current consumer
-and a distinct authority, key, lifecycle or restart rule
+Every apparent duplication in the application database has a consumer and
+a distinct authority, key, lifecycle or restart rule
 ([ADR-0057](decisions/0057-sustain-explicit-sqlite-aggregate-topology.md)). A
 proposal to merge or remove tables must name the tables removed, the single
 transaction that keeps results equal, and how rollback, restart, stale
 currentness, idempotency, audit retention and exact-schema rejection still
-hold. A schema change to derived state only is a derived regeneration; a
-ledger change is a ledger migration, or a clean rebuild when it cannot keep
-its meaning ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
+hold. A derived change regenerates; a ledger change migrates, or rebuilds
+clean when it cannot keep its meaning
+([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
 To see which tables a bounded set of public tests writes, run:
 
@@ -653,8 +676,8 @@ To see which tables a bounded set of public tests writes, run:
 .venv/bin/python scripts/audit_sqlite_row_deltas.py
 ```
 
-It reports committed row-count deltas per table against a fresh schema. It
-cannot see update-only changes or rolled-back work.
+It reports committed row-count deltas per table against a fresh schema, so
+misses update-only changes and rolled-back work.
 
 ### Ledger and derived state
 
@@ -682,7 +705,9 @@ cannot see update-only changes or rolled-back work.
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
   again; since ledger format 4 a cover's row too, checked at the later case's
-  first complete comparison.
+  first complete comparison. `owner_library_edits` (format 8) holds an
+  unanswered field changed in the library after the product's last write or
+  keep, until answered (ADR-0085).
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a

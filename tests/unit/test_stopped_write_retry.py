@@ -14,6 +14,8 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -246,6 +248,85 @@ def test_a_refused_permission_spends_no_rounds_and_resumes_when_cleared(
     # Restored, it is tried on the next pass (CodeRabbit R1 4948168105).
     assert effects.service.status(plan_id).state == "retryable"
     assert effects.service.apply(plan_id).state == "verified"
+
+
+def test_a_refused_field_is_asked_about_through_each_stopped_write_in_turn(
+    effects: _EffectEnvironment,
+) -> None:
+    """One write at a time, so an item that keeps failing hides none (#2454)."""
+    operations = [_plan(effects, suffix=suffix) for suffix in ("a", "b")]
+    _current_case(effects, operations[0])
+    plans = sorted(operation.plan.plan_id for operation in operations)
+    for plan_id in plans:
+        effects.repository.transition_field_effect(
+            plan_id, "planned", "stale", effects.clock(), "capability"
+        )
+    plan = operations[0].plan
+    library = (plan.connection, plan.library)
+
+    def asked(after: str | None, *libraries: tuple[str, str]) -> list[str]:
+        writes = effects.repository.next_refused_field_effect_writes(
+            libraries or (library,),
+            {} if after is None else {(plan.connection, "title"): after},
+        )
+        assert all(write[:4] == (*library, plan.work_id, "title") for write in writes)
+        return [write[4] for write in writes]
+
+    def suspend(scope: str, destination: str, reason: str) -> None:
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection=plan.connection,
+            destination=destination,
+            reason=reason,
+            changed_at=effects.clock(),
+        )
+
+    assert asked(None) == []
+    suspend("destination", "title", "field_unavailable")
+    assert asked(None) == [plans[0]]
+    assert asked(plans[0]) == [plans[1]]
+    assert asked(plans[1]) == [plans[0]]
+    assert asked(None, (plan.connection, "removed")) == []
+    # A lost connection has its own watch.
+    suspend("connection", "title", "connection_unavailable")
+    assert asked(None) == []
+
+
+def test_each_connection_keeps_its_own_turn_through_its_stopped_writes(
+    effects: _EffectEnvironment,
+) -> None:
+    """Two services refusing one field do not move each other's turn (#2454)."""
+    plans: dict[str, list[str]] = {}
+    for connection, suffixes in (("primary", "ab"), ("secondary", "cd")):
+        operations = [
+            _plan(effects, suffix=suffix, connection=connection) for suffix in suffixes
+        ]
+        _current_case(effects, operations[0])
+        plans[connection] = sorted(value.plan.plan_id for value in operations)
+        for plan_id in plans[connection]:
+            effects.repository.transition_field_effect(
+                plan_id, "planned", "stale", effects.clock(), "capability"
+            )
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection=connection,
+            destination="title",
+            reason="field_unavailable",
+            changed_at=effects.clock(),
+        )
+    after: dict[tuple[str, str], str] = {}
+    asked: dict[str, list[str]] = {connection: [] for connection in plans}
+    for _ in range(3):
+        writes = effects.repository.next_refused_field_effect_writes(
+            tuple((connection, "books") for connection in plans), after
+        )
+        for connection, _library, _work_id, destination, plan_id in writes:
+            asked[connection].append(plan_id)
+            after[connection, destination] = plan_id
+    assert asked == {
+        connection: [first, second, first]
+        for connection, (first, second) in plans.items()
+    }
 
 
 def test_a_field_hold_or_paused_writes_wait_without_spending_rounds(
@@ -1235,3 +1316,134 @@ def test_an_exhausted_write_held_while_its_connection_is_up_is_no_probe(
         lane._run_until_idle()
     assert "connection" not in walks
     assert effects.service.status(plan_id).state == "stale"
+
+
+def _probe_reads(
+    effects: _EffectEnvironment, read: Callable[[], object]
+) -> tuple[object, int, int]:
+    """What `read` answers, how often it scanned the stored writes for a lost
+    connection's probe, and how often it asked whether a connection is lost."""
+    connection = effects.repository._connection
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    try:
+        answer = read()
+    finally:
+        connection.set_trace_callback(None)
+    return (
+        answer,
+        sum(
+            "FROM field_effects effect WHERE (" in sql
+            and "='connection_exhausted'" in sql
+            for sql in statements
+        ),
+        sum(
+            sql.startswith("SELECT 1 FROM field_effect_suspensions lost ")
+            for sql in statements
+        ),
+    )
+
+
+def test_no_stored_write_is_read_for_a_probe_while_no_connection_is_lost(
+    effects: _EffectEnvironment,
+) -> None:
+    """With nothing lost no write can be a probe, and a write waiting for its
+    connection is still named (#2467)."""
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    now = effects.clock()
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
+    assert _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "books", None, now
+        ),
+    ) == ((plan_id, "book-1", "title"), 0, 1)
+    # A suspension that is not a lost connection makes no write a probe either.
+    for scope, reason in (
+        ("connection", "insufficient_permission"),
+        ("destination", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection="primary",
+            destination="title",
+            reason=reason,
+            changed_at=now,
+        )
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
+
+
+def test_another_lost_connection_reads_no_stored_write_for_this_one(
+    effects: _EffectEnvironment,
+) -> None:
+    operation = _plan(effects, suffix="2")
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    now = effects.clock()
+    effects.repository.suspend_field_effect_capability(
+        scope="connection",
+        connection="secondary",
+        destination="title",
+        reason="connection_unavailable",
+        changed_at=now,
+    )
+    assert (
+        effects.repository.field_effect_capability_suspension("secondary", "")
+        == "connection_unavailable"
+    )
+    assert _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "books", None, now
+        ),
+    ) == ((plan_id, "book-1", "title"), 0, 1)
+
+
+def test_a_lost_connections_exhausted_write_is_still_named_as_its_probe(
+    effects: _EffectEnvironment,
+) -> None:
+    _, _, operation, lane = _automatic_tags_lane(effects)
+    plan = operation.plan
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    effects.capabilities.connection_reached = True
+    for _ in range(8):
+        lane._run_until_idle()
+    stopped = effects.service.status(plan.plan_id)
+    assert stopped.failure == "connection_exhausted"
+    now = stopped.updated_at + field_hold_seconds(1) + 1
+    waiting, scans, _ = _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    )
+    assert (waiting, scans) == (frozenset({("primary", "ebooks")}), 1)
+    named, scans, _ = _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "ebooks", None, now
+        ),
+    )
+    assert (named, scans) == ((plan.plan_id, "item-1", "tags"), 1)
+
+
+def test_a_stored_write_cannot_hold_a_malformed_document(
+    effects: _EffectEnvironment,
+) -> None:
+    """So skipping the read of every stored write hides no damaged one: the
+    index `field_effects_companion_decision` reads each document as it is
+    stored, and a start refuses a database without that index."""
+    operation = _plan(effects, suffix="3")
+    with pytest.raises(sqlite3.OperationalError, match="malformed JSON"):
+        effects.repository._connection.execute(
+            "UPDATE field_effects SET document='{{' WHERE plan_id=?",
+            (operation.plan.plan_id,),
+        )

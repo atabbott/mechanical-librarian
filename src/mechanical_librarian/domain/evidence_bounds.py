@@ -39,11 +39,17 @@ _FORBIDDEN_CODEPOINTS = re.compile(
 # The same set's ASCII members: for ASCII text it decides exactly what the
 # whole class does, at a fraction of the scan (#1202).
 _FORBIDDEN_ASCII_CODEPOINTS = re.compile("[\x00-\x1f\x7f]")
+# The last alternative is a URL that carries its credentials: a scheme, `://`,
+# then `user:password@`.  A run of scheme characters is entered only at its
+# first character and its quantifiers never give back, so each text is read in
+# one pass; it matches the texts the plain form matched
+# (tests/unit/test_evidence_bounds.py holds the two equal).
 _CREDENTIAL_PATTERN = re.compile(
     r"(?i)(?:"
     r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+"
     r"|\b(?:sk-(?:proj-)?[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{10,}|akia[0-9a-z]{12,})\b"
-    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"
+    r"|(?<![a-z0-9+.-])(?:[0-9+.-]|(?<=\w)[a-z])*+"
+    r"\b[a-z][a-z0-9+.-]*+://[^/\s:@]+:[^/\s@]+@"
     r")"
 )
 _BARE_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+([a-z0-9._~+/=-]{8,})(?=\s|$)")
@@ -167,9 +173,15 @@ def validate_formatted_description(value: object, label: str, maximum: int) -> s
     It passes the incumbent description checks, which also read it with its
     tags removed, carries at least one tag, and every tag it carries is a
     bare tag of the closed set: no other `<` or `>` is left once they are
-    removed, since the copy's text is escaped.
+    removed, since the copy's text is escaped. Every character reference
+    decodes, so `formatted_description_text` never fails on an admitted copy.
     """
     text = validate_incumbent_description(value, label, maximum)
+    try:
+        formatted_description_text(text)
+    except ValueError as error:
+        # Python reads no decimal reference of thousands of digits (#2495).
+        raise EvidenceValueError(f"{label} is not a formatted copy") from error
     bare = _FORMATTED_TAG_PATTERN.sub("", text)
     if bare == text or "<" in bare or ">" in bare or not _well_nested(text):
         raise EvidenceValueError(f"{label} is not a formatted copy")

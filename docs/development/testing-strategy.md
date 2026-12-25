@@ -28,7 +28,8 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 re-run files those three own, because what they add is an execution
 environment, not tests: the installed wheel, the shipped `ffprobe`, or the
 shipped SQLite, which plans some reads differently from a newer one. Wall-clock
-budgets measure the host, not the engine, so they stay out of `shipped-sqlite`.
+budgets measure the host, not the engine, so a file joins `shipped-sqlite` for
+its plans and VM steps, never for a time limit it also holds.
 
 `scripts/run_test_tier.py` is the only way to run or list a tier. A cohort
 admits exactly the paths its patterns match. `--list` with no tier prints a
@@ -91,10 +92,10 @@ tier uses recorded probe documents.
 
 ### Parallel and sharded runs
 
-`--workers N` (N at least 2) runs `fast` or `browser` in N fresh
-interpreters, largest work unit first: a file for `fast`, a group of functions
-from one file for `browser`. The result matches a serial run's. The tier is
-refused if any unit refuses or leaves no record, or a split loses a collected
+`--workers N` (N at least 2) runs `fast`, `browser` or `shipped-sqlite` in N
+fresh interpreters, largest work unit first: a group of functions from one file
+for `browser`, a file for the others. The result matches a serial run's. The
+tier is refused if any unit refuses or leaves no record, or a split loses a collected
 case. A test that passes only after another file has run is a defect.
 
 `--shard K/N` runs one share of the tier: `fast` with `--workers`, `browser`
@@ -216,8 +217,8 @@ pull-request runs.
   payload within one Playwright version.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
-  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers and never
-  starts or pushes the image.
+  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers, runs the
+  second with `--workers 2`, and never starts or pushes the image.
 - **Container lifecycle.** `container-lifecycle` builds its own image, with no
   layer cache, from an archive of the same revision, then starts it on an
   existing configuration, restarts it, runs the recovery fixtures inside it and
@@ -316,8 +317,9 @@ These rules apply to every new test, beside the code economy rules in
   when it needs its own name, and say why.
 - **Build fixtures through shared builders**: `tests/support/` for the
   backend, `frontend/tests/fixtures.tsx` for the frontend. A test module never
-  imports another test module's fixtures. Inline a payload only where its
-  exact shape is under test.
+  imports another test module's fixtures: `test_shared_test_builders.py` pins
+  the exact number left from before this rule, which only falls. Inline a
+  payload only where its exact shape is under test.
 - **Force failures through a seam that survives refactoring.** Do not replace a
   method on the object under test and call a sibling that uses it: if the
   callee moves, the test stays green while testing nothing. Use a fake
@@ -446,3 +448,22 @@ The container lifecycle (`scripts/qualify_container_lifecycle.py`) runs in
 the gate's `container-lifecycle` job. The
 [recoverability envelope](recoverability-qualification.md) has its own
 maintainer-manual qualifier.
+
+The backup and restore drill (`scripts/backup_restore_drill.py`) is
+maintainer-manual: it builds images of the candidate and, with
+`--previous-source-sha`, of the previous build, drives each through first
+run and the owner's answers, writes, consent, pauses and a pin against a
+disposable Audiobookshelf 2.26.0, then backs up, destroys, restores and rolls
+back an upgrade as the operations pages say. It compares ledger censuses
+(counts and digests, never values) and prints one `backup-restore-drill-v1`
+verdict. `tests/unit/test_backup_restore_drill.py` covers its census,
+comparison and backup check in the fast tier.
+
+The upgrade rehearsal (`scripts/upgrade_rehearsal.py`) is maintainer-manual
+too and uses the drill's library, containers and census. It starts the
+candidate on an earlier build's volume twice over: once stopped with writes and
+preparation paused, and once killed while Audiobookshelf had applied a write
+but not answered it. A recorder between the two notes every change sent to
+Audiobookshelf, so the `upgrade-rehearsal-v1` verdict covers what an upgrade
+writes as well as what it keeps. `tests/unit/test_upgrade_rehearsal.py` covers
+its checks and the recorder's reading of a write in the fast tier.

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import random
 import time
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import httpx
 
@@ -36,8 +36,10 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    StatedMembers,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryLane,
@@ -74,9 +76,11 @@ from mechanical_librarian.domain.metadata_report import (
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
+    listed_translator_claim,
     normalize_date_value,
     validate_observed_title,
 )
+from mechanical_librarian.domain.work_identity import listed_translator_name
 
 AUDNEXUS_ORIGIN = "https://api.audnex.us"
 # The one origin this adapter may reach, and the two paths it may build under
@@ -543,9 +547,19 @@ def _candidate(
     add(ClaimKind.TITLE, payload.get("title"))
     add(ClaimKind.SUBTITLE, payload.get("subtitle"))
     authors = _names(payload.get("authors"), schema_rejections)
+    # A credit listed as "Name - translator" names the translator, not an
+    # author (#1878): a translator claim of the bare name, keeping the credit
+    # as listed. A listing left with no author states none.
+    credited = 0
     for author in authors:
-        add(ClaimKind.CREATOR, author, role="author")
-    if not authors:
+        translator = listed_translator_name(author)
+        if translator is None:
+            add(ClaimKind.CREATOR, author, role="author")
+            credited += 1
+        else:
+            add(ClaimKind.CONTRIBUTOR, translator, role="translator")
+            claims[-1] = listed_translator_claim(claims[-1], cast("str", author))
+    if not credited:
         add(ClaimKind.CREATOR, None, role="author")
     narrators = _names(payload.get("narrators"), schema_rejections)
     for narrator in narrators:
@@ -586,13 +600,9 @@ def _candidate(
             ClaimScope.EDITION,
         ),
     ]
-    format_type = payload.get("formatType")
+    format_type = trimmed_text(payload.get("formatType"))
     if format_type is not None:
-        if (
-            type(format_type) is not str
-            or not format_type.strip()
-            or len(format_type) > 128
-        ):
+        if type(format_type) is not str or not format_type or len(format_type) > 128:
             raise ValueError("provider recording format is malformed")
         evidence.append(
             ProviderEvidence(
@@ -706,18 +716,18 @@ def _names(
     if type(value) is not list or len(value) > _MAX_VALUES:
         schema_rejections(1)
         return (_UNPROJECTABLE,)
-    names: list[object] = []
+    names = StatedMembers[object]()
     for item in value:
         if type(item) is not dict:
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
             continue
         try:
-            names.append(_text(item.get("name")))
+            names.add(item.get("name"), _text(item.get("name")))
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-    return tuple(names)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
+    return tuple(names.values)
 
 
 def _series(
@@ -778,7 +788,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 AudnexusPacer = ProviderRequestPacer

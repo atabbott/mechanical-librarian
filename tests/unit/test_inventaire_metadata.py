@@ -5,11 +5,13 @@ from typing import Any, Callable
 import httpx
 import pytest
 
+from mechanical_librarian._version import __version__
 from mechanical_librarian.adapters.providers.inventaire_metadata import (
     INVENTAIRE_ENTITIES_URL,
     INVENTAIRE_SEARCH_URL,
     InventaireMetadataProvider,
     InventairePacer,
+    _work_candidate,
 )
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
@@ -31,8 +33,10 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderQueryKind,
     ProviderStatus,
+    provider_candidate_work_identity_admission,
     work_ladder_diagnostics,
 )
+from mechanical_librarian.domain.proposal_set import _series_from_claims
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
@@ -101,7 +105,7 @@ def test_isbn_hydrates_linked_work_labels_and_repeated_query_parameters() -> Non
         requests.append(request)
         assert request.url.host == "inventaire.io"
         assert request.headers["user-agent"] == (
-            "MechanicalLibrarian/0.19.0 "
+            f"MechanicalLibrarian/{__version__} "
             "(+https://github.com/atabbott/mechanical-librarian)"
         )
         uris = request.url.params.get_list("uris")
@@ -933,6 +937,122 @@ def test_optional_label_absence_preserves_work_search_evidence() -> None:
     assert observation.diagnostics == ()
 
 
+@pytest.mark.parametrize(
+    "named",
+    (("Q301", "Q302"), ("Q301",), ("Q302",), None),
+    ids=("both", "first", "second", "labels_refused"),
+)
+def test_a_work_in_two_series_never_gives_its_number_to_the_one_it_could_name(
+    named: tuple[str, ...] | None,
+) -> None:
+    """Inventaire states one number for the work, not one for each series, so
+    the number has no owner however many of the names resolve (#2530)."""
+    names = {"Q301": "Example World", "Q302": "Example Watch"}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        uris = request.url.params.get_list("uris")
+        if request.url.path == "/api/search":
+            return httpx.Response(
+                200,
+                json={"results": [{"id": "Q100", "type": "works", "uri": "wd:Q100"}]},
+            )
+        if uris == ["wd:Q100"]:
+            entities: dict[str, object] = {
+                "wd:Q100": {
+                    "uri": "wd:Q100",
+                    "labels": {"en": "Example Book"},
+                    "claims": {
+                        "wdt:P1476": ["Example Book"],
+                        "wdt:P50": ["wd:Q42"],
+                        "wdt:P179": ["wd:Q301", "wd:Q302"],
+                        "wdt:P1545": ["8"],
+                    },
+                }
+            }
+        elif named is None:
+            return httpx.Response(404, json={"status": 404})
+        else:
+            entities = {
+                f"wd:{key}": {
+                    "uri": f"wd:{key}",
+                    "labels": {"en": name},
+                    "claims": {},
+                }
+                for key, name in (("Q42", "Ada Example"), *names.items())
+                if key == "Q42" or key in named
+            }
+        return httpx.Response(200, json={"entities": entities, "redirects": {}})
+
+    observation = (
+        _provider(httpx.MockTransport(respond))
+        .observe(
+            MetadataLookup(
+                ProviderQueryKind.WORK,
+                (_isbn(),),
+                title="Example Book",
+                authors=("Ada Example",),
+            )
+        )
+        .observation
+    )
+
+    claims = observation.candidates[0].claims
+    series = tuple(claim for claim in claims if claim.kind is ClaimKind.SERIES)
+    assert [claim.value for claim in series] == [
+        names[key] if named and key in named else None for key in ("Q301", "Q302")
+    ]
+    # No number stands beside a name, where it would read as that series' own.
+    assert not [c for c in claims if c.kind is ClaimKind.SERIES_SEQUENCE]
+    assert (
+        _series_from_claims(
+            tuple(
+                claim
+                for claim in claims
+                if claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
+            )
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("order", (("Q301", "Q302"), ("Q302", "Q301")))
+def test_a_title_numbered_in_one_of_two_series_still_matches(
+    order: tuple[str, str],
+) -> None:
+    """The unstated number refuses no title, wherever its series is listed."""
+    title, authors = "Example Book (Example Watch, Book 8)", ("Ada Example",)
+    candidate = _work_candidate(
+        "inventaire",
+        {
+            "uri": "wd:Q100",
+            "labels": {"en": "Example Book"},
+            "claims": {
+                "wdt:P1476": ["Example Book"],
+                "wdt:P50": ["wd:Q42"],
+                "wdt:P179": [f"wd:{key}" for key in order],
+                "wdt:P1545": ["8"],
+            },
+        },
+        (),
+        {
+            "wd:Q42": "Ada Example",
+            "wd:Q301": "Example World",
+            "wd:Q302": "Example Watch",
+        },
+    )
+    admitted = [
+        provider_candidate_work_identity_admission(
+            candidate,
+            title,
+            authors,
+            dispatch_lineage=WorkDispatchLineage(query.rung, query.transformations),
+        ).admitted
+        for query in work_query_ladder(title, authors)
+        if query.transformations
+    ]
+    assert admitted and all(admitted)
+
+
 def test_mixed_label_keys_omit_only_the_dependent_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1451,10 +1571,6 @@ def test_http_title_rejection_retains_identifier(key: str) -> None:
 
 
 def test_entity_label_title_rejection_uses_same_ingress() -> None:
-    from mechanical_librarian.adapters.providers.inventaire_metadata import (
-        _work_candidate,
-    )
-
     candidate = _work_candidate(
         "inventaire",
         {"uri": "wd:Q100", "claims": {}},
