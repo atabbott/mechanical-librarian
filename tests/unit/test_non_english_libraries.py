@@ -1,8 +1,7 @@
 """Books that are not in English: matching, names, opening pages and search.
 
-Every expected answer was labelled before the first run. The books are public
-domain or invented. Each case names what a reader of that language would say,
-so a change to an English rule that breaks another language fails here.
+The books are public domain or invented. Each case states what a reader of
+that language would say, for behaviour that already holds.
 """
 
 from __future__ import annotations
@@ -16,20 +15,18 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.review_web import _review_search
+from mechanical_librarian.domain.metadata_report import TargetDestination
+from mechanical_librarian.domain.proposal_set import ProposalSet
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     replay_provider_work_identity_admission,
     work_query_ladder,
 )
 from tests.support.automatic_decisions import _automatic_decisions
+from tests.support.epub_opening import _extract
+from tests.support.epub_packages import _opening_epub, _opening_package, _xhtml
 from tests.support.evidence_led_titles import isbn_title_report
-from tests.unit.test_epub_opening import (
-    _extract,
-    _opening_epub,
-    _opening_package,
-    _xhtml,
-)
-from tests.unit.test_report_browse_facts import _edge_report, _publish
+from tests.support.review_cases import _report
 
 
 def _matches(local: str, provider: str, author: str, provider_author: str) -> bool:
@@ -124,6 +121,8 @@ def test_the_same_book_is_matched(
         ),
         pytest.param("La torre, Volumen 1", "La torre, Volumen 2", id="spanish"),
         pytest.param("Chłopi, Tom 1", "Chłopi, Tom 2", id="polish"),
+        pytest.param("Kule, Cilt 1", "Kule, Cilt 2", id="turkish"),
+        pytest.param("돌의 탑 1권", "돌의 탑 2권", id="korean"),
         pytest.param("塔の物語 第1巻", "塔の物語 第2巻", id="japanese_number"),
         pytest.param("塔の物語 上", "塔の物語 下", id="japanese_upper_and_lower"),
         pytest.param("ハハ", "パパ", id="japanese_voicing"),
@@ -186,14 +185,23 @@ def test_agreeing_sources_turn_a_name_round_and_never_strip_its_letters(
             "canonical",
             qualified=True,
         )
+        (document,) = repository._connection.execute(
+            "SELECT document FROM proposal_sets"
+        ).fetchone()
     finally:
         repository.close()
+    names = {
+        alternative.alternative_id: alternative.value.value
+        for result in ProposalSet.from_json(document).results
+        if result.destination is TargetDestination.AUTHORS
+        for alternative in result.alternatives
+    }
     chosen = [
-        decision.candidate_id
+        names[decision.candidate_id]
         for decision in decisions
         if decision.destination == "authors" and decision.candidate_id is not None
     ]
-    assert len(chosen) == int(written)
+    assert chosen == ([(sources,)] if written else [])
 
 
 @pytest.mark.parametrize(
@@ -281,7 +289,7 @@ def test_only_the_title_page_names_the_title(
         pytest.param("ВОЙНА И МИР", "война", id="russian"),
         pytest.param("ΣΊΣΥΦΟΣ", "Σίσυφος", id="greek_final_sigma"),
         pytest.param("كتاب البرج", "البرج", id="arabic"),
-        pytest.param("המגדל 3", "המגדל 3", id="hebrew_with_digit"),
+        pytest.param("המגדל 3 בחורף", "המגדל 3", id="hebrew_with_digit"),
     ),
 )
 def test_search_finds_part_of_a_title_in_any_case(
@@ -289,11 +297,13 @@ def test_search_finds_part_of_a_title_in_any_case(
 ) -> None:
     repository = open_repository(tmp_path / "state.sqlite3")
     try:
-        _publish(repository, _edge_report(0, stored), propose=False)
-        _publish(repository, _edge_report(1, "Another Work"), propose=False)
-        rows = repository.read_current_library_page(
-            _review_search(typed), 50, 0, None
-        ).rows
+        repository.publish(_report(title=stored), lambda: True)
+        found, missed = (
+            repository.read_current_library_page(
+                _review_search(query), 50, 0, None
+            ).rows
+            for query in (typed, "Another Work")
+        )
     finally:
         repository.close()
-    assert len(rows) == 1
+    assert (len(found), len(missed)) == (1, 0)
