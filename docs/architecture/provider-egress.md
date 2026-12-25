@@ -87,7 +87,8 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   in `term`. It states no narrator or runtime, so it never satisfies runtime
   corroboration. An ebook walks its title-and-author ladder. An audiobook asks
   one search, the first rung of its asserted lane, for a cover only, and only
-  while iTunes' `cover_enabled` is true: no field value, backing, recording
+  while iTunes' `cover_enabled` is true. The first five listings that match
+  the book are kept (#2640), and no field value, backing, recording
   fact or recovery job comes from it (`provider_supplies_field_evidence`,
   ADR-0061 clause 9).
 
@@ -185,8 +186,10 @@ action. No query, title, identity, item or URL reaches them.
 Cover acquisition is report-only and needs the connection's `cover_enabled`.
 At most four sources per named connection, eight for Hardcover, and twelve
 overall are admitted. Admission fills each connection's exact, default, work,
-related and listed covers in that order, in two passes, and records every
-extra source as truncated (`provider_limit` or `gallery_limit`). A
+related and listed covers in that order. Hardcover's fifth to eighth covers,
+then an iTunes connection's second to fourth, take only the room the others
+leave. Every extra source is recorded as truncated (`provider_limit` or
+`gallery_limit`). A
 descriptor is admitted only against a candidate the same provider observed in
 the same observation: by a provider-local work identity or, when the provider
 resolved no work, by one of that provider's own candidate editions. Two

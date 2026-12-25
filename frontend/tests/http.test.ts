@@ -8595,9 +8595,9 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
       'a suggested switch',
       closeLinkSwitchCapture,
       'replace',
-      ['excluded', 'recommended', 'excluded'],
+      ['excluded', 'excluded', 'recommended'],
     ],
-    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
+    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['acceptable', 'excluded', 'excluded']],
   ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
       csrf: new PageCsrfTokenStore(undefined),
@@ -8607,7 +8607,8 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     expect(cover?.automaticDecision).toBeNull()
     expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
     expect(cover?.coverConsideration?.stage?.outcome).toBe(outcome)
-    expect(cover?.coverConsideration?.candidates.map(({ state }) => state)).toEqual(states)
+    // Candidates are listed by an id that moves with the report version.
+    expect(cover?.coverConsideration?.candidates.map(({ state }) => state).sort()).toEqual(states)
     expect(
       cover?.coverConsideration?.candidates.filter(({ manualEligible }) => manualEligible),
     ).toHaveLength(2)

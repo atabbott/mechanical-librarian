@@ -210,9 +210,9 @@ other provider closes as `stale` without a request.
 - A lookup the adapter itself failed is recorded as `adapter_fault` and is not
   retried: it fails the same way each time. A provider that could not be
   reached is still retried.
-- An iTunes Search lookup that returns more than five candidates is final;
-  the adapter does not truncate or repeat the query. An audiobook's iTunes
-  lookup is never retried, whatever it returned.
+- An ebook's iTunes Search lookup that returns more than five candidates is
+  final; the adapter does not truncate or repeat the query. An audiobook's
+  keeps the first five that match and is never retried, whatever it returned.
 - A construction or dispatch error during a retry publishes nothing; only the
   provider's final `http_429` response can set the retry delay.
 
