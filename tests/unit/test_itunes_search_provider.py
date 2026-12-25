@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -1067,6 +1068,23 @@ def test_a_listing_kept_without_its_production_does_not_replay() -> None:
 
     with pytest.raises(ValueError, match="lineage is inconsistent"):
         _audiobook_report(stripped)
+
+
+@pytest.mark.parametrize("authority", (None, "audible_catalog", "open_library"))
+def test_a_stored_report_cannot_give_a_listing_to_another_source(
+    authority: str | None,
+) -> None:
+    """Another source's record would supply field values, not a cover alone."""
+    store = _audiobook_store(_listing(_UNABRIDGED, 300))
+    with pytest.raises(ValueError, match="names another source"):
+        replace(store, authority=authority)
+
+    data = json.loads(_audiobook_report(store).to_json())
+    (stored,) = (value for value in data["providers"] if value["provider"] == "itunes")
+    assert "itunes_search" == stored["authority"]
+    stored["authority"] = authority
+    with pytest.raises(ValueError, match="names another source"):
+        d.MetadataReport.from_json(json.dumps(data))
 
 
 def _listed(

@@ -3509,6 +3509,12 @@ class ProviderObservation:
             or any(type(value) is not ProviderCandidate for value in self.candidates)
         ):
             raise ReportValueError("provider candidates are invalid")
+        # The iTunes work rules read a listing by its identity, and only this
+        # authority's listings are kept out of an audiobook's fields (#2640).
+        if self.authority != "itunes_search" and any(
+            value.identity.startswith("itunes-collection-") for value in self.candidates
+        ):
+            raise ReportValueError("provider candidate names another source")
         identities = tuple(value.identity for value in self.candidates)
         if identities != tuple(sorted(set(identities))):
             raise ReportValueError(

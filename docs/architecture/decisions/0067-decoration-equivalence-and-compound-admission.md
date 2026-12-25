@@ -153,7 +153,9 @@ veto stays. The listing's title claim is kept as the store sent it. No other
 source, and no ebook, reaches it, and it admits a cover and no field value.
 
 One lane keeps several iTunes listings, so its lineage names the production
-that any of them needed; listings that match as stated need none.
+that any of them needed; listings that match as stated need none. A listing
+that needs a different production from the first is left out. A report refuses
+an iTunes listing held by any other source.
 
 ### Band-corroborated productions (#1260)
 
