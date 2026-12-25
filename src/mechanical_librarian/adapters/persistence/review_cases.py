@@ -1591,7 +1591,7 @@ def _review_search_pattern(search: str | None) -> tuple[str | None, str]:
     ):
         raise MetadataReportError("review search is invalid")
     escaped = (
-        search_fold(search)
+        " ".join(search_fold(search).split())
         .replace("\\", "\\\\")
         .replace("%", "\\%")
         .replace("_", "\\_")

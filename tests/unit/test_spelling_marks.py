@@ -599,9 +599,12 @@ def test_a_mark_after_a_title_tail_still_lets_it_be_read(
 
     kind = WorkTitleTransformationFamily(family)
     assert apply_work_title_transformation(kind, title, ("Ada",)) == clean
-    for marked in (title + mark, title.replace(" (", f" {mark}(")):
-        cleaned = apply_work_title_transformation(kind, marked, ("Ada",))
-        assert cleaned is not None and title_key(cleaned) == title_key(clean), ascii(
+    for marked in (
+        title + mark,
+        title.replace(" (", f" {mark}("),
+        title.replace(" [", f" {mark}["),
+    ):
+        assert apply_work_title_transformation(kind, marked, ("Ada",)) == clean, ascii(
             marked
         )
 
@@ -618,9 +621,19 @@ def test_an_election_reads_a_marked_tail(mark: str) -> None:
             for match in direct_work_title_election_matches(value, ())
         )
 
+    def exact(value: str) -> list[str]:
+        return sorted(
+            match.clean_title for match in direct_work_title_election_matches(value, ())
+        )
+
     for title in ("Title (Book 1)", "Dune (Unabridged)", "Title [retail]"):
         assert cleaned(title), title
-        assert cleaned(title + mark) == cleaned(title), ascii(title + mark)
+        for marked in (
+            title + mark,
+            title.replace(" (", f" {mark}("),
+            title.replace(" [", f" {mark}["),
+        ):
+            assert exact(marked) == exact(title), ascii(marked)
 
 
 @pytest.mark.parametrize("mark", _TAIL_MARKS)
@@ -633,8 +646,16 @@ def test_a_marked_series_label_is_still_a_label(mark: str) -> None:
     )
 
     for label in ("Saga #3", "Saga No. 4", "Saga, Book 2"):
-        assert series_label_segment(label + mark), ascii(label)
-        assert series_label_name(label + mark) == "Saga", ascii(label)
+        for marked in (
+            label + mark,
+            mark + label,
+            label.replace(" #", f" {mark}#").replace(" No.", f" {mark}No."),
+        ):
+            assert series_label_segment(marked), ascii(marked)
+            assert series_label_name(marked) == "Saga", ascii(marked)
+    for position in ("#4", "Book 2"):
+        assert series_label_segment(mark + position), ascii(position)
+        assert series_label_name(mark + position) == "", ascii(position)
     assert other_language_position("Saga Band 3" + mark)
     for subtitle in ("Saga 4", "Saga #2", "A Saga Novel", "The Saga Story"):
         for marked in (subtitle + mark, mark + subtitle):
@@ -645,6 +666,8 @@ def test_library_search_keys_collapse_space_around_a_mark() -> None:
     assert _review_casefold("a \u200f b") == _review_casefold("a b") == "a b"
     assert _review_casefold("\u200f Title") == _review_casefold("Title \u200f")
     assert _review_casefold(_review_casefold("a \u200f b")) == "a b"
+    _, pattern = search_pattern("a \u200f b")
+    assert pattern == "%a b%"
 
 
 @pytest.mark.parametrize("spelled,plain", _SPELLED)

@@ -1813,8 +1813,9 @@ def series_label_segment(segment: str) -> bool:
     of an order-inverted title ("Saga Book 2" before " - Title"), or a whole
     leading sequence token ("Book 2", "#4"). A series named without a position
     is not a label here; only the caller's series evidence can say so (#1252).
+    A spelling mark anywhere in the segment is read past (#2554).
     """
-    text = _clean(segment)
+    text = _clean(without_spelling_marks(segment))
     if not text:
         return False
     # Each title-shaped grammar is asked about this segment as the whole of
@@ -1833,7 +1834,7 @@ def series_label_name(segment: str) -> str:
     """The series name a trailing-position label carries, by the same grammar
     `series_label_segment` reads: "Saga" from "Saga, Book IV", "Saga Vol. 2",
     "Saga #3" or "Saga#3", and "" when only a position remains (#1616)."""
-    text = _clean(segment)
+    text = _clean(without_spelling_marks(segment))
     inverted = _INVERTED_SERIES.fullmatch(f"{text} - x")
     if inverted is not None and inverted.group("title") == "x":
         return _clean(inverted.group("series"))
