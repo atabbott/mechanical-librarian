@@ -1977,7 +1977,12 @@ def _planned_by_kind(library: str | None = None) -> dict[str, int]:
     for group in _plan_groups():
         if library is None or group["library"] == library:
             counts[cast("str", group["kind"])] += cast("int", group["count"])
-    return {**counts, "total": counts["automatic"] + counts["human"]}
+    # No cohort decision was made under an earlier qualification (#1261).
+    return {
+        **counts,
+        "total": counts["automatic"] + counts["human"],
+        "stale_manifest": 0,
+    }
 
 
 # Each library: (connection, library, state, fields), each field being

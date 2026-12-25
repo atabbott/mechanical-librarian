@@ -1470,12 +1470,22 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 {
                     "connection": "primary",
                     "library": "fiction",
-                    "prepared": {"automatic": 1, "human": 1, "total": 2},
+                    "prepared": {
+                        "automatic": 1,
+                        "human": 1,
+                        "total": 2,
+                        "stale_manifest": 0,
+                    },
                 },
                 {
                     "connection": "primary",
                     "library": "history",
-                    "prepared": {"automatic": 1, "human": 0, "total": 1},
+                    "prepared": {
+                        "automatic": 1,
+                        "human": 0,
+                        "total": 1,
+                        "stale_manifest": 0,
+                    },
                 },
             ],
             "consented_libraries": [
@@ -1523,7 +1533,12 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "ledger": projected["ledger"],
             "current_waiting": None,
             "owner_action_required": projected["owner_action_required"],
-            "prepared": {"automatic": 1, "human": 1, "total": 2},
+            "prepared": {
+                "automatic": 1,
+                "human": 1,
+                "total": 2,
+                "stale_manifest": 0,
+            },
             "schema_version": CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
             "suspensions": [],
             "waiting": {

@@ -243,7 +243,7 @@ describe('the Library notice and Activity state one offer', () => {
           {
             connection: 'primary',
             library: 'fiction',
-            prepared: { automatic: 1, human: 1, total: 2 },
+            prepared: { automatic: 1, human: 1, total: 2, stale_manifest: 0 },
           },
         ],
         capabilities: [
@@ -282,8 +282,16 @@ describe('the Library notice and Activity state one offer', () => {
 describe('the consent basis a permission draft is kept against', () => {
   const base = {
     configured_libraries: [
-      { connection: 'primary', library: 'fiction', prepared: { automatic: 1, human: 1, total: 2 } },
-      { connection: 'primary', library: 'history', prepared: { automatic: 0, human: 1, total: 1 } },
+      {
+        connection: 'primary',
+        library: 'fiction',
+        prepared: { automatic: 1, human: 1, total: 2, stale_manifest: 0 },
+      },
+      {
+        connection: 'primary',
+        library: 'history',
+        prepared: { automatic: 0, human: 1, total: 1, stale_manifest: 0 },
+      },
     ],
     capabilities: [
       capability('fiction', [
@@ -313,7 +321,7 @@ describe('the consent basis a permission draft is kept against', () => {
       {
         configured_libraries: base.configured_libraries.map((item) => ({
           ...item,
-          prepared: { automatic: 9, human: 9, total: 18 },
+          prepared: { automatic: 9, human: 9, total: 18, stale_manifest: 0 },
         })),
         capabilities: destinations(() => ({ prepared: 7 })).capabilities,
       },

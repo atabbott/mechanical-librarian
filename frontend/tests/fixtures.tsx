@@ -232,7 +232,7 @@ export const activity = (
       range_days: 30,
       total: events.length,
     },
-    prepared: { automatic: 0, human: 0, total: 0 },
+    prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
     provider_recovery: [],
     suspensions: [],
     ...rest,

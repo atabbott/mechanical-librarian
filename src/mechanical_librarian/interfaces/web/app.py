@@ -2711,6 +2711,10 @@ class _ActivityPrepared(_ClosedModel):
     automatic: _Count
     human: _Count
     total: _Count
+    # Of `automatic`, the decisions an earlier version qualified: prepared,
+    # but no consent can apply them, so they are not awaiting permission
+    # (#1261).
+    stale_manifest: _Count
 
 
 class _ActivityLibrary(_ClosedModel):

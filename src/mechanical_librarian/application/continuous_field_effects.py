@@ -44,7 +44,11 @@ from mechanical_librarian.domain.activity_records import (
     project_readable_activity_event,
     say_last_try,
 )
-from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.automatic_decision import (
+    AutomaticDecision,
+    AutomaticDecisionError,
+    qualification_manifest_is_current,
+)
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
@@ -326,7 +330,9 @@ def _waiting_reasons(
     )
     return {
         # Prepared, and no consent covers the destination it would be written
-        # to. The owner resolves this, and only the owner can.
+        # to. The owner resolves this, and only the owner can. A decision an
+        # earlier version qualified is not here: consent would not apply it
+        # (#1261).
         "awaiting_permission": awaiting_permission,
         # Consented and planned: the queue owns these and needs nothing.
         "scheduled": int(counts.get("planned", 0)),
@@ -860,14 +866,16 @@ class ContinuousGuardedApplication:
         decision: AutomaticDecision
         | CoverAutomaticDecision
         | HumanDecision
-        | AuthoredDescriptionDecision,
+        | AuthoredDescriptionDecision
+        | tuple[int, str],
         generation: int,
     ) -> None:
         with self._schedule_lock:
             if generation == self._schedule_generation:
                 self._schedule_cursor = (
-                    decision.occurred_at,
-                    decision.decision_id,
+                    decision
+                    if isinstance(decision, tuple)
+                    else (decision.occurred_at, decision.decision_id)
                 )
 
     def enable(
@@ -1190,10 +1198,11 @@ class ContinuousGuardedApplication:
         )
         planned = 0
         for document in documents:
-            decision = self._decision(document)
-            planned += self._schedule_decision(
-                decision, generation, epoch, affected_review_case_ids
-            )
+            decision = self._pending_decision(document)
+            if not isinstance(decision, tuple):
+                planned += self._schedule_decision(
+                    decision, generation, epoch, affected_review_case_ids
+                )
             self._advance_schedule_cursor(decision, generation)
         if planned and not affected_review_case_ids:
             self._announce("activity", None)
@@ -1409,10 +1418,14 @@ class ContinuousGuardedApplication:
         if decision.destination != "title" or type(decision) is not AutomaticDecision:
             return None
         siblings = tuple(
-            self._decision(raw)
-            for raw in self._repository.get_review_case_decisions(
-                decision.review_case_id
+            sibling
+            for sibling in (
+                self._pending_decision(raw)
+                for raw in self._repository.get_review_case_decisions(
+                    decision.review_case_id
+                )
             )
+            if not isinstance(sibling, tuple)
         )
         sibling = next(
             (
@@ -1487,8 +1500,9 @@ class ContinuousGuardedApplication:
             decision.review_case_id
         )
         return len(documents) < _PAGE and all(
-            self._decision(document).decision_id != decision.decision_id
-            for document in documents
+            (pending[1] if isinstance(pending, tuple) else pending.decision_id)
+            != decision.decision_id
+            for pending in map(self._pending_decision, documents)
         )
 
     def _schedule_next(self, affected_review_case_ids: set[str]) -> bool:
@@ -1534,8 +1548,9 @@ class ContinuousGuardedApplication:
         if self._case_queue:
             entry = self._case_queue.pop(0)
             try:
-                planned = self._schedule_decision(
-                    self._decision(entry[3]),
+                queued = self._pending_decision(entry[3])
+                planned = not isinstance(queued, tuple) and self._schedule_decision(
+                    queued,
                     entry[1],
                     entry[2],
                     affected_review_case_ids,
@@ -1590,8 +1605,8 @@ class ContinuousGuardedApplication:
                 return False
         if self._page:
             try:
-                decision = self._decision(self._page[0])
-                planned = self._schedule_decision(
+                decision = self._pending_decision(self._page[0])
+                planned = not isinstance(decision, tuple) and self._schedule_decision(
                     decision, generation, epoch, affected_review_case_ids
                 )
             except BaseException:
@@ -1950,7 +1965,12 @@ class ContinuousGuardedApplication:
     def _permission_projection(
         self, data: dict[str, object]
     ) -> tuple[dict[str, object], dict[tuple[str, str], int]]:
-        """Share the exact destination and prepared-work gates across both reads."""
+        """Share the exact destination and prepared-work gates across both reads.
+
+        The second value counts, per library and destination, the prepared
+        decisions consent could apply: those not qualified by an earlier
+        version (#1261).
+        """
         consented = {
             (
                 str(value["connection"]),
@@ -1963,27 +1983,34 @@ class ContinuousGuardedApplication:
             )
         }
         prepared_rows = self._repository.pending_field_effect_decision_counts()
+        empty = {"automatic": 0, "human": 0, "total": 0, "stale_manifest": 0}
         prepared_by_library: dict[str, dict[str, int]] = {
-            library: {"automatic": 0, "human": 0, "total": 0}
-            for _, library in self._libraries
+            library: dict(empty) for _, library in self._libraries
         }
         # Prepared work that no destination in the offer can carry is what an
         # owner is actually looking at when a screen says a number and an
         # `Enable writes` action beside it. Keeping the two apart is why this is
         # counted per destination rather than per library (#639).
         prepared_by_destination: dict[tuple[str, str], int] = {}
+        # What consent could apply: a decision an earlier version qualified
+        # never writes, so it is counted on its own and not as waiting for
+        # permission (#1261).
+        applicable_by_destination: dict[tuple[str, str], int] = {}
         for item in prepared_rows:
             library = str(item["library"])
             origin = str(item["origin"])
             prepared_destination = str(item["destination"])
             count = int(cast(int, item["count"]))
-            values = prepared_by_library.setdefault(
-                library, {"automatic": 0, "human": 0, "total": 0}
-            )
+            stale = int(cast(int, item["stale_manifest"]))
+            values = prepared_by_library.setdefault(library, dict(empty))
             values[origin] += count
             values["total"] += count
+            values["stale_manifest"] += stale
             key = (library, prepared_destination)
             prepared_by_destination[key] = prepared_by_destination.get(key, 0) + count
+            applicable_by_destination[key] = (
+                applicable_by_destination.get(key, 0) + count - stale
+            )
         enabled = []
         for connection, library in self._libraries:
             if any(
@@ -2006,11 +2033,8 @@ class ContinuousGuardedApplication:
                     (library, name), 0
                 )
         prepared = {
-            "automatic": sum(
-                value["automatic"] for value in prepared_by_library.values()
-            ),
-            "human": sum(value["human"] for value in prepared_by_library.values()),
-            "total": sum(value["total"] for value in prepared_by_library.values()),
+            name: sum(value[name] for value in prepared_by_library.values())
+            for name in empty
         }
         return {
             "configured_libraries": [
@@ -2033,7 +2057,7 @@ class ContinuousGuardedApplication:
                 if (value["connection"], value["library"]) in self._libraries
             ],
             "prepared": prepared,
-        }, prepared_by_destination
+        }, applicable_by_destination
 
     def _activity_projection(
         self,
@@ -2216,7 +2240,7 @@ class ContinuousGuardedApplication:
         Activity and the narrow consent read call this one projection, so the
         Library notice and Activity cannot come to state different offers.
         """
-        permission, prepared_by_destination = self._permission_projection(data)
+        permission, applicable_by_destination = self._permission_projection(data)
         # Stopped writes tried again on their own, which no state count holds.
         retry_waiting = data.pop("retry_waiting", 0)
         if type(retry_waiting) is not int or retry_waiting < 0:
@@ -2291,7 +2315,7 @@ class ContinuousGuardedApplication:
         waiting = _waiting_reasons(
             counts=cast("dict[str, int]", data.get("counts", {})),
             retry_waiting=retry_waiting,
-            prepared_by_destination=prepared_by_destination,
+            prepared_by_destination=applicable_by_destination,
             capabilities=cast("list[dict[str, object]]", permission["capabilities"]),
             suspensions=cast("list[dict[str, object]]", data.get("suspensions", [])),
             provider_recovery=provider_recovery,
@@ -2389,7 +2413,10 @@ class ContinuousGuardedApplication:
             if not documents:
                 break
             for document in documents:
-                decision = self._decision(document)
+                decision = self._pending_decision(document)
+                if isinstance(decision, tuple):
+                    cursor = decision
+                    continue
                 cursor = (decision.occurred_at, decision.decision_id)
                 try:
                     snapshot = self._authority.resolve(decision)
@@ -2696,3 +2723,47 @@ class ContinuousGuardedApplication:
         if raw.get("schema_version") == COVER_AUTOMATIC_DECISION_SCHEMA:
             return parse_automatic_authority(document)
         raise FieldEffectError("authority_binding")
+
+    @classmethod
+    def _pending_decision(
+        cls,
+        document: str,
+    ) -> (
+        HumanDecision
+        | AutomaticDecision
+        | CoverAutomaticDecision
+        | AuthoredDescriptionDecision
+        | tuple[int, str]
+    ):
+        """Read one pending document, or the key of one an earlier version
+        qualified.
+
+        An automatic field decision whose qualification manifest is no longer
+        current cannot be built, so it never authorizes a write. It stays
+        pending, and Activity counts it apart from what awaits permission
+        (#1261). The lane steps over it by its (occurred_at, decision_id)
+        key, as it steps over a decision that cannot bind, rather than stop
+        every decision behind it. It names no failure: after an upgrade it is
+        an expected state, not a fault. Any other unreadable document raises.
+        Callers tell the key apart with ``isinstance(value, tuple)``: no
+        decision type is a tuple, and the check narrows the union.
+        """
+        try:
+            return cls._decision(document)
+        except AutomaticDecisionError:
+            raw = json.loads(document)
+            if (
+                type(raw) is dict
+                and raw.get("schema_version") == "automatic-decision-v1"
+                and type(raw.get("occurred_at")) is int
+                and type(raw.get("decision_id")) is str
+                and type(raw.get("policy_category")) is str
+                and type(raw.get("policy_option")) is str
+                and not qualification_manifest_is_current(
+                    raw["policy_category"],
+                    raw["policy_option"],
+                    raw.get("qualification_manifest_sha256"),
+                )
+            ):
+                return raw["occurred_at"], raw["decision_id"]
+            raise

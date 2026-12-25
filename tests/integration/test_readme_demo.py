@@ -141,7 +141,12 @@ def test_demo_library_prepares_into_what_the_readme_shows(tmp_path: Path) -> Non
                 "publisher": 6,
             }
             (library,) = consent["configured_libraries"]
-            assert library["prepared"] == {"automatic": 21, "human": 0, "total": 21}
+            assert library["prepared"] == {
+                "automatic": 21,
+                "human": 0,
+                "total": 21,
+                "stale_manifest": 0,
+            }
             assert consent["waiting"]["awaiting_permission"] == 21
         # Nothing is written before write permission is given.
         assert demo.audiobookshelf.writes == []

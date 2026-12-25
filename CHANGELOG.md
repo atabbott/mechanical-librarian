@@ -543,6 +543,11 @@ brackets are GitHub issues.
 
 ## 0.33.0 — First library (in progress)
 
+- Activity's Awaiting permission no longer counts an automatic choice an
+  earlier version decided under a qualification that has since changed, which
+  permission would never write. Activity counts those per library beside it,
+  as Decided by an earlier version, and one no longer stops the writes queued
+  behind it or the permission check (#1261).
 - **Clean rebuild required** only for an install whose setup was interrupted.
   Setup now asks for libraries before sources, so its stored state is
   `setup-state-v5`, and startup refuses an unfinished `setup-state-v4` setup. A

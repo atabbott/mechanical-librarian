@@ -350,6 +350,7 @@ class _PagedRepository:
                 "origin": "human",
                 "destination": destination,
                 "count": count,
+                "stale_manifest": 0,
             }
             for (library, destination), count in sorted(counts.items())
         )
@@ -610,6 +611,7 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
                     "origin": "human",
                     "destination": "title",
                     "count": 10,
+                    "stale_manifest": 0,
                 }
                 for index in range(groups)
             )
@@ -2058,6 +2060,7 @@ def test_waiting_is_split_by_next_step_and_counted_per_destination() -> None:
                     "origin": "human",
                     "destination": "title",
                     "count": 2,
+                    "stale_manifest": 0,
                 },
                 {
                     "connection": "primary",
@@ -2065,6 +2068,7 @@ def test_waiting_is_split_by_next_step_and_counted_per_destination() -> None:
                     "origin": "automatic",
                     "destination": "authors",
                     "count": 3,
+                    "stale_manifest": 0,
                 },
             )
 

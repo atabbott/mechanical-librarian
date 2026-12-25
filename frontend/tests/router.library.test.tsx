@@ -14345,7 +14345,7 @@ describe('Library route', () => {
       configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
         connection: 'primary',
         library: name,
-        prepared: { automatic: 1, human: 0, total: 1 },
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
       })),
       // Research shelf is held for an unexpected write: it cannot be given
       // permission, so it is never said to need it (#1286 X12).
@@ -14417,7 +14417,7 @@ describe('Library route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 4, human: 6, total: 10 },
+          prepared: { automatic: 4, human: 6, total: 10, stale_manifest: 0 },
         },
       ],
       capabilities: [

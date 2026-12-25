@@ -2176,7 +2176,7 @@ describe('ReviewApiClient', () => {
         {
           connection: 'primary',
           library: 'Fiction',
-          prepared: { automatic: 1, human: 2, total: 3 },
+          prepared: { automatic: 1, human: 2, total: 3, stale_manifest: 0 },
         },
       ],
       counts: { verified: 1 },
@@ -2199,7 +2199,7 @@ describe('ReviewApiClient', () => {
         range_days: 30,
         total: 1,
       },
-      prepared: { automatic: 1, human: 2, total: 3 },
+      prepared: { automatic: 1, human: 2, total: 3, stale_manifest: 0 },
       suspensions: [suspension],
     })
     const activity = await readActivity(payload)
@@ -4799,7 +4799,7 @@ describe('deferred Activity permission contract', () => {
         backup_ready,
         capabilities: [],
         configured_libraries: [],
-        prepared: { automatic: 0, human: 1, total: 1 },
+        prepared: { automatic: 0, human: 1, total: 1, stale_manifest: 0 },
         plan: {
           total: 1,
           groups: [

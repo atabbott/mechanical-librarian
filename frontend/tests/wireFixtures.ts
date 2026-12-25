@@ -503,7 +503,7 @@ export const activityResponse = (overrides: Overrides = {}) => ({
   },
   owner_action_required: 0,
   paused: false,
-  prepared: { automatic: 0, human: 0, total: 0 },
+  prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
   provider_recovery: [],
   schema_version: 'continuous-field-activity-v7',
   suspensions: [],

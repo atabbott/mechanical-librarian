@@ -568,6 +568,11 @@ grants nothing and says so. Library and Activity state a lapsed
 permission, and neither says no action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
+Awaiting permission counts only changes permission would write. An automatic
+choice an earlier version decided, under a qualification that has since
+changed, is never written: Activity counts those per library beside it, as
+Decided by an earlier version.
+
 ### The ledger
 
 The ledger shows one row per change: the work or setting, the field, the exact

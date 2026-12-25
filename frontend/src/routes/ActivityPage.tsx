@@ -689,6 +689,24 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     http,
     data.configured_libraries.length > 0 || data.events.length > 0 || enabled.length > 0,
   )
+  // A prepared change an earlier version decided is never written, so
+  // granting permission would not apply it: it is counted beside Awaiting
+  // permission, per library, and not inside it (#1261).
+  const earlierVersion = data.configured_libraries.flatMap((item) => {
+    const count = item.prepared?.stale_manifest ?? 0
+    return count > 0
+      ? [
+          <div key={`earlier-version-${item.library}`}>
+            <dt>
+              {data.configured_libraries.length > 1
+                ? `Decided by an earlier version in ${names.name(item.library)}`
+                : 'Decided by an earlier version'}
+            </dt>
+            <dd>{count}</dd>
+          </div>,
+        ]
+      : []
+  })
   const consent = readWriteConsent(permission ? { ...data, ...permission } : data, {
     libraryName: names.name,
     enabling,
@@ -1166,6 +1184,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <dt>Awaiting permission</dt>
                 <dd>{reasons.awaiting_permission}</dd>
               </div>
+              {earlierVersion}
               <div>
                 <dt>Ready to apply</dt>
                 <dd>{reasons.scheduled}</dd>
@@ -1323,6 +1342,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               <dt>Awaiting permission</dt>
               <dd>{reasons.awaiting_permission}</dd>
             </div>
+            {earlierVersion}
             <div>
               <dt>Ready to apply</dt>
               <dd>{reasons.scheduled}</dd>
