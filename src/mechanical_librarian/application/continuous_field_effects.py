@@ -6,8 +6,8 @@ import json
 import sys
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable, Final, Literal, Protocol, cast
 
@@ -1042,6 +1042,22 @@ class ContinuousGuardedApplication:
         if not persisted:
             raise GuardedApplicationError("manual_hold")
         self._wake.set()
+
+    @contextmanager
+    def write_turn(self) -> Iterator[None]:
+        """Send an owner's request apart from every other runtime's writes.
+
+        The worker's start-up recovery, here or in the next runtime, would take
+        a write a request is sending for one nobody is (#2633).
+        """
+        with (
+            nullcontext(True)
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as taken:
+            if not taken:
+                raise GuardedApplicationError("draining")
+            yield
 
     def status(self, plan_id: str) -> FieldEffectOperation:
         return self._repository.get_field_effect(plan_id)
@@ -2584,14 +2600,21 @@ class ContinuousGuardedApplication:
         return results
 
     def _run(self) -> None:
+        self._admission.wait()
+        with (
+            nullcontext(not self._stop.is_set())
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as admitted:
+            if admitted:
+                self._work()
+
+    def _work(self) -> None:
         with (
             nullcontext()
             if self._operation_admission is None
             else self._operation_admission.classify("background")
         ):
-            self._admission.wait()
-            if self._stop.is_set():
-                return
             # A pass that fails can leave a write claimed or sent with its
             # outcome unrecorded. The next pass first settles such writes by
             # the restart rules (`_recover_interrupted`): a claimed one is
