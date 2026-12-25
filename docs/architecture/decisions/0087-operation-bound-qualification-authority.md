@@ -151,9 +151,9 @@ and it still happened. So:
 
 - `AutomaticDecision.from_json` still rejects it, as the Validation says, and
   everything that plans, schedules, claims or writes reads decisions that way.
-  The lane steps over one rather than stopping on it, and Activity counts
-  those per library apart from Awaiting permission.
-- Activity's ledger reads it with `AutomaticDecision.from_history_json`
+  The lane steps over one and carries on, and Activity counts those per
+  library apart from Waiting for permission.
+- Activity's Events reads it with `AutomaticDecision.from_history_json`
   (`parse_automatic_history` for either automatic kind). That read keeps every
   other check, the exact canonical document and the identity digests
   included, and skips only whether the manifest is current. It shows the row;

@@ -699,8 +699,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           <div key={`earlier-version-${item.library}`}>
             <dt>
               {data.configured_libraries.length > 1
-                ? `Decided by an earlier version in ${names.name(item.library)}`
-                : 'Decided by an earlier version'}
+                ? `Not written in ${names.name(item.library)} because the rules changed`
+                : 'Not written because the rules changed'}
             </dt>
             <dd>{count}</dd>
           </div>,

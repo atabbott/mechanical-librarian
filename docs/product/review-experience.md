@@ -568,13 +568,14 @@ grants nothing and says so. Library and Activity state a lapsed
 permission, and neither says no action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
-Awaiting permission, and the prepared changes the permission offer and review
-count, leave out an automatic field choice an earlier version decided under a
-qualification that has since changed: permission would never write it.
-Activity counts those per library beside Awaiting permission, as Decided by an
-earlier version, and still shows each one in the ledger. An automatic
-description is not split out this way: one chosen under description settings
-that have since changed is still counted as awaiting permission.
+Waiting for permission leaves out an automatic field choice decided under
+rules that a newer version of Mechanical Librarian has since changed.
+Permission never writes one. The permission offer and review leave them out
+of their prepared counts too. Activity counts them per library beside Waiting
+for permission, as Not written because the rules changed, and Events still
+shows each one. An automatic description chosen under description settings
+that have since changed is different: it still counts as waiting for
+permission.
 
 ### The ledger
 

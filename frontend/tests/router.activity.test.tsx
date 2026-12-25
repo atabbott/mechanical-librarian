@@ -2592,9 +2592,9 @@ describe('Activity route', () => {
     if (!list) throw new Error('the waiting reasons are missing')
     expect(earlierVersionLines(list).slice(0, 2)).toEqual([
       'Awaiting permission=2',
-      'Decided by an earlier version=2',
+      'Not written because the rules changed=2',
     ])
-    expect(screen.getAllByText('Decided by an earlier version')).toHaveLength(1)
+    expect(screen.getAllByText('Not written because the rules changed')).toHaveLength(1)
   })
 
   it('names the library of each earlier-version count when several are configured (#1261)', async () => {
@@ -2636,10 +2636,10 @@ describe('Activity route', () => {
     if (!list) throw new Error('the waiting reasons are missing')
     expect(earlierVersionLines(list).slice(1, 4)).toEqual([
       'Awaiting permission=0',
-      'Decided by an earlier version in fiction=2',
-      'Decided by an earlier version in poetry=1',
+      'Not written in fiction because the rules changed=2',
+      'Not written in poetry because the rules changed=1',
     ])
-    expect(screen.queryByText('Decided by an earlier version in audio')).toBeNull()
+    expect(screen.queryByText('Not written in audio because the rules changed')).toBeNull()
   })
 
   it('states no earlier-version count while none is prepared (#1261)', async () => {
@@ -2668,7 +2668,7 @@ describe('Activity route', () => {
     })
 
     expect(await screen.findByText('Awaiting permission')).toBeVisible()
-    expect(screen.queryByText(/Decided by an earlier version/u)).toBeNull()
+    expect(screen.queryByText(/because the rules changed/u)).toBeNull()
   })
 
   it('offers only the prepared changes permission would write (#1261)', async () => {
@@ -2710,7 +2710,7 @@ describe('Activity route', () => {
     if (!list) throw new Error('the waiting reasons are missing')
     expect(earlierVersionLines(list).slice(0, 2)).toEqual([
       'Awaiting permission=2',
-      'Decided by an earlier version=2',
+      'Not written because the rules changed=2',
     ])
     expect(screen.queryByText(/4 prepared changes/u)).toBeNull()
     // The permission review counts the same two, for the library and its field.
