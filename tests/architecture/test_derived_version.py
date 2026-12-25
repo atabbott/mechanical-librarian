@@ -118,6 +118,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A title that loses the current title's accents or marks, or all of its
     # writing systems, is never automatic (#2555; decision policy v31).
     40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
+    # An ISBN-linked title that would leave a volume with only its series' name
+    # is a material conflict (#2768; fixed-conservative-v56).
+    41: ("2b39900e950371ecd7716358861132b23f1edeb8748653622d676681461659f8", 2768),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
