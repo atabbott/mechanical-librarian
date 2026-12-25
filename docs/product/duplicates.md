@@ -28,6 +28,11 @@ Example" is "J R Example").
   subtitle, when one author list contains the other. Two lists that each name
   an author the other lacks are not joined.
 
+When more than 64 copies share a title, with or without one such decoration and
+counting ebooks and audiobooks together, that title joins only copies with the
+same title and the same set of authors, at either level. It joins no copy
+without an author.
+
 At both levels a title marked as an abridgement, translation, adaptation or
 other variant joins only an identical title, and an omnibus, box set or
 numbered collection never joins one of its volumes. A copy is in at most one
@@ -60,14 +65,16 @@ left level, and the first one that leaves a single copy decides.
 8. Otherwise the copies are a tie and none is recommended.
 
 The title, authors, format, size and added date come from the catalogue. The
-identifiers, publisher, year, language, narrators, running time and file
-contents come only from a current report for the copy's current file, and are
-the item's own fields, not values found in the file. A copy with no such
-report has not been read: an AZW3 or PDF, an item not prepared yet, or one
-whose file changed since it was read. It is compared on the catalogue's facts,
-its other rows read "Not read", and a row is marked as differing only when the
-copies that were read differ. It is never in a Same file group. A group with
-no recommendation has no Keep chosen until you pick one.
+identifiers, publisher, year, language, narrators, running time, number of
+audio files and file contents come only from a current report for the copy's
+current file. The running time, number of audio files and file contents were
+read from the file; the others are the item's own fields in Audiobookshelf, not
+values found in the file. A copy with no such report has not been read: an AZW3
+or PDF, an item not prepared yet, or one whose file changed since it was read.
+It is compared on the catalogue's facts, its other rows read "Not read", and a
+row is marked as differing only when the copies that were read differ. It is
+never in a Same file group. A group with no recommendation has no Keep chosen
+until you pick one.
 
 ## What is not listed yet
 
@@ -83,22 +90,28 @@ The view uses the Works layout: a list column with the Match level, a search
 and 25 works a page, beside the open work's comparison. The search keeps the
 works whose title or authors hold every word typed; it and the page are held in
 the page address. "Select this page" selects the works on the page shown.
-"Select all" selects every work in the result that has a copy to keep, on
-every page, and the line above Copy paths says how many of the selected works
-are on other pages. With a search, both act only on the works that match it.
+"Select all" with a number, such as "Select all 12", selects every work in the
+result that has a copy to keep, on every page. The line above the copy button,
+which reads for example "Copy 3 paths", says how many of the selected works are
+on other pages. With a search, both act only on the works that match it.
 
 ## Keep choices and Resolved
 
 Keep choices and the selection live only on the open page. They are not stored
 and are lost when you leave the view; nothing is sent to the server.
 
-Groups are worked out each time the page reads them. The running service
-remembers the last groups it showed for each Match level. When a later read
-finds the groups changed, an earlier group whose work now has one copy is
-listed as resolved, until the groups change again. A work is not listed as
-resolved while an item with a matching title is not compared because its
-folder can't be seen. After a restart nothing is listed as resolved until the
-groups next change.
+Groups are worked out each time the page reads them. The page receives at most
+the first 5,000: Same file, then Same edition, then Same work, each in title
+order. Its counts, search and "Select all" cover only those, and it does not
+say when there are more. Ebook and audiobook pairs, and resolved works, each
+stop at 5,000 too.
+
+The running service remembers the last groups it showed for each Match level.
+When a later read finds the groups changed, an earlier group whose work now has
+one copy is listed as resolved, until the groups change again. A work is not
+listed as resolved while an item with a matching title is not compared because
+its folder can't be seen. After a restart nothing is listed as resolved until
+the groups next change.
 
 Each copy shows its path, the folder Audiobookshelf names for the item, so you
 can find it to move it.
