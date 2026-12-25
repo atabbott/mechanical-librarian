@@ -842,6 +842,34 @@ def test_write_plan_file_lists_every_change_in_snapshots_that_end() -> None:
     assert released == ["released"]
 
 
+def test_write_plan_file_leaves_out_a_removed_librarys_changes() -> None:
+    """The file, like the panel beside it, totals and lists only the
+    libraries configured in Settings: `beta` was removed (#2605)."""
+    repository = _FileRepository(_two_libraries(3))
+    service = ContinuousGuardedApplication(
+        repository,
+        {},
+        {},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: 7,
+        lambda *_: (_ for _ in ()).throw(AssertionError("no scan is requested")),
+        activity_only=True,
+    )
+    document = json.loads(
+        _drain(
+            service.activity_write_plan_file(
+                "json", lambda: False, {"alpha": "Alpha books", "beta": "Beta books"}
+            )
+        )
+    )
+    assert document["total"] == document["listed"] == 2
+    assert [row["library"] for row in document["changes"]] == [
+        "Alpha books",
+        "Alpha books",
+    ]
+
+
 def test_write_plan_file_sends_nothing_inside_a_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
