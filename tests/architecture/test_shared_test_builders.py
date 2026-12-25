@@ -17,7 +17,9 @@ import pytest
 
 TESTS = Path(__file__).parents[1]
 # Pairs of a module and a test module it imports from.
-REMAINING = 279
+# 283 since bundle 19: PR 2677's Activity tests (#2518, #2613) predate this rule
+# and import witness builders from other test modules (four pairs).
+REMAINING = 283
 
 
 def imported_test_modules(source: str) -> set[str]:
