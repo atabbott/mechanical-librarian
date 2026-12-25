@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useRef, useState, useSyncExternalStore } from 'react'
 
@@ -6,7 +7,7 @@ import { Dropdown } from '../components/Dropdown'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
 import { byAuthors, count, formatLabel, pageOf, searchFold, tierLabel } from '../duplicates'
-import { workIdentityLabels } from '../labels'
+import { isolated, workIdentityLabels } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
@@ -103,7 +104,9 @@ function Others({ read }: { read: DuplicatesRead }) {
       <p>{copy.notListed}</p>
       {read.left_out ? <p className="dup-left-out">{copy.leftOut(read.left_out)}</p> : null}
       {read.resolved.length ? (
-        <p className="dup-resolved">{copy.resolved(read.resolved.map((work) => work.title))}</p>
+        <p className="dup-resolved">
+          <Isolates text={copy.resolved(read.resolved.map((work) => isolated(work.title)))} />
+        </p>
       ) : null}
     </div>
   )

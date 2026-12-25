@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FormattedDescription } from '../descriptionFormatting'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -415,13 +416,17 @@ export function ActivityEventRow({
     */}
       <div className="cm-activity-change">
         {change === changeDetail ? (
-          <span>{shownChange}</span>
+          <span>
+            <Isolates text={shownChange} />
+          </span>
         ) : (
           <>
             {/* First, so the hidden sentence sits where the cell starts and
                 never past a clipped change. */}
             <span className="sr-only">{changeDetail}</span>
-            <span aria-hidden="true">{shownChange}</span>
+            <span aria-hidden="true">
+              <Isolates text={shownChange} />
+            </span>
           </>
         )}
       </div>

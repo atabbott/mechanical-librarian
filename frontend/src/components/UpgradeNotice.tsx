@@ -1,3 +1,4 @@
+import { Isolates } from './Isolates'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
@@ -194,13 +195,15 @@ const SetAsideWork = ({
   return (
     <li {...focusable}>
       {item.review_case_id === null ? (
-        <span>{text}</span>
+        <span>
+          <Isolates text={text} />
+        </span>
       ) : (
         <Link
           to="/library"
           search={{ ...bookSearch(item.review_case_id), field: item.destination }}
         >
-          {text}
+          <Isolates text={text} />
         </Link>
       )}
     </li>

@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
@@ -131,9 +132,11 @@ function PreviewItem({ item, onAnswered }: { item: Item; onAnswered: () => Promi
           <bdi>{item.title}</bdi>
         </strong>
         <small>
-          {[isolated(item.authors.join(', ')), mediaKindLabels[item.media_kind]]
-            .filter(Boolean)
-            .join(' · ')}
+          <Isolates
+            text={[isolated(item.authors.join(', ')), mediaKindLabels[item.media_kind]]
+              .filter(Boolean)
+              .join(' · ')}
+          />
         </small>
         {fault === null ? null : (
           <p>

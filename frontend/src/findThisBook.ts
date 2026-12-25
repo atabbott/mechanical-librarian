@@ -234,7 +234,7 @@ export const cardFacts = (card: OwnerSearchCard) =>
 
 // Confirmation (§6).
 export const confirmQuestion = (card: OwnerSearchCard, provider: OwnerLinkProvider) =>
-  `Link this work to ${card.title}${byCreators(card.creators)} from ${sourceName(provider)}?`
+  `Link this work to ${isolated(card.title)}${byCreators(card.creators)} from ${sourceName(provider)}?`
 export const contradictionLines = (card: OwnerSearchCard) =>
   card.contradictions.map((each) => {
     switch (each.code) {

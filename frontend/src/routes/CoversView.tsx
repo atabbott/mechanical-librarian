@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useQueryClient } from '@tanstack/react-query'
 import { useQuery as useOptionalQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -1399,7 +1400,7 @@ export default function CoversView() {
   ) : (
     <>
       <p className="covers-notice" role="status">
-        {notice}
+        {notice === null ? null : <Isolates text={notice} />}
       </p>
       {selectedId && !listed && linked.isError ? (
         <div className="covers-failure" role="alert">

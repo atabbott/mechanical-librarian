@@ -24,9 +24,10 @@ export const pageOf = (groups: readonly DuplicateGroup[], key: string) =>
   ) + 1
 
 /**
- * The form a search and what it searches are compared in, the Library's own
- * `search_fold`: either Unicode form of a letter reads the same, and Turkish
- * İ and ı read as a plain i (#2556).
+ * The form a search and what it searches are compared in. As in the Library's
+ * search, either Unicode form of a letter reads the same, and Turkish İ and ı
+ * read as a plain i (#2556); a letter whose case changes its length, such as
+ * ß, matches only itself here.
  */
 export const searchFold = (value: string) =>
   value

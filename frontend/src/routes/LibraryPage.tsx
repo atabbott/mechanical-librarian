@@ -1306,7 +1306,9 @@ export default function LibraryPage({
             </p>
           ) : !detail.data.current ? (
             <div className="library-selection">
-              <h2>{displayedIdentity.title}</h2>
+              <h2>
+                <bdi>{displayedIdentity.title}</bdi>
+              </h2>
               {staleCoverNotice ?? (
                 <p role="alert">
                   This review case is out of date. Choose the work again in Works to open the

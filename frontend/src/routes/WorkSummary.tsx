@@ -209,7 +209,7 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
           <ol>
             {data.chapters.map((chapter) => (
               <li key={chapter.ordinal}>
-                {chapter.title ?? `Chapter ${String(chapter.ordinal)}`}
+                <bdi>{chapter.title ?? `Chapter ${String(chapter.ordinal)}`}</bdi>
                 <small>{chapterSpan(chapter.startMilliseconds, chapter.endMilliseconds)}</small>
               </li>
             ))}

@@ -2,6 +2,7 @@
 // one source, reads the cards, and links the work to the record that is its
 // book. The dialog is a native modal (L3); Close, Escape and None of these
 // record nothing. The link view it opens on a linked work is in `BookLink.tsx`.
+import { Isolates } from '../components/Isolates'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -817,7 +818,7 @@ function Confirmation({
         <Preview search={search} card={card} />
         <div className="find-book-card-body">
           <p className="find-book-question" tabIndex={-1} data-step-start="">
-            {confirmQuestion(card, search.provider)}
+            <Isolates text={confirmQuestion(card, search.provider)} />
           </p>
           <CardLines card={card} />
         </div>

@@ -1,5 +1,6 @@
 // A Library field's owner controls. Moved out of the Library route under the
 // route-size rule (#1571).
+import { Isolates } from '../components/Isolates'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
@@ -294,7 +295,7 @@ export function OwnerControls({
         ? clearedSentence(field.destination)
         : recordedList === null
           ? `You entered ${quotedValue(recordedValue)}.`
-          : `${field.destination === 'genres' ? 'You chose' : 'You entered'} ${listPhrase(recordedList)}.`
+          : `${field.destination === 'genres' ? 'You chose' : 'You entered'} ${listPhrase(recordedList.map(isolated))}.`
   // The record button of a form, which clears the field once it is emptied.
   const submitLabel = (empty: boolean, record: string) =>
     clearing(empty) ? (busy ? 'Clearing…' : `Clear ${noun}`) : busy ? 'Recording…' : record
@@ -321,7 +322,7 @@ export function OwnerControls({
   )
   const recordedLine = recordedCopy ? (
     <p ref={recorded} id={recordedId} tabIndex={-1} className="owner-recorded">
-      {recordedCopy}
+      <Isolates text={recordedCopy} />
     </p>
   ) : null
   return (
