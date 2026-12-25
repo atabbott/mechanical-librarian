@@ -494,11 +494,17 @@ jobs:
           # A version tag is written once. A re-run may write it again only
           # at the same digest, never move it to another image this
           # workflow signed for the same tag.
-          if existing="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' 2> /dev/null)"; then
+          # Only the registry's own "not found" means the tag is absent; any
+          # other failure to read it stops the job rather than passing.
+          if existing="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' 2> "$RUNNER_TEMP/inspect.err")"; then
             if [ "$existing" != "\"$DIGEST\"" ]; then
               echo "::error::$IMAGE:$VERSION already names $existing, not $DIGEST"
               exit 1
             fi
+          elif ! grep -q ": not found$" "$RUNNER_TEMP/inspect.err"; then
+            cat "$RUNNER_TEMP/inspect.err"
+            echo "::error::could not read $IMAGE:$VERSION, so it is not tagged"
+            exit 1
           fi
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""

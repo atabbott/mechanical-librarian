@@ -281,7 +281,10 @@ def test_publishing_pushes_by_digest_and_tags_only_once_released() -> None:
     tag = JOBS["tag"]
     assert '--tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"' in tag
     assert ":latest" not in tag
-    # A version tag that already names another digest is never moved.
+    # A version tag that already names another digest is never moved, and a
+    # registry error reading it is not taken for an absent tag.
+    assert 'elif ! grep -q ": not found$" "$RUNNER_TEMP/inspect.err"; then' in tag
+    # The check runs before the write.
     assert tag.index('if [ "$existing" != "\\"$DIGEST\\"" ]; then') < tag.index(
         '--tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"'
     )
