@@ -1390,9 +1390,10 @@ brackets are GitHub issues.
   The added library now waits until preparation is resumed (#2471).
 - Settings no longer saves an Audiobookshelf endpoint that has no `http://`
   or `https://`, or names no host, such as `192.168.1.10:13378` or `http://`.
-  It refuses the save and nothing is saved. Before, the first was answered as
-  settings being unavailable, and `http://` alone was saved. An endpoint
-  saved before this check does not block saving other settings (#2576).
+  Nothing is saved, and the field says what an endpoint needs, with an example.
+  Before, the first was answered as settings being unavailable, and `http://`
+  alone was saved. An endpoint saved before this check does not block saving
+  other settings (#2576).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
