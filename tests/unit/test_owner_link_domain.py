@@ -963,14 +963,26 @@ def test_a_stored_ean_link_still_reads_but_sends_no_isbn_lane(
     assert not record_identity_valid(scope, provider, "1234567890127")
 
 
-@pytest.mark.parametrize("provider", ["open_library", None], ids=["search", "file"])
-def test_a_stored_ean_edition_link_needs_replacing_as_not_an_isbn(
-    provider: str | None,
+@pytest.mark.parametrize(
+    ("scope", "provider"),
+    [
+        pytest.param(OwnerLinkScope.EDITION, "open_library", id="search"),
+        pytest.param(OwnerLinkScope.EDITION, None, id="file"),
+        pytest.param(OwnerLinkScope.WORK, "google_books", id="gb-work"),
+    ],
+)
+def test_a_stored_ean_isbn_link_needs_replacing_as_not_an_isbn(
+    scope: OwnerLinkScope, provider: str | None
 ) -> None:
-    link = OwnerLink(
-        "owner_link_" + "a" * 64, "ebook", OwnerLinkScope.EDITION, provider, _EAN
+    link = OwnerLink("owner_link_" + "a" * 64, "ebook", scope, provider, _EAN)
+    assert link.lookup.not_an_isbn
+    facts = OwnerLinkFacts(
+        "ebook",
+        scope.value,
+        provider if scope is OwnerLinkScope.WORK else None,
+        _EAN,
+        "not_an_isbn",
     )
-    facts = OwnerLinkFacts("ebook", "edition", None, _EAN, "not_an_isbn")
     assert link_state(
         link, facts, paused=False, preparation_failed=False
     ) == OwnerLinkState("needs_replacing", "not_an_isbn")

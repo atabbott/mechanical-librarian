@@ -251,8 +251,25 @@ _EAN_EDITION: dict[str, object] = {
 }
 
 
-def test_an_ean_edition_link_reads_not_an_isbn_and_no_lane() -> None:
-    report = _report(_facts("not_an_isbn", **_EAN_EDITION), lane_status=None)
+# A Google Books work link is read by ISBN, so the same digits are no ISBN.
+_EAN_GOOGLE_BOOKS_WORK: dict[str, object] = {
+    "scope": "work",
+    "provider": "google_books",
+    "identity": "1234567890128",
+}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param(_EAN_EDITION, id="edition"),
+        pytest.param(_EAN_GOOGLE_BOOKS_WORK, id="google-books-work"),
+    ],
+)
+def test_an_ean_isbn_link_reads_not_an_isbn_and_no_lane(
+    changes: dict[str, object],
+) -> None:
+    report = _report(_facts("not_an_isbn", **changes), lane_status=None)
     assert MetadataReport.from_json(report.to_json()).owner_link == report.owner_link
 
 
@@ -266,9 +283,10 @@ def test_an_ean_edition_link_reads_not_an_isbn_and_no_lane() -> None:
             id="isbn-edition",
         ),
         pytest.param("source_disabled", _EAN_EDITION, id="ean-disabled"),
+        pytest.param("source_disabled", _EAN_GOOGLE_BOOKS_WORK, id="ean-work-disabled"),
     ],
 )
-def test_not_an_isbn_replays_only_for_an_ean_edition_link(
+def test_not_an_isbn_replays_only_for_an_ean_isbn_link(
     outcome: str, changes: dict[str, object]
 ) -> None:
     with pytest.raises(ReportValueError, match="outcome does not replay"):

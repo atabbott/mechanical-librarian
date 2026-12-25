@@ -5799,7 +5799,11 @@ def owner_link_view(
             raise ReviewWebError("unavailable") from error
         link = {
             "creators": list(target.display_creators),
-            "identifier": _link_identifier(target),
+            # A whole book's link names the number it was read by only to say
+            # that it is not an ISBN (#2452).
+            "identifier": target.identity
+            if state.reason == "not_an_isbn"
+            else _link_identifier(target),
             "link_row_id": current.row_id,
             "paused": state.paused,
             "provider": target.provider,

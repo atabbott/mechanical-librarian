@@ -371,6 +371,27 @@ describe('a link to a number that is not an ISBN (#2452)', () => {
     ).toBeVisible()
     expect(within(dialog).queryByRole('link', { name: 'Settings' })).toBeNull()
   })
+
+  // A Google Books link to the whole book is read by ISBN too, and its view
+  // names the number only for this reason.
+  const work = linked({ ...notAnIsbn, scope: 'work', provider: 'google_books' })
+
+  it('reads a Google Books work link the same way, naming no ISBN', async () => {
+    expect(stateLine(work, 'ebook', now)).toBe(
+      'Link needs replacing. The number 4006381333931 is not an ISBN. Change the link.',
+    )
+    expect(scopeLine(work)).toBe('As this book')
+    expect(linkLine(work)).toBe('Linked to Dune by Frank Herbert on Google Books')
+    const http = withLinkView(view(work))
+    const { dialog } = await openLink(http, 'Link needs replacing')
+    expect(
+      within(dialog).getByText(
+        'Link needs replacing. The number 4006381333931 is not an ISBN. Change the link.',
+      ),
+    ).toBeVisible()
+    expect(within(dialog).queryByText(/ISBN 4006381333931/u)).toBeNull()
+    expect(within(dialog).queryByRole('link', { name: 'Settings' })).toBeNull()
+  })
 })
 
 describe('a link from an identifiers file (#1478)', () => {

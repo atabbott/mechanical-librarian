@@ -354,13 +354,14 @@ class OwnerLinkLookup:
 
     @property
     def not_an_isbn(self) -> bool:
-        """Whether an edition link names thirteen digits that are no ISBN.
+        """Whether a link read by ISBN names thirteen digits that are no ISBN.
 
-        Its identity carries a valid check digit, so it loads, but it starts
-        neither 978 nor 979 (#2452).
+        An edition or Google Books work link's identity carries a valid check
+        digit, so it loads, but it starts neither 978 nor 979 (#2452).
         """
         return (
-            self.scope is OwnerLinkScope.EDITION and isbn_family(self.identity) is None
+            link_identifier_kind(self.scope, self.provider) is ClaimKind.ISBN
+            and isbn_family(self.identity) is None
         )
 
     @property

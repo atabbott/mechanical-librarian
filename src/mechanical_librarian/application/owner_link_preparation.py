@@ -151,7 +151,7 @@ def settle_owner_link(
     outcome is `admitted` when any source kept the record, otherwise the
     re-check's `contradicted`, then `unavailable` when a source could not be
     read (recovery retries it), then `merged`, `missing`, `not_an_isbn` for
-    an edition link to thirteen digits that are no ISBN (#2452), and finally
+    a link read by ISBN to thirteen digits that are no ISBN (#2452), and finally
     `source_disabled` when no source of the link was asked.
 
     The wide band follows the running time the owner saw, which is Audible's

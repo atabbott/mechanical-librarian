@@ -297,9 +297,20 @@ EAN = "1234567890128"
         pytest.param(
             OwnerLinkTarget(OwnerLinkScope.EDITION, None, EAN, None), id="file"
         ),
+        # A Google Books work link is read by ISBN too, so it reads the same.
+        pytest.param(
+            OwnerLinkTarget(
+                OwnerLinkScope.WORK,
+                "google_books",
+                EAN,
+                LINKED_TITLE,
+                (LINKED_AUTHOR,),
+            ),
+            id="google-books-work",
+        ),
     ],
 )
-def test_a_stored_ean_edition_link_settles_not_an_isbn_and_asks_nothing(
+def test_a_stored_ean_isbn_link_settles_not_an_isbn_and_asks_nothing(
     tmp_path: Path, target: OwnerLinkTarget
 ) -> None:
     """A link stored before #2452 to an EAN names no ISBN: no source is asked."""

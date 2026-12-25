@@ -81,8 +81,8 @@ const creatorsText = (creators: readonly string[]) => creators.join(', ')
 const byCreators = (creators: readonly string[]) =>
   creators.length ? ` by ${isolated(creatorsText(creators))}` : ''
 
-// An edition link stored before #2452 to thirteen digits outside 978 and 979
-// names a number, not an ISBN.
+// A link read by ISBN and stored before #2452 to thirteen digits outside 978
+// and 979 names a number, not an ISBN.
 const identifierName = (
   link: Pick<OwnerLinkCurrent, 'scope'> & { reason?: OwnerLinkCurrent['reason'] },
 ) => (link.scope === 'recording' ? 'ASIN' : link.reason === 'not_an_isbn' ? 'number' : 'ISBN')

@@ -6931,7 +6931,7 @@ class MetadataReport:
             )
             or (outcome == "unavailable" and statuses <= answered)
             or (outcome == "source_disabled" and not statuses <= unasked)
-            # An edition link to thirteen digits that are no ISBN asks no
+            # A link read by ISBN to thirteen digits that are no ISBN asks no
             # source (`authorities` is empty), so it reads only this (#2452).
             or (outcome == "not_an_isbn")
             != (lookup.not_an_isbn and outcome != "medium_changed")

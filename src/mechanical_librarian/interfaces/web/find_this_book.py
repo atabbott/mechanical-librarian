@@ -116,7 +116,8 @@ class _OwnerLinkCurrent(_Closed):
     provider: _Provider | None
     title: str | None = Field(min_length=1, max_length=512)
     creators: list[Annotated[str, Field(max_length=512)]] = Field(max_length=10)
-    # The edition's ISBN or the recording's ASIN; None for a whole book.
+    # The edition's ISBN or the recording's ASIN; None for a whole book,
+    # unless the number it was read by is not an ISBN (#2452).
     identifier: str | None = Field(max_length=13)
     state: Literal[
         "linked",
