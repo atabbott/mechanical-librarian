@@ -57,7 +57,8 @@ ENTRY_POINTS = {
     # confinement moved into adapters/child_confinement.py; the cover child
     # shrank because its own network filter moved there.
     "audio_child.py": 269,
-    "cover_child.py": 116,
+    # Three lines answer pixels past the address-space limit as oversized.
+    "cover_child.py": 119,
     # 660 since #751 reads a Kindle header as a capability of this child:
     # two imports, the widened report type and one dispatch to the adapter
     # reader (straight-line wiring, no decision of its own).
@@ -75,7 +76,15 @@ ENTRY_POINTS = {
     # the upgrade and the waiting page to wait_for_upgrade, which gives a
     # reset's confirmation one more attempt: one import, the store named once
     # and two lambdas (straight-line wiring).
-    "container.py": 121,
+    # 145 since #2379 prints one line instead of a traceback for unreadable
+    # settings, an unrecognised volume and a /data the container's user does
+    # not own: imports, four except clauses, one exception class and the
+    # volume check's try (the lines live in interfaces/cli/regenerate.py).
+    # 163 since #2462 also starts the server through start_rebuilding_refused,
+    # which holds the rebuild's decisions in application: four imports, the
+    # server start named as its own function and one call with two lambdas
+    # (straight-line wiring; two import lines are shared with #2379).
+    "container.py": 163,
     "container_health.py": 110,
 }
 CEILING = {
@@ -171,9 +180,14 @@ CEILING = {
     # Then +12 since #2108 names the Activity facts file in the private
     # directory and closes it where it is owned: the activation's close, the
     # generation's own file when no activation holds one, and store mode's
-    # close once served. Then +4 since #751 composes the Kindle header
-    # inspector beside the EPUB one: one import and one keyword.
-    "composition.py": 3294,
+    # close once served.
+    # Then +12 since #2386's _file_mode_configuration names a missing file for
+    # the four by-hand commands and #2380 opens review-activity's recovery
+    # store read-only: one helper, one keyword (straight-line wiring). Then
+    # -15 since #2588 removed _store_first_preparation: the store answers itself.
+    # Then +4 since #751 composes the Kindle header inspector beside the EPUB
+    # one: one import and one keyword.
+    "composition.py": 3291,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -190,6 +204,8 @@ DEF_COUNT = {
     # description identity to application. 103 since #1700 shared one
     # generation builder between the store and file modes. 104 since #2108's
     # _StoreRuntimeActivation.close, which closes the Activity facts file.
+    # 105 since #2386's _file_mode_configuration, a one-call helper; 104 since
+    # #2588 removed one.
     "composition.py": 104,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
@@ -274,8 +290,9 @@ RESIDUAL: dict[str, int | None] = {
     # the restore point after 30 days: one keyword. 281 since #2208 hands
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
-    # mode: what stays opens the store and reads its settings.
-    _C + "compose_store_runtime_generation": 97,
+    # mode: what stays opens the store and reads its settings. 93 since
+    # #2588 asks the store itself whether this is the first preparation.
+    _C + "compose_store_runtime_generation": 93,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,

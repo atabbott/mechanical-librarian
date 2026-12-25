@@ -79,8 +79,8 @@ from tests.unit.test_single_source_choices import _with_publisher
 
 # #1310's sentence, verbatim: the one-source subtitle keeps it.
 _SINGLE_SOURCE = (
-    "Only one source suggests this, and nothing else confirms it, so it isn't "
-    "used and no review is needed. You can still choose it."
+    "Only one source suggests this, and nothing else confirms it, so it is not "
+    "used and there is nothing to decide. You can still choose it."
 )
 _BUILTIN = dict(MetadataPolicyProfile.builtin().destinations)
 _AUTOMATIC = tuple(name for name, value in _BUILTIN.items() if value == "automatic")

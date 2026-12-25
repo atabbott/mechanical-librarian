@@ -151,17 +151,28 @@ class ModelFile:
     name: str
     size: int
     sha256: str
-    mtime_ns: int
+    # Device, inode, size, modification and change time: a replacement or an
+    # edit changes one of them even when it keeps the size and the mtime.
+    stamp: tuple[int, int, int, int, int]
 
     def document(self) -> dict[str, Any]:
         return {"name": self.name, "sha256": self.sha256, "size": self.size}
 
     def unchanged(self) -> bool:
         try:
-            info = os.stat(self.path)
+            return _stamp(os.stat(self.path)) == self.stamp
         except OSError:
             return False
-        return (info.st_size, info.st_mtime_ns) == (self.size, self.mtime_ns)
+
+
+def _stamp(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 def read_model_file(path: Path, what: str) -> ModelFile:
@@ -185,11 +196,21 @@ def read_model_file(path: Path, what: str) -> ModelFile:
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
             while chunk := stream.read(_HASH_CHUNK):
                 digest.update(chunk)
+        stamp = _stamp(info)
+        # The hash is the file's only if nothing changed it, or put another
+        # file at its path, while it was read.
+        try:
+            same = _stamp(os.fstat(descriptor)) == stamp == _stamp(os.stat(path))
+        except OSError:
+            same = False
     finally:
         os.close(descriptor)
-    return ModelFile(
-        path, path.name, info.st_size, digest.hexdigest(), info.st_mtime_ns
-    )
+    if not same:
+        raise LocalRefused(
+            f"The {what} {path} changed while the preflight read it. Wait until "
+            "any download or copy of it has finished, then run the preflight again."
+        )
+    return ModelFile(path, path.name, info.st_size, digest.hexdigest(), stamp)
 
 
 def _props_view(props: dict[str, Any]) -> dict[str, Any]:
@@ -197,9 +218,17 @@ def _props_view(props: dict[str, Any]) -> dict[str, Any]:
     server is not a llama.cpp server this engine understands."""
     settings = props.get("default_generation_settings")
     modalities = props.get("modalities")
+    template = props.get("chat_template")
     view = {
         "alias": props.get("model_alias"),
         "build": props.get("build_info"),
+        # The template turns each request into the model's prompt, so another
+        # one is another candidate; only its digest is recorded.
+        "chat_template_sha256": hashlib.sha256(
+            template.encode("utf-8", "surrogatepass")
+        ).hexdigest()
+        if type(template) is str and template
+        else None,
         "context": settings.get("n_ctx") if type(settings) is dict else None,
         "model_path": props.get("model_path"),
         "quantisation": props.get("model_ftype"),
@@ -207,7 +236,10 @@ def _props_view(props: dict[str, Any]) -> dict[str, Any]:
         "vision": modalities.get("vision") if type(modalities) is dict else None,
     }
     if not (
-        all(type(view[k]) is str and view[k] for k in ("alias", "build", "model_path"))
+        all(
+            type(view[k]) is str and view[k]
+            for k in ("alias", "build", "chat_template_sha256", "model_path")
+        )
         and type(view["quantisation"]) is str
         and all(type(view[k]) is int for k in ("context", "slots"))
         and type(view["vision"]) is bool
@@ -231,6 +263,7 @@ class LocalServer:
         return {
             "alias": self.props["alias"],
             "build": self.props["build"],
+            "chat_template_sha256": self.props["chat_template_sha256"],
             "context": self.props["context"],
             "deadline_seconds": self.deadline_seconds,
             "model_file": self.model.document(),

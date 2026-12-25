@@ -58,6 +58,7 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
     UnsupportedMediaError,
     metadata_discovery_plan,
+    provider_isbn_applicability,
     require_report_current,
 )
 from mechanical_librarian.application.review_pipeline import (
@@ -79,18 +80,30 @@ from mechanical_librarian.domain.kindle_inspection import (
 from mechanical_librarian.domain.metadata_report import (
     KINDLE_HEADER_AUTHOR_BASIS,
     ClaimKind,
+    ClaimScope,
     FieldSource,
     FieldState,
     FileFacts,
+    IdentifierRelation,
+    LocalClaim,
     MetadataReport,
+    ProviderCandidate,
+    ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
     ReportValueError,
     TargetDestination,
+    TargetFacts,
     TargetField,
     TargetFieldState,
     default_target_fields,
     derive_field_results,
+)
+from mechanical_librarian.domain.proposal_set import (
+    FILE_STATED_ISBN_REASON,
+    ProposalOutcome,
+    evaluate_report,
+    file_stated_isbn_witness,
 )
 from mechanical_librarian.domain.shadow_outcome import _kindle_destination
 from tests.support.automatic_decisions import _automatic_decisions
@@ -102,10 +115,13 @@ from tests.support.metadata_report_doubles import (
     FakeReportRepository,
     FakeTarget,
 )
+from tests.support.proposal_evidence import _claim as _provider_claim
 from tests.support.proposal_evidence import (
+    _fields,
     _target_work_candidate,
     _target_work_report,
 )
+from tests.support.proposal_evidence import _result as _proposal_result
 
 _FACTS = KindleHeaderFacts(KindleEncryption.NONE, KindleGeneration.KF8, True)
 
@@ -804,14 +820,13 @@ def test_no_automatic_cover_authority_is_admitted_on_a_kindle_work(
         human_review_destinations,
         resolve_policy,
     )
-    from mechanical_librarian.domain.proposal_set import evaluate_report
-    from tests.unit.test_cover_activation import (
+    from tests.support.cover_pipeline import (
         _measured_record,
-        _pipeline_configuration,
-        _qualified_cover_report,
         _run_qualified_cover_pipeline,
         _test_reviewer_access,
     )
+    from tests.support.cover_producers import _qualified_cover_report
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     _measured_record(monkeypatch)
     tmp_path.chmod(0o700)
@@ -880,3 +895,116 @@ def test_no_automatic_cover_authority_is_admitted_on_a_kindle_work(
     assert (basis is not None) is (file_format == "epub")
     supervisor.stop()
     repository.close()
+
+
+# --- The file-stated ISBN election (#2443) -----------------------------------
+
+
+def _isbn_election_report(*, kindle: bool) -> MetadataReport:
+    """A report whose only ISBN on offer is the file's, with a same-book record
+    stating it: from a Kindle header, or (the control) from an EPUB's package
+    and its copyright page, unlabelled in both."""
+    isbn = "9780306406157"
+    header, records = kindle_claims(_values(title="Header Title"))
+    if kindle:
+        local_claims = header
+    else:
+        local_claims = tuple(
+            LocalClaim.create(
+                kind=ClaimKind.ISBN,
+                observed=isbn,
+                canonical=isbn,
+                excerpt=isbn,
+                applicability="unknown",
+                basis=basis,
+                checksum="valid_isbn_13",
+                applicability_basis="unlabelled",
+            )
+            for basis in ("package_metadata", "opening_matter")
+        )
+    record = ProviderObservation(
+        "catalogue",
+        ProviderStatus.CANDIDATES,
+        (),
+        (
+            ProviderCandidate(
+                "edition-1",
+                "catalogue-work",
+                (
+                    _provider_claim(
+                        "catalogue",
+                        "edition-1",
+                        ClaimKind.TITLE,
+                        "Header Title",
+                        scope=ClaimScope.WORK,
+                    ),
+                    _provider_claim(
+                        "catalogue",
+                        "edition-1",
+                        ClaimKind.CREATOR,
+                        "Ada Example",
+                        scope=ClaimScope.WORK,
+                        role="author",
+                    ),
+                    _provider_claim(
+                        "catalogue",
+                        "edition-1",
+                        ClaimKind.ISBN,
+                        isbn,
+                        scope=ClaimScope.EDITION,
+                        applicability=provider_isbn_applicability(isbn, local_claims),
+                    ),
+                ),
+            ),
+        ),
+    )
+    return MetadataReport.create(
+        target=TargetFacts(
+            "primary",
+            "ebooks",
+            "item-1",
+            _fields(
+                "Header Title",
+                authors=TargetField(
+                    TargetDestination.AUTHORS, TargetFieldState.VALUE, ("Ada Example",)
+                ),
+                isbn=TargetField(TargetDestination.ISBN, TargetFieldState.MISSING),
+            ),
+        ),
+        file=FileFacts(0, "a" * 64, "b" * 64, "azw3" if kindle else "epub"),
+        local_claims=local_claims,
+        local_reasons=("opening_matter_creator",),
+        providers=(record,),
+        kindle=KindleHeaderSection(_FACTS, records) if kindle else None,
+    )
+
+
+@pytest.mark.parametrize("kindle", [True, False], ids=["kindle_header", "epub"])
+def test_a_header_isbn_never_qualifies_as_the_file_stated_isbn(kindle: bool) -> None:
+    # #2443 elects an empty ebook ISBN the file states when a same-book record
+    # witnesses it. A Kindle header's ISBN is never accepted on its own
+    # (#751), so the same record that elects an EPUB's ISBN elects nothing
+    # from a header.
+    report = _isbn_election_report(kindle=kindle)
+    result = _proposal_result(evaluate_report(report), TargetDestination.ISBN)
+    local = {claim.reference for claim in report.local_claims}
+    relations = {
+        value.relation
+        for value in report.identifier_evidence
+        if value.reference in local
+    }
+
+    if kindle:
+        assert IdentifierRelation.ACCEPTED not in relations
+        assert all(
+            file_stated_isbn_witness(report, alternative) is None
+            for alternative in result.alternatives
+        )
+        assert result.outcome is not ProposalOutcome.PROPOSE_CHANGE
+        assert FILE_STATED_ISBN_REASON not in result.reasons
+    else:
+        assert relations == {IdentifierRelation.ACCEPTED}
+        (alternative,) = result.alternatives
+        assert file_stated_isbn_witness(report, alternative) is not None
+        assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+        assert result.reasons == (FILE_STATED_ISBN_REASON,)

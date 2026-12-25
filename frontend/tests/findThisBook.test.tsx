@@ -18,6 +18,7 @@ import {
   isbnInput,
   isbnValid,
   mediumOf,
+  menuShift,
   ownerTextValid,
   refusalFor,
   contradictionLines,
@@ -254,7 +255,7 @@ describe('the work header', () => {
       .fn<ReviewHttp['getReportDetail']>()
       .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
       .mockResolvedValue(
-        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v8' }) as never),
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v9' }) as never),
       )
     const http = withView(offered, {
       getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
@@ -303,7 +304,7 @@ describe('the work header', () => {
     const http = withView(offered, {
       getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
       getReportDetail: vi.fn(async () =>
-        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v8' }) as never),
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v9' }) as never),
       ),
     })
     renderRoute('/library?lens=all', http)
@@ -1066,5 +1067,22 @@ describe('request checks', () => {
     expect(asinValid('B00B7NPRY8')).toBe(true)
     expect(asinValid('b00b7npry8')).toBe(false)
     expect(asinValid('B00B7NPRY')).toBe(false)
+  })
+})
+
+describe('where the open More list lies', () => {
+  it('stays where it opened when it lies between the bounds', () => {
+    expect(menuShift(84, 276, 32, 288)).toBe(0)
+    expect(menuShift(16, 208, 16, 374)).toBe(0)
+  })
+
+  it('moves along just far enough to clear the bound it would cross', () => {
+    expect(menuShift(-177, 85, 32, 358)).toBe(209)
+    expect(menuShift(-78, 114, 24, 776)).toBe(102)
+    expect(menuShift(1300, 1492, 16, 1424)).toBe(-68)
+  })
+
+  it('starts at the first bound when it is wider than the room', () => {
+    expect(menuShift(-40, 300, 16, 304)).toBe(56)
   })
 })

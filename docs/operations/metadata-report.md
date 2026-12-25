@@ -10,24 +10,9 @@ operation. The report decides nothing; the
 
 ## Running and reopening a report
 
-Contributors run the operation only through the `report-observe`,
-`report-inspect` and
-`cover-inspect` scenarios of the
-[contributor workbench](../development/contributor-workbench.md), against
-disposable state. Its `ReportRequest` actions are `observe` (build a report
-for a named connection, library and item), `inspect` (reopen one report by
-ID), `inspect-current` (reopen the current report for a known scope) and
-`cover` (a report-bound cover preview).
-
-The last three need no configuration, credentials, target access, provider or
-network. Success returns the exact persisted canonical JSON; failure returns
-one fixed, bounded diagnostic with no paths, credentials, target values,
-provider bodies or EPUB text. A report's cover evidence is a source outcome
-and a private artifact reference. The cover preview is a private
-digest-addressed artifact. Each decoded artifact records `measures`:
-perceptual, difference, colour and layout measures computed inside the
-constrained decoder from the oriented 320×480 preview, never from stated sizes
-or embedded metadata (#1363).
+Contributors run the operation only through the
+[contributor workbench](../development/contributor-workbench.md#metadata-report-scenarios),
+against disposable state.
 
 ## Preconditions
 
@@ -393,6 +378,16 @@ where the exact band found nothing.
   similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
   product, and the reverse.
+- **Listed translator:** an Audible or Audnexus author suffixed `translator`,
+  `traducteur`, `übersetzer` or `tradução` after a spaced dash is a
+  `translator` contributor, not an author. Alone, it refuses. An audiobook can
+  match if, in the tight band, the other authors equal the local set,
+  narrators overlap and no stated language differs. No stored author an
+  audiobook listing so credits is proposed for removal. A local author so
+  suffixed leaves the compared set only when the listing credits that
+  translator, and stays stored. Prior matches hold, by credits as listed or
+  the corroborated rule. Ebooks, Hardcover's translator role and other
+  refusals are unchanged.
 - **Band-first:** if several products admit, one is in the tight band and the
   rest are outside the loose band, the tight one is kept unless it conflicts.
 - **Corroborated:** if nothing admits on any lane, one product may admit when
@@ -495,8 +490,7 @@ before it sends a request
 An answer held for the same request counts against the same ceilings and passes
 the same decoder and parser as a live one. Only the pacing wait and the request
 are skipped. The provider's `accessed_at` is set by its first request: the
-fetch time of the held answer that served it, or now when that request goes
-live.
+fetch time of the held answer that served it, or now when it goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
   ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
@@ -504,8 +498,8 @@ live.
   only on a retry is not kept.
 - A held answer is reused until its book is
   [searched again](#after-the-report); that search and every
-  [provider recovery](provider-recovery.md) retry ask live and replace what
-  is held.
+  [provider recovery](provider-recovery.md) retry ask live and replace or
+  remove what is held.
 - A held answer the decoder or the adapter refuses when it is reused is
   removed, and that request next goes live.
 - With the store lost or refused, every request goes live.
@@ -634,10 +628,12 @@ seven days of being prepared
 ([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
 A search whose proposals equal the current ones keeps the case, its answers
 and its report; one whose proposals differ is prepared again.
-A search in which a provider could not answer, as
-[provider recovery](provider-recovery.md) counts it, never replaces a report
-in which every provider answered, or its case, and is tried again within the
-week. A search that now identifies nothing does not take a case away. If the
+Providers are compared
+[query by query](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-a-failed-search-is-compared-source-by-source-2357).
+If one that answered in the kept report fails by
+[provider recovery](provider-recovery.md)'s count or answers unreadably, the
+search keeps that report and case and retries within the week.
+A search that now identifies nothing does not take a case away. If the
 owner changed the book link while a search was queued, the book is prepared
 afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly

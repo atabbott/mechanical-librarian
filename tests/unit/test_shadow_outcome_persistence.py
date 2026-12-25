@@ -61,7 +61,6 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _COVER_UNRESOLVED_OUTCOME_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
 )
-from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application import cover_policy as cover_policy_module
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.continuous_field_effects import (
@@ -96,7 +95,6 @@ from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
     RecordHumanDecision,
 )
-from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
@@ -201,6 +199,11 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.cover_pipeline import (
+    _measured_record,
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
 from tests.support.cover_producers import _qualified_cover_report, held_measured_stage
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.ledger_partition import rewrite
@@ -257,72 +260,6 @@ from tests.unit.test_rich_metadata_preview import (
     _series_provider,
 )
 from tests.unit.test_series_work_applicability import _isbn_series_report
-
-# The OpenRouter vision model a synthetic cover reviewer runs on, and the key
-# its selection is saved with.
-_COVER_REVIEWER_MODEL = "synthetic/cover-reviewer"
-_COVER_REVIEWER_KEY = "synthetic-openrouter-key-0000"
-
-
-class _CoverOpenRouter:
-    """An OpenRouter client that reports a vision model and answers each cover
-    request with ``runner``."""
-
-    def __init__(self, model: str, runner) -> None:
-        self._model = model
-        self._runner = runner
-
-    def probe(self) -> OpenRouterAccountStatus:
-        return OpenRouterAccountStatus(
-            tier="paid",
-            model=self._model,
-            input_modalities=("text", "image"),
-            output_modalities=("text",),
-            structured_outputs=True,
-            observed_at=1,
-        )
-
-    def run(self, profile, instruction, packet, schema, images) -> str:
-        return self._runner(profile, instruction, packet, schema, images)
-
-    def close(self) -> None:
-        return None
-
-
-def _measured_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mechanical_librarian.domain import cover_qualification_policy
-    from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
-
-    monkeypatch.setattr(
-        cover_qualification_policy,
-        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
-        SYNTHETIC_MEASURED_RECORD,
-    )
-
-
-def _test_reviewer_access(
-    repository, runner=None, model: str = _COVER_REVIEWER_MODEL
-) -> ReviewerAccessOperations:
-    """The composed reviewer access, or, given ``runner``, one with OpenRouter
-    selected for cover review whose requests ``runner`` answers."""
-    if runner is None:
-        return composition._compose_reviewer_access(
-            repository, _pipeline_configuration().review
-        )
-    access = ReviewerAccessOperations(
-        repository.reviewer_access_store(),
-        openrouter_factory=lambda _key, selected: cast(
-            Any, _CoverOpenRouter(selected, runner)
-        ),
-    )
-    view = access.read()
-    if view.mapping is None or view.mapping.model != model:
-        access.configure_openrouter(
-            expected_revision=view.revision,
-            api_key=_COVER_REVIEWER_KEY,
-            model=model,
-        )
-    return access
 
 
 def _case(repository):
@@ -807,92 +744,6 @@ def _human_title_decision(repository, case_id: str, occurred_at: int) -> HumanDe
         idempotency_key="synthetic-human-title-key-0001",
         occurred_at=occurred_at,
     )
-
-
-def _run_qualified_cover_pipeline(
-    repository,
-    root: Path,
-    report: MetadataReport,
-    proposal,
-    supervisor,
-    *,
-    repository_factory=None,
-    cover_policy_reference: str | None = None,
-    first_boot: bool = False,
-    clock: Callable[[], int] = lambda: 10,
-) -> ReviewPreparationPipeline:
-    database = root / "reports.sqlite"
-
-    def extract(bound, action, claim_next):
-        bound.publish(
-            report,
-            lambda: True,
-            after_publication=lambda current, published: (
-                current.complete_review_extraction_publication(
-                    action,
-                    published.report_id,
-                    10,
-                    0,
-                    None,
-                    claim_next,
-                    None,
-                )
-            ),
-        )
-        return report.report_id, True
-
-    def project(bound, action):
-        outcome = bound.persist_shadow_outcome(
-            action.review_case_id or "",
-            10,
-            staged_action=action,
-        )
-        return "stale" if outcome == "stale" else "complete"
-
-    pipeline = ReviewPreparationPipeline(
-        repository_factory=repository_factory
-        or (lambda: open_repository(database, authority=repository.authority)),
-        libraries=(("primary", "ebooks", "lib-1", "f" * 64),),
-        discover=lambda *_: (
-            1,
-            report.file.content_digest,
-            (
-                CatalogueEntry(
-                    "primary",
-                    "ebooks",
-                    "lib-1",
-                    "item-1",
-                    1,
-                    "Synthetic cover",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    report.file.identity,
-                    "/item-1.epub",
-                    "epub",
-                    "books",
-                ),
-            ),
-        ),
-        extract=extract,
-        providers=lambda *_: (),
-        propose=lambda bound, _: (
-            bound.publish_proposal(proposal),
-            proposal.proposal_set_id,
-        )[1],
-        admit=lambda bound, _: (
-            lambda value: (value["status"], value.get("review_case_id"))
-        )(json.loads(bound.admit_review_case(proposal))),
-        project=project,
-        before_projection=supervisor._pipeline._before_projection,
-        after_advance=supervisor._pipeline._after_advance,
-        clock=clock,
-        cover_policy_reference=cover_policy_reference,
-        first_boot=first_boot,
-    )
-    pipeline.request("primary", "ebooks")
-    return pipeline
 
 
 @pytest.mark.parametrize(
@@ -8051,7 +7902,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert title["decision_actions"] == []
             assert not title["needs_attention"]
             assert (
-                "Automatic is paused, so this field is waiting for you."
+                "Automatic is paused, so this field needs your choice."
                 == title["classification_reason"]
             )
             library = repository.read_review_library(None, 50, 0, "needs_attention")
@@ -8078,7 +7929,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             )
             assert attention.total == projected["total"]
             assert ["subtitle"] == [item["destination"] for item in projected["items"]]
-            assert "Automatic is paused, so this field is waiting for you." == next(
+            assert "Automatic is paused, so this field needs your choice." == next(
                 item["classification_reason"]
                 for item in projected["items"]
                 if item["destination"] == "subtitle"
@@ -10388,6 +10239,16 @@ def test_image_unavailable_isbn_persists_exact_owner_authority(
             "target_work_contradicted",
             "The sources suggest this value belongs to a different work.",
         ),
+        (
+            "file_source",
+            "file_isbn_unqualified",
+            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+        (
+            "file_page",
+            "file_page_isbn_unqualified",
+            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        ),
     ],
 )
 def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
@@ -10402,6 +10263,7 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         _claim,
         _target_work_candidate,
         _target_work_report,
+        file_stated_isbn_report,
     )
     from tests.support.provider_recovery_rail import provider_failure_report
 
@@ -10432,6 +10294,11 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         category, option, destination = "series", "primary_narrative", "series"
     elif scenario == "edition":
         report = synopsis_report()
+        category, option, destination = "isbn_form", "preserve_exact", "isbn"
+    elif scenario in {"file_source", "file_page"}:
+        # A file-stated ISBN is held until its own qualification record
+        # exists (#2253).
+        report = file_stated_isbn_report(scenario.removeprefix("file_"))
         category, option, destination = "isbn_form", "preserve_exact", "isbn"
     elif scenario == "unqualified":
         report = corroborated_audiobook_report()
@@ -10559,6 +10426,94 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         assert field["automatic_decision"] is None
         assert repository._connection.total_changes == changes
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
+@pytest.mark.parametrize("recorded", ("source", "page"))
+def test_each_file_isbn_case_is_qualified_by_its_own_record(
+    tmp_path, monkeypatch, recorded, option
+):
+    """A record for one case decides its fills and leaves the other held (#2253)."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.automatic_decisions import _automatic_decisions
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    monkeypatch.setattr(
+        rich_metadata_qualification,
+        "FILE_STATED_ISBN_QUALIFICATION_SHA256"
+        if recorded == "source"
+        else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+        "7" * 64,
+    )
+    held = {"source": "file_isbn_unqualified", "page": "file_page_isbn_unqualified"}
+    for case in ("source", "page"):
+        path = tmp_path / f"{case}.sqlite"
+        with closing(open_repository(path)) as repository:
+            decisions = _automatic_decisions(
+                SimpleNamespace(repository=repository),
+                file_stated_isbn_report(case),
+                "isbn_form",
+                option,
+                qualified=True,
+            )
+            case_id = repository._connection.execute(
+                "SELECT review_case_id FROM review_cases"
+            ).fetchone()[0]
+            document = repository.read_current_review_case(
+                case_id, None
+            ).final_outcome_document
+            assert document is not None
+            field = next(
+                value
+                for value in ShadowOutcomeSet.from_json(document).outcomes
+                if value.destination == "isbn"
+            )
+            isbn = [value for value in decisions if value.destination == "isbn"]
+            if case == recorded:
+                assert ("candidate", "unique_supported_candidate") == (
+                    field.disposition,
+                    field.reason_code,
+                )
+                (decision,) = isbn
+                authority = repository.field_effect_authority_source(decision)
+                assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
+                    "decision_value"
+                ]
+            else:
+                assert ("abstention", held[case], None) == (
+                    field.disposition,
+                    field.reason_code,
+                    field.candidate_id,
+                )
+                assert [] == isbn
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_a_held_file_isbn_under_ask_is_the_owners_as_before(tmp_path, case):
+    """Ask still leaves the field to the owner with no held reason (#2253)."""
+    from contextlib import closing
+
+    from tests.support.audiobook_reports import publish_audiobook_preview
+    from tests.support.proposal_evidence import file_stated_isbn_report
+
+    with closing(open_repository(tmp_path / "ask.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository, file_stated_isbn_report(case), (), preview=True
+        )
+        outcome = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+        field = next(value for value in outcome.outcomes if value.destination == "isbn")
+        assert ("manual", "no_eligible_action") == (
+            field.disposition,
+            field.reason_code,
+        )
+        assert field.candidate_id is not None
 
 
 @pytest.mark.parametrize(

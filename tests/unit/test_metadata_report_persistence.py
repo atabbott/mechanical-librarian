@@ -710,6 +710,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("metadata_report_browse_authors",),
             ("metadata_report_browse_facts",),
             ("metadata_report_cover_references",),
+            ("metadata_report_name_forms",),
             ("metadata_report_value_flags",),
             ("metadata_reports",),
             ("owner_answer_ordinal",),
@@ -719,6 +720,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("owner_cover_selections",),
             ("owner_field_answers",),
             ("owner_field_events",),
+            ("owner_library_edits",),
             ("owner_links",),
             ("owner_setting_secrets",),
             ("owner_settings",),
@@ -1042,6 +1044,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP TRIGGER metadata_reports_project_browse_facts;"
                 "DROP TABLE metadata_report_browse_authors;"
                 "DROP TABLE metadata_report_value_flags;"
+                "DROP TABLE metadata_report_name_forms;"
                 "DROP TABLE metadata_report_browse_facts;"
                 "DROP TRIGGER proposal_sets_project_browse_facts;"
                 "DROP TABLE proposal_set_browse_facts;"
@@ -2598,7 +2601,7 @@ def test_current_schema_cannot_relabel_falsely_valid_predecessor_title() -> None
     document["owner_link"] = None
     # v86 added the records a scheduled search carries (#1353).
     document["carried_records"] = []
-    # v89 added a Kindle file's header section (#751).
+    # v90 added a Kindle file's header section (#751).
     document["local"]["kindle"] = None
     document.pop("report_id")
     document["report_id"] = (
@@ -2867,6 +2870,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TRIGGER metadata_reports_project_browse_facts;"
                     "DROP TABLE metadata_report_browse_authors;"
                     "DROP TABLE metadata_report_value_flags;"
+                    "DROP TABLE metadata_report_name_forms;"
                     "DROP TABLE metadata_report_browse_facts;"
                     "DROP TRIGGER proposal_sets_project_browse_facts;"
                     "DROP TABLE proposal_set_browse_facts;"
@@ -2905,6 +2909,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE identifier_import_events;"
                     "DROP TABLE identifier_imports;"
                     "DROP TABLE metadata_report_value_flags;"
+                    "DROP TABLE metadata_report_name_forms;"
                     "ALTER TABLE browse_fact_identity DROP COLUMN value_flag_rules;"
                     "DROP TABLE retained_cover_listings;"
                     "DROP TABLE retained_cover_removals;"

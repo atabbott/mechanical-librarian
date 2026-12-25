@@ -93,6 +93,8 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
     canonical_json,
     field_hold_seconds,
+    field_value_version,
+    validate_effect_value,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -3026,11 +3028,15 @@ def test_every_supported_shape_plans_and_no_ops_do_not_mutate(
 @pytest.mark.parametrize(
     "guard", (None, "backup", "target", "readback", "consent", "authority")
 )
-@pytest.mark.parametrize("destination", ("title", "isbn", "audiobook_title"))
+@pytest.mark.parametrize(
+    "destination",
+    ("title", "isbn", "audiobook_title", "file_stated_isbn", "file_page_isbn"),
+)
 def test_isbn_uses_persisted_guarded_effect_authority(
     effects: _EffectEnvironment,
     guard: str | None,
     destination: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.support.audiobook_reports import publish_audiobook_preview
     from tests.support.proposal_evidence import _image_unavailable_isbn_report
@@ -3074,6 +3080,28 @@ def test_isbn_uses_persisted_guarded_effect_authority(
         case_id, _ = publish_audiobook_preview(
             effects.repository,
             _image_unavailable_isbn_report(),
+            ("isbn_form",),
+            selected_options={"isbn_form": "prefer_isbn13"},
+        )
+        effects.repository.persist_shadow_outcome(case_id, 4)
+    elif destination in {"file_stated_isbn", "file_page_isbn"}:
+        # A file-stated ISBN is written once its own record exists, through
+        # the same guarded path and the unchanged write authority (#2253).
+        from mechanical_librarian.domain import rich_metadata_qualification
+        from tests.support.proposal_evidence import file_stated_isbn_report
+
+        case = "source" if destination == "file_stated_isbn" else "page"
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "FILE_STATED_ISBN_QUALIFICATION_SHA256"
+            if case == "source"
+            else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+            "7" * 64,
+        )
+        destination = "isbn"
+        case_id, _ = publish_audiobook_preview(
+            effects.repository,
+            file_stated_isbn_report(case),
             ("isbn_form",),
             selected_options={"isbn_form": "prefer_isbn13"},
         )
@@ -6390,6 +6418,76 @@ def test_service_tokens_accept_realistic_opaque_ids_but_remain_bounded() -> None
             create(work_id, target_version)
 
 
+@pytest.mark.parametrize(
+    ("destination", "value", "refusal"),
+    (
+        ("title", "A", None),
+        ("description", "x" * 32_768, None),
+        ("description", "\u00e9" * 16_384, None),
+        ("title", "", "invalid_value"),
+        ("description", "x" * 32_769, "invalid_value"),
+        ("description", "\u00e9" * 16_384 + "x", "invalid_value"),
+        ("audiobook_title", "A", "unsupported_destination"),
+    ),
+    ids=(
+        "one-byte",
+        "longest",
+        "longest-multibyte",
+        "empty",
+        "one-byte-over",
+        "multibyte-over",
+        "unknown-destination",
+    ),
+)
+def test_a_text_value_is_bounded_in_utf8_bytes(
+    destination: str, value: str, refusal: str | None
+) -> None:
+    if refusal is None:
+        assert validate_effect_value(destination, value) == value
+        return
+    with pytest.raises(FieldEffectError) as refused:
+        validate_effect_value(destination, value)
+    assert refused.value.code == refusal
+
+
+def test_a_normalized_list_value_does_not_share_the_callers_list() -> None:
+    names = ["A"]
+    normalized = validate_effect_value("authors", names)
+    names.append("B")
+    assert normalized == ["A"]
+
+
+def _consent(**changes: object) -> EffectConsent:
+    values: dict[str, Any] = {
+        "connection": "primary",
+        "library": "books",
+        "destination": "title",
+        "envelope_identity": "a" * 64,
+        "granted_at": 0,
+    }
+    return EffectConsent.create(**{**values, **changes})
+
+
+@pytest.mark.parametrize(
+    ("member", "invalid"),
+    (
+        ("connection", "Primary"),
+        ("library", ""),
+        ("destination", "audiobook_title"),
+        ("envelope_identity", "A" * 64),
+        ("granted_at", -1),
+    ),
+    ids=("connection", "library", "destination", "envelope", "granted-at"),
+)
+def test_a_consent_refuses_each_invalid_member_alone(
+    member: str, invalid: object
+) -> None:
+    assert _consent().granted_at == 0
+    with pytest.raises(FieldEffectError) as refused:
+        _consent(**{member: invalid})
+    assert refused.value.code == "invalid_consent"
+
+
 def test_series_is_one_atomic_destination_and_state_machine_rejects_skips() -> None:
     authority = EffectAuthority(
         "human_decision_" + "a" * 64,
@@ -8624,7 +8722,9 @@ def test_actual_audiobook_author_activity_names_the_policy_without_operation_ide
             else "Set Authors from Example Author to Example Author, Second Author"
         )
         facts = {item["label"]: item["value"] for item in event["evidence"]}
-        assert facts["Policy option"] == "Authors and narrators: Use canonical names"
+        assert (
+            facts["Policy option"] == "Authors and narrators: Use the sources’ spelling"
+        )
         assert "Policy setting" not in facts
         assert facts["New value"] == "Example Author, Second Author"
         assert repository.get_review_case_decisions(case_id) == documents
@@ -9448,6 +9548,11 @@ def test_retained_audiobook_cover_plan_reopens_but_cannot_apply(tmp_path, effect
         json.dumps(retained, sort_keys=True, separators=(",", ":"))
     )
     assert operation.plan.plan_id == fixture["operation"]["plan"]["plan_id"]
+    # A value's version is persisted and checked again after an upgrade, so
+    # the retained target version is still the version of its pre-value.
+    assert operation.plan.target_version == field_value_version(
+        "cover", operation.plan.pre_value
+    )
     path = tmp_path / "state.sqlite"
     with closing(open_repository(path)) as source:
         report = retained_report_as_current(fixture["report"])

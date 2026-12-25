@@ -85,6 +85,14 @@ anthology and navigation structure are recorded as facts about the file's
 structure. They are never used as the title or to say which work the file is.
 They never change the chosen title or your choices.
 
+A soft hyphen in a title or subtitle only marks where a word may break, so
+it is dropped and the title is recorded without it. A title or subtitle
+that holds any other invisible formatting character, such as a zero-width
+joiner, zero-width non-joiner, word joiner or byte-order mark, is left out,
+and the EPUB offers no title or subtitle from that source. The book is
+still read and its other facts are kept. A Persian or Indic title that uses
+a zero-width joiner or non-joiner is therefore not offered from the EPUB.
+
 Coming early does not make a chapter heading the book's title.
 The author role comes only from a whole attribution line, such as "By" or
 "Author:" and the names. A package creator with no stated role keeps no role.
@@ -131,7 +139,10 @@ never a publication date.
 
 ## Identifiers and editions
 
-- ISBN checksums are validated and ISBN-10 stays ISBN-10.
+- ISBN checksums are validated and ISBN-10 stays ISBN-10. An identifier
+  written in other digits than ASCII ones, such as fullwidth or superscript
+  digits, is never read as a valid ISBN; one labelled as an ISBN is kept as an
+  invalid ISBN.
 - Each ISBN keeps its exact text, an excerpt around it, its checksum result
   and whether it is for the ebook, print, unknown or ambiguous. A label applies
   only to the ISBN it labels, never to its neighbour.
@@ -198,8 +209,10 @@ back-pass values are in
 `src/mechanical_librarian/adapters/evidence_extractors/epub_local.py`. No
 setting or command changes them.
 
-Every EPUB is treated as untrusted. The extractor refuses absolute paths and
-paths that leave the archive. It limits entries, compression ratio, nesting,
+Every EPUB is treated as untrusted. The extractor refuses absolute paths,
+paths that leave the archive, and file names that hold a control or
+text-direction character. Folder entries are not checked for these
+characters. It limits entries, compression ratio, nesting,
 nodes and time. It turns off external entities, DTD retrieval, network access,
 scripts and remote resources. It parses only allowlisted local resource types
 and never rewrites or repairs the file. Active elements stay inert in XHTML,
@@ -213,7 +226,7 @@ metadata is missing and never quarantines the item.
 
 When a file's fingerprint changes, its earlier evidence is replaced. Evidence is
 reused only with the same fingerprint and the current extractor, configuration
-and selection versions (extractor `epub-opening-v5`). A citation from another
+and selection versions (extractor `epub-opening-v8`). A citation from another
 version is refused.
 
 ## Privacy

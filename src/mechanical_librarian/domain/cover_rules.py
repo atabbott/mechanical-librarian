@@ -18,7 +18,12 @@ or provider call. In order:
 4. **Size floor.** Between different arts the only size rule is the floor on the
    short edge.
 5. **Omnibus.** When the book is an omnibus, one member volume's cover is never
-   eligible.
+   eligible. The caller decides both facts from the report: the book is an
+   omnibus when its library title names a collection and no single volume, and
+   neither the library's series nor any local claim states one series
+   position; a candidate is a volume's cover when every titled provider record
+   it binds to has a title naming no collection, reading an exact or related
+   edition cover's edition title first.
 
 What remains keeps ADR-0059's order with its portrait-sane step replaced by the
 shape rule: verified manifestation before verified work, then pixel area, width,
@@ -513,8 +518,9 @@ def elect_measured_covers(
 
     ``current`` is ``None`` for a known-empty target. ``title_conflict`` is true
     when the proposal set's title result is an unresolved choice with a material
-    title conflict; ``omnibus`` is true when EPUB opening evidence records omnibus
-    membership for the book.
+    title conflict; ``omnibus`` is true when the book's library title names a
+    collection of volumes and no single one, and neither the library's series
+    nor any local claim states one series position (#2385).
     """
     if (
         type(candidates) is not tuple

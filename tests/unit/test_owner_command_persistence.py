@@ -34,6 +34,7 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
+    RecordHumanDecision,
     ReviewWebError,
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
@@ -101,6 +102,27 @@ def _field(store: OwnerStore, destination: str) -> dict[str, object]:
     detail = InspectCurrentReviewCase(store.repository).run(store.case.review_case_id)
     return next(
         value for value in detail["fields"] if value["destination"] == destination
+    )
+
+
+def _web_decision(
+    store: OwnerStore,
+    destination: str,
+    outcome: str,
+    selected_value: dict[str, object] | None,
+) -> dict[str, object]:
+    """Send one command as the page does, from the field it reads now."""
+    field = _field(store, destination)
+    return RecordHumanDecision(store.repository, clock=store.clock).run(
+        store.case.review_case_id,
+        proposal_id=str(field["proposal_id"]),
+        target_fingerprint=str(field["target_fingerprint"]),
+        destination=destination,
+        actor="owner",
+        outcome=outcome,
+        selected_value=selected_value,
+        idempotency_key=f"web-command-{destination}-{outcome}",
+        offered_alternatives_digest=str(field["offer_digest"]),
     )
 
 
@@ -934,6 +956,73 @@ def test_previous_genres_join_the_subset_options(tmp_path: Path) -> None:
         assert written.plan.desired_value == ["Drama", "Mystery"]
     finally:
         store.close()
+
+
+def test_a_previous_genre_is_refused_once_the_library_changed_the_genres(
+    tmp_path: Path,
+) -> None:
+    """The page marks a genre Previous only while the field still reads what
+    the latest write left (ADR-0105), so the command admits it no longer."""
+    store = OwnerStore(tmp_path, genre_report(current=("Drama", "Mystery")))
+    try:
+        store.write(
+            store.decide(
+                "owner_entered",
+                {"kind": "list", "value": ["Drama"]},
+                destination="genres",
+            )
+        )
+        store.publish(
+            rewritten(genre_report(current=("Drama", "Mystery")), genres=("Comedy",))
+        )
+        options = _field(store, "genres")["owner_control"]["subset"]["options"]
+        assert [option["value"] for option in options] == ["Comedy", "Fantasy"]
+        restored: dict[str, object] = {"kind": "list", "value": ["Comedy", "Mystery"]}
+        # The store's own check, then the one the web command makes first.
+        _refused(
+            store,
+            "owner_value_invalid",
+            "owner_entered",
+            restored,
+            destination="genres",
+        )
+        before = _rows(store)
+        with pytest.raises(ReviewWebError) as error:
+            _web_decision(store, "genres", "owner_entered", restored)
+        assert error.value.code == "owner_value_invalid"
+        assert _rows(store) == before
+    finally:
+        store.close()
+
+
+def test_a_new_reject_is_refused_and_an_earlier_one_still_replays(
+    store: OwnerStore,
+) -> None:
+    """`reject` is history on an ordinary field (ADR-0085): no page offers it
+    and nothing could withdraw it."""
+    before = _rows(store)
+    with pytest.raises(ReviewWebError) as error:
+        _web_decision(store, "genres", "reject", None)
+    assert error.value.code == "unsupported"
+    assert _rows(store) == before
+    # One an earlier build recorded answers its own request again.
+    field = _field(store, "genres")
+    recorded = HumanDecision.create(
+        store.case,
+        proposal_id=str(field["proposal_id"]),
+        target_fingerprint=store.case.target_fingerprint,
+        destination="genres",
+        actor="owner",
+        outcome="reject",
+        selected_value=None,
+        idempotency_key="web-command-genres-reject",
+        occurred_at=store.clock(),
+    )
+    store.repository.record_human_decision(recorded)
+    after = _rows(store)
+    replayed = _web_decision(store, "genres", "reject", None)
+    assert replayed["decision_id"] == recorded.decision_id
+    assert _rows(store) == after
 
 
 def test_an_empty_pre_image_offers_nothing(store: OwnerStore) -> None:

@@ -38,7 +38,8 @@ page address and never stored.
 
 - Same file: the files' contents are identical.
 - Same edition: every copy states one ISBN or one ASIN, or every copy states
-  the same publisher and year, and no two copies state different languages.
+  the same publisher and year, and no two copies state different languages. An
+  ISBN-10 and its ISBN-13 are one ISBN.
 - Same work: any other group.
 
 ## The copy to keep
