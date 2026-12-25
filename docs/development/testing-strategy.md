@@ -186,9 +186,10 @@ directory of each failing one. `--replay` with the recording and `--case` with
 a line's moment, kind and seed runs that case again.
 
 The largest slow fixtures are synthetic, run through the installed wheel, and
-need Chromium installed and verified first. Their receipts hold timings (every
-sample and p50/p95/max), counts, budgets and RSS, never routes, identifiers,
-paths, SQL, credentials or request values.
+need Chromium installed and verified first. Their receipts hold timings by route (p50, p95
+and maximum, and every sample in the owner-responsiveness tests) and counts.
+Some also hold budgets, peak RSS, or the synthetic fixture's case and work
+identifiers. None holds SQL, credentials or request bodies.
 
 ## The gate
 

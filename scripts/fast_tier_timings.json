@@ -319,6 +319,7 @@
   "tests/unit/test_policy_draft_fields.py": 3.2,
   "tests/unit/test_policy_impact_persistence.py": 21.0,
   "tests/unit/test_policy_preview_cli.py": 3.8,
+  "tests/unit/test_policy_settings_table.py": 21.0,
   "tests/unit/test_policy_settled_choices.py": 3.0,
   "tests/unit/test_preparation_presentation.py": 1.4,
   "tests/unit/test_preparation_scan_takeover.py": 11.6,

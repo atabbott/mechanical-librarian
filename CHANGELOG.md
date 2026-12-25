@@ -1155,6 +1155,12 @@ brackets are GitHub issues.
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
+- A power cut no longer undoes the last step you saved. The database kept its
+  undo file until the disk had recorded the removal, up to a few seconds
+  later, so an answer, a pause or a setup step the page had confirmed could be
+  gone after the restart, and a change that had reached Audiobookshelf could
+  read "Prepared change closed" in Activity. Each save now waits for that
+  record too (#2587).
 - A service killed in the moment after Start preparation is saved, before its
   first scan is recorded, now shows the first preparation's progress when it
   starts again. It prepared every book before too, but showed none of it
@@ -1227,6 +1233,12 @@ brackets are GitHub issues.
   asked again. This happened if another source had already failed at the
   earlier search. Such a search now changes nothing and is tried again within
   the week (#2357).
+- The protection for a source that could not answer covered only the scheduled
+  search of a finished book. Other readings of the same file under the same
+  book link, such as after an upgrade, after you edit a title or author in the
+  library, or after a refresh you request, could still decide the book afresh
+  without that source. Any such reading now keeps the earlier report, decides
+  and asks nothing new, and is tried again within the week (#2713).
 - **Ledger migration.** Automatic no longer writes over a value you changed by
   hand in Audiobookshelf after Mechanical Librarian wrote it or found it
   already right. Automatic decides nothing for that field until you answer, and
@@ -1276,6 +1288,16 @@ brackets are GitHub issues.
   leave a database every later start refused, asking you to restore a backup.
   The next start now rolls the interrupted upgrade back and runs it again
   (#2519).
+- A first start stopped while it created its databases no longer leaves a
+  `/data` volume that every later start refuses. The application database is
+  made under another name and moved into place only when complete, the next
+  start removes what a stopped one left, and a session database left empty is
+  made again. An application database an earlier build left half made is
+  still refused, and its volume must be emptied (#2552).
+- Stopping the container while **Start preparation** is being saved no longer
+  leaves a volume that every later start refuses. Setup resumes with every
+  answer kept, and you press Start preparation again. A volume an earlier
+  build left this way resumes too (#2565).
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).
