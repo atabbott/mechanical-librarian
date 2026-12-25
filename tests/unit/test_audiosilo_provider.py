@@ -69,12 +69,14 @@ def _provider(
     handler: Callable[[httpx.Request], httpx.Response],
     *,
     delays: list[float] | None = None,
+    pacer: AudioSiloPacer | None = None,
 ) -> AudioSiloMetadataProvider:
     return AudioSiloMetadataProvider(
         "audiosilo",
         httpx.Client(transport=httpx.MockTransport(handler)),
         262_144,
         5.0,
+        pacer=pacer,
         clock=lambda: 0.0,
         wall_clock=lambda: 1_700_000_000.0,
         sleep=(lambda value: None) if delays is None else delays.append,
@@ -675,3 +677,198 @@ def test_an_asin_lane_states_how_it_kept_each_marketplace_product() -> None:
         TARGET_ADMISSION_BASIS == candidate_admission_basis(observation, candidate)
         for candidate in kept
     )
+
+
+def _rejections(observation: Any) -> int:
+    """How many optional members this observation dropped and counted."""
+    return sum(
+        value.count
+        for value in observation.diagnostics
+        if value.category is FailureCategory.SCHEMA_CONSTRUCTION
+    )
+
+
+def _observed_work(plan: Any = None, **members: object) -> Any:
+    """The observation of the captured work with these members restated."""
+    work = {**payload("audiosilo_work"), **members}
+    _seen, handle = _recorder(work=_json(work))
+    return _provider(handle).observe(plan or asin_plan()).observation
+
+
+def _observed_recording(plan: Any = None, **members: object) -> Any:
+    """The observation of the captured work with its recording restated."""
+    recording = {**payload("audiosilo_work")["recordings"][0], **members}
+    return _observed_work(plan, recordings=[recording])
+
+
+def test_an_unreadable_recording_does_not_hide_the_named_one_after_it() -> None:
+    recordings = payload("audiosilo_work")["recordings"]
+    observation = _observed_work(recordings=["not a recording", *recordings])
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert 1 == _rejections(observation)
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    ((16, ProviderStatus.CANDIDATES), (17, ProviderStatus.MALFORMED)),
+    ids=("at_the_bound", "over_the_bound"),
+)
+def test_a_work_is_read_up_to_its_recording_bound(
+    count: int, expected: ProviderStatus
+) -> None:
+    named = payload("audiosilo_work")["recordings"][0]
+    others = [{**named, "id": f"other-{index}"} for index in range(count - 1)]
+
+    assert expected is _observed_work(recordings=[*others, named]).status
+
+
+def test_a_work_whose_own_identifier_is_malformed_fails_closed() -> None:
+    assert ProviderStatus.MALFORMED is _observed_work(id="../../etc").status
+
+
+@pytest.mark.parametrize(
+    ("minutes", "expected", "rejected"),
+    (
+        (0, None, 1),
+        (1, "60.000", 0),
+        (10_080, "604800.000", 0),
+        (10_081, None, 1),
+    ),
+    ids=("zero", "one_minute", "one_week", "over_a_week"),
+)
+def test_a_running_time_is_kept_only_from_one_minute_to_one_week(
+    minutes: int, expected: str | None, rejected: int
+) -> None:
+    # The item states no running time of its own to compare this one with.
+    plan = audiobook_discovery_plan(
+        audio_target(), (audio_claim(ClaimKind.ASIN, _ASIN),)
+    )
+    observation = _observed_recording(plan, runtime_min=minutes)
+
+    (candidate,) = observation.candidates
+    (duration,) = _claims(candidate, ClaimKind.DURATION)
+    assert expected == duration.value
+    assert ("malformed" if expected is None else "valid") == duration.state.value
+    assert rejected == _rejections(observation)
+
+
+@pytest.mark.parametrize(
+    ("authors", "expected", "rejected"),
+    (
+        (
+            [{"name": f"Synthetic Credit {index}"} for index in range(8)],
+            [(f"Synthetic Credit {index}", "valid") for index in range(8)],
+            0,
+        ),
+        (
+            [{"name": f"Synthetic Credit {index}"} for index in range(9)],
+            [(None, "malformed")],
+            1,
+        ),
+        ("Synthetic Credit", [(None, "malformed")], 1),
+    ),
+    ids=("at_the_bound", "over_the_bound", "not_a_list"),
+)
+def test_a_credit_list_is_kept_whole_or_is_one_rejection(
+    authors: object, expected: list[tuple[str | None, str]], rejected: int
+) -> None:
+    observation = _observed_work(authors=authors)
+
+    (candidate,) = observation.candidates
+    assert expected == [
+        (claim.value, claim.state.value)
+        for claim in _claims(candidate, ClaimKind.CREATOR)
+    ]
+    assert rejected == _rejections(observation)
+
+
+@pytest.mark.parametrize(
+    ("series", "expected", "rejected"),
+    (
+        ([{"name": "First Cycle"}], ["valid", "absent"], 0),
+        (
+            [{"name": "First Cycle", "sequence": []}],
+            ["valid", "malformed"],
+            1,
+        ),
+        (
+            [{"name": f"Cycle {index}", "sequence": "1"} for index in range(9)],
+            ["malformed", "malformed"],
+            1,
+        ),
+        ("Cycle", ["malformed", "malformed"], 1),
+    ),
+    ids=("unnumbered", "list_sequence", "over_the_bound", "not_a_list"),
+)
+def test_an_unreadable_series_statement_is_one_rejection(
+    series: object, expected: list[str], rejected: int
+) -> None:
+    observation = _observed_work(series=series)
+
+    (candidate,) = observation.candidates
+    assert expected == [
+        claim.state.value
+        for claim in candidate.claims
+        if claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
+    ]
+    assert rejected == _rejections(observation)
+
+
+def test_only_an_admitted_marketplaces_own_asin_becomes_a_claim() -> None:
+    observation = _observed_recording(
+        asin=[
+            {"region": "us", "asin": _ASIN},
+            {"region": "br", "asin": "B0BRAZIL00"},
+            {"region": "uk", "asin": "not an asin"},
+        ]
+    )
+
+    (candidate,) = observation.candidates
+    assert [(_ASIN, "valid")] == [
+        (claim.value, claim.state.value) for claim in _claims(candidate, ClaimKind.ASIN)
+    ]
+    assert 2 == _rejections(observation)
+
+
+@pytest.mark.parametrize("count", (None, "33"), ids=("unstated", "textual"))
+def test_a_recording_with_no_readable_chapter_count_keeps_its_candidate(
+    count: object,
+) -> None:
+    observation = _observed_recording(chapter_count=count)
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    (candidate,) = observation.candidates
+    assert () == _evidence(candidate, ProviderEvidenceKind.CHAPTER_STRUCTURE)
+
+
+def test_a_lookup_past_its_deadline_sends_nothing() -> None:
+    seen, handle = _recorder()
+    observation = _provider(handle).observe(asin_plan(), deadline=0.0).observation
+
+    assert ProviderStatus.INCOMPLETE is observation.status
+    assert [] == seen
+
+
+def test_a_forbidden_answer_is_reported_as_an_authentication_failure_alone() -> None:
+    _seen, handle = _recorder(lookup=_json({"message": "no"}, 403))
+    result = _provider(handle).observe(asin_plan())
+
+    assert (FailureCategory.AUTHENTICATION,) == tuple(
+        value.category
+        for value in provider_attempt_diagnostics(
+            result.evidence.attempt_records, status=result.observation.status.value
+        )
+    )
+
+
+def test_a_long_retry_after_ends_the_lookup_and_is_held_for_recovery() -> None:
+    pacer = AudioSiloPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    seen, handle = _recorder(
+        lookup=_json({"message": "slow down"}, 429, **{"retry-after": "600"})
+    )
+    observation = _provider(handle, pacer=pacer).observe(asin_plan()).observation
+
+    assert ProviderStatus.RATE_LIMITED is observation.status
+    assert 1 == len(seen)
+    assert 600 == pacer.retry_after_remaining("rate_limited")

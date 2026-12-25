@@ -24,6 +24,7 @@ from mechanical_librarian.application import metadata_report as m
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain import metadata_report as d
 from mechanical_librarian.domain import proposal_set as p
+from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -248,6 +249,81 @@ def test_invalid_taxonomy_type_keeps_the_book_and_valid_siblings(
     assert observation.diagnostics[0].count == 1
 
 
+def _stated_book(**stated: Any) -> tuple[Any, int]:
+    """One book as the adapter read it, and the members it refused."""
+    book = {
+        "asin": _ASIN,
+        "title": "Synthetic Journey",
+        "authors": [{"name": "Example Author"}],
+        **stated,
+    }
+    _seen, handle = _recorder(book=_json(book))
+    observation = _provider(handle).observe(asin_plan()).observation
+    (candidate,) = observation.candidates
+    return candidate, sum(item.count for item in observation.diagnostics)
+
+
+def test_an_unreadable_taxonomy_is_not_read_as_no_taxonomy() -> None:
+    candidate, refused = _stated_book(genres="Fantasy")
+
+    assert [(None, FieldState.MALFORMED)] * 2 == [
+        (claim.value, claim.state)
+        for kind in (ClaimKind.GENRE, ClaimKind.TAG)
+        for claim in _claims(candidate, kind)
+    ]
+    assert 1 == refused
+
+
+@pytest.mark.parametrize(
+    ("narrators", "read", "refused"),
+    [
+        ([{"name": f"Reader {index}"} for index in range(9)], [None], 1),
+        (
+            [{"name": "Reader 0"}, 42, {"name": 7}, {"name": "Reader 1"}],
+            ["Reader 0", None, None, "Reader 1"],
+            2,
+        ),
+    ],
+    ids=["a_longer_list", "unreadable_members"],
+)
+def test_a_cast_keeps_every_member_it_can_read(
+    narrators: list[object], read: list[str | None], refused: int
+) -> None:
+    candidate, count = _stated_book(narrators=narrators)
+
+    assert [
+        (value, FieldState.MALFORMED if value is None else FieldState.VALID)
+        for value in read
+    ] == [(c.value, c.state) for c in _claims(candidate, ClaimKind.CONTRIBUTOR)]
+    assert refused == count
+
+
+@pytest.mark.parametrize(
+    ("stated", "refused"),
+    [
+        ({"seriesPrimary": "Example Cycle"}, 1),
+        ({"seriesPrimary": {"name": 42, "position": "2"}}, 1),
+        ({"runtimeLengthMin": 10_081}, 1),
+        ({"runtimeLengthMin": 10_080}, 0),
+    ],
+    ids=["series_as_text", "unnamed_series", "over_a_week", "a_week"],
+)
+def test_an_unreadable_member_is_counted_once_and_keeps_the_book(
+    stated: dict[str, object], refused: int
+) -> None:
+    candidate, count = _stated_book(**stated)
+
+    assert ["Synthetic Journey"] == [
+        claim.value for claim in _claims(candidate, ClaimKind.TITLE)
+    ]
+    assert not [
+        claim.value
+        for claim in _claims(candidate, ClaimKind.SERIES)
+        if claim.value is not None
+    ]
+    assert refused == count
+
+
 _RATINGS = {
     "value": 4.6,
     "numRatings": 1204,
@@ -412,8 +488,13 @@ def test_a_chapter_vector_above_its_cap_is_truncated_and_says_so() -> None:
 
 @pytest.mark.parametrize(
     "chapters",
-    ({"chapters": "many"}, {"chapters": [{"lengthMs": "11264"}]}, {}),
-    ids=("not_a_list", "textual_length", "absent"),
+    (
+        {"chapters": "many"},
+        {"chapters": [{"lengthMs": "11264"}]},
+        {},
+        {"chapters": [{"lengthMs": 604_800_001}]},
+    ),
+    ids=("not_a_list", "textual_length", "absent", "over_a_week"),
 )
 def test_a_malformed_chapter_document_is_no_structure_at_all(
     chapters: dict[str, object],
@@ -422,6 +503,48 @@ def test_a_malformed_chapter_document_is_no_structure_at_all(
     candidate = _provider(handle).observe(asin_plan()).observation.candidates[0]
 
     assert () == _evidence(candidate, ProviderEvidenceKind.CHAPTER_STRUCTURE)
+
+
+def test_a_chapter_may_be_empty_or_last_the_whole_week() -> None:
+    document = {
+        "chapters": [{"lengthMs": 0}, {"lengthMs": 604_800_000}],
+        "runtimeLengthSec": 604_800,
+    }
+    _seen, handle = _recorder(chapters=_json(document))
+    candidate = _provider(handle).observe(asin_plan()).observation.candidates[0]
+    (structure,) = _evidence(candidate, ProviderEvidenceKind.CHAPTER_STRUCTURE)
+
+    assert (0, 604_800) == structure.chapters.durations_seconds
+
+
+@pytest.mark.parametrize("stated", (None, 604_801), ids=("absent", "over_a_week"))
+def test_a_chapter_document_without_a_usable_runtime_adds_its_chapters_up(
+    stated: int | None,
+) -> None:
+    document = {**payload("audnexus_chapters"), "runtimeLengthSec": stated}
+    _seen, handle = _recorder(chapters=_json(document))
+    observation = _provider(handle).observe(asin_plan()).observation
+    (structure,) = _evidence(
+        observation.candidates[0], ProviderEvidenceKind.CHAPTER_STRUCTURE
+    )
+
+    total = sum(chapter["lengthMs"] for chapter in document["chapters"])
+    assert total // 1000 == structure.chapters.runtime_seconds
+    assert [1] == [item.count for item in observation.diagnostics]
+
+
+def test_both_requests_wait_no_longer_than_the_deadline() -> None:
+    waits: list[float] = []
+    _seen, answer = _recorder()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        waits.append(request.extensions["timeout"]["read"])
+        return answer(request)
+
+    observation = _provider(handle).observe(asin_plan(), deadline=2.0).observation
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [2.0, 2.0] == waits
 
 
 def test_a_work_lane_states_insufficient_input_and_sends_nothing() -> None:
@@ -452,6 +575,36 @@ def test_a_service_failure_ends_the_lane_rather_than_reading_as_absence(
 
     assert expected is observation.status
     assert 1 == len(seen)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "named"),
+    [
+        (401, {"message": "no"}, {FailureCategory.AUTHENTICATION}),
+        (403, {"message": "no"}, {FailureCategory.AUTHENTICATION}),
+        (429, {"message": "no"}, {FailureCategory.QUOTA_RATE_LIMIT}),
+        (
+            404,
+            {"error": {"code": "REGION_UNAVAILABLE"}},
+            {FailureCategory.REGION_UNAVAILABLE, FailureCategory.EMPTY_NO_MATCH},
+        ),
+        (
+            404,
+            {"error": {"code": "NOT_FOUND"}},
+            {FailureCategory.HTTP_NON_SUCCESS, FailureCategory.EMPTY_NO_MATCH},
+        ),
+    ],
+    ids=["unauthenticated", "forbidden", "throttled", "not_in_region", "not_found"],
+)
+def test_a_refused_lookup_is_diagnosed_by_what_the_source_answered(
+    status_code: int, body: object, named: set[FailureCategory]
+) -> None:
+    _seen, handle = _recorder(book=_json(body, status_code))
+    observation = m.observe_provider(
+        "audnexus", "audnexus", _provider(handle), asin_plan()
+    ).observation
+
+    assert named == {item.category for item in observation.diagnostics}
 
 
 def test_a_throttled_request_honours_retry_after_and_retries() -> None:
@@ -1112,3 +1265,17 @@ def test_an_asin_lane_states_how_it_kept_each_marketplace_product() -> None:
         TARGET_ADMISSION_BASIS == candidate_admission_basis(observation, candidate)
         for candidate in kept
     )
+
+
+@pytest.mark.parametrize(
+    ("echoed", "kept"), [("en", True), ("de", False)], ids=["same", "another"]
+)
+def test_a_language_a_sidecar_repeated_still_refuses_another_languages_reading(
+    echoed: str, kept: bool
+) -> None:
+    """The book is read in English; the sidecar's language is no claim (#1481)."""
+    _seen, handle = _recorder()
+    plan = replace(asin_plan(), echoed_languages=(echoed,))
+    (candidate,) = _provider(handle).observe(plan).observation.candidates
+
+    assert kept is bool(edition_marketplace_evidence(candidate))
