@@ -2335,7 +2335,7 @@ def _remove_paused_addition(
             "lib-1",
             _PRODUCER,
             1,
-            **({"trigger": PreparationTrigger.MANUAL_SCAN} if on_screen else {}),
+            trigger=PreparationTrigger.MANUAL_SCAN if on_screen else None,
         )
         discovery = repository.claim_review_pipeline_action(2)
         assert discovery is not None

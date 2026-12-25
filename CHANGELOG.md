@@ -1543,6 +1543,9 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- Removing a library in Settings that was added during the same pause no
+  longer leaves a database that refuses to open when the run's other
+  libraries finished meanwhile; Preparation shows the run without it (#2502).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
