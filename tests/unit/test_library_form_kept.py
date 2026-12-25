@@ -75,6 +75,44 @@ def test_a_title_keeps_its_apostrophe_and_article(
     assert _alternatives(decided, "title") == [(title, True)]
 
 
+@pytest.mark.parametrize(
+    ("held", "stated", "kept"),
+    [
+        ("An Orchard of Bells (epub)", "Orchard of Bells", "An Orchard of Bells"),
+        ("01 - The Salt Roads", "Salt Roads", "The Salt Roads"),
+        (
+            "A Caf\u00e9 at Low Tide (Harbour Tales Book 1)",
+            "Caf\u00e9 at Low Tide",
+            "A Caf\u00e9 at Low Tide",
+        ),
+        (
+            "The Clockmaker\u2019s Daughter [9780000000002]",
+            "Clockmaker's Daughter",
+            "The Clockmaker\u2019s Daughter",
+        ),
+        # Two articles for the same words name neither.
+        ("A Salt Road: The Salt Road", "Salt Road", "Salt Road"),
+        # The words have no article of their own here.
+        ("The Harbour Tales: Salt Roads", "Salt Roads", "Salt Roads"),
+    ],
+    ids=["format", "position", "series", "isbn", "two_articles", "other_words"],
+)
+def test_a_title_keeps_its_article_beside_a_label(
+    held: str, stated: str, kept: str
+) -> None:
+    """The article is the title's, whatever label stands beside it (#2724)."""
+    assert _alternatives(decide(_audiobook(held, stated)), "title") == [(kept, False)]
+
+
+def test_a_series_label_asks_beside_an_article_as_beside_none() -> None:
+    """No series is filled, so the label is the owner's to drop (#1252, #2724)."""
+    for title in ("An Orchard of Bells", "Orchard of Bells"):
+        book = _audiobook(f"{title} (Harbour Tales Book 1)", "Orchard of Bells")
+        field = decide(book).fields["title"]
+
+        assert (field.destination, field.writes, field.value) == ("ask", False, title)
+
+
 def _ebook(
     current: tuple[tuple[str, object], ...],
     records: tuple[Record, Record],

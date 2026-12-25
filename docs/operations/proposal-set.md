@@ -216,11 +216,14 @@ AI.
 
 Titles that differ only by a dropped leading `The`, `A` or `An` form one
 alternative, which states a form with the article. When only the current title
-has the article, the bare form preserves it. Two different articles are two
-titles, and a bare form beside both joins neither. Titles and author names
-that differ only by a straight or curly apostrophe are the same, and the
-library's form is kept. Other spelling stays as it is when alternatives are
-formed. Every election below compares titles the same way.
+has the article, the bare form preserves it, or, where the current title also
+carries a label such as `(epub)` or a series position, the alternative states
+the current title's words without the label. Two different articles are two
+titles, and a bare form beside both joins neither, except that it still
+preserves a current title that is itself the form with an article. Titles
+and author names that differ only by a straight or curly apostrophe are the
+same, and the library's form is kept. Other spelling stays as it is when
+alternatives are formed. Every election below compares titles the same way.
 
 A title may be elected by any of these, each with its own reason:
 

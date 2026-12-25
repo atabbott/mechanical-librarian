@@ -106,7 +106,8 @@ PINNED: dict[int, tuple[str, int]] = {
     36: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2670),
     # A manual revision: the other apostrophe (#2638), a fuller library date
     # (#2674) and a source description with line breaks (#2637) decide
-    # differently over the same answers.
+    # differently over the same answers. So does a title whose article stands
+    # beside a label (#2724).
     37: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2638),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}

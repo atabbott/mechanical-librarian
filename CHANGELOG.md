@@ -2015,6 +2015,11 @@ brackets are GitHub issues.
 - **Derived regeneration required.** A source's plain-text description may hold
   line breaks, and they are kept. Before, such a description was refused whole
   as unreadable, so it could neither fill nor support a description (#2637).
+- **Derived regeneration required.** A library title that carries a label, such
+  as "An Orchard of Bells (epub)", keeps its "The", "A" or "An" when Automatic
+  takes the label off. Before, a source without the article could take the
+  article away too. A series label on such a title is now left to you when the
+  series itself is not filled, as on any other title (#2724).
 - One audiobook record no longer counts as two sources that agree on the
   narrators when the same source is connected twice. The narrators stay your
   choice, as with one connection (#2697).

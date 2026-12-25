@@ -164,6 +164,21 @@ def test_a_bare_form_beside_two_articles_joins_neither():
     }
 
 
+def test_a_bare_form_beside_two_articles_is_the_current_title_once():
+    result = _title_result(
+        current="The Plain Work",
+        providers=(
+            consensus_provider_title("open_library", "The Plain Work"),
+            consensus_provider_title("hardcover", "A Plain Work"),
+            consensus_provider_title("google_books", "Plain Work"),
+        ),
+    )
+
+    assert [("A Plain Work", 1), ("The Plain Work", 3)] == sorted(
+        (value.value.value, len(value.correlations)) for value in result.alternatives
+    )
+
+
 def test_another_article_never_replaces_the_current_one():
     result = _title_result(
         current="The Plain Work",
