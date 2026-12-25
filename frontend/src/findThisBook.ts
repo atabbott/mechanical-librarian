@@ -14,7 +14,13 @@ import type {
   WorkAddress,
 } from './api/http'
 import type { LibraryWorkView } from './api/http'
-import { ApiError, TARGET_DESTINATIONS, uncertainWriteOutcome } from './api/http'
+import {
+  ApiError,
+  CsrfRenewedError,
+  TARGET_DESTINATIONS,
+  sessionRefreshedCopy,
+  uncertainWriteOutcome,
+} from './api/http'
 import { givenUpCopy } from './bookMatchingRetry'
 import { formatRunningTime, formatWhen } from './dates'
 import { destinationPhrase, isolated, languageName, listPhrase } from './labels'
@@ -382,6 +388,8 @@ export const refusalFor = (
   now: Date,
 ): Refusal => {
   const source = provider === null ? 'Its sources' : sourceName(provider)
+  // The request was refused before it was read, so the same press is safe.
+  if (error instanceof CsrfRenewedError) return { at: action, text: sessionRefreshedCopy }
   // A write whose answer was lost, or a 503 after it, may have landed.
   if (
     action !== 'search' &&

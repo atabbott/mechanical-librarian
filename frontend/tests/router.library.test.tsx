@@ -12328,6 +12328,53 @@ describe('Library route', () => {
     await waitFor(() => expect(libraryReads()).toBe(2))
   })
 
+  // The names of other finished works fill the bounded memory first (#2758).
+  const crowd = (updates: ReturnType<typeof createLiveStream>, count: number) => {
+    for (let index = 0; index < count; index += 1)
+      updates.announce({
+        sequence: 100 + index,
+        subject: `case-other-${String(index)}`,
+        topic: 'library',
+      })
+  }
+  it.each([50, 200])(
+    'follows the open work to its successor after %d other works finished',
+    async (others) => {
+      const { http, router, updates } = renderLaterPageProviderRetry()
+      http.getCaseSuccessor = vi.fn(async () => 'case-2')
+
+      expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
+      await act(async () => {
+        crowd(updates, others)
+        updates.announce({ sequence: 900, subject: 'case-2', topic: 'library' })
+      })
+
+      expect(await screen.findByRole('heading', { level: 2, name: 'Recovered work' })).toBeVisible()
+      expect(router.state.location.search.preview).toBe('case-2')
+      // The server names the successor, so none of the others is read.
+      expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+      expect(
+        vi.mocked(http.getCaseDetail).mock.calls.filter(([id]) => id.startsWith('case-other-')),
+      ).toEqual([])
+    },
+  )
+
+  it('tries the names it kept when the server cannot name the successor', async () => {
+    const { http, router, updates } = renderLaterPageProviderRetry()
+    http.getCaseSuccessor = vi.fn(async () => {
+      throw new ApiError(503, 'unavailable')
+    })
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
+    await act(async () => {
+      updates.announce({ sequence: 99, subject: 'case-2', topic: 'library' })
+      crowd(updates, 60)
+    })
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'Recovered work' })).toBeVisible()
+    expect(router.state.location.search.preview).toBe('case-2')
+  })
+
   it('keeps a later-page provider-retry selection when no coalesced candidate has its target', async () => {
     const { http, libraryReads, router, updates } = renderLaterPageProviderRetry()
 

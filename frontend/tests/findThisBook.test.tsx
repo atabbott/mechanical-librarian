@@ -609,7 +609,9 @@ describe('the dialog', () => {
     expect(within(dialog).queryByText(/^This edition also uses/u)).toBeNull()
     expect(within(dialog).queryByRole('button', { name: 'This edition' })).toBeNull()
     await user.click(within(dialog).getByRole('button', { name: 'This book' }))
-    expect(await within(dialog).findByRole('alert')).toBeVisible()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Your session was refreshed. Press again.',
+    )
     await user.click(within(dialog).getByRole('button', { name: 'This book' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(choose).toHaveBeenCalledTimes(2)
@@ -917,6 +919,9 @@ describe('refusal words', () => {
       'withdraw',
       'No answer came back. Check whether the work is linked before choosing again.',
     ],
+    [new CsrfRenewedError(), 'search', 'search', 'Your session was refreshed. Press again.'],
+    [new CsrfRenewedError(), 'choose', 'choose', 'Your session was refreshed. Press again.'],
+    [new CsrfRenewedError(), 'withdraw', 'withdraw', 'Your session was refreshed. Press again.'],
   ] as const)('%s on %s reads at %s', (error, action, place, text) => {
     expect(refusalFor(error, 'hardcover', action, now)).toEqual({ at: place, text })
   })

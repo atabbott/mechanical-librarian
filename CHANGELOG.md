@@ -201,6 +201,19 @@ brackets are GitHub issues.
   that was not there. It now reads the field again and says that your choice
   is recorded, that the field was already decided, or only that your choice
   could not be confirmed (#2755).
+- A work left open while 50 or more others finished preparation could say it
+  is not in the current list of works instead of moving to its newly prepared
+  version. It now follows that version however many others finished (#2758).
+- When your session was renewed during a search, a choice or a withdrawal in
+  Find this book, the page said the source did not answer or that no answer
+  came back. It now says your session was refreshed and to press again, as
+  other pages do (#2759).
+- The short animation that marks a change in a preparation run could play
+  again each time the run was reopened, if you had closed it while the
+  animation played. It now plays once (#2760).
+- When Anthropic or OpenAI did not offer the checked model to an API key, the
+  message could name a different model, if your tasks on that service used
+  more than one. It now names the model that was checked (#2761).
 
 ## 0.39.0 — Owner trust (in progress)
 
