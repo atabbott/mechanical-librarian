@@ -15,8 +15,9 @@ decisions and automatic decisions make no model or provider call.
 ## Where models are used
 
 The owner selects a reviewer per task in Settings → Reviewer: an OpenRouter
-model, or none. Reviewer access is separate authority,
-and changing it makes current advice stale while keeping its history
+model, a model family from Anthropic or OpenAI, or none. Reviewer access is
+separate authority, and changing it makes current advice stale while keeping
+its history
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Setup is in
 [deployment](../operations/deployment.md#optional-reviewers).
 A question the reviewer answered before is answered from its kept answer,
@@ -44,7 +45,7 @@ its text against the sources
 ([configuration](../reference/configuration.md#description-advice),
 [ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 
-**Taste profile.** An OpenRouter vision model writes the owner's
+**Taste profile.** A vision model writes the owner's
 taste profile from up to 50 of their recorded cover choices: up to 100 cover images
 and closed facts about each (size, shape, same-art group, chosen or passed
 over, current, and the book's format), never a title, author, identifier,
@@ -78,7 +79,8 @@ profile build is retried only on an explicit owner retry.
 ## Taste profile builder
 
 The taste profile builder (#1372) runs one build at a time with no fallback,
-on its own OpenRouter model under the shared key ([ADR-0095](decisions/0095-learned-cover-taste-profile.md)).
+on its own engine under that engine's shared key
+([ADR-0095](decisions/0095-learned-cover-taste-profile.md)).
 It reads owner
 cover choices already recorded and writes only its own append-only profile
 versions; only the taste judge reads a profile, so the builder cannot make an
@@ -133,8 +135,7 @@ observation, decision or write.
 ## Taste judge
 
 The taste judge (#1372) compares one work's covers with the active profile
-version on its own OpenRouter model, chosen separately as the suggestion
-model. It
+version on its own engine, chosen separately as the suggestion model. It
 writes only its own append-only verdicts. A `choose` verdict is shown to the
 owner as a suggestion with its rules' texts; choosing it is the owner's
 ordinary decision, and Attention never counts it. Once switching by taste is

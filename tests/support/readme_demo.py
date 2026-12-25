@@ -338,7 +338,7 @@ class FakeAudiobookshelf:
     finds the book changed. `writes` records every PATCH and POST it accepts.
     """
 
-    def __init__(self, media_root: Path) -> None:
+    def __init__(self, media_root: Path, port: int = 0) -> None:
         self.items: dict[str, dict[str, object]] = {}
         self.covers: dict[str, bytes] = {}
         self.writes: list[str] = []
@@ -347,7 +347,7 @@ class FakeAudiobookshelf:
         for index, book in enumerate(BOOKS):
             self.items[book.item_id] = _library_item(index, book, media_root)
             self.covers[book.item_id] = cover_image(book, book.current_cover_size)
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self))
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     @property
@@ -817,10 +817,10 @@ PROVIDER_CLIENTS = (
 )
 
 
-def serve(root: Path, port: int, assets: Path | None) -> None:
-    """Run the real service over the demo until it is stopped (the child)."""
+@contextmanager
+def demo_service(root: Path, port: int, assets: Path | None) -> Iterator[None]:
+    """Point the real service in this process at the demo library."""
 
-    data = root / "data"
     bootstrap = ReviewBootstrap(
         schema_version=REVIEW_BOOTSTRAP_SCHEMA,
         canonical_origin=f"http://127.0.0.1:{port}",
@@ -854,6 +854,14 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
                 functools.partial(_fixed_bootstrap, bootstrap),
             )
         )
+        yield
+
+
+def serve(root: Path, port: int, assets: Path | None) -> None:
+    """Run the real service over the demo until it is stopped (the child)."""
+
+    data = root / "data"
+    with demo_service(root, port, assets):
         composition.run_review_server(
             data / "config.json",
             data / "application.sqlite3",

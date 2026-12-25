@@ -25,11 +25,13 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.application import review_pipeline
+from mechanical_librarian.application.metadata_report import CurrentnessError
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineDraining,
     ReviewPreparationPipeline,
     ReviewSuccessorAwaitingDiscovery,
+    ReviewSuccessorAwaitingTarget,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -84,7 +86,9 @@ def staged(tmp_path: Path) -> Iterator[_Staged]:
 class _Staged:
     """One prepared predecessor and its staged, unfinished retry successor."""
 
-    def __init__(self, reports_path: Path, *, rescan_first: bool = False) -> None:
+    def __init__(
+        self, reports_path: Path, *, rescan_first: bool = False, stage: bool = True
+    ) -> None:
         self.reports_path = reports_path
         self.predecessor = _report(
             title="Visible predecessor", content_digest="a", file_identity="b"
@@ -110,25 +114,31 @@ class _Staged:
             while initial.run_next(1):
                 pass
             self.pipeline_for(self.predecessor, 25).request("primary", "ebooks")
+        if stage:
+            self.stage()
+
+    def stage(self) -> None:
+        """Publish the provider's answer and stage its successor."""
         repository = self.open()
-        package = repository.current_review_package("primary", "ebooks", "item-1")
-        assert package is not None
-        self.predecessor_package = package
-        repository.publish(
-            self.successor,
-            lambda: True,
-            self.predecessor.report_id,
-            after_publication=lambda bound, report: (
-                bound.stage_provider_retry_successor(
-                    self.predecessor.report_id, report, 30
-                )
-            ),
-            expected_package=package,
-        )
-        repository.close()
+        try:
+            package = repository.current_review_package("primary", "ebooks", "item-1")
+            assert package is not None
+            repository.publish(
+                self.successor,
+                lambda: True,
+                self.predecessor.report_id,
+                after_publication=lambda bound, report: (
+                    bound.stage_provider_retry_successor(
+                        self.predecessor.report_id, report, 30
+                    )
+                ),
+                expected_package=package,
+            )
+        finally:
+            repository.close()
 
     def pipeline_for(
-        self, report: MetadataReport, now: int
+        self, report: MetadataReport, now: int, producer: str = PRODUCER
     ) -> ReviewPreparationPipeline:
         proposal = evaluate_report(report)
 
@@ -169,7 +179,7 @@ class _Staged:
 
         return ReviewPreparationPipeline(
             repository_factory=self.open,
-            libraries=(("primary", "ebooks", "lib-1", PRODUCER),),
+            libraries=(("primary", "ebooks", "lib-1", producer),),
             discover=lambda *_: (
                 1,
                 report.file.content_digest,
@@ -437,5 +447,68 @@ def test_successor_is_held_while_the_scan_it_joined_is_discovered(
         assert later.run_recovery_successor(staged.successor.report_id)
         assert staged.proposals.count(staged.successor.report_id) == 1
         assert staged.package_is_successor()
+    finally:
+        staged.owner.close()
+
+
+@pytest.mark.parametrize("paused", ("before", "during"))
+def test_successor_is_held_while_its_target_connection_is_paused(
+    staged: _Staged, paused: str
+) -> None:
+    # The provider answered and the staged work is only waiting for the
+    # library server, so a pause is a hold, not a failed retry (#2336).
+    recovery = staged.pipeline_for(staged.successor, 30)
+    if paused == "before":
+        recovery.hold_connection("primary", "unavailable")
+    else:
+        # The pause lands after the provider stage and before the next one.
+        staged.on_providers.append(
+            lambda: recovery.hold_connection("primary", "unavailable")
+        )
+
+    with pytest.raises(ReviewSuccessorAwaitingTarget):
+        recovery.run_recovery_successor(staged.successor.report_id)
+    assert not recovery.owned_claims
+    assert staged.successor.report_id not in staged.proposals
+    assert not staged.package_is_successor()
+
+    # The connection answers again: a later attempt finishes the staged work.
+    staged.on_providers.clear()
+    repository = staged.open()
+    try:
+        condition = repository.begin_target_connection_check("primary", 31)
+        assert condition is not None
+        assert repository.finish_target_connection_check(
+            "primary", condition.epoch, None, 32
+        )
+    finally:
+        repository.close()
+    later = staged.pipeline_for(staged.successor, 33)
+    assert later.run_recovery_successor(staged.successor.report_id)
+    assert staged.proposals.count(staged.successor.report_id) == 1
+    assert staged.package_is_successor()
+
+
+def test_a_successor_is_refused_as_stale_once_its_work_is_prepared_again(
+    tmp_path: Path,
+) -> None:
+    # A rescan takes the work back for reading while the provider answers. The
+    # current report and package have not moved yet, so only the staging sees
+    # it: a source that moved on, not an invalid one (#2316).
+    staged = _Staged(tmp_path / "reports.sqlite3", stage=False)
+    try:
+        first = staged.pipeline_for(staged.predecessor, 22)
+        while first.run_next(1):
+            pass
+        # A new producer reads every work again, this unchanged one included.
+        rescan = staged.pipeline_for(staged.predecessor, 25, "e" * 64)
+        rescan.request("primary", "ebooks")
+        assert rescan.run_next(1)
+        with pytest.raises(CurrentnessError):
+            staged.stage()
+        # Nothing was published, and the rescan prepares the work as usual.
+        while rescan.run_next(1):
+            pass
+        assert not staged.package_is_successor()
     finally:
         staged.owner.close()
