@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from mechanical_librarian.application.metadata_policy import (
+    MetadataPolicyApplicationError,
     PolicyPreviewCapture,
     PolicyPreviewLibraryCapture,
     bind_proposal_policy,
@@ -14,6 +15,7 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyError,
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
+    human_review_destinations,
     resolve_policy,
 )
 
@@ -109,6 +111,11 @@ def test_unknown_removed_and_automatic_options_fail_or_remain_unqualified() -> N
         resolve_policy(
             profile, "library", {"options": {}, "destinations": {"explicit": "ask"}}
         )
+    assert "available" == resolve_policy(
+        profile,
+        "library",
+        {"options": {}, "destinations": {"title_layout": "automatic"}},
+    ).qualification("title_layout")
     unavailable = {"tags", "asin"}
     automatic = resolve_policy(
         profile,
@@ -434,5 +441,42 @@ def test_proposal_binding_is_exact_and_does_not_change_the_profile() -> None:
     resolved = resolve_policy(profile, "library")
     assert resolved == ResolvedMetadataPolicy.from_data(resolved.to_data())
     binding = bind_proposal_policy("proposal_set_" + "a" * 64, resolved)
+    assert "proposal_set_" + "a" * 64 == binding.proposal_set_id
     assert resolved.resolved_id == binding.resolved_policy_id
     assert profile == MetadataPolicyProfile.from_data(profile.to_data())
+    with pytest.raises(MetadataPolicyApplicationError, match="binding is invalid"):
+        bind_proposal_policy("proposal_out_" + "a" * 64, resolved)
+
+
+@pytest.mark.parametrize("length", (1, 64))
+def test_a_policy_resolves_for_every_library_name_length(length: int) -> None:
+    name = "b" * length
+    assert name == resolve_policy(MetadataPolicyProfile.builtin(), name).library
+
+
+@pytest.mark.parametrize(
+    "library", ("", "b" * 65, None), ids=("empty", "too_long", "not_text")
+)
+def test_a_policy_never_resolves_without_a_library_name(library: object) -> None:
+    with pytest.raises(MetadataPolicyError, match="resolved policy is invalid"):
+        resolve_policy(MetadataPolicyProfile.builtin(), library)
+
+
+def test_automatic_intent_reads_as_ask_in_the_human_queue() -> None:
+    resolved = resolve_policy(
+        MetadataPolicyProfile.builtin(),
+        "library",
+        {"options": {}, "destinations": {"tags": "ignore"}},
+    )
+    configured = dict(resolved.destinations)
+    assert "automatic" == configured["title_layout"]
+
+    review = human_review_destinations(resolved)
+
+    assert "ask" == review["title_layout"]
+    assert "automatic" not in review.values()
+    assert {
+        field: destination
+        for field, destination in configured.items()
+        if destination != "automatic"
+    }.items() <= review.items()

@@ -541,6 +541,13 @@ brackets are GitHub issues.
   those minutes, about seven at 10,000 works, because the read could not fit in
   the container's temporary space. Pages and results are the same as before,
   and no rebuild is needed (#2613).
+- Activity pages and searches on a long history are faster. Each request
+  built Activity's status (write permission and the counts of writes, retries,
+  cleanups and holds) again, even when nothing had changed: 0.5 to 1.1
+  seconds on a test library of 10,000 works and 100,000 writes. It is now
+  kept in memory until the database changes, so only the first request after
+  a change takes that time and later ones take under a millisecond. Pages,
+  counts and results are the same as before, and no rebuild is needed (#2440).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1400,6 +1407,11 @@ brackets are GitHub issues.
   as long as the source asked, up to a day, before it tries that source again;
   a retry already scheduled keeps its time. Other lookups still go to the
   source at its usual pace (#2432).
+- Once Google Books or Hardcover says its daily quota is spent, no more
+  lookups are sent to it until the quota renews. Before, preparation sent at
+  least one for every later book, or one every 100 seconds to Google Books,
+  and each was refused. Those lookups now wait for the reset. A restart or a
+  settings save asks the source again (#2652, #2662).
 - An item whose tag, genre, narrator or series name in Audiobookshelf holds an
   invisible character, such as the joiner inside some emoji or a soft hyphen,
   now gets its proposals. Before, it got none. The character is ignored only

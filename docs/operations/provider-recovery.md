@@ -50,11 +50,15 @@ wait, the latest response replaces it, sooner or later.
 Provider specifics:
 
 - **Google Books.** A burst response holds every Google lookup in the running
-  process for 100 seconds; later lookups record a rate limit for the remaining
-  wait instead of sending a request. A daily-limit response waits until the
-  next midnight Pacific time.
-- **Hardcover.** A depleted burst bucket waits 60 seconds; a depleted daily
-  bucket waits until the next midnight UTC.
+  process for 100 seconds, and a daily-limit response holds them until the
+  next midnight Pacific time. Google names both as a rate limit; the limit in
+  the response's details says which it is.
+- **Hardcover.** A depleted burst bucket waits 60 seconds. A depleted daily
+  bucket holds every Hardcover lookup until the next midnight UTC, the reset
+  its response gives. Covers are still downloaded.
+- **While a source is held**, later lookups record a rate limit for the
+  remaining wait instead of sending a request, and Find this book says when
+  the source can be asked again.
 - **iTunes Search.** The store throttles with an empty 403 that clears within
   seconds. It is a rate limit, retried after a short backoff and, for an
   ebook, then on the rate-limit schedule above, never a refused key: iTunes
@@ -82,10 +86,10 @@ Provider specifics:
     undocumented, and the Audnexus and AudioSilo servers default to 100 a
     minute and 100 a second per client.
 
-  The pacer and an uncommitted Google hold are in memory: a restart loses
-  them, and so does any settings save in the browser, Retry now included. A
-  recorded wait survives a restart and an ordinary settings save; Retry now
-  ends it for every outstanding lookup.
+  The pacer and its holds are in memory: a restart loses them, and so does any
+  settings save in the browser, Retry now included, so the next lookup asks
+  the source again. A recorded wait survives a restart and an ordinary
+  settings save; Retry now ends it for every outstanding lookup.
 
 Header values themselves are never stored.
 
@@ -183,8 +187,8 @@ In file mode you can also run one recovery claim by hand with
 `mechanical-librarian provider-recovery`, giving the server's `--config`,
 `--database`, `--catalogue` and `--artifacts` paths. It uses the same claims
 and leases as the worker but, as a separate process, not the server's pacing
-or Google hold. The command reads a complete `config.json`, so it does not
-run in store mode; use Retry now there.
+or holds. The command reads a complete `config.json`, so it does not run in
+store mode; use Retry now there.
 
 ## Audiobooks and ebooks
 

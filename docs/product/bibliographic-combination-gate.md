@@ -17,19 +17,21 @@ records the decision they support: keep the gate.
 
 - The proposal set reads the provider evidence and proposes a value for each
   field, or refuses to. For title, subtitle and series it also forms
-  combinations: one per source record, covering all three fields. The
-  duplicate check (`_duplicates_bibliographic_component`) drops a
-  combination whose subtitle, series name or series number already appears
-  in the title. When combinations were tried and none survived, the proposal
-  set overwrites each of the three fields that kept an alternative. Its
-  outcome becomes a choice for the owner, its selected value is cleared, and
-  its earlier reasons are replaced by the A3 reason alone.
-- The ebook-744 source (proposal policy v12) predates the same-name series
-  rule of #1099. That rule lets a series named exactly like a kept title
-  stand beside it when the series field is empty. The audiobook-1294 source
-  (v35) has it. Main runs v45. It adds the withheld-title rule (#1497): a
-  subtitle or series change that was possible only beside a title main no
-  longer offers also gets the reason. Neither source has it.
+  combinations: one per source record, covering all three fields. It also pairs
+  a record's subtitle or series with any title that at least two independent
+  sources state, even when the record states another title. The duplicate check
+  (`_duplicates_bibliographic_component`) drops a combination whose subtitle,
+  series name or series number already appears in the title. When combinations
+  were tried and none survived, the proposal set overwrites each of the three
+  fields that kept an alternative. Its outcome becomes a choice for the owner,
+  its selected value is cleared, and its earlier reasons are replaced by the A3
+  reason alone.
+- The ebook-744 source (proposal policy v12) predates the same-name series rule
+  of #1099. That rule lets a series named exactly like a kept title stand
+  beside it when the series field is empty. The audiobook-1294 source (v35) has
+  it. Main also has the withheld-title rule (#1497): a subtitle or series
+  change that was possible only beside a title main no longer offers also gets
+  the reason. Neither source has it.
 - For every current case, a separate process imports only the snapshot's own
   source tree, rebuilds the report and replays that source's proposal set.
   The replay table counts cases whose replayed results differ from the

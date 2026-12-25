@@ -23,6 +23,10 @@ Issue #2200 amends reconciliation for a write kept across an upgrade: see
 Issue #2245 amends writes that stopped: see
 [Writes that stopped](#writes-that-stopped).
 
+[ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26) amends what
+a regeneration does to authority and waiting plans: see its [Effect on other
+decisions](0108-ledger-and-derived-state.md#effect-on-other-decisions).
+
 ## Context
 
 ADR-0037 and the Audiobookshelf canary proved the common guarded field-effect
@@ -324,3 +328,17 @@ proof that cannot be induced safely or repeatably through the service.
 The database remains pre-release exact-current under ADR-0013. No migration,
 release, deployment, tag, package publication, or production-service authority
 is created by this decision.
+
+## Amendment: there is no `verifying` state (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This corrects "Startup recovers only claimed, applying, verifying, or
+reconciling work". No plan has ever had a `verifying` state. Startup recovers
+`claimed`, `applying` and `reconciling` plans, and their persisted actions and
+cleanup obligations.
+
+A plan is in one of nine states: `planned`, `claimed`, `applying`,
+`reconciling`, `retryable`, `verified`, `stale`, `superseded` or `abandoned`.
+The record changes because the word was a mistake and adding the state would
+serve nothing. No owner decision was found on record before 2026-12-24.

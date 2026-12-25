@@ -570,12 +570,17 @@ def test_the_one_pacer_wait_reserves_the_whole_price_of_the_search() -> None:
     assert 3.0 == harness.clocks.mono - start
 
 
-def test_a_burst_hold_on_the_shared_pacer_is_a_deferral() -> None:
+def test_a_hold_on_the_shared_pacer_is_a_deferral() -> None:
     harness = _harness()
     harness.pacer.hold_burst(30)
     refusal = _refusal(lambda: harness.service.search(TOKEN, _request()))
     assert (refusal.code, refusal.reason) == ("provider_deferred", "rate_limited")
     assert refusal.retry_at == int(WALL) + 30
+    # A spent daily quota is said as one, with the reset it waits for (#2652).
+    harness.pacer.hold_quota(7_200)
+    refusal = _refusal(lambda: harness.service.search(TOKEN, _request()))
+    assert (refusal.code, refusal.reason) == ("provider_deferred", "quota_exhausted")
+    assert refusal.retry_at == int(WALL) + 7_200
     assert harness.source.queries == []
 
 
