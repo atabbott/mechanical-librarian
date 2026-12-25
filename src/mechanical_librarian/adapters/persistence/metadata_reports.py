@@ -76,6 +76,11 @@ from mechanical_librarian.adapters.persistence.library_visit import (
 from mechanical_librarian.adapters.persistence.metadata_policy import (
     SQLiteMetadataPolicyRepository,
 )
+from mechanical_librarian.adapters.persistence.name_variants import (
+    read_name_groups,
+    read_name_variant_counts,
+    read_name_works,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     fail_open_resumes_for_scan,
 )
@@ -162,6 +167,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
@@ -186,6 +192,12 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     ReportRepository,
 )
+from mechanical_librarian.application.name_variants import (
+    NameGroupsPage,
+    NameRole,
+    NameVariantCount,
+    NameWorksPage,
+)
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.application.owner_search import OwnerSearchRefused
 from mechanical_librarian.application.review_covers import (
@@ -197,6 +209,7 @@ from mechanical_librarian.application.review_covers import (
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     PipelineProgress,
+    ReviewPipelineStartContention,
     TargetConnectionCondition,
     is_first_boot_scan_id,
 )
@@ -1973,6 +1986,48 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
+        """Each library and role's name groups and the works they touch (#1522)."""
+        try:
+            with self.browse_observation():
+                return read_name_variant_counts(self._connection)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage:
+        try:
+            with self.browse_observation():
+                return read_name_groups(
+                    self._connection, connection, library, role, limit, offset
+                )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage:
+        try:
+            with self.browse_observation():
+                return read_name_works(
+                    self._connection,
+                    connection,
+                    library,
+                    role,
+                    form_digest,
+                    limit,
+                    offset,
+                )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
     def bind_library_catalogue(self, path: Path, fingerprint: str) -> None:
         if self._library_catalogue is not None:
             raise MetadataReportError("library catalogue is already bound")
@@ -2659,6 +2714,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         provisional_only: bool = False,
         settled: Callable[[str, bool], object] = lambda _case, _asked_again: None,
+        at_start: bool = False,
     ) -> int:
         """Run the question check again on each published current case that
         still owes an outcome, in one transaction per case under the current
@@ -2667,7 +2723,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         deferring plan or a Resume has ended (ADR-0108, contract T12).
         Names to ``settled``, once committed, each case where an answer gained
         its final outcome, and whether one is asked again there. Returns how
-        many cases it checked."""
+        many cases it checked. ``at_start``, a released plain busy read or
+        case raises ``ReviewPipelineStartContention`` instead, so the start
+        tries again: every case checked before it stays committed, and the
+        cases still owed are read again then (#2466)."""
         if type(retried_at) is not int or retried_at < 0:
             raise MetadataReportError("question check retry is invalid")
         try:
@@ -2675,6 +2734,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 self._connection, library, provisional_only=provisional_only
             )
         except sqlite3.Error as error:
+            try:
+                released = not self._connection.in_transaction
+            except sqlite3.Error:
+                released = False
+            if (
+                at_start
+                and released
+                and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+            ):
+                raise ReviewPipelineStartContention() from error
             raise MetadataReportError("question check retry failed") from error
         checked = 0
         for review_case_id in cases:
@@ -2714,6 +2783,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 transaction.rollback()
                 if isinstance(error, MetadataReportError):
                     raise
+                if at_start and released_plain_busy(error, transaction):
+                    raise ReviewPipelineStartContention() from error
                 raise MetadataReportError("question check retry failed") from error
             if now_final > final:
                 settled(review_case_id, now_asked > asked)

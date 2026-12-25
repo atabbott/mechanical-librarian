@@ -60,7 +60,7 @@ export const sections: readonly { id: Group; label: string; description: string 
   { id: 'libraries', label: 'Libraries', description: 'Sources and languages' },
   { id: 'providers', label: 'Metadata sources', description: 'Where evidence comes from' },
   { id: 'reviewer', label: 'Reviewer', description: 'Optional AI advice' },
-  { id: 'background', label: 'Background work', description: 'Requests, limits and polling' },
+  { id: 'background', label: 'Background work', description: 'Request limits and polling' },
   { id: 'access', label: 'Access and diagnostics', description: 'Sign-in length and timings' },
   { id: 'appearance', label: 'Appearance', description: 'Motion and theme' },
 ]

@@ -9,11 +9,11 @@ import {
 import { routeFailureCopy } from '../src/routeFailure'
 
 const network =
-  "Couldn't reach the server. Check that Mechanical Librarian is running, then try again."
-const unreadable = "The server sent an answer this page couldn't read. Try again."
-const server = "The server couldn't answer. Try again in a moment."
-const refused = "This page isn't available."
-const unexpected = "This page couldn't be shown. Try again."
+  'The server could not be reached. Check that Mechanical Librarian is running, then try again.'
+const unreadable = 'The server sent an answer this page could not read. Try again.'
+const server = 'The server could not answer. Try again in a moment.'
+const refused = 'This page is not available.'
+const unexpected = 'This page could not be shown. Try again.'
 
 const decodeFailure = new ResponseDecodeError({
   operation: 'GET /api/v1/metadata-policy/state',

@@ -1,0 +1,36 @@
+{
+  "body": {
+    "libraries": [
+      {
+        "authors": {
+          "groups": 0,
+          "works": 0
+        },
+        "connection": "primary",
+        "label": "audiobooks",
+        "library": "audiobooks",
+        "narrators": {
+          "groups": 1,
+          "works": 2
+        }
+      },
+      {
+        "authors": {
+          "groups": 1,
+          "works": 3
+        },
+        "connection": "primary",
+        "label": "Synthetic Shelf",
+        "library": "ebooks",
+        "narrators": {
+          "groups": 0,
+          "works": 0
+        }
+      }
+    ],
+    "schema_version": "review-name-variants-v1"
+  },
+  "method": "GET",
+  "path": "/api/v1/library/names",
+  "status": 200
+}

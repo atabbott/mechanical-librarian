@@ -48,7 +48,7 @@ How a policy field's value is chosen or written, such as Year only for a date.
 The Policy page says what each option does and when it makes no change.
 Automatic is offered only for some options, and choosing one it is not offered
 for while the field is Automatic changes the field to Ask me. For example,
-Visible Google text fills an empty Description only from Google Books text, and
+Google Books text fills an empty Description only from Google Books, and
 never uses Hardcover instead.
 
 **Report-only**

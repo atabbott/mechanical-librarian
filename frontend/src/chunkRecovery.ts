@@ -36,7 +36,7 @@ export class ChunkRecoveryError extends Error {
   constructor(readonly exhausted: boolean) {
     super(
       exhausted
-        ? 'Reloading did not help. Check that the Mechanical Librarian service is running, then reload.'
+        ? 'Reloading did not help. Check that Mechanical Librarian is running, then reload.'
         : 'Reloading to open the new version.',
     )
     this.name = 'ChunkRecoveryError'

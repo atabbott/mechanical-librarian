@@ -486,8 +486,8 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
         assert (
             _choice_source_label({"provider": adapter, "source": "provider"}) == label
         )
-    assert provider_label(None) == "Provider (name unavailable)"
-    assert provider_label("unknown_adapter") == "Provider (name unavailable)"
+    assert provider_label(None) == "Unnamed source"
+    assert provider_label("unknown_adapter") == "Unnamed source"
     assert _choice_source_label({"provider": None, "source": "local"}) == (
         "Local library record"
     )
