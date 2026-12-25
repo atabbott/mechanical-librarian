@@ -1656,6 +1656,10 @@ brackets are GitHub issues.
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
+- Writes to Audiobookshelf no longer stop until a restart when one pass of the
+  write worker meets an error it did not expect, such as another task holding
+  the database. The next pass tries again; a change sent while its record could
+  not be saved is read back from Audiobookshelf, never sent twice (#2623).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

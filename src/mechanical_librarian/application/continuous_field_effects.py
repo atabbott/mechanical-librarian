@@ -19,6 +19,7 @@ from mechanical_librarian.application.field_effects import (
     GuardedFieldApplication,
 )
 from mechanical_librarian.application.operation_admission import (
+    AdmissionClosedError,
     OperationAdmission,
     WorkClass,
 )
@@ -109,6 +110,32 @@ def _walk_event(cause: _WalkCause, pages: int, decisions: int) -> None:
                     "event": "field_application_walk",
                     "level": "info",
                     "pages": min(pages, _EVENT_INTEGER_CAP),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+    except Exception:
+        pass
+
+
+def _pass_failed_event(error: str) -> None:
+    """Write one value-free line for a write pass that failed unexpectedly.
+
+    It carries only the exception's type name, never its message, so it needs
+    no redaction; a failing sink is ignored (#2623).
+    """
+    try:
+        sys.stderr.write(
+            json.dumps(
+                {
+                    "code": "unexpected",
+                    "error": error
+                    if error.isascii() and error.isidentifier() and len(error) <= 128
+                    else None,
+                    "event": "field_application_pass_failed",
+                    "level": "warning",
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -2561,25 +2588,88 @@ class ContinuousGuardedApplication:
             self._admission.wait()
             if self._stop.is_set():
                 return
+            # A pass that fails can leave a write claimed or sent with its
+            # outcome unrecorded. The next pass first settles such writes by
+            # the restart rules (`_recover_interrupted`): a claimed one is
+            # handed back unsent, a sent one is read back, never sent again.
+            recovery_owed = False
             if self._dormant_start:
                 self._dormant_start = False
                 try:
                     self._recover_startup()
+                except AdmissionClosedError:
+                    return
                 except Exception as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
+                    recovery_owed = True
+            reported: str | None = None
             while not self._stop.is_set():
                 self._wake.wait(self._polling_seconds)
                 self._wake.clear()
+                # A recovery that fails still lets the pass run: one write it
+                # cannot settle must not hold back every other (#2623).
+                recovery_failure: Exception | None = None
+                if recovery_owed:
+                    try:
+                        recovery_owed = not self._recover_interrupted()
+                    except AdmissionClosedError:
+                        return
+                    except Exception as error:
+                        recovery_failure = error
                 try:
                     self._run_until_idle()
+                    if recovery_failure is not None:
+                        raise recovery_failure
+                except AdmissionClosedError:
+                    # The database is closing for good; nothing later can pass.
+                    return
                 except (FieldEffectError, GuardedApplicationError, ValueError) as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
+                    recovery_owed = True
+                except Exception as error:
+                    # Anything else, a busy or failing database included, is
+                    # this pass's failure, not the worker's end: the next pass
+                    # tries again (#2623). It is logged once until a pass
+                    # completes or the failure changes.
+                    self._set_last_failure("unavailable")
+                    recovery_owed = True
+                    if type(error).__name__ != reported:
+                        reported = type(error).__name__
+                        _pass_failed_event(reported)
                 else:
+                    reported = None
                     # A completed poll recovers a transient worker/storage fault,
                     # not a rejected decision still pending behind the cursor.
                     self._set_last_failure(
                         self._failed_decision[1] if self._failed_decision else None
                     )
+
+    def _recover_interrupted(self) -> bool:
+        """Settle one page of writes a failed pass left claimed or sent;
+        whether none can remain.
+
+        These are the restart rules (`_recover_startup`): a claimed write
+        returns to ``retryable`` unsent, and a sent one, whose outcome was not
+        recorded, is read back rather than sent again. A write being read back
+        is the ordinary pass's work and is left to it. ``apply`` rereads each
+        write under the slot, so one a foreground request was applying is
+        found finished, never taken twice.
+        """
+        page = self._served(self._repository.pending_field_effect_plan_ids)(100)
+        failure: Exception | None = None
+        for plan_id in page:
+            if self._stop.is_set():
+                return False
+            try:
+                if self.status(plan_id).state in {"claimed", "applying"}:
+                    self.apply(plan_id)
+            except AdmissionClosedError:
+                raise
+            except Exception as error:
+                failure = failure or error
+        if failure is not None:
+            raise GuardedApplicationError("recovery") from failure
+        return len(page) < 100
 
     def _run_until_idle(self) -> None:
         with (
