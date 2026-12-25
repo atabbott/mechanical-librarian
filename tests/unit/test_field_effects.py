@@ -1683,18 +1683,20 @@ def test_activity_backup_readiness_rechecks_each_exact_database_revision(
         reader.close()
 
 
-def test_write_preclaim_requires_fresh_backup_readiness(
-    effects: _EffectEnvironment,
+@pytest.mark.parametrize("answer", [True, False])
+def test_write_preclaim_asks_the_write_backup_readiness_once(
+    effects: _EffectEnvironment, answer: bool
 ) -> None:
     checks: list[bool] = []
 
     class Repository:
-        def field_effect_backup_ready(self, *, fresh: bool = False) -> bool:
-            checks.append(fresh)
-            return True
+        def field_effect_write_backup_ready(self) -> bool:
+            checks.append(answer)
+            return answer
 
-    assert DurableBackupReadiness(Repository()).ready(_plan(effects, suffix="0").plan)
-    assert checks == [True]
+    readiness = DurableBackupReadiness(Repository())
+    assert readiness.ready(_plan(effects, suffix="0").plan) is answer
+    assert checks == [answer]
 
 
 def test_fresh_backup_readiness_rejects_corruption_after_a_cached_success(

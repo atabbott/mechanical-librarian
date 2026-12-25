@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
 )
 from mechanical_librarian.adapters.persistence.activity_facts import ActivityFactStore
 from mechanical_librarian.adapters.persistence.binding import (
+    _BoundConnection,
     _connect_bound,
     _LinuxDatabaseBinding,
     _LinuxDirectoryChain,
@@ -1254,6 +1255,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def field_effect_backup_ready(self, *, fresh: bool = False) -> bool:
         return self._field_effect_activity.field_effect_backup_ready(fresh=fresh)
+
+    def field_effect_write_backup_ready(self) -> bool:
+        return self._field_effect_activity.field_effect_write_backup_ready()
 
     def next_field_effect_plan_id(
         self,
@@ -4073,7 +4077,7 @@ def open_repository(
     ):
         raise MetadataReportError("database recovery authority is invalid")
     descriptor = -1
-    connection: sqlite3.Connection | None = None
+    connection: _BoundConnection | None = None
     binding: _LinuxDatabaseBinding | None = None
     portable_authority: _PortableDatabaseAuthority | None = None
     owns_authority = False
@@ -4149,6 +4153,7 @@ def open_repository(
             cross_thread=cross_thread,
             allow_rollback_journal=portable_authority is not None,
         )
+        connection.binding = binding
         _register_casefold(connection)
         connection.create_function(
             "ml_cover_consideration_current",

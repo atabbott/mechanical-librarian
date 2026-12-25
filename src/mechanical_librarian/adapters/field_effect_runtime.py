@@ -36,7 +36,7 @@ class _DependencyRepository(Protocol):
 class _BackupRepository(Protocol):
     """Persistence seam the durable backup readiness adapter reads."""
 
-    def field_effect_backup_ready(self, *, fresh: bool = False) -> bool: ...
+    def field_effect_write_backup_ready(self) -> bool: ...
 
 
 class PersistedEffectConsent:
@@ -73,7 +73,7 @@ class DurableBackupReadiness:
 
     def ready(self, plan: FieldEffectPlan) -> bool:
         del plan
-        return self._repository.field_effect_backup_ready(fresh=True)
+        return self._repository.field_effect_write_backup_ready()
 
 
 class PersistedForwardReevaluation:

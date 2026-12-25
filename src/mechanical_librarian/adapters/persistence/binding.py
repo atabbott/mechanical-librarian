@@ -18,10 +18,13 @@ import shutil
 import sqlite3
 import stat
 import sys
+import threading
+import time
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import cast
 from urllib.parse import quote
 
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -39,6 +42,18 @@ DatabaseState = tuple[int, int, int, int, int]
 # How many states a run of Library visits remembers; past it, the oldest is
 # forgotten and what was read there is read again.
 _VISIT_RUN_LIMIT = 256
+
+# How long one full consistency check answers for the writes that follow it
+# (ADR-0039, #2654).
+_FULL_CHECK_SECONDS = 900
+
+
+def _elapsed() -> float:
+    """Seconds since the machine started, time asleep included.
+
+    No change of the wall clock moves it, so none can keep a check for longer.
+    """
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 class DatabaseInUse(MetadataReportError):
@@ -213,6 +228,14 @@ class _LinuxDatabaseBinding:
         # settle: `close` then leaves a journal it finds, with the alias it
         # belongs to, for the next opted-in open to roll back.
         self.keep_journal = False
+        # On the root binding: the committed state a full consistency check
+        # passed at, moved on by this process's own commits alone, and when
+        # that check started (#2654). None whenever that is not proved, and
+        # the next write then checks in full. `_checking` is the check that
+        # started last and has not finished: only that one may be kept.
+        self._checked: tuple[DatabaseState, float] | None = None
+        self._checking: tuple[DatabaseState, float] | None = None
+        self._check_lock = threading.Lock()
 
     @classmethod
     def create(
@@ -413,6 +436,85 @@ class _LinuxDatabaseBinding:
         run = self._root._visit_run
         return one != other and one in run and other in run
 
+    def start_full_check(self) -> tuple[DatabaseState, float] | None:
+        """Drop the kept check and note the state and time a new one starts at.
+
+        None says that one of them cannot be read: that check answers for the
+        write that asked for it and for no other.
+        """
+        root = self._root
+        with root._check_lock:
+            root._checked = root._checking = None
+            try:
+                state, at = self.committed_state(), _elapsed()
+            except Exception:
+                return None
+            if state is None:
+                return None
+            root._checking = state, at
+            return root._checking
+
+    def finish_full_check(
+        self, started: tuple[DatabaseState, float] | None, *, passed: bool
+    ) -> None:
+        """Keep a passed check if nothing has changed the file since it began.
+
+        A later check, already running, answers instead of this one. A check
+        that did not pass also drops whatever another check has kept or may
+        still keep.
+        """
+        root = self._root
+        with root._check_lock:
+            if not passed:
+                root._checked = root._checking = None
+            elif started is not None and root._checking is started:
+                root._checking = None
+                with contextlib.suppress(Exception):
+                    if self.committed_state() == started[0]:
+                        root._checked = started
+
+    @property
+    def keeps_full_check(self) -> bool:
+        """Whether a passed check is kept, so a commit has one to move on."""
+        return self._root._checked is not None
+
+    def record_own_commit(
+        self, before: DatabaseState, alone: Callable[[], bool]
+    ) -> None:
+        """Move the kept check on over a commit this process just made.
+
+        `before` is the state the commit was made on. `alone` says that no
+        other connection has committed since that state was read. It is asked
+        after the new state is read, so another program's commit is never
+        taken as part of this one. The check keeps its own start time.
+        """
+        after = self.committed_state()
+        if after is None or after == before or not alone():
+            return
+        root = self._root
+        with root._check_lock:
+            if root._checked is not None and root._checked[0] == before:
+                root._checked = after, root._checked[1]
+
+    def full_check_holds(self) -> bool:
+        """Whether the kept check still answers for the file as it is now.
+
+        Any doubt answers no, and the caller then checks in full.
+        """
+        checked = self._root._checked
+        if checked is None:
+            return False
+        try:
+            if not 0 <= _elapsed() - checked[1] < _FULL_CHECK_SECONDS:
+                return False
+            self.require_current()
+            _require_named_identity(
+                self.parent_descriptor, self.alias_name, self.expected_identity
+            )
+            return self.committed_state() == checked[0]
+        except Exception:
+            return False
+
     def borrows_schema_validation(self) -> bool:
         """Return whether the live root authority admitted this exact inode."""
         if self.authority is None:
@@ -533,6 +635,57 @@ class _PortableDatabaseAuthority:
         self.closed = True
 
 
+class _BoundConnection(sqlite3.Connection):
+    """A connection whose own commits move the kept full check on (#2654).
+
+    `commit` is the one place that does so. A raw `COMMIT`, an autocommitted
+    statement or a `VACUUM` is not followed, and costs the next write a full
+    check.
+    """
+
+    # Set only by `open_repository`; every other database is not followed.
+    binding: _LinuxDatabaseBinding | None = None
+
+    def _data_version(self) -> int:
+        """A number that moves only when another connection has committed.
+
+        `total_changes` and the change counter cannot say whose commit it was:
+        an update that changes nothing raises the first and leaves the second.
+        """
+        return cast(int, self.execute("PRAGMA data_version").fetchone()[0])
+
+    def _before_commit(
+        self,
+    ) -> tuple[_LinuxDatabaseBinding, int, DatabaseState] | None:
+        binding = self.binding
+        if binding is None or not binding.keeps_full_check:
+            return None
+        try:
+            # The version first: without a write lock another program may commit
+            # between the two reads, and must then be in the state or move the
+            # version, never in the version alone.
+            version = self._data_version()
+            before = binding.committed_state()
+        except Exception:
+            return None
+        return None if before is None else (binding, version, before)
+
+    def commit(self) -> None:
+        """Commit, then record the commit as this process's own if proved.
+
+        Nothing the record does can change what the commit did or raised; a
+        commit it cannot prove is left unrecorded.
+        """
+        followed = self._before_commit()
+        super().commit()
+        if followed is not None:
+            binding, version, before = followed
+            with contextlib.suppress(Exception):
+                binding.record_own_commit(
+                    before, lambda: self._data_version() == version
+                )
+
+
 def _connect_bound(
     path: Path,
     descriptor: int,
@@ -540,7 +693,7 @@ def _connect_bound(
     *,
     cross_thread: bool = False,
     allow_rollback_journal: bool = False,
-) -> sqlite3.Connection:
+) -> _BoundConnection:
     absolute = str(path.absolute())
     uri = f"file:{quote(absolute, safe='/')}?mode=rw"
     _reject_database_sidecars(path, allow_rollback_journal=allow_rollback_journal)
@@ -551,6 +704,7 @@ def _connect_bound(
         uri=True,
         isolation_level=None,
         check_same_thread=not cross_thread,
+        factory=_BoundConnection,
     )
     try:
         _validate_connection_binding(connection, path, descriptor)
