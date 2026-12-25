@@ -5004,13 +5004,41 @@ def _refuse_other_site(request: Request) -> None:
 
     The session cookie is Lax (#2109), so a top-level navigation from another
     site arrives signed in. A GET that does more than read a page, such as
-    starting a download or holding a stream, answers 403 origin unless its
-    `Sec-Fetch-Site` is `same-origin`; a client that sends no such header is
-    not a browser and is not refused here.
+    starting a download or holding a stream, answers 403 origin when its
+    `Sec-Fetch-Site` is present and not `same-origin`. Browsers send that
+    header only to https and loopback addresses.
     """
     fetch_site = request.headers.get("sec-fetch-site")
     if fetch_site is not None and fetch_site != "same-origin":
         raise HTTPException(403, detail={"code": "origin"})
+
+
+def _accepts_event_stream(request: Request) -> bool:
+    """Whether the request names `text/event-stream`, as an EventSource does.
+
+    A wildcard does not count: a navigation, an image or a script tag asks
+    for `*/*` or its own type, never for an event stream by name.
+    """
+    for entry in request.headers.get("accept", "").split(","):
+        media_type, _, parameters = entry.partition(";")
+        if media_type.strip().lower() != "text/event-stream":
+            continue
+        quality = next(
+            (
+                value.strip()
+                for name, _, value in (
+                    part.partition("=") for part in parameters.split(";")
+                )
+                if name.strip().lower() == "q"
+            ),
+            "1",
+        )
+        try:
+            if float(quality) > 0:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _register_write_plan_route(
@@ -7081,7 +7109,11 @@ def _register_live_update_route(
         # Only the workspace's own EventSource subscribes. A navigation from
         # another site carries no Origin, and would otherwise hold one of the
         # channel's few subscriber places for as long as its tab stays open.
+        # A navigation never asks for an event stream, also where the browser
+        # sends no Sec-Fetch-Site (plain HTTP).
         _refuse_other_site(request)
+        if not _accepts_event_stream(request):
+            raise HTTPException(403, detail={"code": "origin"})
         channel = application.updates
         try:
             subscription = channel.subscribe(

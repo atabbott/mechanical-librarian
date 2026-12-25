@@ -507,10 +507,13 @@ def accept_preparation_trigger(
                 accepted_at,
             ),
         )
-        if enrollment is not None and enrollment[2] in {
+        finished = enrollment is not None and enrollment[2] in {
             "completed",
             "completed_with_failures",
-        }:
+        }
+        if finished and not active:
+            # An active scan keeps its cycle until it is queued again, and
+            # its works stay under it beside the pending cycle.
             connection.execute(
                 "UPDATE review_preparation_presentation SET cycle_id=? "
                 "WHERE row_kind='work' AND scan_id=? AND cycle_id=?",
@@ -525,7 +528,13 @@ def accept_preparation_trigger(
             )
     else:
         return
-    _refresh_run_state(connection, run_id, accepted_at)
+    if finished:
+        # The finished cycle's works are live again, so they show the
+        # authoritative works as they stand: a requeue with no trigger,
+        # this request's or an earlier one, may have queued them again.
+        _refresh_preparation_presentation(connection, accepted_at)
+    else:
+        _refresh_run_state(connection, run_id, accepted_at)
 
 
 def record_preparation_names(

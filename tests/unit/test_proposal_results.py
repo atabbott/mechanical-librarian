@@ -39,6 +39,8 @@ from tests.support.proposal_evidence import (
     _provider,
     _report,
     _result,
+    _target_work_candidate,
+    _target_work_report,
 )
 
 
@@ -808,3 +810,51 @@ def test_actual_predecessor_producer_is_rejected(version, source_sha):
         ProposalSet.from_json(document)
     current = evaluate_report(_report())
     assert ProposalSet.from_json(current.to_json()) == current
+
+
+@pytest.mark.parametrize(
+    "current",
+    (
+        "\U0001f469\u200d\U0001f4bb",
+        "soft\u00adhyphen",
+        "a\u2060b",
+        "a\ufeffb",
+        "C\u200b:\\x",
+    ),
+    ids=(
+        "zero_width_joiner",
+        "soft_hyphen",
+        "word_joiner",
+        "byte_order_mark",
+        "broken_pattern",
+    ),
+)
+def test_a_current_tag_or_genre_with_format_characters_gets_a_proposal(
+    current: str,
+) -> None:
+    """The item's report is still evaluated, and the source's values are
+    offered against the current ones (#2359)."""
+    report = _target_work_report(
+        (
+            (
+                "catalogue",
+                "hardcover",
+                (_target_work_candidate("catalogue", "edition-1", "work-1"),),
+                True,
+            ),
+        ),
+        target_tags=(current,),
+        target_genres=(current,),
+    )
+    proposal = evaluate_report(report)
+    offered = {
+        destination: [
+            alternative.value.value
+            for alternative in _result(proposal, destination).alternatives
+        ]
+        for destination in (TargetDestination.TAGS, TargetDestination.GENRES)
+    }
+    assert offered == {
+        TargetDestination.TAGS: [("Espionage",)],
+        TargetDestination.GENRES: [("Mystery",)],
+    }
