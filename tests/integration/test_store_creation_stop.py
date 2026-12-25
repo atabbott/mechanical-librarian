@@ -1,12 +1,12 @@
 """A process stopped while it creates a store.
 
 The child runs the product's own opener on an absent path and is stopped
-before one of its creation statements: by SIGKILL, as a crash stops it, or by
+before one of its creation steps: by SIGKILL, as a crash stops it, or by
 SIGTERM under the container's own handler, as `docker stop` during a first
-start does. The file left behind is this build's own and holds nothing the
-owner made, so the next start goes on: its upgrade step finds nothing to
-wait for, its opener opens the store with every object of a fresh one, and
-nothing else is left beside it.
+start does. What is left behind is this build's own and holds nothing the
+owner made, so the next start goes on: the container's steps before the server
+find nothing to wait for and an empty volume, the opener opens the store with
+every object of a fresh one, and nothing else is left beside it.
 """
 
 from __future__ import annotations
@@ -25,7 +25,12 @@ from mechanical_librarian.adapters.persistence.regeneration import (
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
+from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
 from mechanical_librarian.application.regenerate_derived import upgrade_on_start
+from mechanical_librarian.infrastructure.first_boot import (
+    FirstBootMode,
+    select_first_boot_mode,
+)
 from tests.support.plain_indexes import schema_objects
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
@@ -39,18 +44,18 @@ how, moment = sys.argv[2], sys.argv[3]
 def stop(_number, _frame):
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, stop)
+def reached(name):
+    if name == moment:
+        os.kill(os.getpid(), signal.SIGKILL if how == "kill" else signal.SIGTERM)
 class Stopping:
     def __init__(self, connection):
         self.connection, self.seen = connection, 0
-    def reached(self, name):
-        if name == moment:
-            os.kill(os.getpid(), signal.SIGKILL if how == "kill" else signal.SIGTERM)
     def execute(self, statement, *arguments):
         self.seen += 1
-        self.reached("first" if self.seen == 1 else statement)
+        reached("first" if self.seen == 1 else statement)
         return self.connection.execute(statement, *arguments)
     def commit(self):
-        self.reached("COMMIT")
+        reached("COMMIT")
         self.connection.commit()
     def __getattr__(self, name):
         return getattr(self.connection, name)
@@ -58,9 +63,16 @@ class Stopping:
 _APPLICATION = (
     _STOP
     + """
-from mechanical_librarian.adapters.persistence import metadata_reports
-real = metadata_reports._create_schema
-metadata_reports._create_schema = lambda connection: real(Stopping(connection))
+from mechanical_librarian.adapters.persistence import (
+    database_creation, metadata_reports,
+)
+real = database_creation._create_schema
+database_creation._create_schema = lambda connection: real(Stopping(connection))
+rename = os.rename
+def renamed(*names):
+    reached("rename")
+    rename(*names)
+os.rename = renamed
 metadata_reports.open_repository(Path(sys.argv[1])).close()
 """
 )
@@ -98,11 +110,20 @@ def _no_configuration() -> None:
     raise FileNotFoundError
 
 
+def _not_asked() -> bool:
+    raise AssertionError("an empty volume holds no database to ask")
+
+
 # Before the first statement the file holds no bytes; before the creation's
 # transaction it holds the tables made ahead of it; before the commit it holds
-# those and an open transaction.
-_MOMENTS = ["first", "BEGIN IMMEDIATE", "COMMIT"]
-_MOMENT_IDS = ["empty", "before-the-transaction", "before-the-commit"]
+# those and an open transaction; before the rename it is complete.
+_MOMENTS = ["first", "BEGIN IMMEDIATE", "COMMIT", "rename"]
+_MOMENT_IDS = [
+    "empty",
+    "before-the-transaction",
+    "before-the-commit",
+    "before-the-move",
+]
 
 
 @pytest.mark.parametrize("moment", _MOMENTS, ids=_MOMENT_IDS)
@@ -119,6 +140,10 @@ def test_a_first_start_stopped_while_it_creates_the_application_database_starts_
 
     _child(_APPLICATION, path, how, moment)
 
+    # A kill leaves scratch files alone; a stop Python handles leaves nothing.
+    left = [entry.name for entry in root.iterdir()]
+    assert bool(left) is (how == "kill")
+    assert all(name.startswith(".metadata-report-creation-") for name in left)
     store = SQLiteRegenerationStore(path, lambda: 1_800_000_000)
     waiting = upgrade_on_start(
         store,
@@ -126,6 +151,15 @@ def test_a_first_start_stopped_while_it_creates_the_application_database_starts_
         grace_seconds=0,
     )
     assert waiting is None
+    assert set_aside_stores(root) is None
+    assert list(root.iterdir()) == []
+    mode = select_first_boot_mode(
+        root,
+        complete_store=_not_asked,
+        resumable_setup=_not_asked,
+        uninitialized_setup=_not_asked,
+    )
+    assert mode is FirstBootMode.INITIALIZE_SETUP
     open_repository(path, recover_stale_bindings=True).close()
     assert _objects(path) == _objects(fresh)
     assert sorted(entry.name for entry in root.iterdir()) == [path.name]
