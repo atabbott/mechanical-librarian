@@ -42,11 +42,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
-from mechanical_librarian.domain.dropped_volume import (
-    named_within,
-    series_label,
-    text_after_dropped_volume,
-)
+from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -2935,31 +2931,6 @@ def _stated_series_names(report: MetadataReport) -> tuple[str, ...]:
         member.name
         for value in values
         for member in cast("tuple[TargetSeries, ...]", value)
-    )
-
-
-def leaves_only_the_series(
-    current: str, candidate: str, series_names: Iterable[str]
-) -> bool:
-    """Whether a shorter title takes the volume number off the current one and
-    keeps no name of the book's own (#2768).
-
-    The current title must go on from the candidate with a volume number. When
-    the evidence names a series, the candidate is only the series if a series
-    name holds it, unless a label after the number names the series again:
-    "Stormfall: Book 1 of the Stormfall Saga" is the book "Stormfall". When the
-    evidence names no series, a title that ends with the number is not reduced,
-    because nothing says the candidate is a book's own title.
-    """
-    beyond = text_after_dropped_volume(current, candidate)
-    if beyond is None:
-        return False
-    names = tuple(series_names)
-    if not names:
-        return not beyond
-    name = series_name_equivalence_key(candidate)
-    return any(named_within(name, value) for value in names) and not (
-        series_label(beyond) and named_within(name, beyond)
     )
 
 
@@ -8742,7 +8713,6 @@ __all__ = [
     "evaluate_report",
     "file_stated_isbn_witness",
     "ignored_policy_targets",
-    "leaves_only_the_series",
     "mark_stripped_letters",
     "mark_stripped_member",
     "mark_stripped_title",

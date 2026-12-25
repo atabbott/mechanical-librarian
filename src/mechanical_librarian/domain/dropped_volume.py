@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Final
 
 from mechanical_librarian.domain.field_value_comparison import title_article_key
@@ -22,9 +22,10 @@ from mechanical_librarian.domain.work_identity import (
 _LEADING_MARKS: Final = re.compile(r"\A[^\w#]+")
 # Text after a number that names the series the number belongs to: "of the
 # Stormfall Saga", "(Stone Saga)". After a colon, "in" and "der" open a name.
-_SERIES_LABEL: Final = re.compile(
-    r"\W*[(\[【「『《〈«]|\s*(?:of|in|from|von|der|des|van|de|du|di|del|della)\b"
+_BELONGS_TO: Final = re.compile(
+    r"\s*(?:of|in|from|von|der|des|van|de|du|di|del|della)\b"
 )
+_SERIES_LABEL: Final = re.compile(rf"\W*[(\[【「『《〈«]|{_BELONGS_TO.pattern}")
 
 
 def _either(words: Iterable[str]) -> str:
@@ -32,7 +33,7 @@ def _either(words: Iterable[str]) -> str:
 
 
 _WORD = rf"(?:{_either(OTHER_LANGUAGE_VOLUME_WORDS)})"
-_MARKER = rf"(?:(?:book|bk|volume|vol|part|no|nr|{_WORD})\b\.? ?#?|#)"
+_MARKER = rf"(?:(?:books?|bk|volumes?|vols?|parts?|no|nr|{_WORD})\b\.? ?#?|#)"
 _COUNT = r"[0-9]{1,3}(?:[.,][0-9]{1,2})?"
 _CJK_NUMBER = r"(?:[0-9]{1,3}|[一二三四五六七八九十百〇零两]{1,4})"
 _COUNT_WORD = _either(
@@ -41,7 +42,7 @@ _COUNT_WORD = _either(
     | {"seventeen", "eighteen", "nineteen", "twenty"}
 )
 # One volume number at the start of a title's remaining text, in its comparison
-# form: "book 2", "book 2a", "book 2 of 3", "#2", "band ii", "part two", "t. 2",
+# form: "book 2", "book 2a", "book 2 of 3", "books 1-3", "#2", "band ii", "part two", "t. 2",
 # "2. kötet", "第2巻", "上", "2" or "ii". Four digits are a year.
 _VOLUME: Final = re.compile(
     rf"(?:{_MARKER} ?(?:{_COUNT}[a-z]?|[ivxl]{{1,7}}|{_COUNT_WORD})(?!\w)"
@@ -51,50 +52,106 @@ _VOLUME: Final = re.compile(
     rf"|{_CJK_NUMBER} ?[巻卷册冊권]"
     r"|[上中下][巻卷册冊]?(?!\w)"
     rf"|{_COUNT}(?!\w)|[ivxl]{{1,7}}(?!\w))"
-    r"(?:(?: (?:of|von|van|de|di) |/)[0-9]{1,3}(?!\w))?"
+    r"(?:(?: (?:of|von|van|de|di) |/| ?[-–&] ?)[0-9]{1,3}(?!\w))?"
 )
+# The number inside one, and the forms of a first volume's.
+_NUMBER: Final = re.compile(
+    rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
+    r"|[一二三四五六七八九十百〇零两]+|上"
+)
+_FIRST: Final = frozenset({"1", "i", "one", "一", "上"})
 
 
 def _comparable(title: str) -> str:
     """A title's comparison form with every digit written 0 to 9: NFKC turns
-    "２" and "Ⅱ" into "2" and "II", and the Arabic "٢" is a decimal digit too."""
-    key = title_article_key(unicodedata.normalize("NFKC", title))
+    "２" and "Ⅱ" into "2" and "II", and the Arabic "٢" is a decimal digit too.
+    A file name's underscores are spaces."""
+    key = title_article_key(unicodedata.normalize("NFKC", title.replace("_", " ")))
     return "".join(
         str(unicodedata.decimal(character)) if character.isdecimal() else character
         for character in key
     )
 
 
-def _after_title(current: str, candidate: str) -> str:
-    """What the current title says after the candidate, or nothing when it does
-    not open with the candidate as whole words."""
-    ours, theirs = _comparable(current), _comparable(candidate)
-    if not theirs or not ours.startswith(theirs):
-        return ""
-    after = ours[len(theirs) :]
-    if theirs[-1:].isdigit() and after[:1].isdigit():
-        return ""
-    # Japanese and Chinese write the number against the title, "塔の物語2"; in
-    # other scripts a letter here continues the candidate's last word.
-    if after[:1].isalpha() and after[0].isascii():
-        return ""
-    return after
+def _rests_after(title: str, name: str) -> Iterator[str]:
+    """What a title in its comparison form says after a name it opens with as
+    whole words. The name is read loosely, so "stone_saga 2" opens with "Stone
+    Saga"; a word it leaves out, as "a" is, may belong to the name or not."""
+    sought = _loose(name)
+    for end in range(1, len(title) + 1) if sought else ():
+        before, after = title[:end], title[end:]
+        # Japanese and Chinese write the number against the title, "塔の物語2";
+        # in other scripts a letter here continues the name's last word.
+        if (
+            not before[-1].isalnum()
+            or (after[:1].isalpha() and after[0].isascii())
+            or (before[-1].isdigit() and after[:1].isdigit())
+        ):
+            continue
+        opened = _loose(before)
+        if opened == sought:
+            yield after
+        elif len(opened) > len(sought):
+            return
 
 
-def text_after_dropped_volume(current: str, candidate: str) -> str | None:
-    """The rest of the current title, in its comparison form, after a candidate
-    it opens with and the volume number that follows; None when no number does."""
-    after = _LEADING_MARKS.sub("", _after_title(current, candidate), count=1)
-    volume = _VOLUME.match(after)
+def _volume_first(text: str) -> tuple[str, str] | None:
+    """The volume number a text starts with, and what follows it."""
+    text = _LEADING_MARKS.sub("", text, count=1)
+    volume = _VOLUME.match(text)
     if volume is None:
         return None
-    rest = after[volume.end() :]
-    return rest if re.search(r"\w", rest) else ""
+    rest = text[volume.end() :]
+    return volume[0], rest if re.search(r"\w", rest) else ""
 
 
-def series_label(rest: str) -> bool:
-    """Whether the text after a volume number only says which series it is in."""
-    return _SERIES_LABEL.match(rest) is not None
+def _is_first(volume: str) -> bool:
+    number = _NUMBER.search(volume)
+    return number is not None and number[0].lstrip("0") in _FIRST
+
+
+def leaves_only_the_series(
+    current: str, candidate: str, series_names: Iterable[str]
+) -> bool:
+    """Whether a shorter title takes the volume number off the current one and
+    keeps no name of the book's own (#2768).
+
+    The current title must set a volume number beside the candidate. The
+    candidate is only the series when a series the evidence names holds it, or
+    when the title itself says so: "Stone Saga, Book 2 (Stone Saga)". A first
+    volume labelled so keeps its short title, because a series is often named
+    for its first book: "Stormfall: Book 1 of the Stormfall Saga". When nothing
+    names a series, a title that ends with the number is not reduced, because
+    nothing says the candidate is a book's own title.
+    """
+    title, names = _comparable(current), tuple(series_names)
+    named = any(named_within(candidate, value) for value in names)
+    for after in _rests_after(title, candidate):
+        found = _volume_first(after)
+        if found is None:
+            # "Stone Saga (Stone Saga, Book 2)"
+            for again in _rests_after(_LEADING_MARKS.sub("", after), candidate):
+                repeated = _volume_first(again)
+                if repeated is not None and not _is_first(repeated[0]):
+                    return True
+            continue
+        volume, rest = found
+        if _loose(rest) == _loose(candidate) or (
+            _SERIES_LABEL.match(rest) and named_within(candidate, rest)
+        ):
+            return not _is_first(volume)
+        if named or not (names or rest):
+            return True
+    leading = _volume_first(title)
+    if leading is None:
+        return False
+    # "02 - Stone Saga" and "Book 2 of Stone Saga"
+    _, rest = leading
+    belongs = _BELONGS_TO.match(rest)
+    name = _LEADING_MARKS.sub("", rest if belongs is None else rest[belongs.end() :])
+    return (named or belongs is not None) and any(
+        True for _ in _rests_after(name, candidate)
+    )
 
 
 def _loose(name: str) -> str:
@@ -115,4 +172,4 @@ def named_within(name: str, text: str) -> bool:
     return re.search(start + re.escape(inner) + end, _loose(text)) is not None
 
 
-__all__ = ["named_within", "series_label", "text_after_dropped_volume"]
+__all__ = ["leaves_only_the_series"]

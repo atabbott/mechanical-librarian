@@ -73,11 +73,19 @@ A provider title that the current title continues with a volume number is a
 material title conflict, however many sources state it, when:
 
 - the library, the file or a source names a series whose name holds that title
-  as whole words, unless a label after the number names the series again, as in
-  "Stormfall: Book 1 of the Stormfall Saga"; or
+  as whole words;
+- the current title itself says so, as in "Stone Saga, Book 2 (Stone Saga)" and
+  "Book 2 of the Stone Saga"; or
 - nothing names a series, and nothing follows the number.
 
-Case, accents, punctuation and a leading English article do not matter.
+A first volume whose label names the series again keeps its short title,
+because a series is often named for its first book: "Stormfall: Book 1 of the
+Stormfall Saga" becomes "Stormfall". The number may also stand first, as in
+"02 - Stone Saga", when a series is named; otherwise "2. Stormfall" becomes
+"Stormfall".
+
+Case, accents, punctuation, underscores and a leading English article do not
+matter.
 Japanese, Chinese and Korean names match without word boundaries. A volume
 number is a number in the digits of any script or a Roman numeral, alone or
 beside a volume word in the languages the product knows ("Band 2"), an English

@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
 from mechanical_librarian.domain.metadata_report import TargetSeries
-from mechanical_librarian.domain.proposal_set import leaves_only_the_series
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
@@ -41,6 +41,10 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone Saga, Vol. 1A",
         "Stone Saga «Tome 2»",
         "Stone Saga / Band 2",
+        "Stone_Saga_2",
+        "Stone-Saga 2",
+        "Stöne Saga: 2",
+        "Stone Saga, Books 1-3",
     ),
 )
 def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) -> None:
@@ -83,6 +87,34 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
 
 
 @pytest.mark.parametrize(
+    "current",
+    (
+        "Stone Saga #2 (Stone Saga #2)",
+        "Stone Saga, Book 2 (Stone Saga)",
+        "Stone Saga, Book 2 of the Stone Saga",
+        "Stone Saga 2 (Stone Saga Series)",
+        "Stone Saga (Stone Saga, Book 2)",
+        "Stone Saga 02 - Stone Saga",
+        "Book 2 of the Stone Saga",
+    ),
+)
+def test_a_title_that_names_its_series_itself_keeps_its_number(current: str) -> None:
+    for series in ((), ("Stone Saga",), ("Example Cycle",)):
+        assert leaves_only_the_series(current, "Stone Saga", series)
+
+
+@pytest.mark.parametrize(
+    "current",
+    ("02 - Stone Saga", "2. Stone Saga", "Book 2 - Stone Saga", "(2) Stone_Saga"),
+)
+def test_a_number_before_the_name_of_a_series_is_a_dropped_volume(current: str) -> None:
+    assert leaves_only_the_series(current, "Stone Saga", ("The Stone Saga",))
+    # Nothing says "Stone Saga" is a series, so it may be the book's own title.
+    assert not leaves_only_the_series(current, "Stone Saga", ())
+    assert not leaves_only_the_series(current, "Stone Saga", ("Example Cycle",))
+
+
+@pytest.mark.parametrize(
     "current,candidate,series",
     (
         pytest.param("Stormfall (Stone Saga, Book 2)", "Stormfall", (), id="label"),
@@ -102,6 +134,12 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
             "Stormfall",
             ("Stormfall Chronicles",),
             id="bracketed_series_named_for_its_first_book",
+        ),
+        pytest.param(
+            "Stormfall (Stormfall, Book 1)",
+            "Stormfall",
+            ("Stormfall",),
+            id="first_book_with_its_series_in_brackets",
         ),
         pytest.param("Stone Saga: Book Ivory", "Stone Saga", (), id="word_after_book"),
         pytest.param("Stone Saga, Book 2", "Stone Saga, Book 2", (), id="same"),
@@ -174,6 +212,27 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
             "Earth",
             "isbn_title_material_conflict",
             id="series_name_inside_a_longer_word",
+        ),
+        pytest.param(
+            "Stone Saga, Book 2 (Stone Saga)",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="label_repeats_the_series",
+        ),
+        pytest.param(
+            "Stone_Saga_2",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="underscores",
+        ),
+        pytest.param(
+            "02 - Stone Saga",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="number_before_the_series",
         ),
         pytest.param(
             "Stormfall (2)",
