@@ -1249,8 +1249,11 @@ class ReviewPreparationPipeline:
 
         retry = getattr(repository, "retry_question_checks", None)
         if retry is not None:
-            # At start a released plain busy check is contention (#2466).
-            retry(library, self._clock(), settled=settled, at_start=at_start)
+            if at_start:
+                # At start a released plain busy check is contention (#2466).
+                retry(library, self._clock(), settled=settled, at_start=True)
+            else:
+                retry(library, self._clock(), settled=settled)
 
     def paused(self) -> bool:
         repository = self._open_repository()
