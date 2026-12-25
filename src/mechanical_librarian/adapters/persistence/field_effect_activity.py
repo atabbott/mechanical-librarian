@@ -6892,12 +6892,21 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     [*parameters, newest, oldest],
                 )
             )
-        rows = (
-            self._activity_rows([_activity_key(key) for key in keys], guarded=True)
-            if keys
-            else []
-        )
-        selected = self._searched_events(rows, search, document_limit, scalar_limit)
+        # Rendered in batches of 64 as before: a 100-row page in one call
+        # would pass its report and policy bounds.
+        selected = [
+            retained
+            for start in range(0, len(keys), 64)
+            for retained in self._searched_events(
+                self._activity_rows(
+                    [_activity_key(key) for key in keys[start : start + 64]],
+                    guarded=True,
+                ),
+                search,
+                document_limit,
+                scalar_limit,
+            )
+        ]
         # The same snapshot renders the same rows: each shown row matched.
         shown = [retained for retained in selected if retained is not None]
         if len(shown) != len(keys):

@@ -13,6 +13,7 @@ import resource
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -25,7 +26,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.domain.description_advice import DescriptionAdviceCandidate
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from tests.support.activity_seed import SEED_NOW
+from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.activity_seed import DAY, SEED_NOW, _environment, _report
 from tests.unit.test_activity_fact_witness import (  # noqa: F401
     QUERIES,
     _facts_path,
@@ -296,3 +300,62 @@ def test_pages_and_searches_need_no_temp_space_however_long_the_history(
     assert totals[6:] == [KEYS // 5000, KEYS, KEYS, KEYS]
     last = (totals[0] + 24) // 25
     assert [read["page"] for read in placed][2:5] == [300, (KEYS + 24) // 25, last]
+
+
+def test_a_full_search_page_names_more_reports_than_one_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 100-row page of matches on 70 reports renders as the batches did."""
+    repository, _, _, _ = _environment(tmp_path)
+    for index in range(70):
+        report = _report(f"Old title {index}", f"case-book-{index}", "1", "2")
+        repository.publish(report, lambda: True)
+        proposals = evaluate_report(report)
+        repository.publish_proposal(proposals)
+        case = ReviewCase.create_from_data(
+            json.loads(
+                repository.get_review_case(
+                    json.loads(repository.admit_review_case(proposals))[
+                        "review_case_id"
+                    ]
+                )
+            )["case"]
+        )
+        proposal = next(
+            value
+            for value in case.proposals
+            if value["result"]["outcome"] == "unresolved_choice"
+        )
+        repository.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination=str(proposal["destination"]),
+                actor="owner",
+                outcome="reject",
+                selected_value=None,
+                idempotency_key=f"owner-choice-{index:04d}",
+                occurred_at=SEED_NOW - DAY + index * 90,
+            )
+        )
+    reads = [(page, size) for size in (25, 50, 100) for page in (1, 2)]
+    placed = [_read(repository, "case-book", page, size) for page, size in reads]
+
+    def unranked(*_: object, **__: object) -> None:
+        raise activity._UnrankedKey
+
+    monkeypatch.setattr(
+        type(repository._field_effect_activity), "_ranked_search_page", unranked
+    )
+    assert placed == [
+        _read(repository, "case-book", page, size) for page, size in reads
+    ]
+    assert [len(cast(list[object], read["events"])) for read in placed] == [
+        25,
+        25,
+        50,
+        20,
+        70,
+        70,
+    ]
