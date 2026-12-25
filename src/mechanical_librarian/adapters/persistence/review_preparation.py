@@ -63,6 +63,7 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    mark_preparation_recovery,
     record_preparation_names,
     refresh_preparation_presentation,
     refresh_preparation_run_state,
@@ -281,7 +282,11 @@ def requeue_projection_work(
 
     With no ``trigger`` nothing new is recorded for Preparation to show: the
     work joins its library's latest scan as any requeued work does, with no
-    trigger and no run reopened for it (ADR-0108, Resume's request).
+    trigger and no run reopened for it (ADR-0108, Resume's request). A work
+    an open run already shows still has its row follow it back to the queue,
+    keeping the stage and outcome it reached as a recovery high water, as a
+    triggered requeue keeps them: the store refuses a row of an open run
+    that says complete over queued work with neither.
     """
     for work_id, _scan_id in rows:
         connection.execute(
@@ -297,6 +302,21 @@ def requeue_projection_work(
         reopen_preparation_projection(
             connection, tuple(row[0] for row in rows), updated_at, trigger
         )
+        refresh_preparation_presentation(connection, updated_at)
+    elif rows:
+        # Only an open enrollment's rows are marked and refreshed; a
+        # finished run's rows keep the outcome they finished with, and no
+        # enrollment is reopened.
+        scans = {
+            cast(str, scan[0])
+            for work_id, _scan_id in rows
+            for scan in connection.execute(
+                "SELECT scan_id FROM review_preparation_work WHERE work_id=?",
+                (work_id,),
+            )
+        }
+        for scan_id in sorted(scans):
+            mark_preparation_recovery(connection, scan_id)
         refresh_preparation_presentation(connection, updated_at)
 
 
@@ -1024,12 +1044,15 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation control is invalid")
             # Promote due work before the eligible library/ordinal claim. The
             # due index bounds this transition even when a cohort begins with
-            # many delayed rows.
-            self._connection.execute(
+            # many delayed rows. Each promoted work's Preparation row follows
+            # it, not only the one claimed: an open run's row that says
+            # delayed over queued work makes a store the next start refuses.
+            for (promoted,) in self._connection.execute(
                 "UPDATE review_preparation_work SET state='queued',updated_at=? "
-                "WHERE state='delayed' AND retry_not_before<=?",
+                "WHERE state='delayed' AND retry_not_before<=? RETURNING work_id",
                 (claimed_at, claimed_at),
-            )
+            ).fetchall():
+                refresh_preparation_work(self._connection, promoted, claimed_at)
             # Before any scan settles below, in this transaction (#2023).
             recover_stranded_preparation_work(self._connection, claimed_at)
             scan = self._connection.execute(
