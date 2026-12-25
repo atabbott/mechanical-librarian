@@ -61,8 +61,8 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.cover_rules import CoverMeasures
 from mechanical_librarian.domain.edition_words import (
-    closing_edition_kind,
-    edition_kind,
+    closing_edition_cut,
+    edition_cut,
 )
 from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
@@ -4048,13 +4048,13 @@ def recording_variant_conflict(
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
     # A statement in another language counts as the English one (#2784).
-    formats = [edition_kind(value) or value for value in formats]
+    formats = [edition_cut(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
     stated = re.search(r"\((abridged|unabridged|full cast)\)$", local_title, re.I)
     local_variant = (
-        closing_edition_kind(local_title)
+        closing_edition_cut(local_title)
         if stated is None
         else stated.group(1).casefold()
     )
@@ -4073,7 +4073,7 @@ def recording_variant_conflict(
     }
     statements = {unicodedata.normalize("NFC", value) for value in formats}
     if (
-        ("dramatized" in performances or local_variant == "dramatized")
+        "dramatized" in performances
         and statements & {"unabridged", "abridged"}
         or (
             performances & {"unabridged", "abridged"}
@@ -4098,7 +4098,7 @@ def _matched_audiobook_variant(
         normalize_title(local_title) == normalize_title(title)
         and (
             re.search(r"\(abridged\)$", local_title, re.I) is not None
-            or closing_edition_kind(local_title) == "abridged"
+            or closing_edition_cut(local_title) == "abridged"
         )
         and len(local_authors) == len(authors)
         and sorted(creator_comparison_key(value) for value in local_authors)

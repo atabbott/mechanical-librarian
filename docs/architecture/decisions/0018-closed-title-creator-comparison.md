@@ -271,16 +271,18 @@ removal. The comparison policy stays `-v6`; the report schema advances to
 - Status: accepted (2026-12-25, by the owner)
 
 A closed list of phrases in fifteen languages says that a recording or edition
-is abridged, unabridged or dramatised: "Gekürzte Lesung", "Version intégrale",
-"Hörspiel", "抄訳" (`domain/edition_words.py`). A phrase counts only when it is
+is abridged, unabridged or a radio play: "Gekürzte Lesung", "Version
+intégrale", "抄訳", "Hörspiel" (`domain/edition_words.py`). A phrase counts only when it is
 the whole of a title's closing label, a source's edition statement or a file's
 performance tag. The label is in brackets, or follows a last colon, comma or
 spaced dash.
 
-Such a label refuses what the English word refuses. An abridged label carries
-the title-variant veto. A label conflicts with a source record that states
-another cut, and a title with any of them is not admitted through its series
-decoration. Two audiobooks with the same abridged title match as they do for
+An abridged or unabridged label refuses what the English word refuses. An
+abridged label carries the title-variant veto, on ebooks too, and either one
+conflicts with a source record that states the other cut. A radio-play label
+conflicts with nothing: on 2026-12-25 Audible's German catalogue listed 36 of 40
+products titled "Hörspiel" as unabridged. A title with any of the labels is not
+admitted through its series decoration. Two audiobooks with the same abridged title match as they do for
 "(Abridged)". No label is removed from a title: only the English
 " (Unabridged)" may be ignored in matching. The closing words "translation" and
 "adaptation" are not read in other languages.

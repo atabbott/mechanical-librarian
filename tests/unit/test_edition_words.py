@@ -9,7 +9,10 @@ import pytest
 from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     _performance_type,
 )
-from mechanical_librarian.domain.edition_words import closing_edition_kind
+from mechanical_librarian.domain.edition_words import (
+    closing_edition_cut,
+    has_closing_edition_label,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     ProviderCandidate,
@@ -17,7 +20,10 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderEvidenceKind,
     recording_variant_conflict,
 )
-from mechanical_librarian.domain.work_identity import work_title_has_variant_marker
+from mechanical_librarian.domain.work_identity import (
+    admit_provider_work_identity,
+    work_title_has_variant_marker,
+)
 from tests.support.audiobook_reports import audio_local_claims, audiobook_candidate
 
 
@@ -50,9 +56,6 @@ def _recording(statement: str) -> ProviderCandidate:
         ("Башня (сокращённая версия)", "abridged"),
         ("Der Turm (Ungekürzt)", "unabridged"),
         ("La Tour (Version intégrale)", "unabridged"),
-        ("Der Turm (Hörspiel)", "dramatized"),
-        ("Der Turm: Hörspiel", "dramatized"),
-        ("De Toren (Hoorspel)", "dramatized"),
         ("Gekürzte Lesung", None),
         ("Das Hörspiel vom Turm", None),
         ("Der Turm (Hörspiel) Teil 2", None),
@@ -61,7 +64,8 @@ def _recording(statement: str) -> ProviderCandidate:
     ),
 )
 def test_only_a_closing_label_states_the_edition(title: str, kind: str | None) -> None:
-    assert closing_edition_kind(title) == kind
+    assert closing_edition_cut(title) == kind
+    assert kind is None or has_closing_edition_label(title)
 
 
 @pytest.mark.parametrize(
@@ -73,7 +77,8 @@ def test_only_a_closing_label_states_the_edition(title: str, kind: str | None) -
         ("Der Turm (Ungekürzt)", "abridged", "recording_variant_conflict"),
         ("Der Turm (Ungekürzt)", "unabridged", None),
         ("The Tower (Abridged)", "Ungekürzte Lesung", "recording_variant_conflict"),
-        ("Der Turm (Hörspiel)", "unabridged", "recording_dramatization_conflict"),
+        # Audible's German catalogue lists a radio play as unabridged.
+        ("Der Turm (Hörspiel)", "unabridged", None),
         ("Der Turm (Hörspiel)", "Hörspiel", None),
         ("Der Turm (Ungekürzt)", "Hörspiel", "recording_dramatization_conflict"),
         ("Der Turm", "Gekürzte Lesung", None),
@@ -91,10 +96,36 @@ def test_only_an_abridged_label_marks_a_title_variant() -> None:
     assert not work_title_has_variant_marker("Der Turm (Hörspiel)")
 
 
+@pytest.mark.parametrize(
+    "title", ("Der Turm (Hörspiel)", "Der Turm: Hörspiel", "De Toren (Hoorspel)")
+)
+def test_a_radio_play_is_a_label_but_no_cut(title: str) -> None:
+    assert has_closing_edition_label(title)
+    assert closing_edition_cut(title) is None
+
+
+def _admitted(local: str, provider: str) -> bool:
+    return admit_provider_work_identity(
+        local_title=local,
+        local_authors=("Ada Example",),
+        provider_title=provider,
+        provider_authors=("Ada Example",),
+        provider_work_identity="work-1",
+        audiobook=True,
+    ).admitted
+
+
+def test_a_label_is_never_ignored_to_match_a_title() -> None:
+    assert _admitted("Der Turm (Unabridged)", "Der Turm")
+    assert not _admitted("Der Turm (Ungekürzt)", "Der Turm")
+    assert not _admitted("Der Turm (Gekürzt)", "Der Turm")
+    assert _admitted("Der Turm (Ungekürzt)", "Der Turm (ungekürzt)")
+
+
 def test_a_files_performance_tag_is_read_in_other_languages() -> None:
-    assert _performance_type("format", "Hörspiel") == ("Hörspiel", "dramatized")
-    assert _performance_type("format", "Gekürzte Lesung") == (
+    assert _performance_type("performancetype", "Gekürzte Lesung") == (
         "Gekürzte Lesung",
         "abridged",
     )
-    assert _performance_type("format", "Taschenbuch") is None
+    assert _performance_type("performancetype", "Hörspiel") is None
+    assert _performance_type("performancetype", "Taschenbuch") is None

@@ -739,11 +739,11 @@ cs: Čeština, Český, Česky
 cy: Cymraeg
 da: Dansk
 de: Deutsch
-el: Ελληνικά
+el: Ελληνικά, Ελληνικα
 es: Español, Castellano
 et: Eesti, Eesti keel
 eu: Euskara
-fa: فارسی
+fa: فارسی, فارسي
 fi: Suomi, Suomen kieli
 fr: Français
 ga: Gaeilge

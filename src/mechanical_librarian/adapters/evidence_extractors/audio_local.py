@@ -44,7 +44,7 @@ from mechanical_librarian.domain.audio_inspection import (
     association_text,
     normalize_duration_seconds,
 )
-from mechanical_librarian.domain.edition_words import edition_kind
+from mechanical_librarian.domain.edition_words import edition_cut
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
@@ -800,7 +800,7 @@ def _performance_type(key: str, value: object) -> tuple[str, str] | None:
         if lowered in _FALSE_VALUES:
             return text, AudioPerformanceType.UNABRIDGED.value
         return None
-    normalized = edition_kind(text) or lowered.replace(" ", "_").replace("-", "_")
+    normalized = edition_cut(text) or lowered.replace(" ", "_").replace("-", "_")
     if normalized in {value.value for value in AudioPerformanceType}:
         return text, normalized
     return None

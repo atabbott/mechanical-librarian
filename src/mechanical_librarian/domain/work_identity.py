@@ -14,7 +14,11 @@ from mechanical_librarian.domain.audio_inspection import (
     MAX_OBSERVED_CHARACTERS,
     AudioPerformanceType,
 )
-from mechanical_librarian.domain.edition_words import ABRIDGED, closing_edition_kind
+from mechanical_librarian.domain.edition_words import (
+    ABRIDGED,
+    closing_edition_cut,
+    has_closing_edition_label,
+)
 from mechanical_librarian.domain.evidence_bounds import (
     _FORBIDDEN_CODEPOINTS,
     EvidenceValueError,
@@ -605,9 +609,8 @@ _RECORDING_FORMAT = re.compile(
 
 
 def _states_recording_format(title: str) -> bool:
-    return (
-        _RECORDING_FORMAT.search(title) is not None
-        or closing_edition_kind(title) is not None
+    return _RECORDING_FORMAT.search(title) is not None or has_closing_edition_label(
+        title
     )
 
 
@@ -1551,7 +1554,7 @@ def work_title_has_variant_marker(value: str) -> bool:
     """Return whether the closed work-title variant vocabulary excludes a value."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return _VARIANT.search(value) is not None or closing_edition_kind(value) == ABRIDGED
+    return _VARIANT.search(value) is not None or closing_edition_cut(value) == ABRIDGED
 
 
 # The producers whose name at the end of a local credit says the recording is
