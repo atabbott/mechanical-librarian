@@ -7528,7 +7528,7 @@ _COMPANION_CASE_SENTENCES = (
     "Hardcover lists the matched recording as an audio edition of the book "
     "with ISBN 9780306406157, which is stated in the EPUB in this folder. "
     "Audnexus gives it a running time of 10 h 26 min, and this audiobook "
-    "runs 10 h 26 min. They agree within 90 seconds."
+    "runs 10 h 26 min. They are within 90 seconds of each other."
 )
 
 
@@ -7621,12 +7621,13 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
 _BAND_EVIDENCE_SENTENCES = (
     "The matched recording\u2019s title matches this audiobook\u2019s once the "
     "series name \u201cExample Saga\u201d in brackets is removed, and Audible "
-    "lists it in that series. Audible gives it a running time of 16 h 10 min, "
-    "and this audiobook runs 16 h 11 min. They agree within 90 seconds."
+    "lists the recording in that series. Audible gives it a running time of "
+    "16 h 10 min, and this audiobook runs 16 h 11 min. They are within 90 "
+    "seconds of each other."
 )
 _BAND_TITLE_LINE = (
     "Choosing this removes \u201cExample Saga\u201d from the title. "
-    "It is already the series."
+    "Series already has that name."
 )
 
 

@@ -16,29 +16,31 @@ export const titleMatchSentences = {
   band_parenthesized_series_name: (source: string, numbered: boolean) => [
     `${subject} matches this audiobook’s once the series name “`,
     numbered
-      ? `” and its number in brackets are removed, and ${source} lists it in that series.`
-      : `” in brackets is removed, and ${source} lists it in that series.`,
+      ? `” and its number in brackets are removed, and ${source} lists the recording in that series.`
+      : `” in brackets is removed, and ${source} lists the recording in that series.`,
   ],
   band_order_inverted_series_prefix: (source: string) => [
     `${subject} matches this audiobook’s once the series name “`,
-    `” and its number before the title are removed, and ${source} lists it in that series.`,
+    `” and its number before the title are removed, and ${source} lists the recording in that series.`,
   ],
   band_initials_fold: () => [
-    `${subject} matches this audiobook’s, and its author matches once the full stops in initials are ignored.`,
+    `${subject} matches this audiobook’s, and the author names match once full stops and spaces in initials are ignored.`,
   ],
   band_corroborated_title_relation: () => [
-    `${subject} is close to this audiobook’s, and its narrator or series number agrees.`,
+    `${subject} is close to this audiobook’s, and the narrator or series position agrees.`,
   ],
   local_audiobook_unabridged: () => [
-    `${subject} matches this audiobook’s once “Unabridged” is removed.`,
+    `${subject} matches this audiobook’s once “(Unabridged)” is removed.`,
   ],
   provider_associated_series_suffix: () => [
     `${subject} matches this audiobook’s once the series name and book number after the colon are removed.`,
   ],
   author_prefix_then_underscores: () => [
-    `${subject} matches this audiobook’s once the author’s name and underscores from the file name are removed.`,
+    `${subject} matches this audiobook’s once the author’s name at the start is removed and underscores are read as spaces.`,
   ],
-  latin_combining_marks: () => [`${subject} matches this audiobook’s once accents are ignored.`],
+  latin_combining_marks: () => [
+    `${subject} and author names match this audiobook’s once accents are ignored.`,
+  ],
 } as const satisfies Record<
   TitleMatch,
   (source: string, numbered: boolean) => readonly [string, string?]
@@ -56,8 +58,8 @@ export const runtimeSentences = (value: RecordingMatchBasisView, named: boolean)
   [
     `${value.source} gives ${named ? 'it' : 'the matched recording'} a running time of ${duration(value.providerSeconds)}, and this audiobook runs ${duration(value.fileSeconds)}.`,
     value.wholeMinutes
-      ? `${value.source} gives whole minutes, so with up to 59 seconds added they agree within ${String(value.bandSeconds)} seconds.`
-      : `They agree within ${String(value.bandSeconds)} seconds.`,
+      ? `${value.source} gives whole minutes, so with up to 59 seconds added they are within ${String(value.bandSeconds)} seconds of each other.`
+      : `They are within ${String(value.bandSeconds)} seconds of each other.`,
   ].join(' ')
 
 export interface SeriesSetAside {
@@ -91,6 +93,6 @@ export const titleDropsSeries = (title: string, series: string) =>
 export const seriesSetAsideLine = ({ name, numbered, kept }: SeriesSetAside) => {
   const removed = `Choosing this removes “${name}”${numbered ? ' and its number' : ''} from the title`
   return kept
-    ? `${removed}. It is already the series.`
-    : `${removed}, and nothing here adds it as the series.`
+    ? `${removed}. Series already has that name.`
+    : `${removed}, and no choice here adds that name to Series.`
 }

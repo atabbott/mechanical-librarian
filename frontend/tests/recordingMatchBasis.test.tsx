@@ -50,17 +50,17 @@ const renderBasis = (
   )
 
 const runtimeLine =
-  'Audible gives it a running time of 16 h 10 min, and this audiobook runs 16 h 11 min. They agree within 90 seconds.'
+  'Audible gives it a running time of 16 h 10 min, and this audiobook runs 16 h 11 min. They are within 90 seconds of each other.'
 
 describe('the running-time and title sentences', () => {
   it.each([
     [
       'band_parenthesized_series_name',
-      'The matched recording’s title matches this audiobook’s once the series name “Example Saga” in brackets is removed, and Audible lists it in that series.',
+      'The matched recording’s title matches this audiobook’s once the series name “Example Saga” in brackets is removed, and Audible lists the recording in that series.',
     ],
     [
       'band_order_inverted_series_prefix',
-      'The matched recording’s title matches this audiobook’s once the series name “Example Saga” and its number before the title are removed, and Audible lists it in that series.',
+      'The matched recording’s title matches this audiobook’s once the series name “Example Saga” and its number before the title are removed, and Audible lists the recording in that series.',
     ],
   ] as const)('names the series %s removed, then the running times', (titleMatch, sentence) => {
     renderBasis(
@@ -74,7 +74,7 @@ describe('the running-time and title sentences', () => {
   it('says the number in brackets went with the series name', () => {
     renderBasis(basis({ seriesNumbered: true }))
     expect(note()).toHaveTextContent(
-      `The matched recording’s title matches this audiobook’s once the series name “Example Saga” and its number in brackets are removed, and Audible lists it in that series. ${runtimeLine}`,
+      `The matched recording’s title matches this audiobook’s once the series name “Example Saga” and its number in brackets are removed, and Audible lists the recording in that series. ${runtimeLine}`,
     )
     expect(note().querySelector('bdi')).toHaveTextContent('Example Saga')
   })
@@ -82,15 +82,15 @@ describe('the running-time and title sentences', () => {
   it.each([
     [
       'band_initials_fold',
-      'The matched recording’s title matches this audiobook’s, and its author matches once the full stops in initials are ignored.',
+      'The matched recording’s title matches this audiobook’s, and the author names match once full stops and spaces in initials are ignored.',
     ],
     [
       'band_corroborated_title_relation',
-      'The matched recording’s title is close to this audiobook’s, and its narrator or series number agrees.',
+      'The matched recording’s title is close to this audiobook’s, and the narrator or series position agrees.',
     ],
     [
       'local_audiobook_unabridged',
-      'The matched recording’s title matches this audiobook’s once “Unabridged” is removed.',
+      'The matched recording’s title matches this audiobook’s once “(Unabridged)” is removed.',
     ],
     [
       'provider_associated_series_suffix',
@@ -98,11 +98,11 @@ describe('the running-time and title sentences', () => {
     ],
     [
       'author_prefix_then_underscores',
-      'The matched recording’s title matches this audiobook’s once the author’s name and underscores from the file name are removed.',
+      'The matched recording’s title matches this audiobook’s once the author’s name at the start is removed and underscores are read as spaces.',
     ],
     [
       'latin_combining_marks',
-      'The matched recording’s title matches this audiobook’s once accents are ignored.',
+      'The matched recording’s title and author names match this audiobook’s once accents are ignored.',
     ],
   ] as const)('reads %s', (titleMatch, sentence) => {
     renderBasis(basis({ titleMatch, seriesName: null }))
@@ -112,7 +112,7 @@ describe('the running-time and title sentences', () => {
   it('names the matched recording when no title rule is said', () => {
     renderBasis(basis({ titleMatch: null, seriesName: null }))
     expect(note()).toHaveTextContent(
-      'Audible gives the matched recording a running time of 16 h 10 min, and this audiobook runs 16 h 11 min. They agree within 90 seconds.',
+      'Audible gives the matched recording a running time of 16 h 10 min, and this audiobook runs 16 h 11 min. They are within 90 seconds of each other.',
     )
     expect(note()).not.toHaveTextContent('title')
   })
@@ -122,7 +122,7 @@ describe('the running-time and title sentences', () => {
       basis({ titleMatch: null, seriesName: null, fileSeconds: 58330, wholeMinutes: true }),
     )
     expect(note()).toHaveTextContent(
-      'Audible gives the matched recording a running time of 16 h 10 min, and this audiobook runs 16 h 12 min. Audible gives whole minutes, so with up to 59 seconds added they agree within 90 seconds.',
+      'Audible gives the matched recording a running time of 16 h 10 min, and this audiobook runs 16 h 12 min. Audible gives whole minutes, so with up to 59 seconds added they are within 90 seconds of each other.',
     )
   })
 
@@ -213,7 +213,7 @@ describe('the case views', () => {
     renderRoute('/library?lens=all&preview=case-1', http(bandCase()))
     const radio = await screen.findByRole('radio', { name: 'Choose proposed value: Plain Work' })
     const line =
-      'Choosing this removes “Example Saga” from the title, and nothing here adds it as the series.'
+      'Choosing this removes “Example Saga” from the title, and no choice here adds that name to Series.'
     expect(radio).toHaveTextContent(line)
     expect(radio).toHaveAccessibleDescription(line)
     const current = screen.getByRole('radio', { name: /^Choose current value/u })
@@ -227,18 +227,18 @@ describe('the case views', () => {
     )
     const radio = await screen.findByRole('radio', { name: 'Choose proposed value: Plain Work' })
     expect(radio).toHaveAccessibleDescription(
-      'Choosing this removes “Example Saga” from the title. It is already the series.',
+      'Choosing this removes “Example Saga” from the title. Series already has that name.',
     )
   })
 
   it.each([
     [
       false,
-      'Choosing this removes “Example Saga” and its number from the title, and nothing here adds it as the series.',
+      'Choosing this removes “Example Saga” and its number from the title, and no choice here adds that name to Series.',
     ],
     [
       true,
-      'Choosing this removes “Example Saga” and its number from the title. It is already the series.',
+      'Choosing this removes “Example Saga” and its number from the title. Series already has that name.',
     ],
   ])('says the number goes too (series kept: %s)', async (seriesKept, line) => {
     renderRoute(
