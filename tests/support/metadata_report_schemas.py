@@ -1246,14 +1246,20 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155), a field's hold steps (#2188) or the changes
-    noticed in Audiobookshelf (#2367) either."""
+    request count (#2155), a field's hold steps (#2188), the changes
+    noticed in Audiobookshelf (#2367) or Activity's change numbers and the
+    triggers that stamp them (#2108) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
     ).fetchone()
     connection.executescript(
-        "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
+        "".join(
+            f"DROP {kind.upper()} {name};"
+            for kind, name, _ in reversed(persistence_schema._CHANGE_NUMBER_OBJECTS)
+            if kind != "index"
+        )
+        + "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
         "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"

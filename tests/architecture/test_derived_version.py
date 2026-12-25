@@ -121,6 +121,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
     # subtitle not split from the title follows its own setting (#2722, #2729).
     41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
+    # Activity's change numbers: triggers stamp each changed row of a table
+    # that changes in place, so a refresh reads only those rows (#2756).
+    42: ("572a003d9decd06a1ef79f534d01266ac136155b97d65fa6feac5ae881297351", 2756),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
