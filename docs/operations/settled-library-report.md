@@ -45,10 +45,13 @@ description and reviewer requests, failed cover answers the reviewer is asked
 again on their own schedule (`cover_answers_retrying`), chosen covers whose
 check waited on a comparison made while a source was still answering, which
 the next discovery compares again now that none is
-(`cover_checks_waiting_on_a_source`), connections waiting to be checked, and provider recovery jobs that can still run, including one
-that runs only if another job's try answers or fails. A finished work's
-scheduled search, a kept case's retirement and the library poll are left out;
-`scheduled` gives when the next of each is due.
+(`cover_checks_waiting_on_a_source`), connections waiting to be checked,
+and provider recovery jobs that can still run, including one that runs only
+if another job's try answers or fails. A finished work's scheduled search, a
+kept case's retirement and the library poll are left out; `scheduled` gives
+when the next of each is due. So is the scheduler's question about a refused
+field asked through a write that waits for the owner: it can lift the
+refusal but cannot write.
 
 Writes to the library count too, read through the write scheduler's own
 queries. Under `will_run`: a pending decision whose library and field have
@@ -67,7 +70,7 @@ for the same reason: on each idle walk, at most every ten minutes and also
 while writes are paused, the scheduler asks the library about each refused
 field through one of its stopped writes, and an answer that allows the
 field lifts the refusal, so the write is tried again after its wait (#2454).
-While its connection is lost, such a write is not counted here but under
+While its connection is lost or held, such a write is not counted here but under
 `writes_held`: the scheduler probes one waiting item on that connection
 and asks the library about that item's field, so the write may go again if
 it, or another write of its field, is the probe and the answer allows the

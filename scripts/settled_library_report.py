@@ -520,10 +520,11 @@ _REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
 # most every ten minutes and whether or not writes are paused, it asks the
 # library about each such field through one of its stopped writes, and
 # `allowed` lifts the refusal (`_ask_refused_fields`), so the write is
-# machine work. While its connection is lost the scheduler leaves the field
-# to the connection's probe (`_observe_waiting_connections`), which asks
-# about the probed item's field and clears both suspensions on `allowed`:
-# the write may go again, so it stays `held`.
+# machine work. While its connection has any suspension the scheduler does
+# not ask about the field: a lost connection's probe
+# (`_observe_waiting_connections`) asks about the probed item's field and
+# clears both suspensions on `allowed`, so the write may go again, and it
+# stays `held`, as it does under any other connection hold.
 _CONNECTION_LOST_SQL = (
     "EXISTS (SELECT 1 FROM field_effect_suspensions lost "
     "WHERE lost.scope='connection' AND lost.connection_name=effect.connection_name)"
