@@ -244,7 +244,7 @@ def test_every_runtime_pin_is_looked_up_where_its_image_pin_is() -> None:
     "tool,manifest_pattern,docker_count",
     [
         ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 1),
-        ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 2),
+        ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 3),
         ("uv", r'^\s+version: "(\d+\.\d+\.\d+)"$', 1),
     ],
 )
@@ -283,7 +283,8 @@ def test_uv_python_pin_is_the_image_python_minor_version() -> None:
         (ROOT / "Dockerfile").read_text(),
         re.MULTILINE,
     )
-    assert len(images) == 2
+    # The build, notices and final stages.
+    assert len(images) == 3
     assert set(images) == {pin.strip()}
     requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
         "requires-python"

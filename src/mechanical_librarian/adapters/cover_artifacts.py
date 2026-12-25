@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from mechanical_librarian.adapters.child_confinement import protect_spawning_process
 from mechanical_librarian.domain.cover_evidence import (
     DECODER_REJECTED_STATES,
     CoverArtifact,
@@ -96,6 +97,7 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
     except OSError as error:
         raise CoverDecodeError("cover decoder is unavailable") from error
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,

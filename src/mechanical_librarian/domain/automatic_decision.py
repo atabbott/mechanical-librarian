@@ -182,8 +182,9 @@ AUTOMATIC_SITE_CONDITIONS: Mapping[str, frozenset[AutomaticCondition]] = Mapping
     "held_note_field": frozenset(),
     "held_note_description": frozenset({_C.POSTURE}),
     "authority_current": frozenset({_C.POSTURE, _C.QUALIFICATION_CURRENT}),
-    # _FIELD_EFFECT_DEFERRED_SQL, its automatic-origin term only.
-    "deferred": frozenset({_C.POSTURE}),
+    # _FIELD_EFFECT_DEFERRED_SQL, its automatic-origin term only: it waits
+    # wherever the claim would refuse it for the posture or for safety.
+    "deferred": AUTOMATIC_SAFETY | {_C.POSTURE},
     # _require_review_case_authority; qualification is not read for a cover.
     "claim": AUTOMATIC_SAFETY | {_C.QUALIFICATION_CURRENT},
     # Description advice admission, which records the manifest, and its

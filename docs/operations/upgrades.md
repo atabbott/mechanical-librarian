@@ -50,6 +50,11 @@ handling request and a policy change still checking works, as
 ([After a regeneration](#after-a-regeneration)). It contacts neither
 Audiobookshelf nor any provider.
 
+A **Ledger migration** entry that names what it resets cannot keep those
+records. The start changes nothing until you enter the owner password on
+[the waiting page](#the-waiting-page), which lists them. Your settings, write
+permissions, API keys, owner password and write history are always kept.
+
 Startup opens the existing stores, and restart recovery resumes any work that
 was in flight. Reload any browser tab left open: the workspace refuses changes
 from a page built for a different bundle.
@@ -60,7 +65,11 @@ To see an open Resume request or a policy change still checking works before
 a regeneration closes it, run `regenerate-derived` yourself on the stopped
 volume before you start the new build. It stops at its report only when one
 of those is listed; otherwise it regenerates at once and prints the report as
-done. It refuses while a server holds the volume.
+done. It refuses while a server holds the volume. When the upgrade resets
+records it cannot keep, the command changes nothing, takes no restore point,
+lists what the upgrade resets and exits 1, with or without `--retire-pending`.
+Start the container and finish the upgrade on
+[the waiting page](#the-waiting-page).
 
 Each library keeps its write permission, which also covers any field the new
 build writes for the first time. The notice in Activity names those fields.
@@ -81,9 +90,11 @@ build writes for the first time. The notice in Activity names those fields.
 
 The command exits 0 when it regenerated, updated in place or found nothing to
 do, 1 when it
-refused, stopped at its report or could not continue, and 2 when given anything but
+refused, stopped at its report or at a reset, or could not continue, and 2 when given anything but
 `regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
-or 2, nothing was changed. A run that is interrupted rolls back; run it again.
+or 2, the database is as it was. A run that exits 1 may already have taken a
+new [restore point](#the-restore-point) and deleted any earlier copy; an exit
+2 changes nothing at all. A run that is interrupted rolls back; run it again.
 If it saved its change but could not finish closing the database, it says so
 and still exits 0. Starting the server finishes closing it.
 
@@ -188,8 +199,9 @@ or decided again by Automatic where Automatic chose it.
 Before it changes anything, the start or the command copies the application
 database, checks the copy against it, and keeps it as
 `/data/regeneration-backup/epoch-<n>.sqlite3`, replacing any earlier copy.
-Beside it, `epoch-<n>.files` lists the cover files in `/data/artifacts` and
-the originals kept for Put back at that moment. The folder is private
+Beside it, `epoch-<n>.files` lists the cover files then in `/data/artifacts`
+and, of the replaced covers kept for Put back, only those the copied database
+can still put back. The folder is private
 (`0700`) and the files owner-only (`0600`). A `regeneration-backup` that is
 not such a folder, or that holds anything but these files, refuses the run.
 The copy is the whole application database, with the owner settings and
@@ -205,8 +217,9 @@ the new copy. Any other earlier copy takes space;
 deleting `/data/regeneration-backup` frees it.
 
 While a copy is kept, every file its list names stays, so the copy and the
-artifact store stay a pair. Cover files and released originals added since
-are removed as usual once nothing uses them. A copy without a readable list,
+artifact store stay a pair. A cover file or kept original the list does not
+name, whether added since or released before the copy was taken, is removed as
+usual once nothing uses it. A copy without a readable list,
 such as one an earlier build took, keeps every file, and so does an artifact
 store configured anywhere but beside the database. An empty folder holds
 nothing back.
@@ -305,7 +318,8 @@ asked again. Activity keeps your rows, every write and every "no change
 required" row, but loses Automatic's other rows from before the
 regeneration. Provider recovery jobs from before it fail closed.
 
-Activity shows a notice until you dismiss it. It counts the answers the latest
+Activity shows a notice until you dismiss it. When an upgrade reset records,
+the notice lists them first, under "The upgrade reset:". It counts the answers the latest
 run kept and asked again, and lists what every run since you last dismissed it
 set aside: each Resume request it closed,
 with its work and field; a policy change it stopped, which reads as finished
@@ -319,7 +333,8 @@ holds the copy the latest run took, the day it is deleted, with a link to
 delete it in Settings. A listed work that has been
 read again links to the field it asks again in Library, as Attention does.
 The Attention rail shows one sentence, never the writes checked in
-Audiobookshelf: the new fields', when there are any, or else its first.
+Audiobookshelf: the new fields', when there are any, or else its first,
+which counts what the upgrade reset when it reset anything.
 
 ## Clean rebuild
 
@@ -327,6 +342,9 @@ A clean rebuild means starting the application with an absent application
 database and an empty artifact store. It is needed when the changelog says
 **Clean rebuild required**, or when startup refuses the application database
 because it has no ledger record or a ledger format this build cannot convert.
+An upgrade that resets some records is not a clean rebuild: it keeps the
+database and asks for the owner password on
+[the waiting page](#the-waiting-page).
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and
@@ -375,7 +393,9 @@ hold what preparation reuses instead of asking again:
 ([Held provider answers](metadata-report.md#held-provider-answers)),
 `reviewer-answers.sqlite`, the answers your reviewer gave, and
 `cover-downloads.sqlite`, the covers your sources offered. None holds
-decisions or anything the new build depends on. A volume last run by a build
+decisions or anything the new build depends on. Leave
+`activity-facts.sqlite` behind: it is not a kept file, and the new build
+writes Activity's facts again. A volume last run by a build
 before 0.37.0 has none of them, and one before 0.40.0 has only the first.
 
 1. Before you move the old contents away, copy whichever of the three files
@@ -436,6 +456,7 @@ it. One of another schema at any mode but `0600` is never moved and reads as
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
+| Activity-facts file (`/data/private/activity-facts.sqlite`) | Never refused and never stops startup. A file that is damaged, of another format or build, made from an application database whose ledger state differs, or not the runtime user's own `0600` file is deleted and written again in the background, and Activity answers as before meanwhile. This rebuild happens once per run: if the file is refused again, or a write to it fails (for example on a full disk), Activity stops using the file until the container restarts and still answers correctly, more slowly. Fix the cause, such as freeing space, and restart; if the path is a directory, remove it and restart. |
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
 
 On a volume not yet set up after a clean rebuild, setup starts only on an
@@ -457,17 +478,20 @@ it, unless that folder is there.
 
 When a start cannot go ahead, the container keeps running, leaves the
 database as it was and shows one page at its usual address that says why and
-what to do. A start that stopped during an index update or a regeneration may already have
-taken the [restore point](#the-restore-point), replacing a copy of the same
-database, or removed that copy to make room for it. It
-needs no sign-in and shows nothing from your library. `/health/ready` answers
-`503 upgrade_waiting`, so Docker reports the container unhealthy,
-`/health/owner` answers `503 needs_owner`, and the log has one
+what to do. A start that stopped during an index update or a regeneration may
+already have taken a new [restore point](#the-restore-point) and deleted any
+earlier copy, or removed the copy an interrupted run left to make room for
+one. The page needs no sign-in and shows nothing from your library.
+`/health/ready` answers `503 upgrade_waiting`, so Docker reports the container
+unhealthy, `/health/owner` answers `503 needs_owner`, and the log has one
 `upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
 container holds `/data`, it waits up to 10 minutes first, and up to 10 more
 before it moves a store aside; nothing answers at the address until then. After you act, restart the container:
-that is the next attempt.
+that is the next attempt. The page that lists what an upgrade resets is the
+exception: it has a form for the owner password, and Finish upgrade makes
+the next attempt without a restart. It allows five password attempts from
+one device, and 100 in all, in any five minutes.
 
 | The page says | What to do |
 | --- | --- |
@@ -478,6 +502,10 @@ that is the next attempt.
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 | "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
+| "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. Mechanical Librarian starts a few minutes later, and the link on the next page opens it then. To keep everything as it is, start the previous build again. |
+| "This database has no owner password yet, so the upgrade cannot finish. Start the previous build, finish setup, then start this build again." | Start the previous build, finish setup there so the database has an owner password, then start this build again. |
+| "The owner password in this database is stored in a form this build cannot check, so the upgrade cannot finish. Start the previous build, set the owner password again in Settings, then start this build again." | Start the previous build and sign in. Open Settings → Access and diagnostics and use Owner password to set the password again ([changing the owner password](deployment.md#changing-the-owner-password)). The previous build then stores it in a form this build can check. Start this build again. |
+| "The owner password hash file could not be read, or holds no usable Argon2id hash, so the upgrade cannot finish. Correct the file, then restart the container." | Check that `review.owner_password_hash_file` names the file, that it is a regular file only its owner can read, and that it holds one Argon2id hash. [Forgotten owner password](deployment.md#forgotten-owner-password) shows how to write one. Then restart the container. |
 
 ## What is refused
 

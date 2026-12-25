@@ -202,6 +202,21 @@ def test_a_refused_change_writes_one_value_free_event(
     assert "wrong" not in event and store.value not in event
 
 
+def test_a_change_with_another_browsers_csrf_token_keeps_the_password() -> None:
+    service, holder, store, _sessions = _service()
+    changer = service.login(_CURRENT, _CLIENT)
+    other = service.login(_CURRENT, "client:203.0.113.9")
+
+    with pytest.raises(ReviewWebError, match="csrf"):
+        service.change_password(
+            changer.session_token, other.csrf_token, _CURRENT, _NEW, _NEW, _CLIENT
+        )
+
+    assert store.steps == []
+    assert holder.verify(_CURRENT) and not holder.verify(_NEW)
+    assert service.authenticate(changer.session_token) == "owner"
+
+
 def test_adopt_refuses_a_snapshot_that_is_no_longer_current() -> None:
     _service_unused, holder, store, _sessions = _service()
     snapshot = holder.current()

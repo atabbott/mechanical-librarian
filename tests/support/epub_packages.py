@@ -170,6 +170,111 @@ def epub_zip64_bytes() -> bytes:
     return output.getvalue()
 
 
+def _directory_span(value: bytes) -> tuple[int, int, int]:
+    """Return entry count, size and offset from a comment-free end record."""
+
+    entries, size, offset = struct.unpack_from("<H2L", value, len(value) - 12)
+    return entries, size, offset
+
+
+def _directory_entry_length(directory: bytes | bytearray, cursor: int) -> int:
+    return 46 + sum(struct.unpack_from("<3H", directory, cursor + 28))
+
+
+def epub_alternate_directory_bytes(first: bytes, second: bytes) -> bytes:
+    """Keep ``first``'s directory and add a ZIP64 end record naming ``second``'s.
+
+    The plain end record still describes ``first`` and asks for no ZIP64 record.
+    """
+
+    entries, size, offset = _directory_span(first)
+    other_entries, other_size, other_offset = _directory_span(second)
+    members = first[:offset] + second[:other_offset]
+    other = bytearray(second[other_offset : other_offset + other_size])
+    cursor = 0
+    for _ in range(other_entries):
+        local = struct.unpack_from("<L", other, cursor + 42)[0]
+        struct.pack_into("<L", other, cursor + 42, local + offset)
+        cursor += _directory_entry_length(other, cursor)
+    record_offset = len(members) + len(other)
+    directory = bytearray(first[offset : offset + size])
+    # Everything between the ZIP64 end record and its locator counts as that
+    # record's own extensible data.
+    record = struct.pack(
+        "<4sQ2H2L4Q",
+        b"PK\x06\x06",
+        44 + len(directory),
+        45,
+        45,
+        0,
+        0,
+        other_entries,
+        other_entries,
+        len(other),
+        len(members),
+    )
+    cursor = 0
+    for _ in range(entries - 1):
+        cursor += _directory_entry_length(directory, cursor)
+    assert struct.unpack_from("<H", directory, cursor + 32)[0] == 0
+    struct.pack_into("<H", directory, cursor + 32, 20)
+    directory += struct.pack("<4sLQL", b"PK\x06\x07", 0, record_offset, 1)
+    end = struct.pack(
+        "<4s4H2LH",
+        b"PK\x05\x06",
+        0,
+        0,
+        entries,
+        entries,
+        len(directory),
+        record_offset + len(record),
+        0,
+    )
+    return members + bytes(other) + record + bytes(directory) + end
+
+
+def epub_zip64_end_record_bytes(value: bytes) -> bytes:
+    """Describe ``value``'s directory through ZIP64 end records instead."""
+
+    entries, size, offset = _directory_span(value)
+    record_offset = offset + size
+    record = struct.pack(
+        "<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, entries, entries, size, offset
+    )
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, record_offset, 1)
+    end = struct.pack(
+        "<4s4H2LH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0
+    )
+    return value[:record_offset] + record + locator + end
+
+
+def epub_alternate_member_name_bytes(
+    value: bytes, member: str, alternate: str
+) -> bytes:
+    """Give ``member``'s directory entry a Unicode Path field naming ``alternate``."""
+
+    entries, size, offset = _directory_span(value)
+    directory = bytearray(value[offset : offset + size])
+    raw = member.encode()
+    cursor = 0
+    for _ in range(entries):
+        name_length, extra_length = struct.unpack_from("<2H", directory, cursor + 28)
+        if bytes(directory[cursor + 46 : cursor + 46 + name_length]) == raw:
+            payload = struct.pack("<BL", 1, zlib.crc32(raw)) + alternate.encode()
+            field = struct.pack("<2H", 0x7075, len(payload)) + payload
+            position = cursor + 46 + name_length + extra_length
+            directory[position:position] = field
+            struct.pack_into("<H", directory, cursor + 30, extra_length + len(field))
+            break
+        cursor += _directory_entry_length(directory, cursor)
+    else:
+        raise AssertionError(member)
+    end = struct.pack(
+        "<4s4H2LH", b"PK\x05\x06", 0, 0, entries, entries, len(directory), offset, 0
+    )
+    return value[:offset] + bytes(directory) + end
+
+
 def epub_data_descriptor_bytes(
     *,
     descriptor_signature: bool = True,
@@ -1063,7 +1168,10 @@ __all__ = [
     "EPUB2_PACKAGE",
     "EPUB3_PACKAGE",
     "epub_data_descriptor_bytes",
+    "epub_alternate_directory_bytes",
+    "epub_alternate_member_name_bytes",
     "epub_bytes",
     "epub_zip64_bytes",
+    "epub_zip64_end_record_bytes",
     "MATERIALIZED_RECIPES",
 ]

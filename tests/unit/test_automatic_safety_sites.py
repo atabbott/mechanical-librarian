@@ -373,7 +373,8 @@ def test_field_sites_check_their_declared_sets(
             assert _mismatches(site, connection, own, acts, held) == [], site
     assert {site: _edges(connection, acts) for site, acts in planned.items()} == {
         "authority_current": ["acts", "refuses", "acts"],
-        "deferred": ["acts", "refuses", "acts"],
+        # Paused holds the plan whatever its category document says.
+        "deferred": ["acts", "refuses", "refuses"],
         "claim": ["refuses", "MetadataReportError", "JSONDecodeError"],
     }
 

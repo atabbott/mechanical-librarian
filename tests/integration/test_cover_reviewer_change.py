@@ -33,7 +33,11 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    refresh_preparation_work,
+)
 from mechanical_librarian.application import review_pipeline
+from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.application.review_application import (
     compose_review_application,
@@ -49,6 +53,7 @@ from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.reviewer_answer_volume import (
     ITEMS,
     KEY,
+    PRODUCER,
     _report,
     _Reviewer,
     _Volume,
@@ -86,6 +91,10 @@ class _Library(_Volume):
     # How many more cover requests each see a reviewer save to a new model
     # before they are answered.
     interrupts: int = 0
+    # Whether Audiobookshelf no longer lists the library, as after it was
+    # deleted and added again under a new id: each discovery is held as a
+    # connection condition.
+    library_gone: bool = False
 
     def access(
         self, repository: SQLiteMetadataReportRepository
@@ -172,6 +181,12 @@ class _Library(_Volume):
             pipeline.request(
                 "primary", "ebooks", trigger=PreparationTrigger.MANUAL_SCAN
             )
+        if self.library_gone:
+
+            def gone(*_args: Any) -> Any:
+                raise TargetConnectionError("unavailable")
+
+            cast(Any, pipeline)._discover = gone
         return pipeline
 
     def comparisons(self) -> list[tuple[str, str, str | None, str, int]]:
@@ -380,6 +395,199 @@ def test_a_failed_cover_answer_is_asked_again_after_a_save_or_scan_now(
     assert library.asked() == 0
 
 
+def test_each_scan_now_scans_a_library_whose_cover_answer_keeps_failing(
+    library: _Library,
+) -> None:
+    """Scan now on a library at rest is a fresh scan, however often a failed
+    cover answer it asks again fails again. Making that answer due opens the
+    closed scan to project the work, and the request once read the scan as
+    running: each press added a rediscovery to the earlier run's three, and
+    the third ended the scan with a Preparation enrollment the table refuses,
+    which stopped preparation for good, a restart included.
+
+    Negative control: with the scan read after `make_failed_cover_answers_due`
+    in `_request_review_scan_unpaused`, the first press leaves the scan queued
+    for a rediscovery counted on the earlier run's, and without the
+    `_adopt_enrollment_states` fix a later press stops preparation."""
+    _failed_twice(library)
+    for _press in range(5):
+        library.read(scan_now=True)
+        assert library.asked() == 2
+        with sqlite3.connect(library.database) as connection:
+            assert connection.execute(
+                "SELECT state,rescan_requested,refresh_count "
+                "FROM review_preparation_scans"
+            ).fetchall() == [("completed", 0, 1)]
+            assert connection.execute(
+                "SELECT state,total FROM review_preparation_presentation "
+                "WHERE row_id='run'"
+            ).fetchone() == ("completed_clean", 2)
+    assert [row[3:] for row in library.comparisons()] == [
+        ("failed", 7),
+        ("failed", 7),
+    ]
+
+
+def test_scan_now_while_a_rescan_waits_on_a_missing_library_keeps_the_store(
+    library: _Library,
+) -> None:
+    """Scan now asks each failed cover answer again by putting its work back
+    in the queue. When the run that shows those works is still open, here
+    because its rescan found the library gone from Audiobookshelf (deleted
+    and added again under a new id), Preparation's rows for the works follow
+    them back to the queue. They once kept saying complete: the store
+    refused the mismatch at the next start, so the service could not start
+    and the owner could not reach Settings to correct the library id.
+
+    Negative control: without the no-trigger branch of
+    `requeue_projection_work` (main's function before this fix), the open
+    after Scan now fails with "database is unavailable or incompatible"."""
+    _failed_twice(library)
+    library.now += 60
+    # A reviewer save's requeue opens a run over both works; the read's own
+    # request then asks for a rescan, which finds the library gone once the
+    # works are complete.
+    repository = open_repository(library.database)
+    try:
+        connection = repository._connection
+        rows = connection.execute(
+            "SELECT work_id,scan_id FROM review_preparation_work ORDER BY work_id"
+        ).fetchall()
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(
+            connection, rows, library.now, PreparationTrigger.REVIEWER_CHANGED
+        )
+        connection.execute("COMMIT")
+    finally:
+        repository.close()
+    library.now += 60
+    library.library_gone = True
+    library.read()
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT state FROM review_preparation_scans"
+        ).fetchall() == [("queued",)]
+        assert connection.execute(
+            "SELECT cycle_state FROM review_preparation_presentation "
+            "WHERE row_kind='enrollment'"
+        ).fetchall() == [("queued",)]
+        assert connection.execute(
+            "SELECT current_work_state FROM review_preparation_presentation "
+            "WHERE row_kind='work'"
+        ).fetchall() == [("complete",), ("complete",)]
+
+    library.now += 60
+    repository = open_repository(library.database)
+    try:
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "lib-1",
+            PRODUCER,
+            library.now,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+    finally:
+        repository.close()
+
+    reopened = open_repository(library.database)
+    try:
+        assert (
+            reopened._connection.execute(
+                "SELECT w.state,p.current_work_state,p.work_outcome "
+                "FROM review_preparation_work w JOIN review_preparation_presentation p "
+                "ON p.work_id=w.work_id ORDER BY w.work_id"
+            ).fetchall()
+            == [("queued", "queued", "ready")] * 2
+        )
+    finally:
+        reopened.close()
+    # Once Audiobookshelf lists the library again, the works are prepared
+    # and their failed cover answers asked again.
+    library.library_gone = False
+    library.covers_fail = False
+    library.read()
+    assert library.asked() == 2
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
+
+
+def _copied_store(library: _Library, copy: Path) -> None:
+    """Copy the store as a stop at this moment leaves it."""
+    source = sqlite3.connect(library.database)
+    target = sqlite3.connect(copy)
+    try:
+        source.backup(target)
+    finally:
+        source.close()
+        target.close()
+
+
+@pytest.mark.parametrize("press", ["resume", "scan_now"])
+def test_a_requeue_with_no_trigger_while_a_run_prepares_keeps_the_store(
+    library: _Library, tmp_path: Path, press: str
+) -> None:
+    """Resume, or a Scan now in the second a book finished, puts a book the
+    open run has just completed back in the queue with no trigger. The
+    stored run keeps the outcome the book reached as its recovery high
+    water, so a stop at that moment leaves a store the next start opens.
+
+    Negative control: with the `mark_preparation_recovery` loop dropped from
+    `requeue_projection_work`, the copy is refused as "database is
+    unavailable or incompatible"; on main before this change it was too."""
+    copy = tmp_path / "copy" / library.database.name
+    copy.parent.mkdir(mode=0o700)
+    calls = 0
+
+    def during() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # The first cover is being compared; wait for the second, when
+            # the first book is complete under the open run.
+            library.during = during
+            return
+        if press == "resume":
+            library.now += 60
+            connection = sqlite3.connect(library.database, isolation_level=None)
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                for (case,) in connection.execute(
+                    "SELECT review_case_id FROM review_preparation_work "
+                    "WHERE state='complete'"
+                ).fetchall():
+                    review_preparation.requeue_case_projection(
+                        connection, case, library.now
+                    )
+                connection.execute("COMMIT")
+            finally:
+                connection.close()
+        else:
+            assert library._live is not None
+            library._live.request_review_scan(
+                "primary",
+                "ebooks",
+                "lib-1",
+                PRODUCER,
+                library.now,
+                trigger=PreparationTrigger.MANUAL_SCAN,
+            )
+        _copied_store(library, copy)
+
+    library.covers_fail = True
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.during = during
+    library.read(saved=True)
+    assert calls == 2
+    open_repository(copy).close()
+    # The live store goes on to finish preparing.
+    library.covers_fail = False
+    library.read()
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT state FROM review_preparation_work"
+        ).fetchall() == [("complete",), ("complete",)]
+
+
 def _queue(library: _Library) -> None:
     """Queue each current case's projection again with no trigger, as
     Resume's request does (`requeue_case_projection`)."""
@@ -400,6 +608,91 @@ def _resume(library: _Library) -> None:
     """Queue each current case's projection again, as Resume does, and read."""
     _queue(library)
     library.read()
+
+
+def test_a_triggered_requeue_opens_the_cycle_of_a_scan_now_on_a_reopened_scan(
+    library: _Library,
+) -> None:
+    """A Scan now made while Resume's requeue has the closed scan open again
+    under a finished run is enrolled with only its pending cycle; a reviewer
+    save's requeue then opens that cycle for the projections it shows,
+    instead of refusing the save's comparison request, and a further press
+    within that second is the same request again.
+
+    Negative control: with the enrollment's `cycle_id` alone read in
+    `reopen_preparation_projection`, the requeue fails the presentation
+    table's CHECK constraint; without the same-cycle return in
+    `accept_preparation_trigger`, the further press fails it."""
+    _queue(library)
+    repository = open_repository(library.database)
+    try:
+        connection = repository._connection
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "lib-1",
+            PRODUCER,
+            library.now,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+        assert connection.execute(
+            "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+            "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+        ).fetchall() == [(1, 0, "queued")]
+        rows = connection.execute(
+            "SELECT work_id,scan_id FROM review_preparation_work ORDER BY work_id"
+        ).fetchall()
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(
+            connection, rows, library.now, PreparationTrigger.REVIEWER_CHANGED
+        )
+        connection.execute("COMMIT")
+        assert connection.execute(
+            "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+            "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+        ).fetchall() == [(0, 1, "processing")]
+        # A second press in the same second is the same request again.
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "lib-1",
+            PRODUCER,
+            library.now,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+    finally:
+        repository.close()
+    library.read()
+    assert library.triggers() == [("manual_scan", 1), ("reviewer_changed", 1)]
+
+
+def test_scan_now_scans_a_library_whose_closed_scan_resume_opened_again(
+    library: _Library,
+) -> None:
+    """Scan now made while Resume's requeue has a closed scan open again to
+    project its works scans the library, though the run that closed it had
+    rediscovered it three times: that run ended, and the reopened scan has
+    made no rediscovery of its own, so the owner's request is not counted
+    against the earlier run's (#2062). The press was absorbed: the scan
+    completed with no discovery of the library.
+
+    Negative control: with `refresh_count=0` dropped from
+    `_REOPEN_LATEST_SCAN_SQL`, the scan completes when its projections are
+    done, with no discovery queued."""
+    with sqlite3.connect(library.database) as connection:
+        # The closed run rediscovered the library three times.
+        connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    library.now += 60
+    _queue(library)
+    library.read(scan_now=True)
+    scan = "SELECT state,rescan_requested,refresh_count FROM review_preparation_scans"
+    with sqlite3.connect(library.database) as connection:
+        # The projections done, the scan is queued to discover the library.
+        assert connection.execute(scan).fetchall() == [("queued", 0, 0)]
+    library.read()
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(scan).fetchall() == [("completed", 0, 1)]
+    assert library.triggers() == [("manual_scan", 1)]
 
 
 def test_a_requeue_asks_a_failed_cover_answer_only_when_it_is_due(
@@ -547,6 +840,40 @@ def test_scan_now_asks_once_though_the_projection_then_fails(
     library.now += _HOUR
     library.read()
     assert library.asked() == 2
+
+
+def test_a_store_whose_closed_scan_ran_again_without_a_trigger_opens(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reviewer save whose projections fail once leaves its run finished
+    with failures; an hour on, the retry reopens the closed scan with no
+    trigger and closes it again in the same state, the works now complete.
+    The finished cycle Preparation shows is history from then on, so its
+    works may differ from the authoritative ones, and the store still opens
+    and reads.
+
+    Negative control: with `_enrollment_updated_at < scan_updated_at`
+    dropped from `validate_preparation_presentation`, the next open refuses
+    the store as incompatible."""
+    persist = SQLiteMetadataReportRepository.persist_shadow_outcome
+    failed: set[str] = set()
+
+    def fail_once(self: Any, review_case_id: str, *args: Any, **kwargs: Any) -> Any:
+        if review_case_id not in failed:
+            failed.add(review_case_id)
+            raise sqlite3.OperationalError("synthetic projection failure")
+        return persist(self, review_case_id, *args, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "persist_shadow_outcome", fail_once
+    )
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    assert library.read(saved=True) == 2
+    library.now += _HOUR
+    library.read()
+    library.now += _HOUR
+    library.read()
+    assert library.triggers() == [("reviewer_changed", 1)]
 
 
 def test_scan_now_while_a_projection_runs_past_its_comparison_asks_next(
@@ -1013,3 +1340,54 @@ def test_a_stored_proposal_that_fails_validation_ends_the_request_unchanged(
         assert connection.execute(
             "SELECT DISTINCT stage,state FROM review_preparation_work"
         ).fetchall() == [("complete", "complete")]
+
+
+def test_each_due_delayed_work_a_claim_promotes_keeps_its_row_true(
+    library: _Library,
+) -> None:
+    """A claim promotes every due delayed work to the queue and runs one.
+    Each promoted work's Preparation row follows it, so a stop after that
+    claim leaves a store the next start opens.
+
+    Negative control: with the `refresh_preparation_work` loop dropped from
+    the promotion in `claim_review_pipeline_action`, the reopen fails with
+    "database is unavailable or incompatible"."""
+    library.now += 60
+    repository = open_repository(library.database)
+    try:
+        connection = repository._connection
+        rows = connection.execute(
+            "SELECT work_id,scan_id FROM review_preparation_work ORDER BY work_id"
+        ).fetchall()
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(
+            connection, rows, library.now, PreparationTrigger.REVIEWER_CHANGED
+        )
+        # As a projection's retry leaves both: delayed, due, and shown so.
+        connection.execute(
+            "UPDATE review_preparation_work SET state='delayed',retry_not_before=?",
+            (library.now,),
+        )
+        for work_id, _scan_id in rows:
+            refresh_preparation_work(connection, work_id, library.now)
+        connection.execute("COMMIT")
+    finally:
+        repository.close()
+    library.now += 60
+    repository = open_repository(library.database)
+    try:
+        action = repository.claim_review_pipeline_action(library.now)
+        assert action is not None and action.stage == "projection"
+    finally:
+        repository.close()
+    reopened = open_repository(library.database)
+    try:
+        assert sorted(
+            reopened._connection.execute(
+                "SELECT w.state,p.current_work_state "
+                "FROM review_preparation_work w JOIN review_preparation_presentation p "
+                "ON p.work_id=w.work_id"
+            ).fetchall()
+        ) == [("queued", "queued"), ("running", "running")]
+    finally:
+        reopened.close()

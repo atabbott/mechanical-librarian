@@ -426,6 +426,8 @@ def _target_work_report(
     *,
     target_authors: tuple[str, ...] | None = ("Mick Herron",),
     additional_local_claims: tuple[LocalClaim, ...] = (),
+    target_genres: tuple[str, ...] | None = None,
+    target_tags: tuple[str, ...] | None = None,
 ) -> MetadataReport:
     fields = _fields(
         "Real Tigers",
@@ -439,8 +441,14 @@ def _target_work_report(
             TargetFieldState.MISSING,
         ),
         series=TargetField(TargetDestination.SERIES, TargetFieldState.MISSING),
-        genres=TargetField(TargetDestination.GENRES, TargetFieldState.MISSING),
-        tags=TargetField(TargetDestination.TAGS, TargetFieldState.MISSING),
+        genres=TargetField(TargetDestination.GENRES, TargetFieldState.MISSING)
+        if target_genres is None
+        else TargetField(
+            TargetDestination.GENRES, TargetFieldState.VALUE, target_genres
+        ),
+        tags=TargetField(TargetDestination.TAGS, TargetFieldState.MISSING)
+        if target_tags is None
+        else TargetField(TargetDestination.TAGS, TargetFieldState.VALUE, target_tags),
     )
     local_isbns = (
         _local_isbn("0306406152", "valid_isbn_10"),

@@ -75,6 +75,15 @@ digest of its address, never the address, a header or the contact email. No
 report, diagnostic or support bundle reads it, and the covers kept longest ago
 are removed past 8 GiB.
 
+**Activity facts.** `/data/private/activity-facts.sqlite` keeps each event
+Activity shows, rendered, with its search text, and digests of the rows it was
+rendered from ([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md)).
+It holds titles, values and descriptions from the owner's library that the
+application database already holds, so it is private like the reports. It is
+created owner-only, no report, diagnostic or support bundle reads it, and it
+needs no backup: a restored copy is checked like any other, or discarded and
+built again from the application database.
+
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
 evidence references, hashed correlation groups and fixed codes already
@@ -170,13 +179,19 @@ When an automatic switch replaces a cover that was already there, that
 original is also kept so it can be put back (#1363). The plan's recovery copy
 must hash to the plan's own pre-value; it is bound to the plan in an
 append-only record and then kept under its SHA-256 in an owner-only
-`retained-covers` directory beside the recovery directory. The directory holds
-at most 2,000 originals or 2 GiB. When it is full, nothing older is dropped:
-a switch that would need room is suggested instead, and a write that races to
-a full store stops and writes nothing. If the write ends any way
-other than verified, or a newer switch pushes it off the list of the most
-recent 1,000 switches, a persisted, retryable obligation removes the copy,
-queued in the same transaction as that change. A retained original is never
+`retained-covers` directory beside the recovery directory. A switch needs
+room in the directory: fewer than 2,000 originals and under 2 GiB, counting
+originals that can still be put back, writes in progress and removals that ran
+out of attempts. Without room, nothing older is dropped: the switch is
+suggested instead. The directory itself refuses a write past 4,000 originals
+or 4 GiB, and that write stops and writes nothing. The list of automatic
+switches keeps the originals of the most recent 1,000, within 1.5 GiB, newest
+first. If the write ends any way other than verified, or a newer switch pushes
+it past either limit, a persisted obligation removes the copy, queued in the
+same transaction as that change. A removal that fails three times in a row is
+tried again once a day. While a restore point is kept, it holds back only the
+originals its copy can still put back, and a released original it holds takes
+no room. A retained original is never
 exported, logged, offered as a download or sent to a reviewer, and its path
 appears nowhere. While a copy is retained, the owner sees the replaced cover's
 stored preview in Covers and on the book page and can put it back, which
@@ -276,12 +291,12 @@ All owner surfaces need a session and are `private, no-store`.
   recovery bytes and retained originals are excluded.
 
 The process also keeps validated documents in memory to serve these reads:
-up to 64 MiB of Activity facts, report text bounded at 48 Mi characters,
-case, proposal and outcome text and evaluations bounded at 8 Mi characters,
-browse documents and up to 16,384 cover currentness documents.
-They are never persisted and disappear with the process
-([ADR-0082](decisions/0082-runtime-activity-facts.md),
-[ADR-0083](decisions/0083-validated-browse-document-reuse.md)).
+report text bounded at 48 Mi characters, case, proposal and outcome text and
+evaluations bounded at 8 Mi characters, browse documents and up to 16,384
+cover currentness documents. They are never persisted and disappear with the
+process ([ADR-0083](decisions/0083-validated-browse-document-reuse.md)).
+Activity's facts are kept in their own file instead
+([What is retained](#what-is-retained)).
 
 ## Contributor workbench
 

@@ -182,7 +182,7 @@ and draining; lease, recovery, worker-count and publication authority are unchan
 
 ## Amendment: the open case is read first, and the next one ahead (#2117)
 
-Status: proposed (#2117)
+Status: accepted (accepted by the owner on 2026-12-24) (#2117)
 
 The Library route starts the selected case's detail read before its collection
 reads; appearance and preparation still start independently. A case read names

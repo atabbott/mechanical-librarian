@@ -9,6 +9,7 @@ import sys
 import threading
 from dataclasses import dataclass
 
+from mechanical_librarian.adapters.child_confinement import protect_spawning_process
 from mechanical_librarian.adapters.evidence_extractors.process import (
     _STDOUT_LIMIT,
     _minimal_environment,
@@ -106,6 +107,7 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
             },
             separators=(",", ":"),
         ).encode()
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,

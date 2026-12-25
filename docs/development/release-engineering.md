@@ -23,6 +23,30 @@ and the rules for persisted state are in
 - Ship the `AGPL-3.0-or-later` licence and required third-party notices with
   every distribution.
 
+## Release bundle
+
+Each release carries a bundle beside its image, written by
+`scripts/assemble_release_bundle.py` for the published image digest:
+`mechanical-librarian-X.Y.Z-bundle.tar.gz` and its `SHA256SUMS` line. The
+tarball holds this repository's `compose.yaml` with only its build replaced by
+that digest, the bootstrap example, the install notes from `release/INSTALL.md`
+and the licences. It also holds the image's third-party notices, under
+`LICENSES/`, from the folder given with `--licences-from`. The same inputs and
+`SOURCE_DATE_EPOCH` give the same bytes with the same Python and zlib.
+
+`scripts/check_fresh_install.py --image <local image>` copies the notices out
+of the image to build the bundle and installs it on the Docker host it runs
+on, running the install notes' commands in an empty folder, against a
+throwaway Audiobookshelf at the oldest supported version. It completes setup
+with no metadata source or reviewer, so nothing is sent to a source or an AI
+service, and prints a JSON verdict: the book was prepared and nothing was
+written, health answers, the container runs with Compose's hardening, the
+install notes' port override replaces the supplied binding, and the running
+image's licence files, notices included, equal the bundle's. It needs root, a
+free `127.0.0.1:8080` and Docker's containerd image store, and removes what
+it created, also when stopped with SIGTERM, except the pulled Audiobookshelf
+image.
+
 ## Upgrades
 
 Once a release supports upgrades, an upgrade validates the current schema and

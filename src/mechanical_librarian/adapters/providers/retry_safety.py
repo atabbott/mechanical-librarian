@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from dataclasses import fields
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from typing import Callable, TypeVar
@@ -36,8 +37,29 @@ _SAFE_OS_ERRNOS = frozenset(
 _Result = TypeVar("_Result")
 
 
+_MAX_PACING_COST = 10
+
+IN_REQUEST_RETRY_AFTER_SECONDS = 60
+"""The longest `Retry-After` a request waits out before asking again."""
+
+_MAX_RETRY_AFTER_SECONDS = 86_400
+# The failures a source's `Retry-After` can be held for: a 429's and a 503's.
+_RETRY_AFTER_KINDS = frozenset({"rate_limited", "transient"})
+
+
+def _pacing_cost(cost: int) -> int:
+    if type(cost) is not int or not 1 <= cost <= _MAX_PACING_COST:
+        raise ValueError("provider pacing cost is invalid")
+    return cost
+
+
 class ProviderRequestPacer:
-    """Serialize request starts behind one shared provider-authority clock."""
+    """Serialize request starts behind one shared provider-authority clock.
+
+    A request of cost n holds the next start for n intervals, so a source
+    that counts some requests as several (Hardcover counts each top-level
+    GraphQL field) is asked no faster than its per-minute limit allows.
+    """
 
     def __init__(
         self,
@@ -55,9 +77,54 @@ class ProviderRequestPacer:
         self._minimum_interval_seconds = float(minimum_interval_seconds)
         self._clock = clock
         self._sleep = sleep
-        self._last_start: float | None = None
+        self._next_start: float | None = None
         self._burst_until: float | None = None
+        self._retry_after_until: dict[str, float] = {}
         self._lock = threading.Lock()
+
+    def note_retry_after(self, seconds: float, *, kind: str) -> None:
+        """Remember how long the source last asked to be left alone.
+
+        `kind` names the failure the source answered with: "rate_limited" for
+        a 429, "transient" for a 503, so recovery gives each hold only to a
+        failure of its own kind. Only recovery reads this; it never holds a
+        request start. The source's newest answer of a kind replaces the
+        earlier one, as `Retry-After` belongs to the response it came with.
+        """
+        if (
+            kind not in _RETRY_AFTER_KINDS
+            or type(seconds) not in {int, float}
+            or isinstance(seconds, bool)
+            or not 0 < seconds <= _MAX_RETRY_AFTER_SECONDS
+        ):
+            raise ValueError("provider retry-after hold is invalid")
+        with self._lock:
+            self._retry_after_until[kind] = self._clock() + seconds
+
+    def clear_retry_after(self, kind: str | None = None) -> None:
+        """Forget the hold of `kind`, or every hold when `kind` is None.
+
+        A later answer that names no long wait, or a response that succeeds,
+        leaves recovery on its own schedule.
+        """
+        if kind is not None and kind not in _RETRY_AFTER_KINDS:
+            raise ValueError("provider retry-after hold is invalid")
+        with self._lock:
+            if kind is None:
+                self._retry_after_until.clear()
+            else:
+                self._retry_after_until.pop(kind, None)
+
+    def retry_after_remaining(self, kind: str) -> int | None:
+        """Return whole seconds left on the noted hold of `kind`, or None."""
+        if kind not in _RETRY_AFTER_KINDS:
+            raise ValueError("provider retry-after hold is invalid")
+        with self._lock:
+            until = self._retry_after_until.get(kind)
+            if until is None:
+                return None
+            remaining = math.ceil(until - self._clock())
+            return remaining if remaining >= 1 else None
 
     def hold_burst(self, seconds: float) -> None:
         """Extend an observed burst window; only an actual response may arm it."""
@@ -75,7 +142,8 @@ class ProviderRequestPacer:
                 else max(0, math.ceil(self._burst_until - self._clock()))
             )
 
-    def wait(self, deadline: float | None = None) -> bool:
+    def wait(self, deadline: float | None = None, *, cost: int = 1) -> bool:
+        cost = _pacing_cost(cost)
         with self._lock:
             now = self._clock()
             if self._burst_until is not None and now < self._burst_until:
@@ -85,12 +153,7 @@ class ProviderRequestPacer:
                     retry_after=math.ceil(self._burst_until - now),
                 )
             delay = (
-                0.0
-                if self._last_start is None
-                else max(
-                    0.0,
-                    self._minimum_interval_seconds - (now - self._last_start),
-                )
+                0.0 if self._next_start is None else max(0.0, self._next_start - now)
             )
             if deadline is not None and now + delay >= deadline:
                 return False
@@ -99,8 +162,27 @@ class ProviderRequestPacer:
             now = self._clock()
             if deadline is not None and now >= deadline:
                 return False
-            self._last_start = now
+            self._next_start = now + self._minimum_interval_seconds * cost
             return True
+
+
+def pacer_retry_after(pacers: object) -> Callable[[str, str], int | None]:
+    """Read, by adapter name and kind, the `Retry-After` hold on one set of pacers.
+
+    `pacers` is a dataclass with one optional pacer field per adapter. An
+    adapter with no such field, or no pacer, has no hold.
+    """
+    names = frozenset(field.name for field in fields(pacers))  # type: ignore[arg-type]
+
+    def remaining(adapter: str, kind: str) -> int | None:
+        pacer = getattr(pacers, adapter) if adapter in names else None
+        return (
+            pacer.retry_after_remaining(kind)
+            if isinstance(pacer, ProviderRequestPacer)
+            else None
+        )
+
+    return remaining
 
 
 class _DiscoveryRequestLedger:
@@ -332,8 +414,15 @@ def transient_transport_failure(error: BaseException) -> str | None:
     return category if any(_is_safe_cause(cause) for cause in causes) else None
 
 
-def bounded_retry_after(value: str | None, *, now: float) -> float | None:
-    """Return a valid Retry-After delay bounded to one minute."""
+def retry_after_seconds(value: str | None, *, now: float) -> float | None:
+    """Return a valid `Retry-After` delay, clamped to one day.
+
+    The value is ASCII digits or a canonical HTTP-date; a date is rounded up
+    to whole seconds so the source is never asked early. A wait longer than a
+    day reads as a day, so the source is still left alone rather than asked
+    again within seconds (#2432). A date earlier than now, or anything
+    malformed, names no delay.
+    """
 
     if value is None or type(value) is not str or len(value) > 64:
         return None
@@ -341,20 +430,22 @@ def bounded_retry_after(value: str | None, *, now: float) -> float | None:
     if not normalized:
         return None
     if normalized.isascii() and normalized.isdigit():
-        if len(normalized) > 2:
-            return None
-        seconds: float = int(normalized)
-        return float(seconds) if seconds <= 60 else None
+        # A long run of digits is a wait past a day whatever its value; the
+        # 64-character bound above keeps the conversion small.
+        return float(min(int(normalized), _MAX_RETRY_AFTER_SECONDS))
     try:
         parsed = datetime.strptime(normalized, "%a, %d %b %Y %H:%M:%S GMT").replace(
             tzinfo=timezone.utc
         )
         if format_datetime(parsed, usegmt=True) != normalized:
             return None
-        seconds = parsed.timestamp() - now
+        remaining = parsed.timestamp() - now
     except (OverflowError, ValueError):
         return None
-    return seconds if 0.0 <= seconds <= 60.0 else None
+    if not math.isfinite(remaining) or remaining < 0.0:
+        return None
+    rounded = math.ceil(remaining)
+    return float(min(rounded, _MAX_RETRY_AFTER_SECONDS))
 
 
 def bounded_attempt_elapsed(started: float, finished: float) -> float:
@@ -404,6 +495,8 @@ __all__ = [
     "_DiscoveryRequestLedger",
     "ProviderFailure",
     "bounded_attempt_elapsed",
-    "bounded_retry_after",
+    "pacer_retry_after",
+    "IN_REQUEST_RETRY_AFTER_SECONDS",
+    "retry_after_seconds",
     "transient_transport_failure",
 ]

@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -38,6 +39,10 @@ from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -69,6 +74,7 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.integration.test_regeneration_notice import _confirmed_start
 from tests.support.close_recordings import (
     _own_cover_beside,
     cover_library,
@@ -79,6 +85,8 @@ from tests.support.description_advice import _prepared, _preserved_description_r
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
+from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
 from tests.support.set_aside import set_aside_of_each_kind
@@ -955,6 +963,46 @@ def test_upgrade_notice_after_a_start_that_set_aside_work(
     _expect_wire("get-upgrade-notice-set-aside", capture, {})
 
 
+def test_upgrade_notice_after_a_start_that_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2156: the notice after the owner confirmed a start whose ledger
+    migration reset two test tables, in its step's words."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+    shutil.copyfile(LEDGER_FIXTURE, path)
+    path.chmod(0o600)
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=("cover_taste_profile_versions", "cover_taste_builds"),
+            reset_words=(
+                "the test shelf and its labels",
+                "notes you made on test items",
+            ),
+        ),
+        current=current + 1,
+    )
+    _confirmed_start(path, 1_700_000_000)
+    repository = open_repository(path, cross_thread=True)
+    try:
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/upgrade-notice")
+    finally:
+        repository.close()
+    body = cast("dict[str, Any]", capture[3])["notice"]
+    assert body["reset"] == [
+        "the test shelf and its labels",
+        "notes you made on test items",
+    ]
+    _expect_wire("get-upgrade-notice-reset", capture, {})
+
+
 def test_restore_point(tmp_path: Path) -> None:
     """#2164: the read while `regenerate-derived` keeps a restore point, and
     the day the server deletes it (#2187), from a fixed file time."""
@@ -1022,3 +1070,12 @@ def test_covers_while_the_recording_is_not_admitted(
             live.call("GET", f"/api/v1/review-cases/{case}"),
             {},
         )
+        # Covers agrees with the opened work: a cover its comparison does not
+        # recommend is listed under Choose, not "Switch suggested" (#2281).
+        if slug == "missing-cover":
+            covers = live.call("GET", "/api/v1/covers")
+            groups = {
+                item["review_case_id"]: item["group"] for item in covers[3]["items"]
+            }
+            assert groups[case] == "choice"
+            _expect_wire("get-covers-unadmitted-recording-missing-cover", covers, {})

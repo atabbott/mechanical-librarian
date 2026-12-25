@@ -107,7 +107,9 @@ class _Readers:
             sqlite3.connect(path, check_same_thread=False) for _ in range(2)
         ]
         history = SQLiteMetadataReportRepository(self.connections[0])
-        history.configure_activity_page_reader(ActivityFactStore())
+        history.configure_activity_page_reader(
+            ActivityFactStore(path.with_name("activity-facts.sqlite"))
+        )
         permissions = SQLiteMetadataReportRepository(self.connections[1])
         permissions.configure_activity_page_reader()
         self.history_repository = history
@@ -226,9 +228,10 @@ def test_the_consent_read_takes_no_activity_history_step(
         monkeypatch.setattr(activity, name, touched)
     monkeypatch.setattr(ActivityFactStore, "refresh", touched)
     facts = value.history_repository._field_effect_activity._activity_facts
-    assert facts is not None and facts.snapshot() is None
+    # The fact file is opened at the first refresh, which never comes.
+    assert facts is not None and facts.contents() is None
     assert value.history.activity_consent() == expected
-    assert facts.snapshot() is None
+    assert facts.contents() is None
     # The same guard stops Activity's own page, so it is not vacuous.
     with pytest.raises(AssertionError, match="touched Activity history"):
         value.history.activity()

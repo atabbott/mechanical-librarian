@@ -32,8 +32,12 @@ __all__ = [
     "PipelineAction",
     "PipelineProgress",
     "ReviewPipelineClaimContention",
+    "ReviewPipelineDraining",
+    "ReviewSuccessorAwaitingDiscovery",
+    "ReviewSuccessorHeld",
     "ReviewPipelineError",
     "ReviewPipelineGuardContention",
+    "ReviewPipelineScanRequestContention",
     "ReviewPipelineRepository",
     "ReviewPreparationPipeline",
     "ReviewPreparationSupervisor",
@@ -54,6 +58,13 @@ _STAGES = (
 )
 
 _COOPERATIVE_ACTION_DWELL_SECONDS = 0.01
+# How long a recovery successor waits, and how often it looks, while the other
+# preparation lane settles the staged work it claimed first (#2301). Past the
+# wait the retry is not complete. The recovery member's lease is renewed every
+# few seconds while it waits, well inside the store's lease.
+_SUCCESSOR_HANDOVER_SECONDS = 300.0
+_SUCCESSOR_HANDOVER_DWELL_SECONDS = 0.25
+_SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS = 5.0
 
 # Seconds from an unavailable connection's last change to its next automatic
 # check, by how many automatic checks this process has made; the last repeats
@@ -122,11 +133,65 @@ class ReviewPipelineGuardContention(ReviewPipelineError):
         super().__init__("contention")
 
 
+class ReviewPipelineScanRequestContention(ReviewPipelineError):
+    """A scan request lost the database writer lock and changed nothing.
+
+    A repository raises this only once the request's transaction has rolled
+    back and released its scope, so the stored scans are exactly as they were.
+    The scheduler asks again on its next pass instead of latching for
+    recovery (#2463); any other caller sees an ordinary refused request.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("contention")
+
+
+class ReviewSuccessorHeld(ReviewPipelineError):
+    """A staged successor cannot run yet, though nothing about it failed.
+
+    This lane holds no claim, and the staged work stays where it is, so the
+    recovery member is held rather than settled (#2301).
+    """
+
+
+class ReviewPipelineDraining(ReviewSuccessorHeld):
+    """The pipeline stopped admitting claims before a staged successor finished.
+
+    The staged work stays queued at the stage it reached, or still with the
+    other lane, until claims are admitted again or the next process starts.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("draining")
+
+
+class ReviewSuccessorAwaitingDiscovery(ReviewSuccessorHeld):
+    """A staged successor joined a scan whose discovery has not finished.
+
+    Work is claimed only under a processing scan, so the successor waits for
+    the other lane's discovery to end.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("discovering")
+
+
 def _log_claim_contention() -> None:
     """Record one value-free claim or guard retry; a failing sink cannot stop the lane."""
     try:
         sys.stderr.write(
             '{"code":"contention","event":"preparation_claim_contended",'
+            '"level":"warning"}\n'
+        )
+    except Exception:
+        pass
+
+
+def _log_scan_request_contention() -> None:
+    """Record one value-free scheduled scan request retry; a failing sink cannot stop the lane."""
+    try:
+        sys.stderr.write(
+            '{"code":"contention","event":"preparation_scan_request_contended",'
             '"level":"warning"}\n'
         )
     except Exception:
@@ -710,6 +775,7 @@ class ReviewPipelineRepository(Protocol):
     ) -> PipelineAction | None: ...
     def provider_retry_work_id(self, report_id: str) -> str: ...
     def provider_retry_complete(self, report_id: str) -> bool: ...
+    def provider_retry_awaits_discovery(self, work_id: str) -> bool: ...
     def completed_provider_retry_successor(
         self, source_report_id: str
     ) -> str | None: ...
@@ -868,6 +934,9 @@ class ReviewPreparationPipeline:
         self._cooperative_wait: Callable[[], None] = lambda: time.sleep(
             _COOPERATIVE_ACTION_DWELL_SECONDS
         )
+        self._handover_wait: Callable[[], None] = lambda: time.sleep(
+            _SUCCESSOR_HANDOVER_DWELL_SECONDS
+        )
         self._draining = threading.Event()
         self._claim_lock = threading.Lock()
         self._observation_lock = threading.RLock()
@@ -906,6 +975,15 @@ class ReviewPreparationPipeline:
     def _owned(self) -> PipelineAction | None:
         with self._owners_lock:
             return self._owners.get(threading.get_ident())
+
+    def _claimed_elsewhere(self, work_id: str) -> bool:
+        """Whether another thread of this process holds the work's claim."""
+        current = threading.get_ident()
+        with self._owners_lock:
+            return any(
+                owner != current and action.action_id == work_id
+                for owner, action in self._owners.items()
+            )
 
     def _owner_requires_recovery(self) -> bool:
         with self._owners_lock:
@@ -1411,7 +1489,17 @@ class ReviewPreparationPipeline:
     def run_recovery_successor(
         self, report_id: str, heartbeat: Callable[[], None] = lambda: None
     ) -> bool:
-        """Complete one staged successor through ordinary F22 stages."""
+        """Complete one staged successor through ordinary F22 stages.
+
+        The other lane keeps preparing meanwhile. It may hold the claim gate
+        when a stage here advances, which leaves the next stage queued
+        unclaimed, or claim the staged work itself, since the ordinary claim
+        takes it in discovery order. Neither is a failure: the work is claimed
+        again here, or the other lane is waited for while it settles the work
+        (#2301). Raises ``ReviewSuccessorHeld`` when claims stop first, or
+        while the scan it joined is still being discovered, so the staged
+        work is left for a later attempt.
+        """
         if not callable(heartbeat):
             raise ReviewPipelineError("state")
         heartbeat()
@@ -1421,27 +1509,58 @@ class ReviewPreparationPipeline:
                 self._own, self._publication_claim_guard
             )
             work_id = repository.provider_retry_work_id(report_id)
-            with self._claim_lock:
-                if self._draining.is_set():
+            # provider, proposal, admission and projection each run once; an
+            # empty claim is looked at again a few times.
+            stages, looks = 4, 4
+            handover_ends = time.monotonic() + _SUCCESSOR_HANDOVER_SECONDS
+            renewed = time.monotonic()
+            while True:
+                if self._claimed_elsewhere(work_id):
+                    if self._draining.is_set():
+                        raise ReviewPipelineDraining()
+                    now = time.monotonic()
+                    if now >= handover_ends:
+                        return False
+                    if now - renewed >= _SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS:
+                        heartbeat()
+                        renewed = now
+                    self._handover_wait()
+                    continue
+                if stages <= 0 or looks <= 0:
                     return False
-                action = repository.claim_review_pipeline_work(work_id, self._clock())
-                self._own(action)
-            if action is None:
-                return repository.provider_retry_complete(report_id)
-            for _index in range(4):
+                with self._claim_lock:
+                    if self._draining.is_set():
+                        raise ReviewPipelineDraining()
+                    action = repository.claim_review_pipeline_work(
+                        work_id, self._clock()
+                    )
+                    self._own(action)
                 if action is None:
-                    return False
-                heartbeat()
-                action = self._run_claimed_action(
-                    repository,
-                    action,
-                    claim_next=False,
-                    exact_next=True,
-                )
-                heartbeat()
-                if action is None:
-                    return repository.provider_retry_complete(report_id)
-            return False
+                    if repository.provider_retry_complete(report_id):
+                        return True
+                    if repository.provider_retry_awaits_discovery(work_id):
+                        # A rescan's discovery runs on the other lane and may
+                        # take longer than any wait here.
+                        raise ReviewSuccessorAwaitingDiscovery()
+                    # Failed, delayed or no longer claimable, or the other
+                    # lane let it go after this claim found it running: look
+                    # again, a few times.
+                    looks -= 1
+                    continue
+                # The stage graph bounds one claim's chain; the budget bounds
+                # how often a stage that failed and was delayed is claimed.
+                while action is not None:
+                    stages -= 1
+                    heartbeat()
+                    action = self._run_claimed_action(
+                        repository,
+                        action,
+                        claim_next=False,
+                        exact_next=True,
+                    )
+                    heartbeat()
+                if repository.provider_retry_complete(report_id):
+                    return True
         except Exception as error:
             owned = self._owned()
             if owned is not None and not self._owner_requires_recovery():
@@ -2318,7 +2437,17 @@ class ReviewPreparationSupervisor:
                         with self._scan_retry_lock:
                             count = self._scan_retries.get((connection, library), 0)
                             self._scan_retries[(connection, library)] = count + 1
-                    requested = self._pipeline.request(connection, library)
+                    try:
+                        requested = self._pipeline.request(connection, library)
+                    except ReviewPipelineScanRequestContention:
+                        # A writer held the lock and nothing changed, so the
+                        # next pass asks again (#2463).
+                        _log_scan_request_contention()
+                        if retrying:
+                            with self._scan_retry_lock:
+                                self._scan_retries[(connection, library)] = count
+                        next_schedule_at = now + 1
+                        break
                     if retrying and requested.state == "completed_with_failures":
                         # The first preparation of another library is still
                         # running, so nothing was scanned (`request`).
