@@ -108,6 +108,7 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
@@ -3867,7 +3868,8 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     another ledger format, needs a clean rebuild; a later format, which a
     newer build upgraded, names going back (#2152); an earlier one this
     build's migrations reach needs a regeneration; all three before any
-    object is compared; an altered ledger object refuses as today; another build's
+    object is compared; an altered or missing ledger object says the records
+    do not match this build (#2379); another build's
     derived partition, or browse facts folded under another Unicode version
     or rule list, needs a regeneration; the full comparison that follows
     refuses a planted or altered derived object as today.
@@ -3880,16 +3882,15 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     except (sqlite3.Error, UnicodeError) as error:
         # The first read parses the schema, so damage to it surfaces here.
         # Damage is not another build's database: it refuses as an altered
-        # ledger object does, never with the clean-rebuild line. SQLite's
-        # complaint quotes the damaged text, which need not be UTF-8.
+        # ledger object does (the owner's choice, 2026-12-25), never with the
+        # clean-rebuild line. SQLite's complaint quotes the damaged text,
+        # which need not be UTF-8.
         code = getattr(error, "sqlite_errorcode", None)
         if isinstance(error, UnicodeError) or (
             type(code) is int
             and code & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
         ):
-            raise MetadataReportError(
-                "database is unavailable or incompatible"
-            ) from error
+            raise LedgerAltered from error
         raise LedgerRebuildRequired from error
     if len(rows) != 1:
         raise LedgerRebuildRequired
@@ -3904,7 +3905,7 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
         raise LedgerRebuildRequired
     build = build_partition()
     if _missing_ledger_object(connection, build.ledger_objects):
-        raise MetadataReportError("database is unavailable or incompatible")
+        raise LedgerAltered
     if (
         type(version) is not int
         or version != DERIVED_VERSION

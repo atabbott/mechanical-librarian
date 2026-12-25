@@ -1649,6 +1649,27 @@ is needed; the notice's response is `upgrade-notice-v4`. A clock set back
 to the exact second the restored run finished is the one case the identity
 cannot tell apart.
 
+## Amendment: a start on an altered ledger exits with one line (#2379)
+
+- Status: accepted by the owner (2026-12-25).
+
+It amends the Startup table's row "an extra or altered ledger object |
+refuses, as today" and the sentence after the table, "except a clean
+rebuild's, which still exits with its message. Every other error keeps
+failing closed as it does today".
+
+A container start that meets a ledger table, index or trigger that is
+missing, or stored differently from what its ledger format expects (this
+build's format, or an earlier one this build migrates), still refuses
+before any write and changes nothing. It now raises
+`PersistedStateRefusal` like the other refusals, and the container exits
+with one line, the words `regenerate-derived` already uses for it: "The
+database's records do not match this build, so nothing was changed. Start
+the build that made it, or restore your backup of /data." It does not show
+the waiting page. An extra object on a ledger table is unchanged by this
+amendment. The owner decided this on 2026-12-24 (question 2 of the docs
+check).
+
 ## Amendment: the reset step is built before its first use (#2156)
 
 - Status: accepted (2026-12-24, the owner's own answer), as drafted. The

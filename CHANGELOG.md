@@ -1130,6 +1130,16 @@ brackets are GitHub issues.
 - **Derived regeneration required.** A field asked because its value was
   changed in Audiobookshelf is listed in Attention. Its question says
   `This value was changed in Audiobookshelf, so it is left to you.` (#2367).
+- A start on a database whose records were changed by hand or by another
+  tool no longer stops with a traceback. It says the records do not match
+  this build and nothing was changed, as `regenerate-derived` does. A start
+  that cannot read `/data/config.json`, or store mode's setup settings at
+  `/run/secrets/review-bootstrap.json`, also stops with one line (#2379).
+- `policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+  read their settings only from the `--config` file. Without that file, as
+  on a store-mode install, each now says it needs a configuration file,
+  names the path, says it runs only in file mode, and exits 3. They printed
+  "Review server failed safely." and exited 1 (#2386).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).

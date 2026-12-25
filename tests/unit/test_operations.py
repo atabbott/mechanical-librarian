@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -41,7 +41,12 @@ from mechanical_librarian.adapters.persistence.reviewer_answers import (
 )
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application import operations
+from mechanical_librarian.application.configuration import (
+    ConfigurationError,
+    ReviewBootstrapUnavailable,
+)
 from mechanical_librarian.application.metadata_report import (
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -81,6 +86,7 @@ from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import rewrite
 from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
 from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
+from tests.support.store_set_aside import _catalogue_earlier
 from tests.unit.test_identity_refused_retention import (
     PROVIDER,
     _candidate,
@@ -270,7 +276,7 @@ _START_CASES: list[tuple[str, Callable[[Path], None] | None, object]] = [
     (
         "altered_ledger_object",
         _sql("DROP TRIGGER owner_authored_descriptions_no_update"),
-        FirstBootError,
+        LedgerAltered,
     ),
     (
         "altered_derived_object",
@@ -312,8 +318,8 @@ def test_the_start_matrix(
     """Every start runs the upgrade first, in file and store mode: plain
     indexes are updated and the server starts as before; a start that cannot
     go ahead serves the waiting page instead, with the database unchanged and
-    no exit; a clean rebuild and an altered ledger object refuse as today
-    (#2163). A derived partition of another build and an earlier ledger are
+    no exit; a clean rebuild and an altered ledger object refuse with one line
+    (#2163, #2379). A derived partition of another build and an earlier ledger are
     regenerated and migrated, then served (#2155). The fake server opens the database as the real one does."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
@@ -337,15 +343,10 @@ def test_the_start_matrix(
         patch.object(container, "run_review_server", side_effect=server) as serve,
         patch.object(container, "serve_upgrade_waiting") as page,
     ):
-        if refusal is LedgerRebuildRequired:
+        if refusal in (LedgerRebuildRequired, LedgerAltered):
             with pytest.raises(SystemExit) as exited:
                 container.main([])
-            assert exited.value.code == str(LedgerRebuildRequired())
-        elif refusal is FirstBootError:
-            with pytest.raises(
-                FirstBootError if mode == "store" else MetadataReportError
-            ):
-                container.main([])
+            assert exited.value.code == str(cast(type[Exception], refusal)())
         else:
             container.main([])
     events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
@@ -545,6 +546,264 @@ def test_container_file_mode_prints_one_refusal_line_and_exits_1(
     ):
         container.main([])
     assert raised.value.code == str(refusal())
+
+
+_LEDGER_ALTERED = (
+    "The database's records do not match this build, so nothing was changed. "
+    "Start the build that made it, or restore your backup of /data."
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER TABLE owner_links ADD COLUMN planted TEXT",
+        "DROP TABLE owner_links",
+        "DROP TRIGGER owner_links_validate_insert",
+    ],
+    ids=["altered_table", "dropped_table", "dropped_trigger"],
+)
+def test_container_start_on_an_altered_ledger_prints_one_line_and_changes_nothing(
+    tmp_path: Path, change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A start on a database whose ledger was altered by hand stops with the
+    line regenerate-derived prints for it, not a traceback (#2379), before
+    a companion store of another schema is moved aside."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    _claimed(database)
+    connection = sqlite3.connect(database)
+    try:
+        connection.executescript(change)
+    finally:
+        connection.close()
+    catalogue = root / "catalogue.sqlite3"
+    _catalogue_earlier(catalogue)
+    before = sorted(os.listdir(root)), database.read_bytes(), catalogue.read_bytes()
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        patch.object(container, "serve_upgrade_waiting") as page,
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == _LEDGER_ALTERED
+    assert raised.value.__suppress_context__
+    serve.assert_not_called()
+    page.assert_not_called()
+    after = sorted(os.listdir(root)), database.read_bytes(), catalogue.read_bytes()
+    assert after == before
+
+
+def test_container_start_on_an_unreadable_configuration_file_prints_one_line(
+    tmp_path: Path,
+) -> None:
+    """File mode whose /data/config.json is not valid settings (#2379's
+    related case): one line, no traceback."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "config.json").write_text("{", encoding="utf-8")
+    (root / "config.json").chmod(0o600)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.CONFIGURATION_UNREADABLE
+    assert raised.value.__suppress_context__
+
+
+def test_container_start_without_readable_setup_settings_prints_one_line(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(
+            container,
+            "run_review_server",
+            side_effect=ReviewBootstrapUnavailable("review bootstrap is unavailable"),
+        ),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.SETUP_SETTINGS_UNREADABLE
+    assert raised.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "contents",
+    ["stray_file", "reviewer_folder_mode"],
+    ids=["stray_file", "reviewer_folder_mode"],
+)
+def test_container_start_on_an_unrecognised_volume_prints_one_line(
+    tmp_path: Path, contents: str
+) -> None:
+    """A store-mode volume that is neither empty, a clean rebuild's kept
+    stores, a complete install nor a setup in progress stops with one line,
+    not a traceback (fuzz history question 1)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    if contents == "stray_file":
+        (root / "lost+found").mkdir()
+    else:
+        (root / "reviewer").mkdir(mode=0o755)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.VOLUME_UNRECOGNISED
+    assert raised.value.__suppress_context__
+    serve.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [PermissionError(13, "denied"), TypeError("a defect")],
+    ids=["unreadable_database", "defect"],
+)
+def test_container_keeps_the_cause_when_checking_the_volume_fails(
+    tmp_path: Path, error: Exception
+) -> None:
+    """A failure while opening the stores is not "what is in /data": the
+    start does not tell the owner to empty /data, and the cause stays."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "application.sqlite3").write_bytes(b"")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "open_repository", side_effect=error),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(Exception) as raised,
+    ):
+        container.main([])
+    assert not isinstance(raised.value, SystemExit)
+    assert raised.value.__cause__ is error
+    serve.assert_not_called()
+
+
+def _owner_settings_locked() -> Exception:
+    # What activating a complete store raises on a busy database.
+    from mechanical_librarian.domain.owner_settings import OwnerSettingsError
+
+    wrapped = OwnerSettingsError("owner settings are unavailable")
+    wrapped.__cause__ = sqlite3.OperationalError("database is locked")
+    return wrapped
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_owner_settings_locked(), PermissionError(13, "denied"), TypeError("a defect")],
+    ids=["busy_database", "unreadable", "defect"],
+)
+def test_a_volume_with_a_database_is_never_told_to_be_emptied(
+    tmp_path: Path, error: Exception
+) -> None:
+    """When /data holds the application database, a start that cannot tell
+    it is complete or in setup does not tell the owner to empty /data: the
+    probes cannot say whether the database is foreign or only failed to
+    read (second review of #2423)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    for name in ("application.sqlite3", "catalogue.sqlite3"):
+        (root / name).write_bytes(b"")
+    (root / "private").mkdir(mode=0o700)
+    (root / "private" / "provider-recovery.sqlite").write_bytes(b"")
+    repository = MagicMock()
+    repository.owner_settings_store.return_value.activate_runtime.side_effect = error
+    repository.setup_state_store.return_value.read.side_effect = error
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "open_repository", return_value=repository),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(Exception) as raised,
+    ):
+        container.main([])
+    assert not isinstance(raised.value, SystemExit)
+    serve.assert_not_called()
+
+
+def test_a_reviewer_folder_beside_a_database_is_not_an_unrecognised_volume(
+    tmp_path: Path,
+) -> None:
+    """A wrong reviewer folder on a volume with a database keeps the
+    traceback rather than the empty-/data line."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "application.sqlite3").write_bytes(b"")
+    (root / "reviewer").mkdir(mode=0o755)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(Exception) as raised,
+    ):
+        container.main([])
+    assert not isinstance(raised.value, SystemExit)
+    serve.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("vector", "kind"),
+    [([], "file"), ([], "missing"), (["regenerate-derived"], "file")],
+    ids=["start_on_a_file", "start_without_a_volume", "command_on_a_file"],
+)
+def test_container_on_an_unusable_data_volume_prints_one_line(
+    tmp_path: Path, vector: list[str], kind: str
+) -> None:
+    """/data that is not a folder the container's user owns stops with one
+    line naming that user, before anything is changed."""
+    root = tmp_path / "data"
+    if kind == "file":
+        root.write_bytes(b"")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main(vector)
+    assert raised.value.code == container.VOLUME_UNUSABLE.format(uid=os.geteuid())
+    assert raised.value.__suppress_context__
+    serve.assert_not_called()
+    assert (root.read_bytes() == b"") if kind == "file" else not root.exists()
+
+
+def test_container_lets_another_configuration_failure_propagate(
+    tmp_path: Path,
+) -> None:
+    """Only the two start-time reads have a line; a configuration failure
+    raised later keeps its own report."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "config.json").write_text("{}", encoding="utf-8")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(
+            container,
+            "run_review_server",
+            side_effect=ConfigurationError("provider recovery store is unavailable"),
+        ),
+        pytest.raises(ConfigurationError),
+    ):
+        container.main([])
 
 
 def test_container_lets_any_other_failure_propagate(tmp_path: Path) -> None:
@@ -1622,12 +1881,10 @@ def test_container_entrypoint_preserves_retained_reviewer_authority(
     ):
         for _ in range(2):
             if credential and not resumable:
-                from mechanical_librarian.infrastructure.first_boot import (
-                    FirstBootError,
-                )
-
-                with pytest.raises(FirstBootError):
+                # A database is present, so this is no unrecognised volume.
+                with pytest.raises(FirstBootError) as refused:
                     container.main([])
+                assert type(refused.value) is FirstBootError
                 serve.assert_not_called()
                 assert not (auth.parent / "jobs").exists()
             else:
