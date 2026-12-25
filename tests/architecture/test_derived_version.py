@@ -124,6 +124,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A title or author that holds an invisible spelling mark is kept as spelled
     # and compared without it (#2554, #2581; comparison policy -v7).
     42: ("3458d97062ceef9b5478f9788466c661cbd1ce0073e352f98e362600a7917dc8", 2554),
+    # An ISBN-linked title that would leave a volume with only its series' name
+    # is a material conflict (#2768; fixed-conservative-v57).
+    43: ("47aab1f5bc10efebad70921e0aed72cd0621e26a3ae0c0b0bc71e2ced28ee42a", 2768),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

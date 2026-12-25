@@ -2247,6 +2247,13 @@ brackets are GitHub issues.
   beside it is not chosen for you either and you are asked to decide. When your
   sources support the current title, it is still kept automatically, even if
   one source drops its accents (#2555).
+- **Derived regeneration required.** With Title set to Automatic, a source
+  found by the file's ISBN no longer takes the volume number off a title that
+  would keep only its series' name. Until now "Stone Saga, Book 2" could become
+  "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead, also
+  for "Stone_Saga_2", "Stone Saga, Book 2 (Stone Saga)" and, when a series is
+  named, "02 - Stone Saga". A title that keeps the book's own name is still
+  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

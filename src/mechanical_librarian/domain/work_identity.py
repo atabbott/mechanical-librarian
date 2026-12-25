@@ -2405,11 +2405,11 @@ def _ebook_series_decoration(
         )
         or (position is None and tokens[-1].isdigit())
         or (position is None and _ROMAN_NUMERAL.fullmatch(tokens[-1]) is not None)
-        or (position is None and tokens[-1] in _NUMBER_WORDS)
+        or (position is None and tokens[-1] in NUMBER_WORDS)
     )
 
 
-_NUMBER_WORDS = frozenset(
+NUMBER_WORDS = frozenset(
     {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
 )
 # Volume words in other languages, casefolded (#2557, #2562). They only ever
@@ -2653,6 +2653,7 @@ def _year(value: str) -> bool:
 
 
 __all__ = [
+    "NUMBER_WORDS",
     "MARKED_SERIES_PARENTHETICAL",
     "BAND_TITLE_PRODUCTIONS",
     "HARDCOVER_AUTHOR_STRINGS",

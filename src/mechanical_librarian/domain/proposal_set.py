@@ -42,6 +42,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
+from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -173,7 +174,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v56"
+POLICY_VERSION = "fixed-conservative-v57"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -2982,6 +2983,19 @@ def _title_variant_identities(
     return {role: frozenset(values) for role, values in identities.items()}
 
 
+def _stated_series_names(report: MetadataReport) -> tuple[str, ...]:
+    """Every series name the library, the file and the sources state."""
+    target = canonical_target_fields(report.target.fields)[TargetDestination.SERIES]
+    values = [value.value.value for value in _series_observations(report)]
+    if target.state is TargetFieldState.VALUE:
+        values.append(cast("tuple[TargetSeries, ...]", target.value))
+    return tuple(
+        member.name
+        for value in values
+        for member in cast("tuple[TargetSeries, ...]", value)
+    )
+
+
 def _evidence_led_title_election(
     report: MetadataReport, result: ProposalResult
 ) -> ProposalResult:
@@ -3184,6 +3198,20 @@ def _evidence_led_title_election(
     )
     if not selected:
         return result
+    current = canonical_target_fields(report.target.fields)[TargetDestination.TITLE]
+    if type(current.value) is str and leaves_only_the_series(
+        current.value,
+        cast("str", selected[0].value.value),
+        _stated_series_names(report),
+    ):
+        return ProposalResult(
+            result.destination,
+            ProposalOutcome.UNRESOLVED_CHOICE,
+            result.alternatives,
+            None,
+            ("isbn_title_material_conflict",),
+            result.dependencies,
+        )
     return ProposalResult(
         TargetDestination.TITLE,
         ProposalOutcome.PROPOSE_CHANGE,
@@ -7160,19 +7188,13 @@ def case_series_names(report: MetadataReport, proposal: ProposalSet) -> tuple[st
     series alternatives', which is the evidence a series-restating subtitle is
     read by (#1616). A subtitle alternative never names one here, so one
     subtitle alternative cannot withhold another."""
-    target = canonical_target_fields(report.target.fields)[TargetDestination.SERIES]
-    values = [
-        cast("tuple[TargetSeries, ...]", value.value.value)
-        for value in _series_observations(report)
-    ] + [
-        cast("tuple[TargetSeries, ...]", alternative.value.value)
+    return _stated_series_names(report) + tuple(
+        member.name
         for result in proposal.decision_results
         if result.destination is TargetDestination.SERIES
         for alternative in result.alternatives
-    ]
-    if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
-        values.append(cast("tuple[TargetSeries, ...]", target.value))
-    return tuple(member.name for value in values for member in value)
+        for member in cast("tuple[TargetSeries, ...]", alternative.value.value)
+    )
 
 
 def strip_series_names(
