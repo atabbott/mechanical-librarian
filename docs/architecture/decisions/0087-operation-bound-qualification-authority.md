@@ -7,6 +7,8 @@
 - Supersedes: ADR-0073 "Compact current records", for semantic/provenance
   source ownership only; ADR-0076's semantic source closure
 - Superseded by: none
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
+  2026-11-26: automatic decisions are derived state)
 
 ## Context
 

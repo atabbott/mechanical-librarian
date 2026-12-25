@@ -256,25 +256,31 @@ absent, and a failed lookup never vetoes a value supported elsewhere.
 
 ### Source lookups
 
-Each report records which source lookups it needs
-([metadata report](../operations/metadata-report.md)). A missing lookup counts
-as a coverage failure. A failed or out-of-date lookup is retried under the
-[recovery rules](../operations/provider-recovery.md), and none is skipped
-silently. One lookup never blocks unrelated local evidence or another lookup.
+Each report records which source lookups it needs and the state of each
+([metadata report](../operations/metadata-report.md)). A failed lookup that may
+answer differently later is retried under the [recovery
+rules](../operations/provider-recovery.md), which also say what waits for you
+and what is not retried. Finished books are [searched
+again](../operations/metadata-report.md#after-the-report) on a schedule. One
+lookup never blocks unrelated local evidence or another lookup.
 
 ### Why nothing was chosen
 
 When Automatic chooses nothing for a field, it records the first reason that
-applies. The reasons are missing evidence, a value for another work, an
-unproved link to this work, no evidence for this edition, an unusable current
-value, a current value no source confirms and an unreadable source. For ISBN
-the order is unreadable or incomplete evidence, conflicting ISBNs, a weak link
-to the recording, an unreadable source, then no ISBN. Library and Evidence
-show this recorded reason without working it out again. Where the sources
-disagree, neither shows a reason: the field's note in Library says so
-instead. Otherwise, when no specific reason was recorded, they say so. That
-never means evidence is missing or the sources conflict. A current suspension
-is said first, in its own sentence.
+applies. The reasons include no usable value, sources that disagree or are too
+few, a value for another work, an unproved link to this work, an unusable
+current value, a current value no source confirms, and a kind of change
+Automatic is not offered for. When the sources do not confirm an ebook's ISBN
+for its edition, the reason says so. An ISBN the file states has its own
+reason until that rule is qualified. For an audiobook with an empty ISBN the
+order is unreadable or incomplete evidence, conflicting ISBNs, a weak link to
+the recording, an unreadable source, then no ISBN. Library and Evidence show
+this recorded reason. When no specific reason was
+recorded, they say so, unless the field's note in Library already says the
+sources disagree; that never means evidence is missing or the sources
+conflict. A choice that does not ask may give only its own reason, in Library.
+A value changed in Audiobookshelf gives only that reason; otherwise a
+suspension is said first.
 
 ## Title
 
@@ -309,8 +315,10 @@ Ebook automatic title replacement has three qualified operations:
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
 ([ADR-0079](../architecture/decisions/0079-supported-title-preservation-and-recovery.md)).
-When the only eligible title equals the current one, it is kept this way only
-if both cite the same evidence and neither is part of a combination.
+When the only eligible title equals the current one, in any letter case, it is
+kept this way only if both cite the same evidence and neither is part of a
+combination. Otherwise it stays your choice. When the current title and a
+different one each have enough support to be chosen, the title is your choice.
 
 When the ISBN and title explicitly conflict on something material, the title
 stays your choice even if a proposed value equals the current title. Automatic
@@ -392,18 +400,20 @@ with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
 on a tie, the same order is kept on every read. A list that only reorders the
 current series and numbers keeps the current value. Other lists are never
-merged.
-Leading articles and a trailing `Series` or `Trilogy` follow the series name
-rules. Known positions must agree exactly or as unsigned decimals. Names are
-never fuzzy-matched, sources never ranked and numbers never guessed. The
-decision keeps every supported membership, but an automatic ebook write sends
-only the first, because Audiobookshelf takes one series value per write.
+merged. A leading `The` and a trailing `Series` or `Trilogy` are ignored in comparing
+series names. Known positions must agree exactly or as unsigned
+decimals. Names are never fuzzy-matched, sources never ranked and numbers
+never guessed. Under `primary_narrative`, `source_order` and `all_qualified`,
+an automatic fill writes only the first listed series, on an ebook or an
+audiobook.
 
-A series source must describe this work: a complete ordered author match, an
-exact edition title, or a one-step parenthesised series name that the same
-proposal states
+A series source must describe this work. A record already admitted as this work
+or recording qualifies. Any other needs a successful lookup by the book's own
+ISBN and the same complete, ordered authors. The book's title must also equal
+the source's work title, equal its only edition title, or be that work title
+plus one parenthesised series name that the same record states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
-Every proposal from a lookup by the book's own ISBN must qualify.
+Every record that lookup returned must qualify.
 
 Audiobook series Add keeps current memberships. Replacing the complete set is a
 separate option and refuses conflicting series numbers.
@@ -442,8 +452,8 @@ Ebook `safe_plain_text` fills an empty description from one source record tied
 to this exact work. A local or embedded description can be inspected but never
 fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
-quoted praise. When
-several remain, any ending at a visible cutoff is dropped, and the fixed order
+quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
+dropped, even the only one. When several remain, the fixed order
 Hardcover, Google Books, Open Library chooses. If one comes from a source
 outside that order, Automatic abstains. Text is never combined, and no minimum
 length or word count applies. An unavailable source does not change the order.
@@ -481,10 +491,11 @@ replacement is a separate option and never uses genres as tags.
 
 ## Identifiers
 
-Valid typed identifiers may be added, and malformed current values replaced,
-under ordinary field evidence. A valid current identifier is replaced only when
-a file or content identifier and an independent source agree on the same
-canonical replacement.
+Valid typed identifiers may be added under ordinary field evidence. A malformed
+ISBN or ASIN in the library is offered no replacement; clear or correct it in
+Audiobookshelf first. Automatic keeps a valid identifier, except that with
+Prefer ISBN-13 it replaces a valid audiobook ISBN only when Audnexus states one
+ISBN for the identified recording, with an ISBN-13 form.
 
 One checksum-valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
@@ -561,7 +572,7 @@ while no release can replace one automatically (below):
 | Never | Covers are never replaced automatically. A cover with a fault gets a suggested replacement. |
 
 Saving Current covers compares each prepared cover again on the next scan,
-which the save requests, so the suggestions follow the new setting.
+which the save requests.
 
 Prefer the edition's cover, off by default, suggests a cover from the book's
 own edition over a cover of the book in general; only When another is
@@ -625,10 +636,14 @@ How a recording is matched is in the
   establish which work it is.
 - One terminal ` (Unabridged)` may be ignored in matching when the rest of the
   title and the complete authors agree. When the source's running time is
-  within 90 seconds of the file's, two more differences may be ignored. One is
-  a series decoration that the recording's own series states, such as
-  "(Saga, Book 2)" or "Saga Book 2 - Title". The other is "J.R.R." against
-  "J. R. R.". Ignoring them never changes the title.
+  within 90 seconds of the file's, or up to 149 seconds shorter where the
+  source states whole minutes, two more differences may be ignored. One is a
+  series decoration that the recording's own series states, such as "(Saga,
+  Book 2)" or "Saga Book 2 - Title". The other is "J.R.R." against "J. R. R.".
+  Ignoring them never changes the title. Within those limits a translator
+  Audible or Audnexus lists as an author may be set aside too, when the other
+  authors match completely, the narrators share a name and no stated language
+  differs.
 - Language, abridgement, full-cast and part conflicts matter. An unknown
   language is not a conflict. Media-health facts never vote on the match.
 - Narrator agreement counts only when every plausible source gives the same
@@ -667,14 +682,22 @@ Attention holds only what you can improve:
 
 - two or more plausible values that compete
 - contradictions policy cannot resolve
-- an unsupported library capability that could still be acted on
 - a high-impact change that destroys nothing but is outside what Automatic may
   do
-- a destructive action that needs your permission
 - a field whose value changed in Audiobookshelf
+- a field set to Ask me, when a real choice remains (not every choice of tags,
+  ASIN, publisher or date)
+- a field with a value to choose where Automatic chose nothing, except the
+  choices below that do not ask, or that waits while automatic decisions are
+  paused or suspended
+- an earlier answer asked again
+- a held cover
 
-A value only one source proposes, with nothing to confirm it, does not ask.
-A choice that does not ask stays yours on the work's page.
+Unless the value changed in Audiobookshelf, some do not ask: a value only one source proposes, with
+nothing to confirm it, and those under [Subtitle](#subtitle), [Publication date
+and publisher](#publication-date-and-publisher) and
+[Identifiers](#identifiers). Such a choice stays yours on the
+work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
 decide; it joins Attention only for a field whose value changed.

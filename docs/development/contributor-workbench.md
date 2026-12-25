@@ -119,20 +119,26 @@ the same identity and policy modules
 ([ADR-0049](../architecture/decisions/0049-owner-confirmed-cover-considerations.md)).
 
 - **`cover-identity-report`** classifies every retained candidate locally as
-  `verified_manifestation_match`, `verified_work_match`, `plausible_match`,
-  `unknown` or `conflict`. It sends no provider request and never treats image
-  content as identity evidence. `plausible_match` is not verified identity.
-  The rules are in ADR-0045.
+  `verified_manifestation_match`, `verified_work_match`,
+  `title_creator_work_match`, `owner_link_match`, `owner_link_anchor_match`,
+  `plausible_match`, `unknown` or `conflict`. It sends no provider request and
+  never treats image content as identity evidence. Only the two `verified_`
+  outcomes are verified identity. The rules are in
+  [ADR-0045](../architecture/decisions/0045-bind-report-cover-packets.md),
+  with the title-and-creator outcome in
+  [ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)
+  and the owner-link outcomes in
+  [ADR-0104](../architecture/decisions/0104-owner-identity-links.md).
 - **`cover-policy-report`** reopens the retained report and packet,
   recomputes the identity report from that evidence, and ranks only
   `verified_manifestation_match` and `verified_work_match` candidates
   deterministically
   ([ADR-0059](../architecture/decisions/0059-deterministic-cover-election.md)).
   The result is `recommended` or `abstained`, with one closed reason.
-  `plausible_match`, `unknown` and `conflict` candidates are never eligible. A
-  supplied observation report must bind to the exact packet and reviewer
-  profile and is retained, but neither the observations nor the three
-  advisory `cover-policy-v2` booleans (avoid promotional text, avoid tie-in branding,
+  Candidates with any other identity outcome are never eligible. A supplied
+  observation report must bind to the exact packet and reviewer profile and is
+  retained, but neither the observations nor the three advisory
+  `cover-policy-v2` booleans (avoid promotional text, avoid tie-in branding,
   prefer minimal composition) can admit, exclude or reorder a candidate. It
   never dispatches a reviewer.
 

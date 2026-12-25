@@ -2269,6 +2269,16 @@ def test_retry_now_leaves_an_already_recovered_scope_recovered() -> None:
             },
             id="burst-then-inherited-window",
         ),
+        pytest.param(
+            [{"reason": "dailyLimitExceeded"}],
+            # Nor does it here, and both wait for the same daily reset (#2652).
+            {
+                "statuses": [429],
+                "outcomes": ["quota_exhausted", "quota_exhausted"],
+                "reason": "quota_exhausted",
+            },
+            id="daily-quota-then-held-work",
+        ),
     ),
 )
 def test_a_real_first_throttle_names_its_reason_and_remedy(

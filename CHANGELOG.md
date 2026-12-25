@@ -36,6 +36,8 @@ brackets are GitHub issues.
   a crash opens with the write undone, instead of refusing every start (#2202).
 - An ebook evidence batch whose creation was killed at its last step can be
   run, instead of being refused every time (#2539).
+- Activity keeps the row of every cover you chose, kept or left across an
+  upgrade. The rows earlier upgrades dropped come back (#2649).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
@@ -539,6 +541,13 @@ brackets are GitHub issues.
   those minutes, about seven at 10,000 works, because the read could not fit in
   the container's temporary space. Pages and results are the same as before,
   and no rebuild is needed (#2613).
+- Activity pages and searches on a long history are faster. Each request
+  built Activity's status (write permission and the counts of writes, retries,
+  cleanups and holds) again, even when nothing had changed: 0.5 to 1.1
+  seconds on a test library of 10,000 works and 100,000 writes. It is now
+  kept in memory until the database changes, so only the first request after
+  a change takes that time and later ones take under a millisecond. Pages,
+  counts and results are the same as before, and no rebuild is needed (#2440).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1087,6 +1096,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Tooling: a read-only workbench script says whether a copied install has
+  finished its work and whether anything waits for you. It also counts, per
+  library and medium, the questions asked per 100 books, the automatic
+  decisions by what they did, the abstentions, the extraction failures and how
+  each provider's lookups ended. Rebuild checks saves it as
+  `settled-library-report.json` (#2340).
 - Import identifiers in Settings, Libraries now works when the workspace is
   opened over plain HTTP at a network address. There, in every browser,
   Preview always ended with "This page couldn't be shown. Try again." The
@@ -1380,6 +1395,11 @@ brackets are GitHub issues.
   as long as the source asked, up to a day, before it tries that source again;
   a retry already scheduled keeps its time. Other lookups still go to the
   source at its usual pace (#2432).
+- Once Google Books or Hardcover says its daily quota is spent, no more
+  lookups are sent to it until the quota renews. Before, preparation sent at
+  least one for every later book, or one every 100 seconds to Google Books,
+  and each was refused. Those lookups now wait for the reset. A restart or a
+  settings save asks the source again (#2652, #2662).
 - An item whose tag, genre, narrator or series name in Audiobookshelf holds an
   invisible character, such as the joiner inside some emoji or a soft hyphen,
   now gets its proposals. Before, it got none. The character is ignored only
@@ -1458,6 +1478,12 @@ brackets are GitHub issues.
   a later step that failed for a moment (a metadata source or the reviewer
   out of reach, say) and was retried. A database already refused is not
   repaired by this build (#2599).
+- Settings no longer refuses to save, saying the settings are unavailable,
+  when a library is added back before the app has settled a Book matching
+  change saved while that library was removed. Book matching's check now
+  leaves libraries Settings no longer lists; one added back is checked when
+  that save takes effect, or at Resume if preparation is paused. Nothing was
+  lost and the database still opened (#2657).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
@@ -1981,10 +2007,32 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- **Derived regeneration required.** Automatic no longer writes an audiobook's
+  title back and forth when two sources state it differently and one agrees
+  with the library. The title is your choice instead (#2634). A source that
+  states the current title in other letter case no longer suspends automatic
+  titles for every book: the title is kept, and an audiobook's is no longer
+  asked about when that is the only difference. A title that no automatic
+  rule covers is your choice, and no longer suspends them either (#2635).
+- **Derived regeneration required.** Automatic decides the same for a value
+  whether its accents are stored as separate characters or its spaces are
+  doubled or non-breaking, in the library, in the file or at a source. Before,
+  such a difference alone could offer a longer title, reorder an author's name,
+  miss a series, or write a title, author or genre that is otherwise left to
+  you. A source that repeats a name is counted the same in whatever order it
+  lists them (#2670).
+- One audiobook record no longer counts as two sources that agree on the
+  narrators when the same source is connected twice. The narrators stay your
+  choice, as with one connection (#2697).
 - Writes to Audiobookshelf no longer stop until a restart when one pass of the
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could
   not be saved is read back from Audiobookshelf, never sent twice (#2623).
+- A change sent to Audiobookshelf whose answer was lost is no longer dropped
+  when you activate a policy or leave Automatic before Audiobookshelf can be
+  reached again. It is read back once Audiobookshelf answers, recorded as
+  written when it landed, and never sent again, so you are not asked the same
+  question about a value Audiobookshelf already holds (#2566).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count
@@ -1995,6 +2043,10 @@ brackets are GitHub issues.
   several recordings of it (#2636). A stray space or line end around a value
   from a source no longer discards the value, so it can support or dispute
   what is written (#2637).
+- On a large library, Library and Settings no longer count again how far Book
+  matching has come each time they are opened. The count is kept until another
+  change is saved; recording that Library was opened does not discard it
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

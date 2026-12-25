@@ -8,6 +8,8 @@
   ADR-0112 (decision 11)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted
+  2026-12-16: a file of another schema is set aside)
 
 ## Context
 
