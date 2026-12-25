@@ -241,6 +241,18 @@ def test_reader_equals_recomputation_across_pending_changes(
             (),
         )
     )
+    # A pause and its release change only the status.
+    for paused in (1, 0):
+        step(
+            (
+                "INSERT INTO field_effect_control VALUES(1,?,1) "
+                "ON CONFLICT(singleton) DO UPDATE SET paused=excluded.paused",
+                (paused,),
+            )
+        )
+        assert reader.repository.field_effect_activity_summary()["paused"] is bool(
+            paused
+        )
     _forget_lineage(writer, case)
     step()
     # A refused read stays refused, and so does the plan.
@@ -277,7 +289,7 @@ def test_reader_equals_recomputation_across_pending_changes(
         for value in answers
     ]
     refused = ["refused"] * 3
-    assert totals == [20, 19, 18, 18, 17, 16, 17, 16, 17, 17, 15, *refused, 15]
+    assert totals == [20, 19, 18, 18, 17, 16, 17, 16, 17, 17, 17, 17, 15, *refused, 15]
     # Every answered plan lists two examples of each counted group.
     for value in answers:
         if not _refused(value["counts"]):
@@ -355,6 +367,33 @@ def test_a_transient_refusal_is_read_again_at_the_same_stamp(
     reader.executed.clear()
     assert reader.answers() == expected
     assert reader.executed == ["counts", "plan"]
+
+
+def test_a_refused_status_is_read_again_at_the_same_stamp(
+    pair: tuple[sqlite3.Connection, list[str], _Traced, _Traced],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, reader, canonical = pair
+    activity = reader.repository._field_effect_activity
+    paused = activity.field_effect_paused
+    calls: list[None] = []
+
+    def refuse_once() -> bool:
+        calls.append(None)
+        if len(calls) == 1:
+            raise FieldEffectError("persistence")
+        return paused()
+
+    monkeypatch.setattr(activity, "field_effect_paused", refuse_once)
+    expected = canonical.repository.field_effect_activity_summary()
+    reader.executed.clear()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        reader.repository.field_effect_activity_summary()
+    assert reader.repository.field_effect_activity_summary() == expected
+    assert reader.repository.field_effect_activity_summary() == expected
+    # Read twice, once refused, then kept.
+    assert reader.executed == ["status", "status"]
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("unavailable", ["before", "after", "both"])
