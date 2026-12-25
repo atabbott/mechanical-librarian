@@ -5,6 +5,7 @@ exact-current schema admission across reopen.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -465,6 +466,35 @@ def test_sqlite_logout_classification_is_atomic_across_connections() -> None:
         assert competing_outcomes == ["revoked"]
         first.close()
         second.close()
+
+
+@pytest.mark.parametrize(
+    ("values", "ignore_checks"),
+    (
+        ("?,?,'reader',100,700", True),
+        ("?,CAST(? AS BLOB),'owner',100,700", False),
+        ("?,?,'owner',100,700.5", False),
+    ),
+    ids=("other-actor", "csrf-digest-bytes", "fractional-expiry"),
+)
+def test_a_session_row_of_another_shape_authenticates_no_one(
+    values: str, ignore_checks: bool
+) -> None:
+    repository = SQLiteReviewSessionRepository.open_ephemeral()
+    connection = repository._connection
+    if ignore_checks:
+        # The table's own CHECK keeps such a row out; an edited file need not.
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "INSERT INTO review_sessions"
+        f"(session_digest,csrf_digest,actor,created_at,expires_at) VALUES({values})",
+        ("a" * 64, "c" * 64),
+    )
+    connection.execute("PRAGMA ignore_check_constraints=OFF")
+
+    with pytest.raises(MetadataReportError):
+        repository.authenticate_review_session("a" * 64, 150)
+    repository.close()
 
 
 def test_pre_decision_application_schema_is_rejected_without_mutation() -> None:
@@ -1082,6 +1112,53 @@ def test_verifier_bound_session_survives_reopen_without_sliding_and_rejects_repl
     with pytest.raises(ReviewWebError, match="unauthorized"):
         replaced.authenticate(issued.session_token)
     reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("session_token", "length", "code"),
+    (
+        ("s" * 31, 43, "unauthorized"),
+        ("s" * 32, 31, "runtime"),
+        ("s" * 32, 32, None),
+        ("s" * 32, 128, None),
+        ("s" * 32, 129, "runtime"),
+    ),
+    ids=("short-session", "csrf-31", "csrf-32", "csrf-128", "csrf-129"),
+)
+def test_a_browser_csrf_token_is_issued_only_within_the_token_bounds(
+    session_token: str, length: int, code: str | None
+) -> None:
+    def digest(value: str) -> str:
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    requested: list[int] = []
+
+    def token_factory(size: int) -> str:
+        requested.append(size)
+        return "c" * length
+
+    repository = SQLiteReviewSessionRepository.open_ephemeral()
+    repository.create_review_session(digest("s" * 32), "0" * 64, 100, 700, "9" * 64)
+    service = OwnerSessionService(
+        repository,
+        lambda _password: True,
+        digest,
+        lambda: 150,
+        600,
+        token_factory,
+        client_digest=digest,
+    )
+
+    if code is None:
+        issued = service.issue_browser_csrf(session_token)
+        assert issued == "c" * length
+        assert service.authenticate(session_token, issued) == "owner"
+    else:
+        with pytest.raises(ReviewWebError) as refused:
+            service.issue_browser_csrf(session_token)
+        assert refused.value.code == code
+    assert requested == ([] if code == "unauthorized" else [32])
+    repository.close()
 
 
 def test_real_repository_serves_login_from_fastapi_worker_thread() -> None:
