@@ -17,7 +17,7 @@ import pytest
 
 TESTS = Path(__file__).parents[1]
 # Pairs of a module and a test module it imports from.
-REMAINING = 267
+REMAINING = 269
 
 
 def imported_test_modules(source: str) -> set[str]:
@@ -33,7 +33,9 @@ def imported_test_modules(source: str) -> set[str]:
                 module = f"tests.{module}".rstrip(".")
             named.add(module)
             named.update(f"{module}.{alias.name}" for alias in node.names)
-    found = (re.match(r"tests\.(?:\w+\.)*test_\w+", name) for name in named)
+    found = (
+        re.match(r"tests\.(?!support\.)(?:\w+\.)*?test_\w+", name) for name in named
+    )
     return {match.group() for match in found if match}
 
 
@@ -41,6 +43,7 @@ def imported_test_modules(source: str) -> set[str]:
     ("source", "expected"),
     [
         ("from tests.unit.test_a import _b, c", {"tests.unit.test_a"}),
+        ("from tests.unit.test_a import test_b", {"tests.unit.test_a"}),
         ("from tests.unit import test_a", {"tests.unit.test_a"}),
         ("import tests.browser.test_a as a", {"tests.browser.test_a"}),
         ("def f():\n    from tests.unit.test_a import b", {"tests.unit.test_a"}),
@@ -48,10 +51,12 @@ def imported_test_modules(source: str) -> set[str]:
         ("from .test_a import b", {"tests.test_a"}),
         ("from . import test_a", {"tests.test_a"}),
         ("from tests.support.review_cases import _report", set()),
+        ("from tests.support.review_cases import test_access", set()),
         ("from scripts import run_test_tier", set()),
     ],
     ids=[
         "names",
+        "a-test",
         "module",
         "plain-import",
         "inside-a-function",
@@ -59,6 +64,7 @@ def imported_test_modules(source: str) -> set[str]:
         "relative",
         "relative-module",
         "support",
+        "support-name",
         "script",
     ],
 )
