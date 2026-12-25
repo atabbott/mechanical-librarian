@@ -2092,10 +2092,7 @@ class ProviderClaim:
         if (
             self.kind is ClaimKind.ISBN
             and self.value is not None
-            and not (
-                _valid_isbn(self.value, "valid_isbn_10")
-                or _valid_isbn(self.value, "valid_isbn_13")
-            )
+            and not valid_isbn(self.value)
         ):
             raise ReportValueError("provider ISBN claim is invalid")
         if (
@@ -10485,22 +10482,35 @@ def _sentinel_state(value: str) -> FieldState | None:
     return None
 
 
+def isbn13_check_digit_valid(value: str) -> bool:
+    """Whether thirteen ASCII digits carry a valid EAN-13 check digit.
+
+    Under any prefix: this alone is no ISBN, which also starts 978 or 979
+    (#2452). An owner link stored before that rule is read by it.
+    """
+    if not (len(value) == 13 and value.isascii() and value.isdigit()):
+        return False
+    expected = (
+        10
+        - sum(
+            (1 if index % 2 == 0 else 3) * int(character)
+            for index, character in enumerate(value[:12])
+        )
+        % 10
+    ) % 10
+    return int(value[-1]) == expected
+
+
+def valid_isbn(value: str) -> bool:
+    """Whether `value` is exactly an ISBN-10 or an ISBN-13, as stated."""
+    return _valid_isbn(value, "valid_isbn_10") or _valid_isbn(value, "valid_isbn_13")
+
+
 def _valid_isbn(value: str, checksum: str) -> bool:
-    if (
-        checksum == "valid_isbn_13"
-        and len(value) == 13
-        and value.isascii()
-        and value.isdigit()
-    ):
-        expected = (
-            10
-            - sum(
-                (1 if index % 2 == 0 else 3) * int(character)
-                for index, character in enumerate(value[:12])
-            )
-            % 10
-        ) % 10
-        return int(value[-1]) == expected
+    if checksum == "valid_isbn_13":
+        # Thirteen digits are an ISBN only under the 978 and 979 prefixes;
+        # any other is an EAN-13 product code (#2452).
+        return value.startswith(("978", "979")) and isbn13_check_digit_valid(value)
     if (
         checksum == "valid_isbn_10"
         and len(value) == 10
@@ -10625,12 +10635,14 @@ __all__ = [
     "derive_identifier_evidence",
     "field_evidence_providers",
     "provider_supplies_field_evidence",
+    "isbn13_check_digit_valid",
     "isbn_family",
     "normalize_date_value",
     "normalize_title",
     "publication_date_is_voting",
     "provider_lane_candidate_reference",
     "stable_reference",
+    "valid_isbn",
     "validate_observed_title",
     "WorkLanePayload",
     "surviving_discovery_titles",

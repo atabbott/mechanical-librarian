@@ -750,3 +750,44 @@ def test_a_report_that_read_the_link_outlasts_a_later_failed_preparation(
         link_state(_LINK, _facts(outcome), paused=False, preparation_failed=True)
         == expected
     )
+
+
+# Thirteen digits with a valid check digit outside 978 and 979: an EAN-13
+# product code, never an ISBN (#2452).
+_EAN = "1234567890128"
+
+
+def test_an_ean_is_not_an_owner_isbn() -> None:
+    with pytest.raises(OwnerLinkError):
+        owner_isbn(_EAN)
+
+
+def test_a_new_search_never_names_an_ean() -> None:
+    from mechanical_librarian.domain.owner_link import OwnerSearchQuery
+
+    with pytest.raises(OwnerLinkError):
+        OwnerSearchQuery("isbn", isbn=_EAN)
+    assert owner_search_cards("google_books", (_record(_EAN),), _work()) == ((), 1)
+    assert owner_search_cards(
+        "open_library", (_record("/works/OL7W", isbn=_EAN),), _work()
+    ) == ((), 1)
+
+
+@pytest.mark.parametrize(
+    ("scope", "provider"),
+    [
+        pytest.param(OwnerLinkScope.EDITION, "open_library", id="edition"),
+        pytest.param(OwnerLinkScope.EDITION, None, id="file-edition"),
+        pytest.param(OwnerLinkScope.WORK, "google_books", id="gb-work"),
+    ],
+)
+def test_a_stored_ean_link_still_reads_but_sends_no_isbn_lane(
+    scope: OwnerLinkScope, provider: str | None
+) -> None:
+    """A link made before #2452 loads by its check digit; it asks no ISBN lane."""
+    link = OwnerLink("owner_link_" + "a" * 64, "ebook", scope, provider, _EAN)
+    assert link.identity == _EAN
+    assert link.lookup.claim is None
+    assert link.lookup.authorities == frozenset()
+    assert owner_link_claim(scope, provider, _EAN) is None
+    assert not record_identity_valid(scope, provider, "1234567890127")

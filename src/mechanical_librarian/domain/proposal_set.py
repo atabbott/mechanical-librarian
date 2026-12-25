@@ -7451,16 +7451,13 @@ def file_stated_isbn_witness(
 def _placeholder_isbn_family(family: str) -> bool:
     """Whether an ISBN-13 family is a placeholder rather than a book's ISBN.
 
-    Every repeated-digit ISBN-10 passes its checksum, and so do the counting
-    sequence and an EAN outside the 978 and 979 book prefixes, so templates
-    and test files carry them in both the package and the copyright page.
+    Every repeated-digit ISBN-10 passes its checksum, and so does the counting
+    sequence, so templates and test files carry them in both the package and
+    the copyright page. Thirteen digits outside 978 and 979 are no ISBN at all
+    (#2452), so no family reaches here with another prefix.
     """
     body = family[3:12]
-    return (
-        family[:3] not in {"978", "979"}
-        or len(set(body)) == 1
-        or body in {"123456789", "012345678", "987654321"}
-    )
+    return len(set(body)) == 1 or body in {"123456789", "012345678", "987654321"}
 
 
 def _eligible_description(destination: TargetDestination, value: str) -> bool:

@@ -59,6 +59,7 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
     edition_marketplace_evidence,
     identifier_only_candidate,
+    isbn13_check_digit_valid,
     isbn_family,
     manifestation_publication_contradicted,
     normalize_title,
@@ -162,8 +163,9 @@ def owner_link_anchors(scope: OwnerLinkScope) -> bool:
 def owner_isbn(value: object) -> str:
     """An owner-typed ISBN: 10 or 13 characters, no separators, checksum-valid.
 
-    Digits only, with `X` allowed as an ISBN-10's last character. The value
-    is refused, never repaired, and returned as its ISBN-13 family.
+    Digits only, with `X` allowed as an ISBN-10's last character, and thirteen
+    only under 978 or 979 (#2452). The value is refused, never repaired, and
+    returned as its ISBN-13 family.
     """
     if (
         type(value) is not str
@@ -194,20 +196,24 @@ def record_identity_valid(
     """Whether `identity` follows the closed grammar of its scope and source.
 
     A file link names no source (`provider` None): only an edition's ISBN-13
-    or a recording's ASIN can be named that way.
+    or a recording's ASIN can be named that way. An ISBN-13 is read by its
+    check digit alone, so a link stored before thirteen digits needed 978 or
+    979 still loads (#2452); a new one is refused where it is found.
     """
     if type(identity) is not str:
         return False
     if provider is None:
         if scope is OwnerLinkScope.EDITION:
-            return _isbn13(identity)
+            return isbn13_check_digit_valid(identity)
         return (
             scope is OwnerLinkScope.RECORDING and canonical_asin(identity) == identity
         )
     if provider not in OWNER_LINK_PROVIDERS:
         return False
     if scope is OwnerLinkScope.EDITION:
-        return provider in EDITION_LINK_AUTHORITIES and _isbn13(identity)
+        return provider in EDITION_LINK_AUTHORITIES and isbn13_check_digit_valid(
+            identity
+        )
     if scope is OwnerLinkScope.RECORDING:
         return provider == "audible_catalog" and canonical_asin(identity) == identity
     if provider == "hardcover":
@@ -217,7 +223,7 @@ def record_identity_valid(
     if provider == "inventaire":
         return _INVENTAIRE_URI.fullmatch(identity) is not None
     if provider == "google_books":
-        return _isbn13(identity)
+        return isbn13_check_digit_valid(identity)
     return canonical_asin(identity) == identity
 
 
@@ -345,6 +351,13 @@ class OwnerLinkLookup:
 
     @property
     def authorities(self) -> frozenset[str]:
+        # A stored link to thirteen digits outside 978 and 979 names no ISBN,
+        # so no source is asked (#2452).
+        if (
+            self.claim is None
+            and link_identifier_kind(self.scope, self.provider) is ClaimKind.ISBN
+        ):
+            return frozenset()
         return link_authorities(self.scope, self.provider)
 
 
@@ -418,6 +431,10 @@ def owner_link_claim(
     if kind is None:
         return None
     if kind is ClaimKind.ISBN:
+        # A link stored before #2452 may name thirteen digits outside 978 and
+        # 979: it loads, but sends no ISBN lane.
+        if not _isbn13(identity):
+            return None
         return LocalClaim.create(
             kind=ClaimKind.ISBN,
             observed=identity,
@@ -867,8 +884,10 @@ def owner_search_cards(
 def _owner_search_card(
     provider: str, position: int, record: OwnerSearchRecord, work: OwnerSearchWork
 ) -> OwnerSearchCard:
-    if record.identity is not None and not record_identity_valid(
-        OwnerLinkScope.WORK, provider, record.identity
+    if record.identity is not None and not (
+        record_identity_valid(OwnerLinkScope.WORK, provider, record.identity)
+        # A record found now names an ISBN only under 978 or 979 (#2452).
+        and (provider != "google_books" or _isbn13(record.identity))
     ):
         raise OwnerLinkError("owner search identity is invalid")
     candidate = record.candidate

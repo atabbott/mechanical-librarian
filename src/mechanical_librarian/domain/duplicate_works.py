@@ -36,8 +36,10 @@ from mechanical_librarian.domain.field_outcomes import (
     language_is_unknown,
 )
 from mechanical_librarian.domain.metadata_report import (
+    canonical_asin,
     creator_comparison_key,
     creator_list_relation,
+    isbn_family,
 )
 from mechanical_librarian.domain.validation import bounded_integer, optional, text
 from mechanical_librarian.domain.work_identity import (
@@ -438,13 +440,25 @@ def _stated_languages(members: tuple[WorkCopy, ...]) -> set[object]:
     }
 
 
+def _edition_identifier(field: str, value: str | None) -> str | None:
+    """A stated ISBN or ASIN as compared, or None when it is not one (#2429)."""
+    valid = (
+        isbn_family(value) is not None
+        if field == "isbn"
+        else canonical_asin(_identifier(value)) is not None
+    )
+    return _identifier(value) if valid else None
+
+
 def tier_of(members: tuple[WorkCopy, ...]) -> DuplicateTier:
     digests = {member.content_digest for member in members}
     if None not in digests and len(digests) == 1:
         return DuplicateTier.SAME_FILE
     if len(_stated_languages(members)) <= 1:
         for field in ("isbn", "asin"):
-            values = {_identifier(getattr(member, field)) for member in members}
+            values = {
+                _edition_identifier(field, getattr(member, field)) for member in members
+            }
             if None not in values and len(values) == 1:
                 return DuplicateTier.SAME_EDITION
         editions = {

@@ -198,6 +198,9 @@ def test_consensus_election_grammar_returns_closed_reversible_matches(
     (
         "Plain Work ASIN B012345678",
         "Plain Work ISBN 9780306406158",
+        # An EAN-13 outside 978 and 979 is no ISBN (#2452).
+        "Plain Work ISBN 1234567890128",
+        "Plain Work [ISBN 1234567890128]",
         "Plain Work 9780306406157",
         "Plain Work [Illustrated Edition]",
         "Plain Work [RETAIL]",
@@ -209,6 +212,13 @@ def test_consensus_election_grammar_abstains_outside_or_stacked_patterns(
     title: str,
 ) -> None:
     assert () == work_title_election_matches(title, ())
+
+
+def test_an_explicit_ean_stays_in_the_title() -> None:
+    """Only an ISBN is removed as an explicit identifier (#2452)."""
+    family = WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER
+    for title in ("Plain Work ISBN 1234567890128", "Plain Work [ISBN 1234567890128]"):
+        assert title == apply_work_title_transformation(family, title, ())
 
 
 def test_consensus_election_grammar_returns_each_stacked_pattern() -> None:

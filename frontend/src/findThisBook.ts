@@ -346,7 +346,8 @@ export const isbnValid = (value: string) => {
     )
     return sum % 11 === 0
   }
-  if (/^\d{13}$/.test(value)) {
+  // Thirteen digits are an ISBN only under 978 or 979 (#2452).
+  if (/^97[89]\d{10}$/.test(value)) {
     const sum = Array.from(value).reduce(
       (total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3),
       0,
@@ -360,7 +361,7 @@ export const asinValid = (value: string) => /^[0-9A-Z]{10}$/.test(value)
 export const fieldRefusals = {
   title: 'Enter a title of up to 512 characters, with no web address or file path.',
   author: 'Enter the author’s name, up to 512 characters, with no web address or file path.',
-  isbn: 'Enter an ISBN of 10 or 13 digits.',
+  isbn: 'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
   asin: 'Enter an ASIN of 10 letters and digits.',
 } as const
 

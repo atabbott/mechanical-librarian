@@ -4071,6 +4071,19 @@ def test_a_labelled_control_number_is_no_isbn_candidate(label: str) -> None:
     ) == ["9780306406157"]
 
 
+def test_an_ean_outside_978_and_979_reads_as_an_isbn_that_is_not_valid() -> None:
+    # 1234567890128 passes the EAN-13 check digit, but is no ISBN: it reads
+    # as a labelled ISBN with a wrong check digit does (#2452).
+    def page(value: str) -> str:
+        return (
+            '<section epub:type="copyright-page">'
+            f"<p>ISBN {value}</p><p>eBook ISBN 9780306406157</p></section>"
+        )
+
+    assert [None, "9780306406157"] == _identifiers(page("1234567890128"))
+    assert _identifiers(page("9780306406158")) == _identifiers(page("1234567890128"))
+
+
 def test_a_catalogue_record_block_keeps_only_its_isbns() -> None:
     assert _identifiers(
         '<section epub:type="copyright-page">'

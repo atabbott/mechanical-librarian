@@ -382,7 +382,9 @@ describe('the dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'ISBN' }))
     await user.type(within(dialog).getByRole('textbox', { name: 'ISBN' }), '9780441172718')
     await user.click(within(dialog).getByRole('button', { name: 'Search' }))
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter an ISBN of 10 or 13 digits.')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
+    )
     expect(http.searchOwnerLink).not.toHaveBeenCalled()
   })
 
@@ -487,7 +489,9 @@ describe('the dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Search' }))
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1))
     expect(search.mock.calls[0]?.[0]).toMatchObject({ lane: 'isbn', isbn: sent })
-    expect(within(dialog).queryByText('Enter an ISBN of 10 or 13 digits.')).toBeNull()
+    expect(
+      within(dialog).queryByText('Enter an ISBN of 10 digits, or 13 starting 978 or 979.'),
+    ).toBeNull()
   })
 
   it('puts a busy source beside Search and keeps the query', async () => {
@@ -796,7 +800,12 @@ describe('refusal words', () => {
       'author',
       'Enter the author’s name, up to 512 characters, with no web address or file path.',
     ],
-    [new ApiError(422, 'isbn_invalid'), 'search', 'isbn', 'Enter an ISBN of 10 or 13 digits.'],
+    [
+      new ApiError(422, 'isbn_invalid'),
+      'search',
+      'isbn',
+      'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
+    ],
     [
       new ApiError(422, 'asin_invalid'),
       'search',
@@ -1053,6 +1062,9 @@ describe('request checks', () => {
     expect(isbnValid('0441172717')).toBe(true)
     expect(isbnValid('080442957X')).toBe(true)
     expect(isbnValid('978-0441172719')).toBe(false)
+    // An EAN-13 outside 978 and 979 is no ISBN (#2452).
+    expect(isbnValid('1234567890128')).toBe(false)
+    expect(isbnValid('9791234567896')).toBe(true)
     expect(isbnInput('978-0-441-17271-9')).toBe('9780441172719')
     expect(isbnInput('0 8044 2957 x')).toBe('080442957X')
     expect(isbnInput('x044117271')).toBe('x044117271')
