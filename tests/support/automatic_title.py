@@ -1,14 +1,18 @@
-"""A store whose title Automatic decides, and the decision it writes next.
-
-The owner-answer tests (ADR-0085, Amendment 1) and the settled-library
-report's write-queue tests share it. Synthetic fixtures only.
-"""
+"""A store whose title is under qualified Automatic, and the readers its
+tests share: the sources agree on a title the library does not hold, so
+Automatic writes it first (ADR-0085, Amendments 1 and 7). Synthetic fixtures
+only."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
+from mechanical_librarian.application.review_web import (
+    BrowseReviewLibrary,
+    InspectCurrentReviewCase,
+)
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -16,10 +20,16 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.evidence_led_titles import isbn_title_report
-from tests.support.owner_values import OwnerStore
+from tests.support.owner_values import OwnerStore, rewritten
+
+ORIGINAL = "Example Series 03 - Example Title"  # what the library holds
+SOURCES = "Example Title"  # what the sources agree on
+OWN = {"kind": "text", "value": "My Own Title"}
 
 
 def title_profile(name: str, title: str) -> MetadataPolicyProfile:
+    """A policy that asks every field but the title layout, which is `title`,
+    and the publisher preference, which is Automatic."""
     base = MetadataPolicyProfile.builtin()
     destinations = {
         key: "unsupported" if key == "explicit" else "ask"
@@ -52,7 +62,7 @@ def activate_policy(
     store.resolved = resolved
 
 
-def automatic_title_store(
+def title_store(
     tmp_path: Path, *, title: str = "automatic", posture: str = "automatic"
 ) -> tuple[OwnerStore, MetadataReport, MetadataPolicyProfile]:
     report = isbn_title_report()
@@ -78,7 +88,7 @@ def automatic_decisions(store: OwnerStore, destination: str) -> list[AutomaticDe
     ]
 
 
-def queued_decision(
+def queued_write(
     store: OwnerStore, destination: str = "title"
 ) -> AutomaticDecision | None:
     """The automatic decision the scheduler would write next."""
@@ -92,3 +102,37 @@ def queued_decision(
         if value.decision_id in pending
     ]
     return queued[-1] if queued else None
+
+
+def case_field(store: OwnerStore, destination: str) -> dict[str, object]:
+    detail = InspectCurrentReviewCase(store.repository).run(store.case.review_case_id)
+    return next(
+        value for value in detail["fields"] if value["destination"] == destination
+    )
+
+
+def attention_item(store: OwnerStore, destination: str) -> dict[str, Any] | None:
+    """The current case's Attention row for the field, if it is listed."""
+    page = BrowseReviewLibrary(store.repository).attention(
+        search=None, limit=50, cursor=None
+    )
+    return next(
+        (
+            item
+            for item in cast(list[dict[str, Any]], page["items"])
+            if item["review_case_id"] == store.case.review_case_id
+            and item["destination"] == destination
+        ),
+        None,
+    )
+
+
+def automatic_writes_first(store: OwnerStore, report: MetadataReport) -> None:
+    """Automatic writes the sources' title and the library reads it back."""
+    store.publish(report)
+    queued = queued_write(store)
+    assert queued is not None
+    first = store.write(queued)
+    assert (first.plan.pre_value, first.plan.desired_value) == (ORIGINAL, SOURCES)
+    store.publish(rewritten(report, title=SOURCES))  # the read-back
+    assert queued_write(store) is None

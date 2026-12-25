@@ -18,19 +18,26 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.application.field_effects import GuardedApplicationError
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
     resolve_policy,
 )
-from mechanical_librarian.domain.metadata_report import MetadataReport
-from tests.support.automatic_titles import activate_policy as _activate
-from tests.support.automatic_titles import automatic_decisions as _automatic
-from tests.support.automatic_titles import automatic_title_store as _store
-from tests.support.automatic_titles import queued_decision as _queued
-from tests.support.automatic_titles import title_profile as _profile
+from tests.support.automatic_title import (
+    ORIGINAL,
+    OWN,
+    SOURCES,  # noqa: F401  # reason: other test modules still import it from here
+)
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import automatic_decisions as _automatic
+from tests.support.automatic_title import (
+    automatic_writes_first as _automatic_writes_first,
+)
+from tests.support.automatic_title import case_field as _field
+from tests.support.automatic_title import queued_write as _queued
+from tests.support.automatic_title import title_profile as _profile
+from tests.support.automatic_title import title_store as _store
 from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
     hold_root,
@@ -40,31 +47,11 @@ from tests.support.owner_field_record import (
 )
 from tests.support.owner_values import OwnerStore, rewritten
 
-ORIGINAL = "Example Series 03 - Example Title"  # what the library holds
-SOURCES = "Example Title"  # what the sources agree on
-OWN = {"kind": "text", "value": "My Own Title"}
 GENRES = genre_report(current=("Drama",), genres=("Fantasy",))
 
 
 def _hold(store: OwnerStore, destination: str = "title") -> str | None:
     return hold_token(store.repository, store.case.review_case_id, destination)
-
-
-def _field(store: OwnerStore, destination: str) -> dict[str, object]:
-    detail = InspectCurrentReviewCase(store.repository).run(store.case.review_case_id)
-    return next(
-        value for value in detail["fields"] if value["destination"] == destination
-    )
-
-
-def _automatic_writes_first(store: OwnerStore, report: MetadataReport) -> None:
-    store.publish(report)
-    queued = _queued(store)
-    assert queued is not None
-    first = store.write(queued)
-    assert (first.plan.pre_value, first.plan.desired_value) == (ORIGINAL, SOURCES)
-    store.publish(rewritten(report, title=SOURCES))  # the read-back
-    assert _queued(store) is None
 
 
 def _root(store: OwnerStore, destination: str = "title") -> str | None:

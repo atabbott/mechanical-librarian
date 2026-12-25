@@ -85,7 +85,7 @@ from mechanical_librarian.domain.provider_recovery import (
     ProviderRecoveryJob,
 )
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS, ReviewCase
-from tests.support.automatic_titles import automatic_title_store, queued_decision
+from tests.support.automatic_title import queued_write, title_store
 from tests.support.cold_start_stores import STORE_SECRETS as _STORE_SECRETS
 from tests.support.cold_start_stores import admit_report as _admit_report
 from tests.support.cold_start_stores import cold_start_configuration as _configuration
@@ -1528,10 +1528,10 @@ def test_a_pending_automatic_write_is_not_settled(tmp_path: Path) -> None:
     with consent the write runs. Each answer is the scheduler's own.
 
     Negative control: before A7 every count was zero and `settled` true."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
-        assert queued_decision(store) is not None
+        assert queued_write(store) is not None
         database = tmp_path / "owner.sqlite"
         recovery = _recovery(tmp_path / "provider-recovery.sqlite")
 
@@ -1939,7 +1939,7 @@ def test_each_write_is_classed_by_what_the_scheduler_does_with_it(
     """A plan, a stopped write or a cleanup is counted where the scheduler's
     own reads put it: run by itself, held for the owner, or held by what a
     copy does not show, which keeps the install from reading settled."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         check = _write_state(store, name)
@@ -2013,7 +2013,7 @@ def test_a_retained_cover_removal_out_of_attempts_is_a_daily_retry(
     daily retry whether or not that day has come: the install is quiet only
     apart from daily retries, and not settled. The old `attempt<3` filter
     reported the same store quiet and settled (#1418)."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         failed_at = 10**6
@@ -2064,7 +2064,7 @@ def test_a_retained_cover_removal_with_attempts_left_is_no_daily_retry(
     """Below its third attempt a removal is taken at the next pass: it is a
     write cleanup, and the install is not quiet even apart from daily
     retries."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         digest = _owe_removal(store, 2, 10**6)
@@ -2162,7 +2162,7 @@ def test_a_stopped_write_the_library_refused_waits_for_the_owner(
 
     Negative control: the class before review 6 counts it as
     `undetermined.writes_held`, which reads the install as not quiet."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         repository = store.repository
@@ -2250,7 +2250,7 @@ def test_a_refused_write_on_a_lost_connection_is_asked_about_again(
 
     Negative control: the class of review 6 reads it as a refusal waiting
     for the owner, which calls the install quiet."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         repository = store.repository
@@ -2332,7 +2332,7 @@ def test_a_decision_whose_field_the_library_refused_is_asked_about_again(
     install is not quiet.
 
     Negative control: counted as `writes_pending` before review 5."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         _permit(store)
@@ -2381,7 +2381,7 @@ def test_a_storage_fault_in_the_decision_walk_is_raised_as_the_scheduler_raises_
     rather than count the decision unresolved.
 
     Negative control: counted as `writes_unresolved` before review 5."""
-    store, report, _ = automatic_title_store(tmp_path)
+    store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
         _permit(store)
