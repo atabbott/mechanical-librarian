@@ -229,6 +229,7 @@ class FakeReviewRepository:
         self.policy_transition: PolicyTransition | None = None
         self.shadow_mode = "review"
         self.shadow_outcomes: tuple[tuple[str, int], ...] = ()
+        self.shadow_outcomes_decided = False
         self.case_ready_at = 990
         # The two trailing attention columns the real adapter selects, keyed by
         # destination so a work's rows carry different values: the shadow
@@ -565,6 +566,12 @@ class FakeReviewRepository:
 
     def list_shadow_outcomes(self, limit):
         return self.shadow_outcomes[:limit]
+
+    def list_shadow_sample(self, limit):
+        return tuple(
+            (document, evaluated_at, self.shadow_outcomes_decided)
+            for document, evaluated_at in self.shadow_outcomes[:limit]
+        )
 
     def begin_login(
         self,

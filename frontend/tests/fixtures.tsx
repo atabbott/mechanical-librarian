@@ -581,6 +581,7 @@ export const createHttp = (): ReviewHttp => ({
     authority: 'none',
     items: [],
     next_cursor: null,
+    none_decided: true,
   })),
   getPolicyTransition: vi.fn(async () => null),
   policyCommand: async <T,>() => ({}) as T,

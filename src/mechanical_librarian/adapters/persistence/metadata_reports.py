@@ -2888,17 +2888,41 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]:
+        return tuple(
+            (document, evaluated_at)
+            for document, evaluated_at, _ in self._shadow_sample(limit)
+        )
+
+    @local_operation
+    def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]:
+        """The recent outcomes, each with whether Automatic recorded a
+        decision for its review case in any generation, read by one statement
+        so the flags describe the listed rows (#2612)."""
+        return self._shadow_sample(limit)
+
+    def _shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]:
         if type(limit) is not int or not 1 <= limit <= 50:
             raise MetadataReportError("shadow outcome sample is unavailable")
         try:
             rows = self._connection.execute(
                 "SELECT outcome_set_id,review_case_id,report_id,proposal_set_id,"
-                "resolved_policy_id,source_decision_set_id,evaluated_at,document "
-                "FROM shadow_decision_outcomes "
+                "resolved_policy_id,source_decision_set_id,evaluated_at,document,"
+                "EXISTS (SELECT 1 FROM automatic_decisions decided "
+                "WHERE decided.review_case_id=outcome.review_case_id) "
+                "FROM shadow_decision_outcomes outcome "
                 "ORDER BY evaluated_at DESC,outcome_set_id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-            return tuple(self._validate_shadow_outcome_row(row) for row in rows)
+            sample: list[tuple[str, int, bool]] = []
+            for row in rows:
+                *outcome, decided = tuple(row)
+                if type(decided) is not int or decided not in (0, 1):
+                    raise ValueError("shadow outcome decision flag")
+                document, evaluated_at = self._validate_shadow_outcome_row(
+                    tuple(outcome)
+                )
+                sample.append((document, evaluated_at, decided == 1))
+            return tuple(sample)
         except (
             sqlite3.Error,
             MetadataPolicyError,

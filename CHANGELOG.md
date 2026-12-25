@@ -2002,7 +2002,8 @@ brackets are GitHub issues.
   field only when every listed field is written and writes may start
   (#2609). A held field no longer asks you to choose Resume automatic
   handling once you have (#2610). Policy says recent Preview results were not
-  decided or written only in Preview mode (#2612). The taste profile's
+  decided or written only in Preview mode, and only when Automatic decided
+  none of them before Preview began (#2612). The taste profile's
   daily-limit and unconfirmed-charge lines go once their time to try again
   has passed (#2615).
 - The container's health check now allows a start 10 minutes before it can be
