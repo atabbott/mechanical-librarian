@@ -281,6 +281,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("shadow posture persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def activate_qualified_automatic(self, updated_at: int) -> str:
@@ -344,6 +347,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("automatic posture persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def create_metadata_policy_draft(self, document: str) -> str:
@@ -391,6 +397,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("metadata policy draft is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def get_metadata_policy_draft(self, policy_id: str) -> str:
@@ -513,7 +522,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             result = PolicyPreviewCapture(profile, row[0], tuple(captured))
             transaction.commit()
             return result
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -755,6 +764,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "active metadata policy resolution is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def activate_metadata_policy(
@@ -981,6 +993,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "metadata policy activation is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _retire_for_policy_transition(
         self,
@@ -1257,6 +1272,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "metadata policy transition is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def acknowledge_metadata_policy_transition(
@@ -1285,6 +1303,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "metadata policy transition is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def current_unapplied_count(self, library: str) -> int:
@@ -1358,12 +1379,12 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 raise MetadataReportError("policy preview is unavailable")
             transaction.commit()
             return total_row[0], pairs
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (sqlite3.Error, TypeError, ValueError) as error:
             transaction.rollback()
             raise MetadataReportError("policy preview is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _policy_destinations_for(
         self, report: MetadataReport, proposal: ProposalSet

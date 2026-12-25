@@ -255,7 +255,7 @@ class RefreshCurrentCatalogue:
                     )
                 )
             return self._repository.publish(fingerprint, tuple(entries))
-        except Exception as error:
+        except BaseException as error:
             # Cleanup only. The refresh lock is held across the reader and the
             # publish, neither of which declares an error type, and any failure
             # whatsoever must release it or no later refresh can start. The
@@ -300,7 +300,7 @@ class RefreshCurrentCatalogue:
                 self._reader.read_library(library.connection, library, maximum)
             )
             return self._repository.publish(fingerprint, retained + tuple(discovered))
-        except Exception as error:
+        except BaseException as error:
             # Same held refresh lock and the same cleanup-only contract as
             # ``refresh``: release it on every failure, note a release that
             # itself fails on the original, then re-raise unchanged.
