@@ -53,6 +53,7 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.consent_libraries import (
     ConsentLibraryIds,
     bind_consent_library,
+    bind_consent_library_unknown,
     consent_library_changed,
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
@@ -793,7 +794,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         A permission an earlier build kept has no binding. At startup the
         Settings composed are the ones it ran under before the upgrade, so
         binding them now makes a later change to another library read as a
-        lapse even where no write came first (#2418).
+        lapse even where no write came first. One for a library those
+        Settings do not name is bound to no library, since nothing records
+        the one it was given for (#2418).
         """
         library_ids = self._consent_library_ids()
         if library_ids is None:
@@ -801,13 +804,13 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         transaction = self._transaction("adopt_consent_libraries")
         try:
             transaction.begin()
-            for connection, library in library_ids:
-                if self._connection.execute(
-                    "SELECT 1 FROM field_effect_consents WHERE current=1 "
-                    "AND json_extract(document,'$.consent.connection')=? "
-                    "AND json_extract(document,'$.consent.library')=? LIMIT 1",
-                    (connection, library),
-                ).fetchone():
+            held = self._connection.execute(
+                "SELECT DISTINCT json_extract(document,'$.consent.connection'),"
+                "json_extract(document,'$.consent.library') "
+                "FROM field_effect_consents WHERE current=1"
+            ).fetchall()
+            for connection, library in held:
+                if (connection, library) in library_ids:
                     bind_consent_library(
                         self._connection,
                         library_ids,
@@ -815,6 +818,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         library,
                         adopted_at,
                         granted=False,
+                    )
+                else:
+                    bind_consent_library_unknown(
+                        self._connection, connection, library, adopted_at
                     )
             transaction.commit()
         except sqlite3.Error as error:

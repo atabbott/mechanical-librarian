@@ -9,8 +9,10 @@ address for the same library keeps it, as the owner's answers and pins do,
 since both follow the library's books.
 
 A permission an earlier build kept has no row until the Settings the process
-starts with bind it, or its next write does. A repository composed without
-the configured libraries checks nothing, as before.
+starts with bind it, or its next write does. One for a library those
+Settings do not name is bound to no library (a NULL ID), so it reads as
+lapsed whichever library Settings later name for it. A repository composed
+without the configured libraries checks nothing, as before.
 """
 
 from __future__ import annotations
@@ -39,6 +41,21 @@ def consent_library_changed(
         (connection_name, library),
     ).fetchone()
     return row is not None and row[0] != configured
+
+
+def bind_consent_library_unknown(
+    connection: sqlite3.Connection,
+    connection_name: str,
+    library: str,
+    bound_at: int,
+) -> None:
+    """Bind a kept permission to no library, unless it is bound already."""
+    connection.execute(
+        "INSERT INTO field_effect_consent_libraries"
+        "(connection_name,library_name,library_id,bound_at) VALUES(?,?,NULL,?) "
+        "ON CONFLICT(connection_name,library_name) DO NOTHING",
+        (connection_name, library, bound_at),
+    )
 
 
 def bind_consent_library(

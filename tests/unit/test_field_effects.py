@@ -4651,6 +4651,34 @@ def test_a_permission_kept_from_an_earlier_build_is_bound_at_startup(
         effects.repository.current_field_effect_consent("primary", "books", "title")
 
 
+def test_a_kept_permission_for_a_library_startup_does_not_name_never_writes(
+    effects: _EffectEnvironment,
+) -> None:
+    """Startup binds a kept permission for a library its Settings do not
+    name to no library, so the library added later under that name, with
+    whichever ID, waits for permission before its first write (#2418)."""
+    operation = _plan(effects, suffix="e")
+    effects.repository.bind_consent_library_ids(
+        (LibraryConfiguration("other", "primary", "library-9", "book", None, ()),),
+        7,
+    )
+    assert [("primary", "books", None, 7)] == _consent_library_rows(effects)
+
+    _consent_library(effects, "library-2")
+
+    with pytest.raises(Exception, match="consent"):
+        effects.service.apply(operation.plan.plan_id)
+    assert effects.service.status(operation.plan.plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == operation.plan.pre_value
+    assert [("primary", "books", None, 7)] == _consent_library_rows(effects)
+
+    (granted,) = effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title",), 8
+    )
+    assert [("primary", "books", "library-2", 8)] == _consent_library_rows(effects)
+    assert effects.repository.field_effect_consent_is_current(granted)
+
+
 def test_a_library_pointed_elsewhere_loses_the_claim_race(
     effects: _EffectEnvironment,
 ) -> None:

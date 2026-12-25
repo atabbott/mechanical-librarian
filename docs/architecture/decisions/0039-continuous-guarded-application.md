@@ -240,8 +240,14 @@ whichever Audiobookshelf library ID Settings later named for it.
 6. A consent kept from a build before this one has no binding. When the
    process starts, the Settings it starts with, never a Settings change's
    candidate, bind each such consent to the library ID they name, for
-   every configured library that holds a current consent. A claim still
-   binds an unbound consent as a backstop. Binding only at the next claim
+   every configured library that holds a current consent. A current
+   consent for a library those Settings do not name is bound to no
+   library: nothing records the library it was given for, so it reads as
+   lapsed whichever library ID Settings later name for that library, even
+   the original one, until the owner grants again. A claim still binds an
+   unbound consent as a backstop, but it never replaces a binding,
+   including a binding to no library; only a grant does. Binding only at
+   the next claim
    would let a library with nothing to write keep its permission after
    Settings point it at another library. One case remains: a
    configuration file edited while the product is stopped across the
