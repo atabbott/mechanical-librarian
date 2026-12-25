@@ -37,6 +37,11 @@ def _steady() -> ClockSteps:
     return ClockSteps(wall=lambda: _NOW, elapsed=lambda: 0.0)
 
 
+def _direct(work: Callable[[], bool | None]) -> bool | None:
+    """The gate's hold, as a fake: runs the work at once."""
+    return work()
+
+
 def _unused() -> None:
     raise AssertionError("no clock step, so nothing is renewed")
 
@@ -53,6 +58,7 @@ def _lapse(
     lapse: Callable[[], bool], deletes_at: int | None = None
 ) -> RestorePointLapse:
     return RestorePointLapse(
+        serialized=_direct,
         lapse=lapse,
         deletes_at=lambda: deletes_at,
         restamp=_unused,
@@ -116,6 +122,7 @@ def test_a_delete_that_did_not_happen_is_logged_and_tried_again_in_an_hour(
         return _NOW + 10
 
     lapse = RestorePointLapse(
+        serialized=_direct,
         lapse=_raises(error),
         deletes_at=deletes_at,
         restamp=_unused,
@@ -137,6 +144,7 @@ def test_an_unreadable_day_or_clock_is_read_again_in_an_hour(
         raise OSError("lost")
 
     lapse = RestorePointLapse(
+        serialized=_direct,
         lapse=lambda: False,
         deletes_at=deletes_at,
         restamp=_unused,
@@ -147,6 +155,7 @@ def test_an_unreadable_day_or_clock_is_read_again_in_an_hour(
     # A clock that fails after the read waits the hour too, so the thread
     # never ends on it.
     lapse = RestorePointLapse(
+        serialized=_direct,
         lapse=lambda: False,
         deletes_at=lambda: _NOW + 60,
         restamp=_unused,
@@ -269,6 +278,7 @@ def _recorded(
             restamp()
 
     return RestorePointLapse(
+        serialized=_direct,
         lapse=lapse,
         deletes_at=lambda: _NOW + 60,
         restamp=renew,
@@ -418,6 +428,7 @@ def test_every_generation_shares_the_process_watcher(
             return False
 
         return RestorePointLapse(
+            serialized=_direct,
             lapse=lapse,
             deletes_at=lambda: None,
             restamp=lambda: calls.append("restamp"),
@@ -460,6 +471,7 @@ def test_a_step_after_the_container_started_is_seen_at_the_first_check(
         return False
 
     RestorePointLapse(
+        serialized=_direct,
         lapse=lapse,
         deletes_at=lambda: None,
         restamp=lambda: calls.append("restamp"),
@@ -502,6 +514,7 @@ def test_a_step_the_start_sees_stays_for_the_first_check(
         return False
 
     RestorePointLapse(
+        serialized=_direct,
         lapse=lapse,
         deletes_at=lambda: None,
         restamp=lambda: calls.append("restamp"),
@@ -564,6 +577,7 @@ def test_a_step_seen_while_a_renewal_runs_stays_pending() -> None:
         return False
 
     check = RestorePointLapse(
+        serialized=_direct,
         lapse=lapse,
         deletes_at=lambda: None,
         restamp=restamp,

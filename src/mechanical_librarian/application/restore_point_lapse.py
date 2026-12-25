@@ -144,9 +144,7 @@ class RestorePointLapse:
         deletes_at: Callable[[], int | None],
         restamp: Callable[[], None],
         clock: Callable[[], int],
-        serialized: Callable[[Callable[[], bool | None]], bool | None] = (
-            lambda work: work()
-        ),
+        serialized: Callable[[Callable[[], bool | None]], bool | None],
         steps: ClockSteps | None = None,
     ) -> None:
         self._serialized = serialized
