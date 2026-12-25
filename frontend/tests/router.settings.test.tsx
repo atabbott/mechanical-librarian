@@ -4033,26 +4033,51 @@ describe('restore point offer after a replaced key or password', () => {
   it.each([
     ['was refused', new ApiError(409, 'restore_point_unsafe'), /so nothing was deleted/],
     ['got no answer', new AmbiguousMutationError(), 'No answer came back. Try again.'],
-  ])('offers the delete for a key replaced after a delete that %s', async (_case, failure, line) => {
+  ])(
+    'offers the delete for a key replaced after a delete that %s',
+    async (_case, failure, line) => {
+      const user = userEvent.setup()
+      const http = savingHttp()
+      kept(http)
+      http.deleteRestorePoint = vi.fn(async () => {
+        throw failure
+      })
+      renderRoute('/settings?group=access', http)
+      await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+      await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
+      expect(await screen.findByText(line)).toBeVisible()
+
+      await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+      await replaceHardcoverKey(user)
+      const region = await screen.findByRole('region', { name: 'Restore point notice' })
+      await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+      // The question replaces the earlier failure.
+      const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+      await waitFor(() => expect(question).toHaveFocus())
+      expect(screen.queryByText(line)).not.toBeInTheDocument()
+      expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('waits while a delete is sending, then offers it if the delete fails', async () => {
     const user = userEvent.setup()
     const http = savingHttp()
     kept(http)
-    http.deleteRestorePoint = vi.fn(async () => {
-      throw failure
-    })
+    let refuse: (error: Error) => void = () => undefined
+    http.deleteRestorePoint = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          refuse = reject
+        }),
+    )
     renderRoute('/settings?group=access', http)
     await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
     await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
-    expect(await screen.findByText(line)).toBeVisible()
-
     await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
     await replaceHardcoverKey(user)
-    const region = await screen.findByRole('region', { name: 'Restore point notice' })
-    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
-    // The question replaces the earlier failure.
-    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
-    await waitFor(() => expect(question).toHaveFocus())
-    expect(screen.queryByText(line)).not.toBeInTheDocument()
+    expect(offer()).not.toBeInTheDocument()
+    act(() => refuse(new ApiError(409, 'restore_point_unsafe')))
+    expect(await screen.findByRole('region', { name: 'Restore point notice' })).toBeVisible()
     expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
   })
 
