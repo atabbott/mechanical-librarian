@@ -28,6 +28,7 @@ import {
   standaloneLabelStatuses,
 } from '../labels'
 import { authorLine, reportEvidenceUrl } from '../libraryWork'
+import { IsolatedList } from '../components/Isolated'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
 import { FindThisBookEntry } from './FindThisBook'
@@ -180,7 +181,7 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
             <div key={key}>
               <dt>{row.term}</dt>
               <dd>
-                {row.value}
+                <bdi>{row.value}</bdi>
                 <small>{row.note}</small>
               </dd>
             </div>
@@ -209,7 +210,11 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
           <ol>
             {data.chapters.map((chapter) => (
               <li key={chapter.ordinal}>
-                {chapter.title ?? `Chapter ${String(chapter.ordinal)}`}
+                {chapter.title === null ? (
+                  `Chapter ${String(chapter.ordinal)}`
+                ) : (
+                  <bdi>{chapter.title}</bdi>
+                )}
                 <small>{chapterSpan(chapter.startMilliseconds, chapter.endMilliseconds)}</small>
               </li>
             ))}
@@ -259,10 +264,12 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
       <header className="selected-work-header" tabIndex={-1} data-route-focus="true">
         <BookMark title={work.title} cover={work.cover} />
         <div>
-          <h2>{work.title}</h2>
+          <h2>
+            <bdi>{work.title}</bdi>
+          </h2>
           <p>
-            {authorLine(work)} · {work.libraryDisplayName ?? work.library} ·{' '}
-            {mediaKindLabels[work.mediaKind]}
+            {work.authors.length ? <IsolatedList values={work.authors} /> : authorLine(work)} ·{' '}
+            {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
           </p>
         </div>
         {evidenceUrl ? <WorkActions work={work} detailUrl={evidenceUrl} /> : null}
@@ -296,7 +303,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
                     {field.value}
                   </FormattedDescription>
                 ) : field.state === 'value' ? (
-                  valueText(field.destination, field.value)
+                  <bdi>{valueText(field.destination, field.value)}</bdi>
                 ) : (
                   field.value
                 )}

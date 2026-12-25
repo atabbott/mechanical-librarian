@@ -4,7 +4,6 @@ import type { DuplicateGroup, DuplicateTier } from './api/http'
 
 export const count = (n: number, one: string, many: string) =>
   `${String(n)} ${n === 1 ? one : many}`
-export const byAuthors = (authors: readonly string[]) => authors.join(', ')
 export const formatLabel = (format: string) => format.toUpperCase()
 export const tierLabel: Record<DuplicateTier, string> = {
   same_file: 'Same file',

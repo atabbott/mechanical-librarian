@@ -1,8 +1,7 @@
 import { ApiError, refusalCopy, uncertainWriteOutcome } from './api/http'
-import type { CoverWorkView, DecisionCommand } from './api/http'
+import type { DecisionCommand } from './api/http'
 import { submitDecisionCase } from './decisionEcho'
 import type { ReviewField } from './fieldDecision'
-import { mediaKindLabels } from './labels'
 import { invalidateForegroundQueries } from './queryWork'
 import { ownerRefusalCopy, requestKey } from './reviewDecisionController'
 import type { useReviewContext } from './router'
@@ -17,8 +16,6 @@ const lostCopy =
   'No answer came back. Check whether your choice was recorded before choosing again.'
 const refusedCopy = 'Your choice was not recorded. Choose again.'
 
-export const byline = (work: CoverWorkView) =>
-  [work.authors.join(', '), mediaKindLabels[work.media_kind]].filter(Boolean).join(' · ')
 export const bookSearch = (reviewCaseId: string) => ({
   lens: 'all' as const,
   preview: reviewCaseId,

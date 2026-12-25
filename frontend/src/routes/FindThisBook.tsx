@@ -19,10 +19,10 @@ import type {
 import { useBookMatchingRetry } from '../bookMatchingRetry'
 import { Button } from '../components/Button'
 import { Dropdown } from '../components/Dropdown'
+import { IsolatedList } from '../components/Isolated'
 import { SegmentedControl } from '../components/SegmentedControl'
 import {
   asinValid,
-  confirmQuestion,
   contradictionLines,
   disclosureLine,
   droppedLine,
@@ -463,8 +463,13 @@ function FindThisBookDialog({
             {headingText}
           </h2>
           <p>
-            {work.title}
-            {work.authors.length ? ` · ${work.authors.join(', ')}` : ''}
+            <bdi>{work.title}</bdi>
+            {work.authors.length ? (
+              <>
+                {' · '}
+                <IsolatedList values={work.authors} />
+              </>
+            ) : null}
           </p>
         </div>
         <Button type="button" onClick={() => end()}>
@@ -810,7 +815,14 @@ function Confirmation({
         <Preview search={search} card={card} />
         <div className="find-book-card-body">
           <p className="find-book-question" tabIndex={-1} data-step-start="">
-            {confirmQuestion(card, search.provider)}
+            Link this work to <bdi>{card.title}</bdi>
+            {card.creators.length ? (
+              <>
+                {' by '}
+                <IsolatedList values={card.creators} />
+              </>
+            ) : null}{' '}
+            from {sourceName(search.provider)}?
           </p>
           <CardLines card={card} />
         </div>

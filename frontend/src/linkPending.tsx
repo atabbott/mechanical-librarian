@@ -53,7 +53,11 @@ export const linkPendingLine = (
   }
   if (state === 'paused') return 'Options will appear when preparation resumes.'
   if (!link) return 'Link withdrawn. Finding options again…'
-  return link.provider === null
-    ? `Finding options for ${linkName(link)}…`
-    : `Finding options for ${linkName(link)} from ${sourceName(link.provider)}…`
+  // The linked book's name is isolated, so a direction mark in it stays inside.
+  return (
+    <>
+      Finding options for <bdi>{linkName(link)}</bdi>
+      {link.provider === null ? null : ` from ${sourceName(link.provider)}`}…
+    </>
+  )
 }

@@ -6,9 +6,10 @@ import type { KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 import { displayValue, isClear } from '../api/http'
 import type { DecisionCommand } from '../api/http'
 import type { ReviewField } from '../fieldDecision'
-import { clearedSentence, destinationLabel, destinationPhrase, listPhrase } from '../labels'
+import { clearedSentence, destinationLabel, destinationPhrase } from '../labels'
 import { writtenRefusal } from '../reviewDecisionController'
 import { StatusPill } from '../components/StatusPill'
+import { IsolatedListPhrase } from '../components/Isolated'
 import type { PinControl } from '../fieldPin'
 import { PinButton } from './FieldDecisionPin'
 
@@ -35,8 +36,15 @@ const sameList = (left: readonly string[], right: unknown) =>
   left.every((item, index) => item === right[index])
 const EMPTY_VALUE = { kind: 'empty', value: null } as const
 // A clear has no value to quote; its own sentence says it (#1523).
+// The quoted value is isolated, so a direction mark in it never moves the quotes.
 const quotedValue = (value: { kind: string; value: unknown } | null | undefined) =>
-  value && !isClear(value) ? `“${displayValue(value.value)}”` : 'nothing'
+  value && !isClear(value) ? (
+    <>
+      “<bdi>{displayValue(value.value)}</bdi>”
+    </>
+  ) : (
+    'nothing'
+  )
 const withdrawCopy = {
   in_progress:
     'This choice is being written to your library. You can change it once the write finishes.',
@@ -282,13 +290,16 @@ export function OwnerControls({
     ? (recordedValue.value as unknown[]).map(displayValue)
     : null
   const recordedCopy =
-    decision?.outcome !== 'owner_entered'
-      ? null
-      : isClear(recordedValue)
-        ? clearedSentence(field.destination)
-        : recordedList === null
-          ? `You entered ${quotedValue(recordedValue)}.`
-          : `${field.destination === 'genres' ? 'You chose' : 'You entered'} ${listPhrase(recordedList)}.`
+    decision?.outcome !== 'owner_entered' ? null : isClear(recordedValue) ? (
+      clearedSentence(field.destination)
+    ) : recordedList === null ? (
+      <>You entered {quotedValue(recordedValue)}.</>
+    ) : (
+      <>
+        {field.destination === 'genres' ? 'You chose' : 'You entered'}{' '}
+        <IsolatedListPhrase values={recordedList} />.
+      </>
+    )
   // The record button of a form, which clears the field once it is emptied.
   const submitLabel = (empty: boolean, record: string) =>
     clearing(empty) ? (busy ? 'Clearing…' : `Clear ${noun}`) : busy ? 'Recording…' : record
@@ -409,7 +420,9 @@ export function OwnerControls({
                       ? 'Use pinned value '
                       : 'Use '}
                   {/* Library text may break anywhere; the copy around it never does. */}
-                  <span className="owner-suggestion-value">“{suggestion.value}”</span>
+                  <span className="owner-suggestion-value">
+                    “<bdi>{suggestion.value}</bdi>”
+                  </span>
                 </button>
               ))}
             </div>
@@ -449,7 +462,9 @@ export function OwnerControls({
                 }}
               >
                 {'Use previous names '}
-                <span className="owner-suggestion-value">“{displayValue(names.previous)}”</span>
+                <span className="owner-suggestion-value">
+                  “<bdi>{displayValue(names.previous)}</bdi>”
+                </span>
               </button>
             </div>
           ) : null}
@@ -474,7 +489,9 @@ export function OwnerControls({
                     )
                   }}
                 />
-                <span>{option.value}</span>
+                <span>
+                  <bdi>{option.value}</bdi>
+                </span>
                 {/* One unit, so a narrow row wraps its tags together. */}
                 <span className="owner-tags">
                   {option.current ? <StatusPill>Current</StatusPill> : null}

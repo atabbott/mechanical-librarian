@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { DuplicatesView, ReviewHttp } from '../src/api/http'
-import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
+import { createHttp, idlePreparation, loadRouteModules, renderRoute, wholeText } from './fixtures'
 import {
   cartographer,
   duplicatesRead,
@@ -453,7 +453,9 @@ describe('Library → Duplicates (#1342)', () => {
     cleanup()
     open(duplicatesHttp(duplicatesRead({ pairs: [], left_out: 1 })))
     expect(
-      await screen.findByText('Resolved since the last scan: Paper Moons now has one copy.'),
+      await screen.findByText(
+        wholeText('Resolved since the last scan: Paper Moons now has one copy.'),
+      ),
     ).toBeVisible()
     expect(screen.queryByText('Ebook and audiobook pairs')).toBeNull()
     expect(

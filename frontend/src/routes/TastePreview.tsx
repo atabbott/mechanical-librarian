@@ -9,11 +9,12 @@ import { coverCommand, coverField, failureOf, staleCopy, submitCover } from '../
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 import type { Failure } from '../coverDecision'
 import type { ReviewField } from '../fieldDecision'
-import { coverFaultLabel, mediaKindLabels } from '../labels'
+import { coverFaultLabel } from '../labels'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, useReviewContext } from '../router'
 import { StatusPill } from '../components/StatusPill'
+import { CoverByline } from './CoverComparison'
 import { TasteRuleGroups } from './TasteRuleGroups'
 
 // The preview before Automatic is turned on (#1372 PR 5, K7): up to five
@@ -127,9 +128,11 @@ function PreviewItem({ item, onAnswered }: { item: Item; onAnswered: () => Promi
         <Frame cover={item.new} caption="New" alt="New cover" />
       </div>
       <div className="taste-preview-text">
-        <strong id={titleId}>{item.title}</strong>
+        <strong id={titleId}>
+          <bdi>{item.title}</bdi>
+        </strong>
         <small>
-          {[item.authors.join(', '), mediaKindLabels[item.media_kind]].filter(Boolean).join(' · ')}
+          <CoverByline authors={item.authors} mediaKind={item.media_kind} />
         </small>
         {fault === null ? null : (
           <p>

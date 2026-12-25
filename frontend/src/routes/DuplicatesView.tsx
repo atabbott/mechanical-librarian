@@ -3,9 +3,10 @@ import { useRef, useState, useSyncExternalStore } from 'react'
 
 import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead } from '../api/http'
 import { Dropdown } from '../components/Dropdown'
+import { IsolatedList } from '../components/Isolated'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
-import { byAuthors, count, formatLabel, pageOf, tierLabel } from '../duplicates'
+import { count, formatLabel, pageOf, tierLabel } from '../duplicates'
 import { workIdentityLabels } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { librarySearchIdentity } from '../libraryPreparation'
@@ -50,11 +51,22 @@ const copy = {
   searchPlaceholder: 'Search duplicates…',
   pairs: 'Ebook and audiobook pairs',
   pairsNote: 'These are kept apart from the copies above.',
-  resolved: (titles: readonly string[]) =>
-    titles.length === 1
-      ? `Resolved since the last scan: ${titles[0] ?? ''} now has one copy.`
-      : // N5, pending the owner's approval.
-        `Resolved since the last scan: ${andList(titles)} now have one copy each.`,
+}
+
+// The works resolved since the last scan, each title isolated (ADR-0018):
+// `A, B and C`, with no comma before the last.
+function ResolvedLine({ titles }: { titles: readonly string[] }) {
+  return titles.length === 1 ? (
+    <>
+      Resolved since the last scan: <bdi>{titles[0] ?? ''}</bdi> now has one copy.
+    </>
+  ) : (
+    // N5, pending the owner's approval.
+    <>
+      Resolved since the last scan: <IsolatedList values={titles.slice(0, -1)} /> and{' '}
+      <bdi>{titles.at(-1) ?? ''}</bdi> now have one copy each.
+    </>
+  )
 }
 
 function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
@@ -91,8 +103,10 @@ function Others({ read }: { read: DuplicatesRead }) {
           <ul>
             {read.pairs.map((pair, i) => (
               <li key={`${pair.title}-${String(i)}`}>
-                <strong>{pair.title}</strong> by {byAuthors(pair.authors)}:{' '}
-                {andList(pair.formats.map(formatLabel))}
+                <strong>
+                  <bdi>{pair.title}</bdi>
+                </strong>{' '}
+                by <IsolatedList values={pair.authors} />: {andList(pair.formats.map(formatLabel))}
               </li>
             ))}
           </ul>
@@ -101,7 +115,9 @@ function Others({ read }: { read: DuplicatesRead }) {
       <p>{copy.notListed}</p>
       {read.left_out ? <p className="dup-left-out">{copy.leftOut(read.left_out)}</p> : null}
       {read.resolved.length ? (
-        <p className="dup-resolved">{copy.resolved(read.resolved.map((work) => work.title))}</p>
+        <p className="dup-resolved">
+          <ResolvedLine titles={read.resolved.map((work) => work.title)} />
+        </p>
       ) : null}
     </div>
   )

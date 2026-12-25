@@ -1,6 +1,8 @@
 // The decision canvas's place while no preparation has read the work's current
 // book link (#2219): the field's name, its value or the owner's answer, and one
 // line where its new values will be. Nothing here chooses, pins or records.
+import type { ReactNode } from 'react'
+
 import { FormattedDescription } from '../descriptionFormatting'
 import { authoredOwnerRecorded, recordedAnswer, valueText } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
@@ -19,7 +21,7 @@ export function LinkPendingCanvas({
   /** The field on screen; none when the case has no field to show. */
   field: ReviewField | undefined
   state: LinkPendingState
-  line: string
+  line: ReactNode
   controller: Pick<
     ReturnType<typeof useReviewDecisionController>,
     'alertFor' | 'messageFor' | 'statusFor'
@@ -71,7 +73,7 @@ export function LinkPendingCanvas({
               {field.destination === 'description' ? (
                 <FormattedDescription value={shown.value}>{shown.value}</FormattedDescription>
               ) : (
-                shown.value
+                <bdi>{shown.value}</bdi>
               )}
             </div>
           </section>

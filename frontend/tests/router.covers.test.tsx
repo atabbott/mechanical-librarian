@@ -25,6 +25,7 @@ import {
   recordedAcknowledgement,
   renderRoute,
   loadRouteModules,
+  wholeText,
 } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -513,7 +514,7 @@ describe('Covers view (#1633)', () => {
       considerationId: 'cover_consideration_case-1',
       coverConfirmation: { expected_selection_id: null, confirm_unverified_match: false },
     })
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     await waitFor(() => expect(router.state.location.search.cover).toBe('case-2'))
     const next = await screen.findByRole('heading', { level: 2, name: 'Second Book' })
     await waitFor(() => expect(next).toHaveFocus())
@@ -594,7 +595,7 @@ describe('Covers view (#1633)', () => {
       release()
       await gate
     })
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     expect(router.state.location.search.cover).toBe('case-3')
     expect(screen.getByRole('heading', { level: 2, name: 'Third Book' })).toBeVisible()
   })
@@ -604,7 +605,7 @@ describe('Covers view (#1633)', () => {
     const http = coversHttp({ decide })
     const { router } = renderRoute('/library?lens=all&view=covers&cover=case-1', http)
     await user.click(await screen.findByRole('button', { name: 'Skip for now' }))
-    expect(await screen.findByText('Skipped First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Skipped First Book.'))).toBeVisible()
     await waitFor(() => expect(router.state.location.search.cover).toBe('case-2'))
     expect(http.recordDecision).not.toHaveBeenCalled()
   })
@@ -624,7 +625,7 @@ describe('Covers view (#1633)', () => {
     expect(screen.queryByRole('radio', { checked: true })).toBeNull()
     await user.click(screen.getByRole('button', { name: /^Second Book/u }))
     await chooseOther(user)
-    expect(await screen.findByText('Switched Second Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched Second Book.'))).toBeVisible()
   })
 
   it('reloads a replaced book by following it to its successor', async () => {
@@ -780,7 +781,7 @@ describe('Covers view (#1633)', () => {
       outcome: 'keep_current',
       selectedValue: null,
     })
-    expect(await screen.findByText('Kept First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Kept First Book.'))).toBeVisible()
     cleanup()
     renderRoute('/library?lens=all&view=covers&tab=all&cover=case-1', http)
     const kept = await screen.findByRole('radio', { name: 'Keep current cover' })
@@ -915,7 +916,7 @@ describe('Covers view (#1633)', () => {
       selectedValue: null,
       considerationId: 'cover_consideration_case-1',
     })
-    expect(await screen.findByText('Kept First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Kept First Book.'))).toBeVisible()
     // The next switch opens with focus on its title (#2194).
     await waitFor(() => expect(screen.getByRole('link', { name: 'Second Book' })).toHaveFocus())
     // Back on the kept book, Change is its one remaining control.
@@ -955,7 +956,7 @@ describe('Covers view (#1633)', () => {
     const http = coversHttp({ decide })
     renderRoute('/library?lens=all&view=covers&tab=decide&cover=case-1', http, updates)
     await chooseOther(user)
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     // The server no longer lists the decided book, and a new one has arrived.
     http.getCovers.mockResolvedValue(
       page('decide', [work('case-2', 'choice'), work('case-3', 'choice')]),
@@ -983,7 +984,7 @@ describe('Covers view (#1633)', () => {
       http,
     )
     await chooseOther(user)
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     http.getCovers.mockResolvedValue(
       page('decide', [work('case-2', 'choice'), work('case-3', 'choice')]),
     )
@@ -1051,7 +1052,7 @@ describe('Covers view (#1633)', () => {
     expect(http.recordDecision.mock.calls[1]?.[1].coverConfirmation).toMatchObject({
       expected_selection_id: 'selection-1',
     })
-    expect(await screen.findByText('Changed First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Changed First Book.'))).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
   })
 
@@ -1119,7 +1120,7 @@ describe('Covers view (#1633)', () => {
     )
     const { router } = renderRoute('/library?lens=all&view=covers&cover=case-1', http)
     await chooseOther(user)
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     // The next book opens and takes focus first, as the owner sees it, so
     // the pager's focus is not raced by that book's read on a slow runner.
     const next = await screen.findByRole('heading', { level: 2, name: 'Second Book' })
@@ -1331,9 +1332,9 @@ describe('Covers view (#1633)', () => {
       .mockResolvedValueOnce(page('decide', [...decide.items], null, { ...counts, decide: 0 }))
     renderRoute('/library?lens=all&view=covers&cover=case-1', http)
     await chooseOther(user)
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     await chooseOther(user)
-    expect(await screen.findByText('Switched Second Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched Second Book.'))).toBeVisible()
     const tabs = screen.getByRole('navigation', { name: 'Cover views' })
     expect(await within(tabs).findByRole('button', { name: 'To decide 0' })).toBeVisible()
     releaseFirst(page('decide', [...decide.items], null, { ...counts, decide: 1 }))
@@ -1420,7 +1421,7 @@ describe('Covers view (#1633)', () => {
     })
     renderRoute('/library?lens=all&view=covers&tab=all&cover=case-1', http)
     await chooseOther(user)
-    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Switched First Book.'))).toBeVisible()
     await waitFor(() => expect(screen.getByRole('button', { name: /First Book/u })).toHaveFocus())
   })
 
@@ -1522,7 +1523,7 @@ describe('Put back (#1363)', () => {
       // The original carries no match claim, so the choice itself confirms it.
       coverConfirmation: { expected_selection_id: null, confirm_unverified_match: true },
     })
-    expect(await screen.findByText('Put back First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Put back First Book.'))).toBeVisible()
     expect(within(row).getByText('Put back')).toBeVisible()
     await waitFor(() => expect(within(row).getByRole('button', { name: 'Change' })).toHaveFocus())
   })
@@ -1580,7 +1581,7 @@ describe('Put back (#1363)', () => {
       selectedValue: { kind: 'cover', value: `cover_${'4'.repeat(64)}` },
       coverConfirmation: { expected_selection_id: null, confirm_unverified_match: true },
     })
-    expect(await screen.findByText('Put back First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Put back First Book.'))).toBeVisible()
   })
 
   it('refuses as stale when the original is no longer offered, recording nothing', async () => {
@@ -1646,7 +1647,7 @@ describe('Put back (#1363)', () => {
     renderRoute('/library?lens=all&view=covers&tab=switched', http, updates)
     const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Put back' }))
-    expect(await screen.findByText('Put back First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Put back First Book.'))).toBeVisible()
     expect(within(row).getByRole('button', { name: 'Change' })).toBeVisible()
     // The write then finds the cover changed in Audiobookshelf first.
     http.getCovers.mockResolvedValue(switchedRow({ state: 'stale', failure: 'target_changed' }))
@@ -1689,7 +1690,7 @@ describe('Put back (#1363)', () => {
       kind: 'cover',
       value: `cover_${'4'.repeat(64)}`,
     })
-    expect(await screen.findByText('Put back First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Put back First Book.'))).toBeVisible()
   })
 })
 
@@ -1953,7 +1954,7 @@ describe('Measured cover rules (#1363)', () => {
       release()
       await gate
     })
-    expect(await screen.findByText('Kept Second Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Kept Second Book.'))).toBeVisible()
     // The answer moves nothing: the next book is in a list the decision never saw.
     expect(router.state.location.search.cover).toBe('case-2')
   })
@@ -2033,7 +2034,7 @@ describe('Measured cover rules (#1363)', () => {
       release()
       await gate
     })
-    expect(await screen.findByText('Kept First Book.')).toBeVisible()
+    expect(await screen.findByText(wholeText('Kept First Book.'))).toBeVisible()
     // The answer is recorded, but the search keeps the row it shows.
     expect(router.state.location.search.cover).toBe('case-3')
     expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()

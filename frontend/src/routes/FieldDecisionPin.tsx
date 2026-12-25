@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react'
 
 import type { ReviewField } from '../fieldDecision'
-import { footAlert, pinFoot } from '../fieldPin'
+import { footAlert, pinFoot, pinnedValue } from '../fieldPin'
 import type { PinControl } from '../fieldPin'
 import { destinationLabel } from '../labels'
 
@@ -57,6 +57,7 @@ export function FieldPinFoot({
   onUnpin: () => void
 }) {
   const { sentence, unpin, quiet } = pinFoot(field, { pinOnScreen })
+  const quoted = pinnedValue(field)
   // The sentence already says the value is pinned: the word is still
   // announced, and not printed a second time under it.
   const said = alert ? '' : status
@@ -85,7 +86,13 @@ export function FieldPinFoot({
     >
       {sentence ? (
         <p className={quiet ? 'pin-why' : 'pin-note'} tabIndex={-1}>
-          {sentence}
+          {quoted !== null && sentence === `You pinned “${quoted}”.` ? (
+            <>
+              You pinned “<bdi>{quoted}</bdi>”.
+            </>
+          ) : (
+            sentence
+          )}
         </p>
       ) : null}
       {unpin ? (

@@ -24,7 +24,7 @@ import {
   scopeLines,
   withheldLines,
 } from '../src/findThisBook'
-import { createHttp, detail, library, renderRoute, loadRouteModules } from './fixtures'
+import { createHttp, detail, library, renderRoute, loadRouteModules, wholeText } from './fixtures'
 import { Preview } from '../src/routes/FindThisBookCard'
 import { card, linked, withLinkView } from './findThisBookFixtures'
 import { reportDetail } from './wireFixtures'
@@ -404,7 +404,7 @@ describe('the dialog', () => {
     expect(count).toHaveFocus()
     expect(within(dialog).getByText('More results. Refine the search.')).toBeVisible()
     expect(within(dialog).getByText('2 results could not be shown.')).toBeVisible()
-    expect(within(dialog).getAllByText('By Frank Herbert')).toHaveLength(3)
+    expect(within(dialog).getAllByText(wholeText('By Frank Herbert'))).toHaveLength(3)
     expect(within(dialog).getAllByText('ISBN 9780441172719')).toHaveLength(1)
     expect(within(dialog).getAllByText('1965 · Chilton')).toHaveLength(3)
     expect(within(dialog).getByRole('button', { name: 'Choose Dune' })).toBeVisible()
@@ -542,7 +542,9 @@ describe('the dialog', () => {
     )
     // The confirmation stays open on the same card, so nothing is lost.
     expect(
-      within(dialog).getByText('Link this work to Dune by Frank Herbert from Hardcover?'),
+      within(dialog).getByText(
+        wholeText('Link this work to Dune by Frank Herbert from Hardcover?'),
+      ),
     ).toBeVisible()
     expect(within(dialog).getByRole('button', { name: 'This book' })).toBeVisible()
   })
@@ -587,7 +589,7 @@ describe('the dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Search' }))
     await user.click(await within(dialog).findByRole('button', { name: 'Choose Dune' }))
     const question = within(dialog).getByText(
-      'Link this work to Dune by Frank Herbert from Hardcover?',
+      wholeText('Link this work to Dune by Frank Herbert from Hardcover?'),
     )
     expect(question).toHaveFocus()
     expect(

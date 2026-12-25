@@ -346,6 +346,28 @@ const languageChange = (text: string) =>
       /^(.+) → (.+)$/u,
       (_, before: string, after: string) => `${languages(before)} → ${languages(after)}`,
     )
+// The visible change with the values the server's words hold isolated, so a
+// direction mark in a value never moves the arrow or the words around it
+// (ADR-0018): `before → after`, `Set the title to after` and `Kept value`.
+// Any other change is the server's own words and reads as written.
+function ChangeText({ text }: { text: string }) {
+  const arrow = /^(.+) → (.+)$/u.exec(text)
+  if (arrow)
+    return (
+      <>
+        <bdi>{arrow[1]}</bdi> → <bdi>{arrow[2]}</bdi>
+      </>
+    )
+  const set = /^(Set .+? to |Kept )(.+)$/u.exec(text)
+  if (set)
+    return (
+      <>
+        {set[1]}
+        <bdi>{set[2]}</bdi>
+      </>
+    )
+  return text
+}
 // One durable record's row. It stands on its own in the ledger, or as one
 // member of a preparation's checks row, with the same Details either way.
 export function ActivityEventRow({
@@ -391,7 +413,9 @@ export function ActivityEventRow({
         {categoryLabel[event.category]}
       </span>
       <div className="cm-activity-work">
-        <strong title={event.work_label}>{event.work_label}</strong>
+        <strong title={event.work_label}>
+          <bdi>{event.work_label}</bdi>
+        </strong>
         <span>
           {event.field_label} · {library}
         </span>
@@ -405,13 +429,17 @@ export function ActivityEventRow({
     */}
       <div className="cm-activity-change">
         {change === changeDetail ? (
-          <span>{change}</span>
+          <span>
+            <ChangeText text={change} />
+          </span>
         ) : (
           <>
             {/* First, so the hidden sentence sits where the cell starts and
                 never past a clipped change. */}
             <span className="sr-only">{changeDetail}</span>
-            <span aria-hidden="true">{change}</span>
+            <span aria-hidden="true">
+              <ChangeText text={change} />
+            </span>
           </>
         )}
       </div>
@@ -483,7 +511,7 @@ export function ActivityEventRow({
                   <dt>{item.label}</dt>
                   <dd>
                     {language && item.label.endsWith(' value') ? (
-                      languages(item.value)
+                      <bdi>{languages(item.value)}</bdi>
                     ) : event.destination === 'description' && item.formatted ? (
                       // A description value's own copy, cut well nested by
                       // the server; a value without one is text (#2003).
@@ -491,7 +519,7 @@ export function ActivityEventRow({
                         {item.value}
                       </FormattedDescription>
                     ) : (
-                      item.value
+                      <bdi>{item.value}</bdi>
                     )}
                   </dd>
                 </div>

@@ -56,13 +56,20 @@ export function SettledFieldContext({
     <>
       {reasonShown ? (
         <p className={actionable ? 'decision-recorded' : 'decision-context'}>
-          {actionable
-            ? `${fieldReason(field)}${field.humanDecision || field.automaticDecision ? ` ${recordedValueSentence(field)}` : ''}`
-            : held
-              ? fieldReason(field)
-              : field.earlierAutomaticValue
-                ? 'Automatic chose a value before you entered Preview mode. Automatic does not write in Preview, and turning it on decides this field again.'
-                : 'No source offered a different value.'}
+          {actionable ? (
+            <>
+              {fieldReason(field)}
+              {field.humanDecision || field.automaticDecision ? (
+                <> {recordedValueSentence(field)}</>
+              ) : null}
+            </>
+          ) : held ? (
+            fieldReason(field)
+          ) : field.earlierAutomaticValue ? (
+            'Automatic chose a value before you entered Preview mode. Automatic does not write in Preview, and turning it on decides this field again.'
+          ) : (
+            'No source offered a different value.'
+          )}
         </p>
       ) : null}
       {!actionable || field.pin ? (
@@ -72,11 +79,23 @@ export function SettledFieldContext({
   )
 }
 
-// A recorded clear has no value to remain; its sentence says what was done (#1523).
+// A recorded clear has no value to remain; its sentence says what was done
+// (#1523). The value is isolated, so a direction mark in it never moves the
+// full stop after it.
 const recordedValueSentence = (field: ReviewField) =>
-  isClear(field.humanDecision?.selected_value)
-    ? clearedSentence(field.destination)
-    : `The recorded value remains ${field.destination === 'description' ? visibleText(decisionValue(field)) : decisionValue(field)}.`
+  isClear(field.humanDecision?.selected_value) ? (
+    clearedSentence(field.destination)
+  ) : (
+    <>
+      The recorded value remains{' '}
+      <bdi>
+        {field.destination === 'description'
+          ? visibleText(decisionValue(field))
+          : decisionValue(field)}
+      </bdi>
+      .
+    </>
+  )
 
 export function ContextValue({
   field,
@@ -109,7 +128,7 @@ export function ContextValue({
                 value={field.currentFormatted ?? field.currentValue}
               />
             ) : (
-              valueText(field.destination, field.currentValue)
+              <bdi>{valueText(field.destination, field.currentValue)}</bdi>
             )}
           </dd>
         </div>
@@ -120,7 +139,7 @@ export function ContextValue({
               {field.destination === 'description' ? (
                 <FormattedDescription value={earlier}>{earlier}</FormattedDescription>
               ) : (
-                valueText(field.destination, earlier)
+                <bdi>{valueText(field.destination, earlier)}</bdi>
               )}
             </dd>
           </div>
@@ -162,7 +181,8 @@ export function ProviderConsensusAutomaticStatement({ field }: { field: ReviewFi
   }
   return (
     <p>
-      Sources write the names as {decisionValue(field)}. The library has {field.currentValue}.
+      Sources write the names as <bdi>{decisionValue(field)}</bdi>. The library has{' '}
+      <bdi>{field.currentValue}</bdi>.
     </p>
   )
 }
@@ -325,7 +345,7 @@ export function RecordedOutcome({
             {field.destination === 'description' ? (
               <DescriptionText key={answer.value} value={answer.value} />
             ) : (
-              answer.value
+              <bdi>{answer.value}</bdi>
             )}
           </dd>
         </div>

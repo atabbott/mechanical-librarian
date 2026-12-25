@@ -58,7 +58,13 @@ export const RowGroup = ({
           <li key={index} className="write-plan-row">
             {row.work ? (
               <p className="write-plan-work">
-                <strong>{row.work}</strong> <span>{row.aside}</span>
+                {/* Library values are isolated, so a direction mark stays inside (ADR-0018). */}
+                <strong>
+                  <bdi>{row.work}</bdi>
+                </strong>{' '}
+                <span>
+                  <bdi>{row.aside}</bdi>
+                </span>
               </p>
             ) : null}
             {row.values.length ? (
@@ -67,7 +73,7 @@ export const RowGroup = ({
                   <div key={value.label}>
                     <dt>{value.label}</dt>
                     <dd>
-                      {value.value}
+                      <bdi>{value.value}</bdi>
                       {value.note ? <small>{value.note}</small> : null}
                     </dd>
                   </div>

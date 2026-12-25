@@ -8,7 +8,8 @@ import type { Ref } from 'react'
 
 import type { OwnerLinkCurrent } from '../api/http'
 import { Button } from '../components/Button'
-import { linkLine, linkName, linkTone, pillText, scopeLine, stateLine } from '../findThisBook'
+import { IsolatedList } from '../components/Isolated'
+import { linkName, linkTone, pillText, scopeLine, sourceName, stateLine } from '../findThisBook'
 
 export function LinkPill({
   link,
@@ -76,7 +77,22 @@ export function LinkView({
   const line = stateLine(link, medium, now, unused)
   return (
     <section className={`book-link is-${link.state}`} aria-label="Book link">
-      <p className="book-link-title">{linkLine(link)}</p>
+      <p className="book-link-title">
+        Linked to <bdi>{linkName(link)}</bdi>
+        {link.provider === null ? (
+          ' from an identifiers file'
+        ) : (
+          <>
+            {link.creators.length ? (
+              <>
+                {' by '}
+                <IsolatedList values={link.creators} />
+              </>
+            ) : null}
+            {` on ${sourceName(link.provider)}`}
+          </>
+        )}
+      </p>
       <p className="book-link-scope">{scopeLine(link)}</p>
       {line ? (
         <p className={`book-link-state is-${linkTone(link.state)}`}>
@@ -94,7 +110,8 @@ export function LinkView({
       {confirming ? (
         <div className="book-link-confirm" role="group" aria-labelledby="book-link-withdraw">
           <p id="book-link-withdraw" tabIndex={-1} ref={question}>
-            {`Withdraw the link to ${linkName(link)}? Its evidence leaves this work at the next preparation.`}
+            Withdraw the link to <bdi>{linkName(link)}</bdi>? Its evidence leaves this work at the
+            next preparation.
           </p>
           <div className="find-book-actions">
             <Button

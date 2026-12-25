@@ -992,8 +992,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                 <summary>Same under both policies ({unchangedRows.length})</summary>
                 {unchangedRows.map((row) => (
                   <p key={row.id}>
-                    <strong>{row.work}</strong> · {row.media === 'ebook' ? 'Ebook' : 'Audiobook'} ·{' '}
-                    {row.field}: {row.summary}
+                    <strong>
+                      <bdi>{row.work}</bdi>
+                    </strong>{' '}
+                    · {row.media === 'ebook' ? 'Ebook' : 'Audiobook'} · {row.field}: {row.summary}
                   </p>
                 ))}
               </details>

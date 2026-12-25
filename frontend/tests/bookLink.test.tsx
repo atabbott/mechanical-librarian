@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { OwnerLinkCurrent, OwnerLinkView, ReviewHttp } from '../src/api/http'
 import { ApiError } from '../src/api/http'
 import { pillText, rowLinkPhrase, stateLine, unusedLinkLine } from '../src/findThisBook'
-import { createHttp, library, renderRoute, loadRouteModules } from './fixtures'
+import { createHttp, library, renderRoute, loadRouteModules, wholeText } from './fixtures'
 import { linked, withLinkView } from './findThisBookFixtures'
 
 beforeAll(loadRouteModules)
@@ -140,7 +140,9 @@ describe('the pill and the link view', () => {
     const { user, actions, dialog } = await openLink(http, 'Link needs replacing')
     expect(within(actions).queryByRole('button', { name: 'Find this book' })).toBeNull()
     expect(within(dialog).getByRole('heading', { level: 2, name: 'Book link' })).toHaveFocus()
-    expect(within(dialog).getByText('Linked to Dune by Frank Herbert on Hardcover')).toBeVisible()
+    expect(
+      within(dialog).getByText(wholeText('Linked to Dune by Frank Herbert on Hardcover')),
+    ).toBeVisible()
     expect(within(dialog).getByText('As this edition, ISBN 9780441172719')).toBeVisible()
     expect(within(dialog).getByRole('link', { name: 'Settings' })).toBeVisible()
     await user.click(within(dialog).getByRole('button', { name: 'Change the link' }))
@@ -168,7 +170,9 @@ describe('the pill and the link view', () => {
     const { user, actions, dialog } = await openLink(http, 'Linked on Hardcover')
     await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
     const question = within(dialog).getByText(
-      'Withdraw the link to Dune? Its evidence leaves this work at the next preparation.',
+      wholeText(
+        'Withdraw the link to Dune? Its evidence leaves this work at the next preparation.',
+      ),
     )
     expect(question).toHaveFocus()
     await user.click(within(dialog).getByRole('button', { name: 'Keep the link' }))
@@ -384,7 +388,7 @@ describe('a link from an identifiers file (#1478)', () => {
     const http = withLinkView(view(fileLink()))
     const { user, dialog } = await openLink(http, 'Linked from a file')
     expect(
-      within(dialog).getByText('Linked to ISBN 9780441172719 from an identifiers file'),
+      within(dialog).getByText(wholeText('Linked to ISBN 9780441172719 from an identifiers file')),
     ).toBeVisible()
     // The line above names the ISBN; the scope line does not repeat it.
     expect(within(dialog).getByText('As this edition', { exact: true })).toBeVisible()
@@ -392,7 +396,9 @@ describe('a link from an identifiers file (#1478)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Withdraw the link' }))
     expect(
       within(dialog).getByText(
-        'Withdraw the link to ISBN 9780441172719? Its evidence leaves this work at the next preparation.',
+        wholeText(
+          'Withdraw the link to ISBN 9780441172719? Its evidence leaves this work at the next preparation.',
+        ),
       ),
     ).toHaveFocus()
   })

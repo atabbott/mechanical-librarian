@@ -188,9 +188,14 @@ const SetAsideWork = ({
   // has opens in Library on the field that is asked again, as Attention does,
   // titled or not; the whole line is the link, so its name says the field.
   const text =
-    item.title === null
-      ? upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
-      : `${item.title}${upgradeNoticeCopy.workField(field)}`
+    item.title === null ? (
+      upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
+    ) : (
+      <>
+        <bdi>{item.title}</bdi>
+        {upgradeNoticeCopy.workField(field)}
+      </>
+    )
   return (
     <li {...focusable}>
       {item.review_case_id === null ? (

@@ -21,6 +21,7 @@ import {
   readCaseDetail,
   recordedAcknowledgement,
   renderRoute,
+  wholeText,
 } from './fixtures'
 import {
   choiceContext,
@@ -306,7 +307,7 @@ describe('while the link is unread', () => {
     expect(counts()).not.toHaveAttribute('aria-hidden')
     server.cases['case-1'] = waiting()
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(counts()).toHaveAttribute('aria-hidden', 'true')
     server.cases['case-1'] = waiting(null)
     await announce({ topic: 'case', subject: 'case-1' })
@@ -327,7 +328,7 @@ describe('while the link is unread', () => {
     expect(canvas()).toHaveTextContent(linkLine)
     server.cases['case-1'] = { ...closeLink, id: 'case-1', fields, linkPending: dune }
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     const user = userEvent.setup()
     await user.click(screen.getByText('Show why'))
     for (const name of ['Publisher', 'Language', 'Narrators', 'Cover']) {
@@ -371,7 +372,7 @@ describe('while the link is unread', () => {
     ]
     server.cases['case-3'] = { ...detail, id: 'case-3', title: 'Other' }
     const { router } = renderRoute('/library?lens=all&preview=case-1', http, updates)
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     // Through the work's fields first, as with its options shown.
     for (const field of ['Description', 'Publisher']) {
       fireEvent.keyDown(document.body, { key: 'j' })
@@ -482,7 +483,7 @@ describe('whose answer stays while the link is unread', () => {
     expect(canvas()).toHaveTextContent('Chosen automaticallyNew House')
     server.cases['case-1'] = { ...waiting(), fields: [title, automatic] }
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(tab(/^Publisher/u)).toHaveTextContent('Publisher Finding options')
     expect(
       within(canvas()).getByRole('region', { name: 'Publisher current value' }),
@@ -629,7 +630,7 @@ describe('what a waiting field leaves out', () => {
       expect(offeredIn(canvas())).toEqual(expect.arrayContaining(controls))
       server.cases['case-1'] = { ...advisedCase(cover), linkPending: dune }
       await announce({ topic: 'case', subject: 'case-1' })
-      await screen.findByText(finding)
+      await screen.findByText(wholeText(finding))
       expect(screen.queryByRole('region', { name: region })).toBeNull()
       expect(offeredIn(canvas())).toEqual([])
       expect(canvas()).toHaveTextContent('Current valueCurrent cover')
@@ -667,7 +668,7 @@ describe('what a waiting field leaves out', () => {
     )
     server.cases['case-1'] = { ...advisedCase(), linkPending: dune }
     act(() => updates.announce({ sequence: 1, topic: 'case', subject: 'case-1' }))
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(screen.queryByRole('region', { name: 'Other source values' })).toBeNull()
     expect(screen.queryByText(/Authored synthetic description|An observed blurb/u)).toBeNull()
     expect(offeredIn(canvas())).toEqual([])
@@ -700,7 +701,7 @@ describe('when a preparation has read the link', () => {
     expect(router.state.location.search).toMatchObject({ preview: 'case-2', field: 'description' })
     expect(seen).not.toContain('Loading selected work')
     expect(seen).not.toContain('could not be loaded')
-    expect(screen.queryByText(finding)).toBeNull()
+    expect(screen.queryByText(wholeText(finding))).toBeNull()
     // The same header control keeps focus, now saying the link is used.
     expect(pill).toHaveFocus()
     expect(scrolled).not.toHaveBeenCalled()
@@ -715,7 +716,7 @@ describe('when a preparation has read the link', () => {
     const { http, server, prepared } = serve(waiting())
     server.preparation = { ...idlePreparation, active: true }
     renderRoute('/library?lens=all&preview=case-1&field=description', http)
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     // Past the ask the page makes as it opens.
     await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalled())
     prepared()
@@ -761,7 +762,7 @@ describe('when a preparation has read the link', () => {
     server.works = [...server.works, other]
     server.cases['case-3'] = { ...detail, id: 'case-3', title: 'Other' }
     const { router } = renderRoute('/library?lens=all&preview=case-1', http, updates)
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     // The successor's answer is held until the owner has moved on.
     let answer: (id: string) => void = () => undefined
     vi.mocked(http.getCaseSuccessor).mockImplementation(
@@ -1124,7 +1125,7 @@ describe('when the link is written while the work is open', () => {
     expect(await screen.findByRole('radio', { name: /wrong book/u })).toBeVisible()
     server.cases['case-1'] = waiting()
     await announce({ topic: 'library', subject: 'case-1' }, { topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     server.cases['case-1'] = waiting({
       ...dune,
       link: { provider: 'open_library', title: 'Emma', scope: 'work', identifier: null },
@@ -1233,7 +1234,7 @@ describe('when the link is written while the work is open', () => {
     const scrolled = vi.mocked(window.scrollTo).mockClear()
     server.cases['case-1'] = waiting()
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(within(canvas()).getByRole('heading', { level: 3, name: 'Title' })).toHaveFocus()
     // The new options come to the same field, whose name keeps the focus.
     prepared()
@@ -1254,7 +1255,7 @@ describe('when the link is written while the work is open', () => {
     held.focus()
     server.cases['case-1'] = waiting()
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(held).toHaveFocus()
   })
 
@@ -1266,7 +1267,7 @@ describe('when the link is written while the work is open', () => {
     expect(document.body).toHaveFocus()
     server.cases['case-1'] = waiting()
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(document.body).toHaveFocus()
   })
 
@@ -1283,7 +1284,7 @@ describe('when the link is written while the work is open', () => {
     await waitFor(() =>
       expect(line()).toHaveTextContent('Finding options for Emma from Open Library…'),
     )
-    expect(screen.queryByText(finding)).toBeNull()
+    expect(screen.queryByText(wholeText(finding))).toBeNull()
   })
 
   const used = { state: 'linked', source: 'search', provider: 'hardcover' } as const
@@ -1383,7 +1384,7 @@ describe('when the link is written while the work is open', () => {
       for (const [index, topic] of (['library', 'case', 'activity'] as const).entries())
         updates.announce({ sequence: index + 1, topic, subject: null })
     })
-    expect(await screen.findByText(text)).toBeVisible()
+    expect(await screen.findByText(wholeText(text))).toBeVisible()
     expect(screen.queryByRole('radio')).toBeNull()
   })
 
@@ -1434,7 +1435,7 @@ describe('when the link is written while the work is open', () => {
     await waitFor(() => expect(document.querySelector('.review-complete')).not.toBeNull())
     server.cases['case-1'] = { ...(server.cases['case-1'] ?? only), linkPending: dune }
     await announce({ topic: 'case', subject: 'case-1' })
-    await screen.findByText(finding)
+    await screen.findByText(wholeText(finding))
     expect(document.querySelector('.review-complete')).toBeNull()
   })
 })

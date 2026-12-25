@@ -77,10 +77,6 @@ export const rowLinkPhrase = (state: OwnerLinkState, provider: OwnerLinkProvider
 export const linkTone = (state: OwnerLinkState) =>
   state === 'linked' || state === 'preparing' ? 'accent' : 'notice'
 
-const creatorsText = (creators: readonly string[]) => creators.join(', ')
-const byCreators = (creators: readonly string[]) =>
-  creators.length ? ` by ${creatorsText(creators)}` : ''
-
 /**
  * What a link names: its record's title, or for a link from an identifiers
  * file, which keeps no title, its ISBN or ASIN (#1478).
@@ -88,11 +84,8 @@ const byCreators = (creators: readonly string[]) =>
 export const linkName = (link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'>): string =>
   link.title ?? `${link.scope === 'recording' ? 'ASIN' : 'ISBN'} ${link.identifier ?? ''}`
 
-// The link view's two lines and its state line (§6).
-export const linkLine = (link: OwnerLinkCurrent) =>
-  link.provider === null
-    ? `Linked to ${linkName(link)} from an identifiers file`
-    : `Linked to ${linkName(link)}${byCreators(link.creators)} on ${sourceName(link.provider)}`
+// The link view's scope line and its state line (§6); its first line is the
+// view's own, so the linked book's title and creators each stay isolated.
 // A file link's line above already names its identifier (#1478).
 export const scopeLine = (link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider'>) =>
   link.scope === 'work'
@@ -230,9 +223,8 @@ export const cardFacts = (card: OwnerSearchCard) =>
     .filter((part): part is string => Boolean(part))
     .join(' · ')
 
-// Confirmation (§6).
-export const confirmQuestion = (card: OwnerSearchCard, provider: OwnerLinkProvider) =>
-  `Link this work to ${card.title}${byCreators(card.creators)} from ${sourceName(provider)}?`
+// Confirmation (§6). Its question is the dialog's own, so the record's title
+// and creators each stay isolated.
 export const contradictionLines = (card: OwnerSearchCard) =>
   card.contradictions.map((each) => {
     switch (each.code) {

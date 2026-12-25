@@ -6,6 +6,7 @@ import { BuildMismatchError } from '../api/http'
 import type { AttentionItemView, AttentionView, LibrarySearch } from '../api/http'
 import { drawerQuery } from '../attentionRail'
 import { StaleBuildRead } from '../components/StaleBuildRead'
+import { IsolatedList, IsolatedQuotes } from '../components/Isolated'
 import { UpgradeNotice } from '../components/UpgradeNotice'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
@@ -119,9 +120,15 @@ const AttentionWorkGroup = ({
       <div className="attention-work-identity">
         <span className="attention-position">{String(position)}</span>
         <span>
-          <strong>{work.title}</strong>
+          <strong>
+            <bdi>{work.title}</bdi>
+          </strong>
           <small>
-            {work.authors.length ? work.authors.join(', ') : 'Author details unavailable'}
+            {work.authors.length ? (
+              <IsolatedList values={work.authors} />
+            ) : (
+              'Author details unavailable'
+            )}
           </small>
           <small>
             {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
@@ -133,7 +140,9 @@ const AttentionWorkGroup = ({
       </div>
       <ul className="attention-field-rows">
         {group.map((item) => {
-          const line = `${destinationLabel(item.destination)} · ${askedAgainSentence(item.askedAgain) ?? item.classificationReason ?? 'Needs you'}`
+          const reason =
+            askedAgainSentence(item.askedAgain) ?? item.classificationReason ?? 'Needs you'
+          const line = `${destinationLabel(item.destination)} · ${reason}`
           return (
             <li key={item.destination}>
               <button
@@ -149,7 +158,9 @@ const AttentionWorkGroup = ({
                 onClick={() => selectFromQueue(item.id, item.destination, item.attentionCursor)}
               >
                 <span className="attention-queue-copy">
-                  <b>{line}</b>
+                  <b>
+                    {destinationLabel(item.destination)} · <IsolatedQuotes text={reason} />
+                  </b>
                 </span>
               </button>
             </li>

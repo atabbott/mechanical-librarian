@@ -1,11 +1,11 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 
-import type { CoverWorkView, DecisionCommand } from '../api/http'
+import type { CoverWorkView, DecisionCommand, MediaKind } from '../api/http'
+import { IsolatedList } from '../components/Isolated'
 import { useCoverPrepareFailure } from '../coverChoices'
 import {
   bookSearch,
-  byline,
   coverCommand,
   coverField,
   failureOf,
@@ -17,6 +17,7 @@ import type { Failure, Outcome } from '../coverDecision'
 import type { ChoiceProgress } from '../fieldDecision'
 import { invalidateForegroundQueries, useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
+import { mediaKindLabels } from '../labels'
 import { detailQuery, useReviewContext } from '../router'
 import { LibraryCoverChoices } from './FieldDecisionCover'
 
@@ -25,6 +26,22 @@ import { LibraryCoverChoices } from './FieldDecisionCover'
 // decision, exactly as its page sends it.
 
 const question = 'Which cover should this work use?'
+/** A work's authors and medium, `A, B · Audiobook`, each author isolated (ADR-0018). */
+export function CoverByline({
+  authors,
+  mediaKind,
+}: {
+  authors: readonly string[]
+  mediaKind: MediaKind
+}) {
+  return (
+    <>
+      <IsolatedList values={authors} />
+      {authors.length ? ' · ' : null}
+      {mediaKindLabels[mediaKind]}
+    </>
+  )
+}
 const calibrationQuestion = 'Which cover do you like?'
 
 /**
@@ -154,10 +171,10 @@ export function CoverComparison({
       ) : null}
       <header>
         <Title id={`covers-book-${work.review_case_id}`} ref={heading} tabIndex={-1}>
-          {work.title}
+          <bdi>{work.title}</bdi>
         </Title>
         <p>
-          {byline(work)}
+          <CoverByline authors={work.authors} mediaKind={work.media_kind} />
           {count ? ` · ${count === 1 ? '1 cover' : `${String(count)} covers`}` : ''}
         </p>
         {calibration ? null : (
