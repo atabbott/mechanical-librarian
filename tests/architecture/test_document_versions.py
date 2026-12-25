@@ -184,7 +184,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_LIBRARY_SCHEMA",
-        "review-library-v13",
+        "review-library-v14",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -345,7 +345,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.operations",
         "OPERATIONAL_STATUS_SCHEMA",
-        "operational-status-v5",
+        "operational-status-v6",
     ),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v11"),
     (

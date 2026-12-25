@@ -449,9 +449,16 @@ assert (
 )
 
 
+# Every producer before #2597 gave an audiobook read too slowly the reason of
+# one too large.
+WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "'multi_file_time_exceeded',", ""
+).replace(",'multi_file_time_exceeded'", "")
+assert WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.count("multi_file_time_exceeded") == 0
+
 # Every producer before #2289 kept no owner's request to ask a failed cover
 # answer again.
-WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.replace(
     "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
 )
 assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0

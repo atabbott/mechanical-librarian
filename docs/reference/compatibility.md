@@ -192,7 +192,7 @@ discarded and written again, so it never needs a clean rebuild.
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v13`, `review-preparation-v3`, `review-case-detail-v21`,
+`review-library-v14`, `review-preparation-v3`, `review-case-detail-v21`,
 `review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v8`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except

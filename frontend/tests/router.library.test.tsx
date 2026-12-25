@@ -3556,6 +3556,12 @@ describe('Library route', () => {
       'Use fewer or smaller files, or shorten their tags, then scan this library again.',
     ],
     [
+      'multi_file_time_exceeded',
+      'Audiobook took too long to read',
+      'Mechanical Librarian could not read this audiobook’s files within ten minutes.',
+      'Check the storage they are on and how busy the machine running Mechanical Librarian is, then scan this library again.',
+    ],
+    [
       'unreadable_media',
       'Unreadable media while reading the file',
       'One of this work’s files could not be read. It is track 3 of its audio files.',

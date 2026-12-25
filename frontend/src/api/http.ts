@@ -480,6 +480,7 @@ export const PREPARATION_FAILURE_STATUSES = [
   'unreadable_media',
   'parser_refused',
   'multi_file_budget_exceeded',
+  'multi_file_time_exceeded',
   'missing_required_input',
   'malformed_retained_data',
   'internal_failure',

@@ -218,9 +218,10 @@ OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
 )
 
 # v10: a row's link says how it was made, and a file link names no source (#1478);
-# v12: a current description carries its formatted copy (#1995).
-ReviewLibrarySchemaVersion = Literal["review-library-v13"]
-REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
+# v12: a current description carries its formatted copy (#1995);
+# v14: a failed work can be an audiobook read too slowly (#2597).
+ReviewLibrarySchemaVersion = Literal["review-library-v14"]
+REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v14"
 
 # v8: the files beside the audio that were set aside, and why (#1795).
 # v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
@@ -5515,6 +5516,12 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
         "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
+    # Slow storage or a busy machine, not the size of the item (#2597).
+    "multi_file_time_exceeded": (
+        "Mechanical Librarian could not read this audiobook’s files within ten minutes.",
+        "Check the storage they are on and how busy the machine running "
+        "Mechanical Librarian is, then scan this library again.",
+    ),
     "missing_required_input": (
         "Something this work needs for preparation is missing.",
         "Check this work’s files in Audiobookshelf, then scan this library again.",
@@ -5555,6 +5562,7 @@ _TRACK_ROOT_STATUSES = frozenset(
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
     )
 )
 # The writer's own grammar, transcribed: `review_pipeline_stages` records
@@ -5566,8 +5574,11 @@ _TRACK_ROOT_STATUSES = frozenset(
 # observation agree by construction.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
 # Statuses whose recorded track is only where reading stopped, not the cause:
-# an oversized audiobook is too large as a whole, so no track is named.
-_UNNAMED_TRACK_STATUSES = frozenset(("multi_file_budget_exceeded",))
+# an audiobook too large, or too slow to read, is so as a whole, so no track is
+# named.
+_UNNAMED_TRACK_STATUSES = frozenset(
+    ("multi_file_budget_exceeded", "multi_file_time_exceeded")
+)
 
 
 def _refusing_track_sentence(status: str, root: str | None) -> str:
