@@ -885,6 +885,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** Four kinds of field no longer ask you and
+  stay choosable on the work's page: an empty ebook ISBN with two or more
+  editions offered, an audiobook ASIN a source confirms (also under Ask me),
+  an audiobook's existing publication date, and an empty subtitle only one
+  source offers. A value only one source suggests no longer asks while
+  Automatic is on either (#2252).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
@@ -1039,6 +1045,25 @@ brackets are GitHub issues.
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).
+- A cover you chose that is not yet written is checked when its work is
+  read again and covers are compared. Some readings compare no covers,
+  for example when the work is kept unchanged because it was written to
+  recently. After such a reading Covers still showed Your choice, though
+  nothing had checked it, nothing was written and you were not asked. Covers
+  now does not show it as your choice while the work's current reading
+  compares no covers. The choice is kept, and the next reading that offers
+  covers checks it. A work read again while a source was still answering
+  also had its cover compared before that source finished, and that
+  comparison does not check your choice. If the source's retry then failed,
+  no new reading came, and Covers kept showing Your choice until you pressed
+  Try again on the cover. A source waiting for its next retry is not
+  answering. The first library scan that finds no source answering for
+  that work now compares its cover once more, which keeps your choice or
+  asks again. It does this once, not at every scan (#2268).
+- Adding a library in Settings while preparation is paused no longer stops
+  preparation or, on an install that has prepared before, leaves the app
+  reporting its database as unavailable or incompatible at the next start.
+  The added library now waits until preparation is resumed (#2471).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1109,14 +1134,16 @@ brackets are GitHub issues.
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
   as Check key does (#2142).
-- A source that asks to wait longer than a minute is no longer asked again
-  within seconds. The request stops, and recovery waits as long as the source
-  asked, up to a day, before it tries that source again (#2432).
 - A value you accepted is now written while automatic decisions are paused or
   suspended, even when an automatic write was already queued. That write used
   to be tried first and refused, and nothing behind it went out. It now waits
   until Automatic is resumed or recovered, holds no other write back, and is
   not counted among the writes Activity shows as ready (#2338).
+- When a source answers a request by asking to wait longer than a minute,
+  that request now stops instead of retrying within seconds. Recovery waits
+  as long as the source asked, up to a day, before it tries that source again;
+  a retry already scheduled keeps its time. Other lookups still go to the
+  source at its usual pace (#2432).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

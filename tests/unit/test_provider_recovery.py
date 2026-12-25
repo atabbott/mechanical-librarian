@@ -4962,8 +4962,16 @@ def test_expired_pacer_deferral_never_pulls_forward_an_earned_backoff() -> None:
         store.close()
 
 
-def test_a_503_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> None:
-    """An unavailable source's longer wait is honoured as a 429's is (#2432)."""
+@pytest.mark.parametrize("failure", ("rate_limited", "transient"))
+def test_a_repeated_retry_after_never_reschedules_a_waiting_scope(
+    failure: str,
+) -> None:
+    """ADR-0053: repeated transient or rate-limited observations do not
+    reschedule a waiting scope, whatever wait they name (#2432).
+
+    The source's wait sets the scope's first wait; a later one, longer or
+    shorter, leaves it and its attempt unchanged and writes no event.
+    """
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
         identity = {
@@ -4972,52 +4980,28 @@ def test_a_503_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> 
             "scope": "books",
             "generation": 1,
         }
-        store.observe_failure(**identity, failure="transient", now=0, retry_after=60)
-        assert [("waiting", 1, 60)] == _health(store)
-        store.observe_failure(
-            **identity, failure="transient", now=10, retry_after=86_400
-        )
-        assert [("waiting", 1, 86_410)] == _health(store)
-        store.observe_failure(
-            **identity, failure="transient", now=20, retry_after=3_600
-        )
-        store.observe_failure(**identity, failure="transient", now=30)
-        assert [("waiting", 1, 86_410)] == _health(store)
-        store.close()
-
-
-def test_a_later_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> None:
-    """A source that asks for longer than the scope's wait is honoured (#2432)."""
-    with tempfile.TemporaryDirectory() as directory:
-        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
-        identity = {
-            "connection": "inventaire",
-            "adapter": "inventaire",
-            "scope": "books",
-            "generation": 1,
-        }
-        store.observe_failure(**identity, failure="transient", now=0)
-        assert [("waiting", 1, 7_200)] == _health(store)
-        # A day's wait named later replaces the two-hour one, keeping the
-        # attempt the scope has earned.
-        store.observe_failure(
-            **identity, failure="rate_limited", now=100, retry_after=86_400
-        )
-        assert [("waiting", 1, 86_500)] == _health(store)
-        # A shorter one, or none, never brings the retry forward.
-        store.observe_failure(
-            **identity, failure="rate_limited", now=200, retry_after=3_600
-        )
-        store.observe_failure(**identity, failure="rate_limited", now=300)
-        store.observe_failure(**identity, failure="transient", now=400)
-        assert [("waiting", 1, 86_500)] == _health(store)
-        assert [(None, "transient"), (86_500, "rate_limited")] == [
-            (row[0] if row[1] == "rate_limited" else None, row[1])
-            for row in store._connection.execute(
-                "SELECT next_eligible_at,outcome FROM provider_recovery_events "
-                "ORDER BY sequence"
+        store.observe_failure(**identity, failure=failure, now=0, retry_after=3_600)
+        assert [("waiting", 1, 3_600)] == _health(store)
+        events = store._connection.execute(
+            "SELECT COUNT(*) FROM provider_recovery_events"
+        ).fetchone()
+        for now, retry_after in ((10, 86_400), (20, 60), (30, None)):
+            store.observe_failure(
+                **identity, failure=failure, now=now, retry_after=retry_after
             )
-        ]
+        store.observe_failure(
+            **identity,
+            failure="transient" if failure == "rate_limited" else "rate_limited",
+            now=40,
+            retry_after=86_400,
+        )
+        assert [("waiting", 1, 3_600)] == _health(store)
+        assert (
+            events
+            == store._connection.execute(
+                "SELECT COUNT(*) FROM provider_recovery_events"
+            ).fetchone()
+        )
         store.close()
 
 
