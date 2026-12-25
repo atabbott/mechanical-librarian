@@ -1,9 +1,11 @@
 """Aggregate-only replay of #2252's offer rules over a retained store.
 
 A workbench instrument, deliberately not part of the installed product: a
-maintainer runs it by hand from a checkout, offline, against a COPY of an
-``application.sqlite3`` that main left before #2252 (the derived version
-before this build's, with no ``offer_rule`` in the field facts). It never
+maintainer runs it by hand from a checkout of the build #2252 landed in
+(derived version ``REPLAYED_DERIVED_VERSION``; any other build refuses),
+offline, against a COPY of an ``application.sqlite3`` that main left just
+before it (``PREDECESSOR_DERIVED_VERSION``, with no ``offer_rule`` in the
+field facts). It never
 writes to the file it is given: it reads it through a read-only connection
 into a temporary copy, works on that copy and deletes it. It prints one
 ``offer-rule-replay-v1`` JSON document to stdout.
@@ -69,8 +71,12 @@ from mechanical_librarian.domain.offer_without_asking import OFFER_RULES
 from mechanical_librarian.domain.proposal_set import MEDIA_KINDS
 
 REPLAY_SCHEMA: Final = "offer-rule-replay-v1"
-# #2252 takes the derived partition from this version to the next.
+# The one upgrade this replays: #2252 took the derived partition from the
+# first version to the second. Only a build at the second runs it; a later
+# build is refused, because its derived state also holds what later changes
+# added and its counts would not be #2252's.
 PREDECESSOR_DERIVED_VERSION: Final = 21
+REPLAYED_DERIVED_VERSION: Final = 22
 # The one table #2252 changes; every other changed object is a trigger.
 _CHANGED_TABLE: Final = "review_case_field_facts"
 # Main's SQL, by sha256, for each object #2252 changes, at the predecessor
@@ -470,7 +476,7 @@ def replay(connection: sqlite3.Connection) -> dict[str, object]:
             "store": {
                 "ledger_format_version": ledger_format,
                 "derived_version_before": PREDECESSOR_DERIVED_VERSION,
-                "derived_version_after": schema.DERIVED_VERSION,
+                "derived_version_after": REPLAYED_DERIVED_VERSION,
             },
             "attention": {
                 "before": {"fields": len(before), "works": len(_works(before))},
@@ -511,6 +517,11 @@ def require_aggregate(value: object) -> None:
 
 
 def run(database: Path, scratch: Path | None) -> dict[str, object]:
+    if schema.DERIVED_VERSION != REPLAYED_DERIVED_VERSION:
+        raise Refusal(
+            f"this build is not derived version {REPLAYED_DERIVED_VERSION}; "
+            "run the replay from the build #2252 landed in"
+        )
     if not database.is_file():
         raise Refusal("database unreadable")
     with tempfile.TemporaryDirectory(dir=scratch) as directory:

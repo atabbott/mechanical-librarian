@@ -92,10 +92,42 @@ def _require_vocabulary(value: object) -> None:
         assert type(value) is int
 
 
-def test_the_predecessor_version_is_the_one_before_this_build() -> None:
-    assert offer_rule_replay.PREDECESSOR_DERIVED_VERSION == schema.DERIVED_VERSION - 1
+# The replay is for one upgrade, the one #2252 made. Its end-to-end cases build
+# a store of that upgrade's predecessor from this build, which only that build
+# can do; a later build is refused, as the case below the pin shows.
+_replays = pytest.mark.skipif(
+    schema.DERIVED_VERSION != offer_rule_replay.REPLAYED_DERIVED_VERSION,
+    reason="the replay runs only on the build #2252 landed in, and refuses this one",
+)
 
 
+def test_the_replay_is_pinned_to_the_upgrade_it_replays() -> None:
+    assert (
+        offer_rule_replay.PREDECESSOR_DERIVED_VERSION
+        == offer_rule_replay.REPLAYED_DERIVED_VERSION - 1
+    )
+    assert schema.DERIVED_VERSION >= offer_rule_replay.REPLAYED_DERIVED_VERSION
+
+
+def test_another_build_is_refused_before_the_store_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        schema, "DERIVED_VERSION", offer_rule_replay.REPLAYED_DERIVED_VERSION + 1
+    )
+    output, errors = io.StringIO(), io.StringIO()
+    code = offer_rule_replay.main(
+        ["--database", str(tmp_path / "absent.sqlite3")], stdout=output, stderr=errors
+    )
+    assert (code, output.getvalue()) == (2, "")
+    assert errors.getvalue() == (
+        "offer-rule-replay: this build is not derived version "
+        f"{offer_rule_replay.REPLAYED_DERIVED_VERSION}; run the replay from the "
+        "build #2252 landed in\n"
+    )
+
+
+@_replays
 @pytest.mark.parametrize("rule", tuple(_RULES))
 def test_each_rule_leaves_exactly_its_field(tmp_path: Path, rule: str) -> None:
     build, destination, _ask = _RULES[rule]
@@ -130,8 +162,8 @@ def test_each_rule_leaves_exactly_its_field(tmp_path: Path, rule: str) -> None:
     )
     assert document["store"] == {
         "ledger_format_version": schema.LEDGER_FORMAT_VERSION,
-        "derived_version_before": schema.DERIVED_VERSION - 1,
-        "derived_version_after": schema.DERIVED_VERSION,
+        "derived_version_before": offer_rule_replay.PREDECESSOR_DERIVED_VERSION,
+        "derived_version_after": offer_rule_replay.REPLAYED_DERIVED_VERSION,
     }
     _ = destination
 
@@ -149,6 +181,7 @@ _NEAR_MISSES: dict[str, Callable[[], MetadataReport]] = {
 }
 
 
+@_replays
 @pytest.mark.parametrize("name", tuple(_NEAR_MISSES))
 def test_a_near_miss_leaves_nothing(tmp_path: Path, name: str) -> None:
     document = _replay(_main_store(tmp_path, _NEAR_MISSES[name]()))
@@ -158,6 +191,7 @@ def test_a_near_miss_leaves_nothing(tmp_path: Path, name: str) -> None:
     assert document["attention"]["before"] == document["attention"]["after"]
 
 
+@_replays
 def test_a_rule_field_kept_by_a_safety_pause_is_counted_as_still_asking(
     tmp_path: Path,
 ) -> None:
@@ -188,15 +222,18 @@ def _refusal(database: Path) -> str:
     return errors.getvalue()
 
 
+@_replays
 def test_a_store_of_this_build_is_refused(tmp_path: Path) -> None:
     database = tmp_path / "application.sqlite3"
     with closing(open_repository(database)) as repository:
         _publish(repository, _isbn_report(2))
     assert _refusal(database) == (
-        f"offer-rule-replay: derived version is not {schema.DERIVED_VERSION - 1}\n"
+        "offer-rule-replay: derived version is not "
+        f"{offer_rule_replay.PREDECESSOR_DERIVED_VERSION}\n"
     )
 
 
+@_replays
 @pytest.mark.parametrize("column", ["ledger_format_version", "derived_version"])
 def test_a_malformed_version_is_refused_without_its_value(
     tmp_path: Path, column: str
@@ -217,6 +254,7 @@ def test_a_malformed_version_is_refused_without_its_value(
     }
 
 
+@_replays
 def test_a_store_whose_changed_trigger_is_not_mains_is_refused(
     tmp_path: Path,
 ) -> None:
@@ -236,6 +274,7 @@ def test_a_store_whose_changed_trigger_is_not_mains_is_refused(
     )
 
 
+@_replays
 def test_attention_main_did_not_derive_is_refused(tmp_path: Path) -> None:
     """Facts left as this build derived them under main's triggers are not
     main's Attention, so the replay will not call them its before."""
@@ -246,6 +285,7 @@ def test_attention_main_did_not_derive_is_refused(tmp_path: Path) -> None:
     )
 
 
+@_replays
 def test_a_store_without_a_ledger_record_is_refused(tmp_path: Path) -> None:
     database = tmp_path / "application.sqlite3"
     with closing(sqlite3.connect(database)) as connection:
