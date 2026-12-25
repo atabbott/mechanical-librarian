@@ -10,6 +10,7 @@ from mechanical_librarian.adapters.providers.inventaire_metadata import (
     INVENTAIRE_SEARCH_URL,
     InventaireMetadataProvider,
     InventairePacer,
+    _work_candidate,
 )
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
@@ -31,6 +32,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderQueryKind,
     ProviderStatus,
+    provider_candidate_work_identity_admission,
     work_ladder_diagnostics,
 )
 from mechanical_librarian.domain.proposal_set import _series_from_claims
@@ -999,11 +1001,7 @@ def test_a_work_in_two_series_never_gives_its_number_to_the_one_it_could_name(
         names[key] if named and key in named else None for key in ("Q301", "Q302")
     ]
     # No number stands beside a name, where it would read as that series' own.
-    assert [
-        (claim.state, claim.value)
-        for claim in claims
-        if claim.kind is ClaimKind.SERIES_SEQUENCE
-    ] == [(FieldState.ABSENT, None)]
+    assert not [c for c in claims if c.kind is ClaimKind.SERIES_SEQUENCE]
     assert (
         _series_from_claims(
             tuple(
@@ -1014,6 +1012,44 @@ def test_a_work_in_two_series_never_gives_its_number_to_the_one_it_could_name(
         )
         is None
     )
+
+
+@pytest.mark.parametrize("order", (("Q301", "Q302"), ("Q302", "Q301")))
+def test_a_title_numbered_in_one_of_two_series_still_matches(
+    order: tuple[str, str],
+) -> None:
+    """The unstated number refuses no title, wherever its series is listed."""
+    title, authors = "Example Book (Example Watch, Book 8)", ("Ada Example",)
+    candidate = _work_candidate(
+        "inventaire",
+        {
+            "uri": "wd:Q100",
+            "labels": {"en": "Example Book"},
+            "claims": {
+                "wdt:P1476": ["Example Book"],
+                "wdt:P50": ["wd:Q42"],
+                "wdt:P179": [f"wd:{key}" for key in order],
+                "wdt:P1545": ["8"],
+            },
+        },
+        (),
+        {
+            "wd:Q42": "Ada Example",
+            "wd:Q301": "Example World",
+            "wd:Q302": "Example Watch",
+        },
+    )
+    admitted = [
+        provider_candidate_work_identity_admission(
+            candidate,
+            title,
+            authors,
+            dispatch_lineage=WorkDispatchLineage(query.rung, query.transformations),
+        ).admitted
+        for query in work_query_ladder(title, authors)
+        if query.transformations
+    ]
+    assert admitted and all(admitted)
 
 
 def test_mixed_label_keys_omit_only_the_dependent_claim(
@@ -1534,10 +1570,6 @@ def test_http_title_rejection_retains_identifier(key: str) -> None:
 
 
 def test_entity_label_title_rejection_uses_same_ingress() -> None:
-    from mechanical_librarian.adapters.providers.inventaire_metadata import (
-        _work_candidate,
-    )
-
     candidate = _work_candidate(
         "inventaire",
         {"uri": "wd:Q100", "claims": {}},

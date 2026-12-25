@@ -114,8 +114,8 @@ class ProviderResponseReuse:
         self._served: dict[int, str] = {}
         # The requests one of whose dispatches failed in this observation.
         self._failed: set[str] = set()
-        # The requests asked live in this observation.
-        self._asked: set[str] = set()
+        # When each request the source answered live was asked, by digest.
+        self._answered: dict[str, int] = {}
 
     def digest(
         self,
@@ -134,18 +134,20 @@ class ProviderResponseReuse:
     def hold(
         self, ordinal: int, digest: str, payload: bytes, fetched_at_us: int
     ) -> None:
-        self._asked.add(digest)
+        self._answered[digest] = fetched_at_us
         if 0 < len(payload) <= MAX_PAYLOAD_BYTES:
             self._held[ordinal] = (digest, fetched_at_us, payload)
 
-    def failed(self, digest: str) -> None:
+    def failed(self, digest: str, gone_at_us: int | None) -> None:
         """Keep no answer to a request one of whose dispatches failed.
 
         The failed dispatch is in the live observation's accounting and
         diagnostics. A held answer would be served in its place, so a retried
-        request is asked again until it succeeds at once.
+        request is asked again until it succeeds at once. `gone_at_us` is when
+        it was asked if the source answered that it has no such record.
         """
-        self._asked.add(digest)
+        if gone_at_us is not None:
+            self._answered[digest] = gone_at_us
         self._failed.add(digest)
 
     def served(self, ordinal: int, digest: str) -> None:
@@ -166,23 +168,25 @@ class ProviderResponseReuse:
     def settle(self, clean: bool) -> None:
         """Commit a clean observation's answers and end it.
 
-        A clean re-search also removes the answer held for each request it
-        asked but keeps no answer to, such as a record the source no longer
+        A clean re-search also removes the answer held for each request the
+        source answered but nothing is kept for, such as a record it no longer
         has: the next observation would read the old answer in place of what
-        the re-search found (#2529). A failed re-search replaces nothing.
+        the re-search found (#2529). A request that only failed, which an
+        adapter may tolerate for an optional read, removes nothing.
         """
         held = tuple(row for row in self._held.values() if row[0] not in self._failed)
+        kept = {digest for digest, _, _ in held}
         gone = (
-            self._asked - {digest for digest, _, _ in held}
+            {row for row in self._answered.items() if row[0] not in kept}
             if clean and self._refresh
             else set()
         )
         self._held.clear()
         self._served.clear()
         self._failed.clear()
-        self._asked.clear()
-        for digest in sorted(gone):
-            self._store.discard(self._adapter, digest)
+        self._answered.clear()
+        for digest, asked_at_us in sorted(gone):
+            self._store.discard(self._adapter, digest, fetched_by_us=asked_at_us)
         if clean:
             self._store.commit(self._adapter, held)
 

@@ -146,7 +146,7 @@ def _ask(
         params={"q": query},
         headers=_HEADERS,
         deadline=arguments.pop("deadline", None),
-        classify=_unclassified,
+        classify=arguments.pop("classify", _unclassified),
         **arguments,
     )
 
@@ -636,6 +636,13 @@ def _gone(_: httpx.Request) -> httpx.Response:
     return httpx.Response(404, headers={"content-type": "application/json"})
 
 
+def _missing(response: ProviderResponseFacts) -> ProviderFailure | None:
+    """Read a 404 as each adapter does: the source has no such record."""
+    if response.status_code == 404:
+        return ProviderFailure(ProviderStatus.NO_MATCH)
+    return None
+
+
 def _too_large_to_hold(_: httpx.Request) -> httpx.Response:
     return _json({"value": "x" * 200})(_)
 
@@ -659,7 +666,7 @@ def test_a_research_that_keeps_no_answer_removes_the_held_one(
         monkeypatch.setattr(response_reuse, "MAX_PAYLOAD_BYTES", 64)
     if outcome == "gone":
         with pytest.raises(ProviderFailure):
-            _ask(session)
+            _ask(session, classify=_missing)
     else:
         _ask(session)
     if outcome == "refused":
@@ -675,15 +682,43 @@ def test_a_research_that_keeps_no_answer_removes_the_held_one(
     store.close()
 
 
-def test_a_failed_research_leaves_what_is_held(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("status", "clean"),
+    ((404, False), (429, True), (503, True), (500, True), (200, True)),
+    ids=("not_clean", "http_429", "http_503", "http_500", "unreadable"),
+)
+def test_a_failed_research_leaves_what_is_held(
+    tmp_path: Path, status: int, clean: bool
+) -> None:
+    """An adapter may end clean without an optional read that failed. The
+    failure says nothing about the record, so what is held still stands."""
     store, _ = _held(tmp_path)
     research = ProviderResponseReuse(store, "open_library", True)
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        headers = {"content-type": "application/json"}
+        return httpx.Response(status, headers=headers, content=b"{")
+
     with pytest.raises(ProviderFailure):
-        _ask(_session(_gone, research))
-    research.settle(False)
+        _ask(_session(answer, research), classify=_missing)
+    research.settle(clean)
     assert _ask(
         _session(_never, ProviderResponseReuse(store, "open_library", False))
     ) == {"value": 1}
+    store.close()
+
+
+def test_a_late_research_leaves_a_newer_answer(tmp_path: Path) -> None:
+    store, _ = _held(tmp_path)
+    late = ProviderResponseReuse(store, "open_library", True)
+    with pytest.raises(ProviderFailure):
+        _ask(_session(_gone, late, wall=_WALL + 1), classify=_missing)
+    newer = ProviderResponseReuse(store, "open_library", True)
+    _ask(_session(_json({"value": 2}), newer, wall=_WALL + 2))
+    newer.settle(True)
+    late.settle(True)
+    ordinary = _session(_never, ProviderResponseReuse(store, "open_library", False))
+    assert _ask(ordinary) == {"value": 2}
     store.close()
 
 
@@ -703,7 +738,7 @@ def test_a_research_removes_only_what_it_asked_for(tmp_path: Path) -> None:
     again = _session(answer, research, wall=_WALL + 7 * 86_400)
     _ask(again, "replaced")
     with pytest.raises(ProviderFailure):
-        _ask(again, "gone")
+        _ask(again, "gone", classify=_missing)
     research.settle(True)
 
     ordinary = _session(_never, ProviderResponseReuse(store, "open_library", False))

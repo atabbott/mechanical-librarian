@@ -367,7 +367,8 @@ class BoundedProviderSession:
                 # answer kept for the same request would be served in its
                 # place next time, so none is kept.
                 if self._responses is not None:
-                    self._responses.failed(digest)
+                    gone = error.status is ProviderStatus.NO_MATCH
+                    self._responses.failed(digest, self._live_at_us if gone else None)
                 retries = self._bounds.retries_per_observation
                 can_retry = (
                     error.retryable

@@ -1322,8 +1322,8 @@ def _add_series(
     """Add a work's series and, only where it has one, its number.
 
     Inventaire states the number for the work, not for each series, so beside
-    several series it belongs to none of them. It is then left unstated: a
-    number after the names would read as the last one's (#2530).
+    several series it belongs to none of them and is left out: a claim after
+    the names, even an absent one, would read as the last one's (#2530).
     """
     _add_values(
         claims,
@@ -1337,17 +1337,6 @@ def _add_series(
         labels,
     )
     if len(_claim_strings(work, "wdt:P179")) > 1:
-        claims.append(
-            _claim(
-                provider,
-                identity,
-                ClaimKind.SERIES_SEQUENCE,
-                None,
-                ClaimScope.WORK,
-                local_claims,
-                len(claims),
-            )
-        )
         return
     _add_values(
         claims,

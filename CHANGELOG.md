@@ -1637,7 +1637,8 @@ brackets are GitHub issues.
   of the book used it again and brought the record's values back (#2529).
 - An Inventaire work listed in more than one series no longer has its number
   given to one of them. Inventaire doesn't say which series the number counts
-  in, so the number is left out. The series names are still used (#2530).
+  in, so the number is left out and no series is proposed from it. The names
+  still help to match the book (#2530).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
