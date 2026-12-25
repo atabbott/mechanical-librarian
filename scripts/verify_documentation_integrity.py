@@ -76,12 +76,13 @@ WORD_BUDGET = 6000
 # merged with them took it 34 over, and 6,800 since bundle 29, when the title
 # marks and script rule (#2555) took it 68 over, and 6,900 since the policy
 # settings corrections (#2721, #2723, #2725) stated rules the page lacked,
-# under the same word.
+# and 7,000 since the title group under Ignore (#2722, #2729) met bundle 30's
+# re-preparation sentence (#2735), under the same word.
 WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6500,
     Path("docs") / "architecture" / "security.md": 6500,
     Path("docs") / "architecture" / "sqlite-topology.md": 6500,
-    Path("docs") / "product" / "automation-policy.md": 6900,
+    Path("docs") / "product" / "automation-policy.md": 7000,
 }
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the

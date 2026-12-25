@@ -175,6 +175,20 @@ brackets are GitHub issues.
   offered (#2722). A subtitle that does not come from splitting the title now
   follows the Subtitle setting alone, whatever "Title and subtitle" is set to.
   Splitting a title still needs both on Automatic (#2729).
+- A finished book is looked at again when you turn on a field you had set to
+  Ignore. If every change its sources proposed was on ignored fields, it stayed
+  out of review until its next scheduled search, up to 90 days later.
+  Activating the policy now prepares it again, and the policy preview counts
+  it. See [automation policy](docs/product/automation-policy.md) (#2735).
+- A cover Automatic chose for a book with none is no longer lost when its
+  covers are compared again before the write starts: after you activate a
+  policy or save Book matching or the cover reviewer, when a lookup finishes
+  or when the book is read again. Automatic now chooses again instead of
+  sending the cover to Attention, and a cover already sent there leaves it at
+  the next comparison. A write that has started is left as it is (#2329).
+- Entering Preview mode while an earlier policy change is still being applied
+  now says that the update is still running and to try again once it finishes.
+  It used to say that no answer came back, although nothing had changed (#2715).
 - When Open Library or Google Books limits requests and names a time to come
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
@@ -2270,6 +2284,13 @@ brackets are GitHub issues.
   matching has come each time they are opened. The count is kept until another
   change is saved; recording that Library was opened does not discard it
   (#2517).
+- On a large library, Library, Library search, Needs attention and Attention
+  open sooner right after a saved change: the count of prepared changes they
+  wait for now sets aside the changes already written before it looks at the
+  rest (#2699).
+- While no write permission is given, a library check that finds nothing new no
+  longer makes the server evaluate every waiting change again. On 10,000 books
+  that took over two minutes of CPU after each check (#2653).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

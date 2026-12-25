@@ -403,7 +403,10 @@ class PolicyPreviewRepository(Protocol):
     """
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...],
     ) -> PolicyPreviewCapture: ...
 
 
@@ -909,7 +912,13 @@ def preview_policy(
         raise MetadataPolicyApplicationError("policy preview is invalid")
     impacts: list[LibraryPolicyImpact] = []
     try:
-        capture = repository.capture_policy_preview(libraries, MAX_RICH_PREVIEW_CASES)
+        drafts = tuple(
+            resolve_policy(profile, library, overrides.get(library))
+            for library in libraries
+        )
+        capture = repository.capture_policy_preview(
+            libraries, MAX_RICH_PREVIEW_CASES, drafts
+        )
         active_profile = capture.active
         if (
             type(capture) is not PolicyPreviewCapture
@@ -920,9 +929,8 @@ def preview_policy(
             > MAX_RICH_PREVIEW_CASES
         ):
             raise MetadataPolicyApplicationError("policy preview is unavailable")
-        for captured in capture.libraries:
+        for captured, resolved in zip(capture.libraries, drafts, strict=True):
             library = captured.library
-            resolved = resolve_policy(profile, library, overrides.get(library))
             configured_active = resolve_policy(
                 active_profile, library, overrides.get(library)
             )
@@ -1270,6 +1278,14 @@ class PolicyNotebook:
             return self.shadow_state()
         except MetadataPolicyApplicationError:
             raise
+        except PolicyContentionError as error:
+            # Leaving Automatic reactivates the policy, which an activation
+            # still being applied refuses; nothing changed (#2715).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "shadow posture is unavailable"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "shadow posture is unavailable"

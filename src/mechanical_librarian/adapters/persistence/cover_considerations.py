@@ -763,7 +763,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         """Record one automatic selection over the case's proposal alternative.
 
         Never over an owner's choice; a fill replaces an earlier automatic
-        choice only with a strictly better rank, while a replacement or a
+        choice only with a strictly better rank, unless that choice is an
+        unwritten one from an earlier comparison, while a replacement or a
         taste switch supersedes it. Returns whether it recorded one.
         """
         connection_name, library_name, item_id = lineage
@@ -809,9 +810,21 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         if prior is not None and prior["kind"] == "owner":
             on_owner()
             return False
+        # A fill not yet written that an earlier comparison chose is no
+        # prior: the new comparison decides again, as after a cover policy
+        # change (ADR-0093), and still supersedes it (#2329).
         if (
             prior is not None
             and qualification_identity not in RECORDED_IDENTITIES
+            and (
+                prior["consideration_id"] == value["consideration_id"]
+                or self._connection.execute(
+                    "SELECT 1 FROM automatic_cover_selections selection "
+                    "WHERE selection.decision_id=? " + _UNWRITTEN_SQL,
+                    (prior["decision_id"],),
+                ).fetchone()
+                is None
+            )
             and not strictly_better_cover_rank(
                 candidate["deterministic_rank_key"], prior.get("rank_key")
             )
