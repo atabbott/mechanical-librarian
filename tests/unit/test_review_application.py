@@ -18,6 +18,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.cover_consideration import (
+    CoverConsiderationError,
     CoverConsiderationService,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
@@ -342,8 +343,18 @@ def test_a_save_of_only_switching_binds_the_same_cover_policy(
     assert bound[0].reference == bound[1].reference
 
 
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        (RuntimeError("synthetic binding fault"), "settings_unavailable"),
+        (CoverConsiderationError("policy"), "settings_unavailable"),
+        # Another save published its cover rules first (#2628).
+        (CoverConsiderationError("stale"), "settings_stale"),
+    ],
+    ids=["unexpected", "refused", "overtaken"],
+)
 def test_live_cover_binding_fault_is_a_fixed_settings_failure(
-    repository: FakeReviewRepository,
+    repository: FakeReviewRepository, fault: RuntimeError, code: str
 ) -> None:
     document = OwnerSettingsDocument.model_validate(
         {
@@ -384,7 +395,7 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     class Covers:
         @contextmanager
         def policy_update(self, _policy: CoverPolicy, _level: object):
-            raise RuntimeError("synthetic binding fault")
+            raise fault
             yield
 
     application = compose_review_application(
@@ -407,8 +418,8 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     with pytest.raises(ReviewApplicationError) as raised:
         application.write_owner_settings(document, 1, ())
 
-    assert raised.value.code == "settings_unavailable"
-    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert raised.value.code == code
+    assert raised.value.__cause__ is fault
 
 
 def test_session_operations_are_composed_before_transport(
@@ -1918,12 +1929,16 @@ def test_real_activity_lifetime_retains_active_and_queued_reads(tmp_path, transi
                 with root_admission.enter():
                     assert root._connection.execute("SELECT 1").fetchone() == (1,)
                 app.begin_drain()
+                # A read accepted before the drain is still answered (#2627);
+                # one that comes after the stop is refused.
+                with app._accepted_read():
+                    pass
+                with pytest.raises(ReviewApplicationError, match="unavailable"):
+                    app.stop()
                 with pytest.raises(ReviewApplicationError, match="unavailable"):
                     app.activity()
                 with pytest.raises(ReviewApplicationError, match="unavailable"):
                     app.activity_transitions("event-1")
-                with pytest.raises(ReviewApplicationError, match="unavailable"):
-                    app.stop()
                 assert not projection._operation_admission._closed
                 assert app._state_owner._connection.execute("SELECT 1").fetchone() == (
                     1,
