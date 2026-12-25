@@ -38,6 +38,7 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
     stated_description,
     trimmed_text,
 )
@@ -3196,7 +3197,7 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
                 ),
             )
         )
-    for contribution in contributions:
+    for contribution in _contributions_once(contributions):
         try:
             role = _role(contribution["contribution"]).casefold()
         except EvidenceValueError:
@@ -3245,6 +3246,22 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
     )
 
 
+def _contributions_once(contributions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Contributions, with one that only blank space repeats counted once (#2637)."""
+    seen = StatedMembers[tuple[object, ...]]()
+    kept: list[dict[str, Any]] = []
+    for item in contributions:
+        author = item["author"]
+        if type(author) is dict:
+            who = repr(author.get("id"))
+            stated = (item["contribution"], who, author.get("name"))
+            read = (trimmed_text(stated[0]), who, trimmed_text(stated[2]))
+            if all(type(value) is str for value in read) and not seen.add(stated, read):
+                continue
+        kept.append(item)
+    return kept
+
+
 def _contributions(
     provider: str,
     identity: str,
@@ -3274,7 +3291,7 @@ def _contributions(
             )
             for index, kind in enumerate((ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR))
         ]
-    for item in contributions:
+    for item in _contributions_once(contributions):
         raw_role = item["contribution"]
         if raw_role is None:
             role = None

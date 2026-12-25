@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -16,7 +17,11 @@ from mechanical_librarian.adapters.providers import (
     itunes_search_metadata,
     open_library_metadata,
 )
-from mechanical_librarian.domain.metadata_report import ClaimKind, FieldState
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
+    FieldState,
+)
 
 ADAPTER_FIELDS = (
     google_books_metadata._field,
@@ -94,7 +99,48 @@ def test_a_name_repeated_with_a_stray_space_is_one_name() -> None:
     ) == ("By Lucy Ng",)
 
 
-def test_a_hardcover_role_is_read_without_its_blank_space() -> None:
-    assert hardcover_metadata._role("Author ") == "Author"
-    with pytest.raises(ValueError):
-        hardcover_metadata._role(" ")
+@pytest.mark.parametrize(
+    "module", [audible_catalog_metadata, audnexus_metadata, audiosilo_metadata]
+)
+def test_a_credit_repeated_with_a_stray_space_is_one_credit(module: Any) -> None:
+    def names(*stated: object) -> tuple[object, ...]:
+        return module._names([{"name": name} for name in stated], lambda count: None)
+
+    assert names("Lucy Ng", "Lucy Ng ") == ("Lucy Ng",)
+    assert names("Lucy Ng", "Lucy Ng") == ("Lucy Ng", "Lucy Ng")
+    # An unreadable member stays in place, each time it is stated.
+    assert len(names("", "Lucy Ng", "")) == 3
+
+
+def _hardcover_credits(*stated: tuple[str | None, int, str]) -> list[tuple[str, ...]]:
+    claims = hardcover_metadata._contributions(
+        "hardcover",
+        "book-1",
+        [
+            {"id": index, "contribution": role, "author": {"id": who, "name": name}}
+            for index, (role, who, name) in enumerate(stated, 1)
+        ],
+        ClaimScope.WORK,
+        (),
+        0,
+    )
+    return [(value.kind.value, value.value or value.state.value) for value in claims]
+
+
+def test_a_hardcover_credit_is_read_without_its_blank_space() -> None:
+    lucy = ("creator", "Lucy Ng")
+    assert _hardcover_credits(("Author ", 7, "Lucy Ng ")) == [lucy]
+    assert _hardcover_credits((" ", 7, "Lucy Ng")) == [("contributor", "malformed")]
+    author = ("Author", 7, "Lucy Ng")
+    assert _hardcover_credits(author, ("Author ", 7, "Lucy Ng")) == [lucy]
+    assert _hardcover_credits(author, author) == [lucy, lucy]
+    # Another person of the same name is another credit.
+    assert len(_hardcover_credits(author, ("Author ", 8, "Lucy Ng"))) == 2
+
+
+def test_open_library_series_numbers_stay_beside_their_series() -> None:
+    """Two series may share a number, so a positional list keeps repeats (#2637)."""
+    for numbers in (["1", "1 "], ["1 ", "1 "], ["1", "1"]):
+        assert open_library_metadata._series_projection(
+            {"series": ["The Salt Cycle", "Harbour Tales"], "series_number": numbers}
+        ) == (("The Salt Cycle", "Harbour Tales"), ("1", "1"), None)

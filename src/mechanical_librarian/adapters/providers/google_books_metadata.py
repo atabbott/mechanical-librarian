@@ -932,7 +932,7 @@ def _optional_string_list(
             # members are deliberately not inspected or retained.
             schema_rejections(1)
         return ()
-    members = StatedMembers()
+    members = StatedMembers[str]()
     for item in value:
         try:
             text = _text(item)

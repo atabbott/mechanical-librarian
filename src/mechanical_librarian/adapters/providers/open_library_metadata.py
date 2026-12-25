@@ -2348,14 +2348,20 @@ def _string_list(value: object, maximum: int) -> tuple[str, ...]:
     return values
 
 
-def _optional_string_list(value: object, maximum: int) -> tuple[str, ...]:
-    """Validate the collection bound before retaining valid source members."""
+def _optional_string_list(
+    value: object, maximum: int, *, positional: bool = False
+) -> tuple[str, ...]:
+    """Validate the collection bound before retaining valid source members.
+
+    A positional list is read beside another by index, so it keeps every repeat.
+    """
     if type(value) is not list or len(value) > maximum:
         return ()
-    members = StatedMembers()
+    members = StatedMembers[str]()
     for item in value:
         try:
-            members.add(item, _text(item))
+            text = _text(item)
+            members.add(text if positional else item, text)
         except (ValueError, EvidenceValueError):
             continue
     return tuple(members.values)
@@ -2471,7 +2477,7 @@ def _by_statement_projection(value: object) -> tuple[tuple[str, ...], int]:
             return (), 1
     if type(value) is not list or len(value) > _MAX_VALUES:
         return (), 1
-    members = StatedMembers()
+    members = StatedMembers[str]()
     rejected = 0
     for member in value:
         try:
@@ -2499,8 +2505,8 @@ def _series_projection(
         return (), (), FieldState.OVERSIZED
 
     malformed = type(raw_series) is not list or type(raw_sequences) is not list
-    series = _optional_string_list(raw_series, _MAX_VALUES)
-    sequences = _optional_string_list(raw_sequences, _MAX_VALUES)
+    series = _optional_string_list(raw_series, _MAX_VALUES, positional=True)
+    sequences = _optional_string_list(raw_sequences, _MAX_VALUES, positional=True)
     if type(raw_series) is list and len(series) != len(raw_series):
         malformed = True
     if type(raw_sequences) is list and len(sequences) != len(raw_sequences):

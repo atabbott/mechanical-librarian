@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 
@@ -557,23 +558,27 @@ def trimmed_text(value: object) -> object:
     return value.strip(_EDGE_SPACE) if type(value) is str else value
 
 
-class StatedMembers:
+class StatedMembers[Member: Hashable]:
     """One stated list's members, each counted once however it is spaced.
 
-    A member that only blank space tells apart from another is that member
-    again. A list that states the same text twice keeps both, as stated.
+    A member that repeats another once the blank space around either is
+    dropped is that member again. A repeat with no blank space around either
+    is kept, as stated.
     """
 
     def __init__(self) -> None:
-        self.values: list[str] = []
-        self._spaced: set[str] = set()
+        self.values: list[Member] = []
+        self._spaced: set[Member] = set()
 
-    def add(self, stated: object, text: str) -> None:
-        spaced = stated != text
-        if text not in self.values or not (spaced or text in self._spaced):
-            self.values.append(text)
+    def add(self, stated: object, read: Member) -> bool:
+        """Keep one member as read, and say whether it is a new one."""
+        spaced = stated != read
+        new = read not in self.values or not (spaced or read in self._spaced)
+        if new:
+            self.values.append(read)
         if spaced:
-            self._spaced.add(text)
+            self._spaced.add(read)
+        return new
 
 
 __all__ = [

@@ -6007,9 +6007,13 @@ def _identity_refused_set_admitted(
     )
     return provider_candidate_set_exact_work_identity_admission(
         provider.identity_refused_candidates,
-        target.work_title,
+        # As stored: the live qualifier's own comparison folds form and spacing,
+        # and a wider form here would refuse sets it kept (#2636).
+        target.current_title or "",
         (
-            tuple(searched_name(value) for value in cast("tuple[str, ...]", authors))
+            tuple(
+                comparison_author(value) for value in cast("tuple[str, ...]", authors)
+            )
             if type(authors) is tuple and all(type(value) is str for value in authors)
             else ()
         ),
