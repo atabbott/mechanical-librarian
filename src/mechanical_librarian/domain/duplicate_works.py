@@ -388,6 +388,18 @@ def _identifier(value: str | None) -> str | None:
     return None if folded is None else folded.replace("-", "").replace(" ", "")
 
 
+def _isbn(value: str | None) -> str | None:
+    """One ISBN in either length, or None when it is not one (#2429)."""
+    compact = _identifier(value)
+    return None if compact is None else isbn_family(compact)
+
+
+def _asin(value: str | None) -> str | None:
+    """A stated ASIN as compared, or None when it is not one (#2429)."""
+    compact = _identifier(value)
+    return compact if canonical_asin(compact) is not None else None
+
+
 def _canonical_tag(value: str) -> str:
     # BCP 47 tags are case-insensitive; the closed parser reads canonical case
     # ("EN-us" is "en-US"), so a tag is recased before it is read.
@@ -440,25 +452,15 @@ def _stated_languages(members: tuple[WorkCopy, ...]) -> set[object]:
     }
 
 
-def _edition_identifier(field: str, value: str | None) -> str | None:
-    """A stated ISBN or ASIN as compared, or None when it is not one (#2429)."""
-    valid = (
-        isbn_family(value) is not None
-        if field == "isbn"
-        else canonical_asin(_identifier(value)) is not None
-    )
-    return _identifier(value) if valid else None
-
-
 def tier_of(members: tuple[WorkCopy, ...]) -> DuplicateTier:
     digests = {member.content_digest for member in members}
     if None not in digests and len(digests) == 1:
         return DuplicateTier.SAME_FILE
     if len(_stated_languages(members)) <= 1:
-        for field in ("isbn", "asin"):
-            values = {
-                _edition_identifier(field, getattr(member, field)) for member in members
-            }
+        for values in (
+            {_isbn(member.isbn) for member in members},
+            {_asin(member.asin) for member in members},
+        ):
             if None not in values and len(values) == 1:
                 return DuplicateTier.SAME_EDITION
         editions = {

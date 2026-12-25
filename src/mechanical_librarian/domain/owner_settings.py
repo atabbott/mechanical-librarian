@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Final, Literal, get_args
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -76,6 +77,27 @@ class _Closed(BaseModel):
         ):
             raise ValueError("a boolean constant is required")
         return value
+
+
+def names_a_host(endpoint: str) -> bool:
+    """Whether an address says how and where to reach a library (#2576).
+
+    Asked of an address being saved, never of a stored one: a document an
+    earlier version accepted still opens, so its address can be corrected. A
+    path is allowed, as a library behind a proxy may have one.
+    """
+    if (
+        not endpoint.startswith(("http://", "https://"))
+        or not endpoint.isprintable()
+        or " " in endpoint
+    ):
+        return False
+    try:
+        parts = urlsplit(endpoint)
+        # Reading the port refuses one that is not a number in range.
+        return bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        return False
 
 
 class TargetSettings(_Closed):
@@ -162,6 +184,34 @@ ProviderSettings = Annotated[
     | ItunesSearchProviderSettings,
     Field(discriminator="adapter"),
 ]
+
+
+def validate_provider_settings(providers: Sequence[ProviderSettings]) -> None:
+    """Refuse sources that no settings document can hold together.
+
+    Setup asks this at its sources step too, so an answer it records there is
+    one its last step can turn into settings.
+    """
+    names = [value.name for value in providers]
+    if names != sorted(set(names)):
+        raise OwnerSettingsError("settings names are not in canonical unique order")
+    for provider in providers:
+        if provider.cover_enabled and not provider.enabled:
+            raise OwnerSettingsError("settings document is invalid")
+        if isinstance(provider, AudibleCatalogProviderSettings) and len(
+            set(provider.marketplaces)
+        ) != len(provider.marketplaces):
+            # A repeated marketplace is a resolution order no lookup can
+            # honour, and the configuration boundary refuses it too.
+            raise OwnerSettingsError("settings document is invalid")
+        if isinstance(provider, OpenLibraryProviderSettings) and (
+            (provider.enabled and provider.contact_email is None)
+            or (
+                provider.contact_email is not None
+                and _CONTACT_EMAIL.fullmatch(provider.contact_email) is None
+            )
+        ):
+            raise OwnerSettingsError("settings document is invalid")
 
 
 ProviderAdapter = Literal[
@@ -368,7 +418,7 @@ class OwnerSettingsDocument(_Closed):
         library_names = tuple(value.name for value in self.libraries)
         if any(
             values != tuple(sorted(set(values)))
-            for values in (connection_names, provider_names, library_names)
+            for values in (connection_names, library_names)
         ):
             raise OwnerSettingsError("settings names are not in canonical unique order")
         if any(
@@ -387,23 +437,7 @@ class OwnerSettingsDocument(_Closed):
             raise OwnerSettingsError("settings library references are invalid")
         if self.pending_restart != sorted(set(self.pending_restart)):
             raise OwnerSettingsError("settings pending restart is invalid")
-        for provider in self.providers:
-            if provider.cover_enabled and not provider.enabled:
-                raise OwnerSettingsError("settings document is invalid")
-            if isinstance(provider, AudibleCatalogProviderSettings) and len(
-                set(provider.marketplaces)
-            ) != len(provider.marketplaces):
-                # A repeated marketplace is a resolution order no lookup can
-                # honour, and the configuration boundary refuses it too.
-                raise OwnerSettingsError("settings document is invalid")
-            if isinstance(provider, OpenLibraryProviderSettings) and (
-                (provider.enabled and provider.contact_email is None)
-                or (
-                    provider.contact_email is not None
-                    and _CONTACT_EMAIL.fullmatch(provider.contact_email) is None
-                )
-            ):
-                raise OwnerSettingsError("settings document is invalid")
+        validate_provider_settings(self.providers)
         for library in self.libraries:
             if library.policy_override is None:
                 continue

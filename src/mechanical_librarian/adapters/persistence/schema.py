@@ -58,6 +58,12 @@ from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
     _unreconciled_case_sql,
 )
+from mechanical_librarian.adapters.persistence.library_edits import (
+    FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
+    OWNER_LIBRARY_EDIT_TRIGGERS,
+    OWNER_LIBRARY_EDITS_KEY_INDEX_SQL,
+    OWNER_LIBRARY_EDITS_SQL,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     OWNER_ANSWER_ORDINAL_SQL,
     OWNER_FIELD_ANSWERS_SQL,
@@ -102,6 +108,7 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
@@ -157,6 +164,7 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.review_case import LEVEL_OFFER_SCHEMA, ReviewCase
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
     DECISION_POLICY_VERSION,
@@ -403,7 +411,7 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 
 
 # The fold collapses each run of whitespace to one space and trims the ends,
-# as a typed search is (#2238), then applies `str.casefold`; both read the
+# as a typed search is (#2238), then applies `search_fold`; both read the
 # interpreter's Unicode database, so the facts are bound to the version they
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
@@ -420,7 +428,7 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return " ".join(value.split()).casefold()
+    return search_fold(" ".join(value.split()))
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -2392,6 +2400,14 @@ _ATTENTION_INPUTS: dict[str, tuple[tuple[str, ...], str]] = {
         "SELECT {row}.connection_name,{row}.library_name,{row}.item_id,"
         "{row}.destination",
     ),
+    # A value changed in Audiobookshelf asks its field until an answer or a
+    # Resume replaces it, which the record's and events' triggers refresh
+    # (ADR-0085, Amendment 7).
+    "owner_library_edits": (
+        ("insert",),
+        "SELECT {row}.connection_name,{row}.library_name,{row}.item_id,"
+        "{row}.destination",
+    ),
     # C4' question check (#2040): its outcome asks a field again or leaves it
     # waiting, settled meanwhile (ADR-0108, Attention).
     "carry_outcomes": (
@@ -2543,8 +2559,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 7
-DERIVED_VERSION = 28
+LEDGER_FORMAT_VERSION = 8
+DERIVED_VERSION = 36
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2791,6 +2807,10 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     for sql in _COVER_POINTERS_SQL.values():
         connection.execute(sql)
     connection.execute(OWNER_FIELD_ANSWERS_SQL)
+    connection.execute(OWNER_LIBRARY_EDITS_SQL)
+    connection.execute(OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
+    for statement in OWNER_LIBRARY_EDIT_TRIGGERS.values():
+        connection.execute(statement)
     connection.execute(_COVER_CONSIDERATION_EVENTS_SQL)
     connection.execute(_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL)
     connection.execute(_AUTOMATIC_DECISIONS_SQL)
@@ -2818,6 +2838,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
     connection.execute(_FIELD_EFFECT_EVENTS_SQL)
     connection.execute(_FIELD_EFFECT_NO_CHANGES_SQL)
+    connection.execute(FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL)
     connection.execute(_FIELD_EFFECT_ACTIONS_SQL)
     connection.execute(_FIELD_EFFECT_CLEANUPS_SQL)
     connection.execute(_RETAINED_COVER_BINDINGS_SQL)
@@ -3142,6 +3163,15 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("index", "owner_field_events_key", OWNER_FIELD_EVENTS_KEY_INDEX_SQL),
         ("index", "owner_field_events_request", OWNER_FIELD_EVENTS_REQUEST_INDEX_SQL),
         *_named_objects("trigger", OWNER_FIELD_EVENT_TRIGGERS),
+        ("table", "owner_library_edits", OWNER_LIBRARY_EDITS_SQL),
+        ("index", "sqlite_autoindex_owner_library_edits_2", None),
+        ("index", "owner_library_edits_key", OWNER_LIBRARY_EDITS_KEY_INDEX_SQL),
+        (
+            "index",
+            "field_effect_no_changes_key",
+            FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
+        ),
+        *_named_objects("trigger", OWNER_LIBRARY_EDIT_TRIGGERS),
         ("table", "automatic_decisions", _AUTOMATIC_DECISIONS_SQL),
         ("table", "automatic_safety_state", _AUTOMATIC_SAFETY_SQL),
         ("table", "field_effect_control", _FIELD_EFFECT_CONTROL_SQL),
@@ -3536,6 +3566,7 @@ LEDGER_TABLES = frozenset(
         "owner_cover_selections",
         "owner_field_answers",
         "owner_field_events",
+        "owner_library_edits",
         "owner_links",
         "owner_setting_secrets",
         "owner_settings",
@@ -3838,7 +3869,8 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     another ledger format, needs a clean rebuild; a later format, which a
     newer build upgraded, names going back (#2152); an earlier one this
     build's migrations reach needs a regeneration; all three before any
-    object is compared; an altered ledger object refuses as today; another build's
+    object is compared; an altered or missing ledger object says the records
+    do not match this build (#2379); another build's
     derived partition, or browse facts folded under another Unicode version
     or rule list, needs a regeneration; the full comparison that follows
     refuses a planted or altered derived object as today.
@@ -3851,16 +3883,15 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     except (sqlite3.Error, UnicodeError) as error:
         # The first read parses the schema, so damage to it surfaces here.
         # Damage is not another build's database: it refuses as an altered
-        # ledger object does, never with the clean-rebuild line. SQLite's
-        # complaint quotes the damaged text, which need not be UTF-8.
+        # ledger object does (the owner's choice, 2026-12-25), never with the
+        # clean-rebuild line. SQLite's complaint quotes the damaged text,
+        # which need not be UTF-8.
         code = getattr(error, "sqlite_errorcode", None)
         if isinstance(error, UnicodeError) or (
             type(code) is int
             and code & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
         ):
-            raise MetadataReportError(
-                "database is unavailable or incompatible"
-            ) from error
+            raise LedgerAltered from error
         raise LedgerRebuildRequired from error
     if len(rows) != 1:
         raise LedgerRebuildRequired
@@ -3875,7 +3906,7 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
         raise LedgerRebuildRequired
     build = build_partition()
     if _missing_ledger_object(connection, build.ledger_objects):
-        raise MetadataReportError("database is unavailable or incompatible")
+        raise LedgerAltered
     if (
         type(version) is not int
         or version != DERIVED_VERSION

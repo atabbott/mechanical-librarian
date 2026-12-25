@@ -46,34 +46,35 @@ chosen, and one of these settings:
 
 An Automatic decision only records a choice
 ([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)).
-Writing it to the library is a separate step. It needs write permission,
-unchanged evidence and library values, a backup and a read-back check
+Writing it to the library needs write permission, unchanged evidence and
+library values, a backup and a read-back check
 ([ADR-0037](../architecture/decisions/0037-origin-neutral-guarded-field-effects.md)).
-Your decision on a field always overrides Automatic for that field. It holds
-the field, whatever the mode or setting when you gave it: Automatic leaves the
-field alone on every later read of the work until you choose Resume automatic
-handling and its checks finish. The field offers Resume while Automatic is on
-and the field is set to Automatic; the description offers it while
+Your decision on a field always overrides Automatic and holds the field,
+whatever the mode or setting when you gave it, on every later read until you
+choose Resume automatic handling and its checks finish. Attention asks a field
+you have not answered when you or another tool changed the value Mechanical
+Librarian last wrote or kept in Audiobookshelf. Automatic decides nothing for
+it, and it offers Resume only after you answer. The field offers Resume while
+Automatic is on and it is set to Automatic; the description offers it while
 **Automatically apply ready description advice** is on
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
-Amendment 1). A later read that gives the work a new case keeps your answer
-on a field when that case asks the same question, and writes a choice not yet
-written once. It asks you again when the choices or the value in
+Amendments 1 and 7). A later read that gives the work a new case keeps your
+answer on a field when that case asks the same question, and writes a choice
+not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
 choice to make, the field reads as decided. For a description you chose from
-the adviser, the choices are the descriptions its sources offer and your
-cleanup choices. A change of reviewer model alone does not ask it again.
-Withdrawing a decision gives the field back to your answer from an earlier
-read of the work, if there is one,
-and Automatic stays off it; otherwise Automatic decides the field from the
-work's next read. After you choose Resume automatic handling, Automatic's
-decision for the field, if it has one, takes the place of yours, which can
-then no longer be withdrawn unless the Resume fails. A decision Automatic made
-before you last left Automatic doesn't count, since it decides nothing now
-([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)). Clearing a subtitle, publisher, genres or
-narrators is an answer like any other: it holds the field and ends a pin on
-it, and the cleared field can be pinned, so a source still offering a value
-does not ask again
+the adviser, the choices are its sources' descriptions and your cleanup
+choices. A change of reviewer model alone does not ask it again. Withdrawing a
+decision gives the field back to your answer from an earlier read, if there is
+one, and Automatic stays off it; otherwise Automatic decides it from the next
+read. After Resume automatic handling, Automatic's decision for the field, if
+it has one, replaces yours, which can no longer be withdrawn unless the Resume
+fails. A decision Automatic made before you last left Automatic doesn't count:
+it decides nothing now
+([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)).
+Clearing a subtitle, publisher, genres or narrators is an answer like any
+other: it holds the field and ends a pin on it. The cleared field can be
+pinned, so a source still offering a value does not ask again
 ([ADR-0105](../architecture/decisions/0105-going-back-after-a-write.md)).
 
 ### Pinned fields
@@ -644,6 +645,8 @@ automatic subtitle split keeps the removed text. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
 "Saga, Book 4" counts as one this book states.
+A label in a language other than English counts, whether a volume word with a
+number ("Band 3", "Книга 3", "3. kötet") or a counted volume ("第3巻").
 
 When the recording stays unresolved but each source fully identifies the work,
 some work fields are still yours to choose. They are description, genres,
@@ -673,13 +676,13 @@ Attention holds only what you can improve:
 - a high-impact change that destroys nothing but is outside what Automatic may
   do
 - a destructive action that needs your permission
-- a pinned field whose value changed in Audiobookshelf
+- a field whose value changed in Audiobookshelf
 
 A value only one source proposes, with nothing to confirm it, does not ask.
 A choice that does not ask stays yours on the work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
-decide; it joins Attention only for a pinned field whose value changed.
+decide; it joins Attention only for a field whose value changed.
 
 Operational failures appear in health and job views, not Attention. Automatic
 rejections and title cleanup are closed but searchable. How fields are

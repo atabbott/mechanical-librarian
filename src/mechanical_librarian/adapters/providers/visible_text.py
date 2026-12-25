@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 
@@ -401,17 +402,34 @@ def _decoded_reference(match: re.Match[str]) -> str:
     )
 
 
+def references_decode(value: str) -> bool:
+    """Whether every character reference in `value` can be decoded at all.
+
+    A decimal reference too long to convert to a number cannot (#2491).
+    """
+    try:
+        _CHARACTER_REFERENCE.sub(_decoded_reference, value)
+    except ValueError:
+        return False
+    return True
+
+
 def decoded_description(value: str) -> str | None:
     """Decode the character references in one plain-text description, once.
 
     Plain text has no markup to render, but `Fish &amp; chips` still shows as
     `Fish & chips` (#1424). Its lines and other characters are kept exactly.
     Text over the description bound is never read, and it and text that shows
-    nothing once decoded are `None`, so the caller keeps them as stated.
+    nothing once decoded are `None`, so the caller keeps them as stated. Text
+    with a reference that cannot be decoded is `None` too; `read_description`
+    refuses it.
     """
     if len(value) > MAX_DESCRIPTION_CHARACTERS:
         return None
-    decoded = _CHARACTER_REFERENCE.sub(_decoded_reference, value)
+    try:
+        decoded = _CHARACTER_REFERENCE.sub(_decoded_reference, value)
+    except ValueError:
+        return None
     return decoded if decoded.strip() else None
 
 
@@ -444,6 +462,9 @@ def read_description(value: str) -> tuple[object, bool, str | None, bool]:
     """
     if len(value) > MAX_DESCRIPTION_CHARACTERS:
         return DESCRIPTION_OVERSIZED, False, None, False
+    if not carries_markup(value) and not references_decode(value):
+        # Refused like any reading that fails, never kept as stated (#2491).
+        return None, False, None, False
     text = value if carries_markup(value) else decoded_description(value)
     if text is None:
         return value, False, None, False
@@ -459,6 +480,31 @@ def read_description(value: str) -> tuple[object, bool, str | None, bool]:
     if parser is None:
         return text, rendered, None, False
     return (text, rendered, *_formatted_copy(parser, text))
+
+
+def reading_references_decode(value: str) -> bool:
+    """Whether every reference `read_description` decodes in `value` can be.
+
+    The reader decodes plain text once and then checks its result decodes no
+    further, so a reference escaped once more, as Audiobookshelf stores a
+    bare `&`, fails only at that second look (#2491). Its caller tells a
+    reading refused for that apart from one refused for its markup.
+    """
+    if len(value) > MAX_DESCRIPTION_CHARACTERS:
+        return True
+    if carries_markup(value):
+        text = _rendering(value)[0]
+    elif not references_decode(value):
+        return False
+    else:
+        text = decoded_description(value)
+        if type(text) is str and _TAG.search(text) is not None:
+            text = _rendering(text)[0]
+    return (
+        type(text) is not str
+        or _TAG.search(text) is not None
+        or references_decode(text)
+    )
 
 
 def carries_markup(value: object) -> bool:
@@ -539,16 +585,60 @@ def stated_description(value: object) -> object:
     return UNPROJECTABLE_DESCRIPTION if rendered else projected
 
 
+# The blank space a source may leave at either end of a value. Any other
+# control or space character stays, for the caller's validation to refuse.
+_EDGE_SPACE = (
+    " \t\r\n\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
+
+
+def trimmed_text(value: object) -> object:
+    """Read one stated value without the blank space around it (#2637).
+
+    A stray space at a source says nothing about the book, so it neither
+    loses the value nor hides that the value disagrees with another source.
+    Anything but text, and every character inside it, is returned as stated.
+    """
+    return value.strip(_EDGE_SPACE) if type(value) is str else value
+
+
+class StatedMembers[Member: Hashable]:
+    """One stated list's members, each counted once however it is spaced.
+
+    A member that repeats another once the blank space around either is
+    dropped is that member again. A repeat with no blank space around either
+    is kept, as stated.
+    """
+
+    def __init__(self) -> None:
+        self.values: list[Member] = []
+        self._spaced: set[Member] = set()
+
+    def add(self, stated: object, read: Member) -> bool:
+        """Keep one member as read, and say whether it is a new one."""
+        spaced = stated != read
+        new = read not in self.values or not (spaced or read in self._spaced)
+        if new:
+            self.values.append(read)
+        if spaced:
+            self._spaced.add(read)
+        return new
+
+
 __all__ = [
     "DESCRIPTION_OVERSIZED",
     "HTML_VISIBLE_TEXT_VERSION",
+    "StatedMembers",
     "UNPROJECTABLE_DESCRIPTION",
     "carries_markup",
     "decoded_description",
     "formatted_claim",
     "projected_description",
     "read_description",
+    "reading_references_decode",
     "shown_description",
     "stated_description",
+    "trimmed_text",
     "visible_description",
 ]

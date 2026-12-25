@@ -54,6 +54,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_projection_text,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
+from mechanical_librarian.domain.metadata_report import normalize_file_title
 
 _CONTENT_MEDIA = {"application/xhtml+xml", "text/html"}
 _IMAGE_MEDIA = {"image/gif", "image/jpeg", "image/png", "image/svg+xml"}
@@ -2985,6 +2986,14 @@ def _claim(
         if normalized is None
         else normalized
     )
+    if (
+        state == "valid"
+        and normalized is None
+        and field in {OpeningField.TITLE, OpeningField.SUBTITLE}
+    ):
+        # A title reads without its soft hyphens; one this product cannot
+        # keep is left out (#2522).
+        normalized_value = normalize_file_title(raw)
     if date_event is not None and state == "valid":
         try:
             normalized_value, inferred_precision = normalize_date_value(raw)
@@ -4026,6 +4035,14 @@ def _recognize(
                 claims.append(claim)
     values: dict[OpeningField, set[str]] = {}
     for claim in claims:
+        if (
+            claim.field is OpeningField.TITLE
+            and claim.state == "valid"
+            and claim.normalized_value is None
+        ):
+            # A title left out for its invisible character (#2522) is no
+            # second title.
+            continue
         values.setdefault(claim.field, set()).add(
             claim.normalized_value or claim.raw_value
         )

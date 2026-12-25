@@ -10016,3 +10016,58 @@ def test_a_stopped_pair_whose_subtitle_was_replaced_is_history(audiobook_pair):
     assert summary() == (0, 0)
     with pytest.raises(FieldEffectError, match="not_retryable"):
         pair.repo.retry_stopped_field_effect(plan_id, clock())
+
+
+def _subtitle_answer(pair: Any, outcome: str, key: str) -> HumanDecision:
+    case = ReviewCase.create_from_data(
+        json.loads(pair.repo.get_review_case(pair.case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "subtitle"
+    )
+    return HumanDecision.create(
+        case,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="subtitle",
+        actor="owner",
+        outcome=outcome,
+        selected_value=None,
+        idempotency_key=key,
+        occurred_at=pair.env.clock(),
+    )
+
+
+def test_a_title_whose_subtitle_answer_was_withdrawn_still_plans_its_pair(
+    audiobook_pair: Any,
+) -> None:
+    """Only the decision a plan is made from is checked (#2663 review).
+
+    The withdrawn subtitle answer's rows still keep Automatic off the
+    subtitle, so the companion alone would read as replaced; the title is
+    still pending, and its pair plans and is written as before.
+    """
+    pair = audiobook_pair
+    pair.repo.record_human_decision(
+        _subtitle_answer(pair, "keep_current", "owner-command-00000001")
+    )
+    pair.env.clock.value += 1
+    pair.repo.record_human_decision(
+        _subtitle_answer(pair, "withdraw", "owner-command-00000002")
+    )
+    lane = ContinuousGuardedApplication(
+        pair.repo,
+        {("primary", "audio"): pair.service},
+        {("primary", "audio"): pair.env.capabilities},
+        pair.authority,
+        (("primary", "audio"),),
+        pair.env.clock,
+        lambda *_: None,
+    )
+
+    assert lane.schedule() == 1
+    assert lane._failed_decision is None
+    (plan_id,) = pair.repo._connection.execute(
+        "SELECT plan_id FROM field_effects WHERE destination='title'"
+    ).fetchone()
+    assert pair.service.apply(plan_id).state == "verified"

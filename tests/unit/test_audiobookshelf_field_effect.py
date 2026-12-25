@@ -1540,6 +1540,13 @@ def test_a_description_plan_carries_its_form_in_its_identity() -> None:
             desired_form="<p>A <strong>bold</strong> one.<p>Two &amp; three</p></p>"
             "<ul><li>a</li><li>b</li></ul>",
         ),
+        # Nor is a copy with a reference Python cannot decode (#2495).
+        lambda: _plan(
+            "description",
+            "Earlier.",
+            _PLAIN,
+            desired_form=f"{_FORMATTED}&#{'1' * 5_000};",
+        ),
         lambda: FieldEffectPlan.from_data(missing),
     ):
         with pytest.raises(FieldEffectError):

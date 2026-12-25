@@ -205,6 +205,9 @@ class SQLiteCoverDownloadStore:
                 self._rollback()
                 emit_cover_download_fault("read_failed")
                 return None
+            except BaseException:
+                self._rollback()
+                raise
         emit_cover_download_fault("row_corrupt")
         return None
 
@@ -270,6 +273,9 @@ class SQLiteCoverDownloadStore:
                 self._rollback()
                 emit_cover_download_fault("write_failed")
                 return False
+            except BaseException:
+                self._rollback()
+                raise
         return True
 
     def discard(
@@ -312,6 +318,9 @@ class SQLiteCoverDownloadStore:
                     self._withdrawn.add(key)
                 emit_cover_download_fault("write_failed")
                 return
+            except BaseException:
+                self._rollback()
+                raise
         if refused is not None:
             emit_cover_download_fault("copy_refused")
 

@@ -17,7 +17,7 @@ import type { LibraryWorkView } from './api/http'
 import { ApiError, TARGET_DESTINATIONS, uncertainWriteOutcome } from './api/http'
 import { givenUpCopy } from './bookMatchingRetry'
 import { formatRunningTime, formatWhen } from './dates'
-import { destinationPhrase, languageName, listPhrase } from './labels'
+import { destinationPhrase, isolated, languageName, listPhrase } from './labels'
 
 /**
  * The selected work's header actions, in order (L1). Swapping Evidence and
@@ -79,7 +79,7 @@ export const linkTone = (state: OwnerLinkState) =>
 
 const creatorsText = (creators: readonly string[]) => creators.join(', ')
 const byCreators = (creators: readonly string[]) =>
-  creators.length ? ` by ${creatorsText(creators)}` : ''
+  creators.length ? ` by ${isolated(creatorsText(creators))}` : ''
 
 // An edition link stored before #2452 to thirteen digits outside 978 and 979
 // names a number, not an ISBN.
@@ -95,7 +95,8 @@ export const linkName = (
   link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'> & {
     reason?: OwnerLinkCurrent['reason']
   },
-): string => link.title ?? `${identifierName(link)} ${link.identifier ?? ''}`
+): string =>
+  link.title === null ? `${identifierName(link)} ${link.identifier ?? ''}` : isolated(link.title)
 
 // The link view's two lines and its state line (§6).
 export const linkLine = (link: OwnerLinkCurrent) =>
@@ -245,7 +246,7 @@ export const cardFacts = (card: OwnerSearchCard) =>
 
 // Confirmation (§6).
 export const confirmQuestion = (card: OwnerSearchCard, provider: OwnerLinkProvider) =>
-  `Link this work to ${card.title}${byCreators(card.creators)} from ${sourceName(provider)}?`
+  `Link this work to ${isolated(card.title)}${byCreators(card.creators)} from ${sourceName(provider)}?`
 export const contradictionLines = (card: OwnerSearchCard) =>
   card.contradictions.map((each) => {
     switch (each.code) {

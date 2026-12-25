@@ -1244,6 +1244,32 @@ def normalize_title(value: str) -> str:
     return normalized
 
 
+SOFT_HYPHEN = "\u00ad"
+
+
+def normalize_file_title(value: str) -> str | None:
+    """The title or subtitle a book file states, or ``None`` when it states
+    none this product can keep (#2522).
+
+    A soft hyphen only marks where a word may break, so it is dropped. Any
+    other invisible formatting character can change how the title reads, so
+    a title holding one is left out, as is one too long to keep.
+    """
+    try:
+        return normalize_title(value.replace(SOFT_HYPHEN, ""))
+    except ReportValueError:
+        return None
+
+
+def searched_name(value: str) -> str:
+    """One stored author in the form a search asks for it (#2636).
+
+    `normalize_title`'s form without its refusals: the library may store a
+    name no search could ask for, and its report is still built.
+    """
+    return " ".join(unicodedata.normalize("NFC", comparison_author(value)).split())
+
+
 def normalize_date_value(value: str) -> tuple[str, DatePrecision]:
     """Validate one ISO-like lexical date without increasing its precision."""
     try:
@@ -1319,6 +1345,15 @@ class TargetFacts:
         if type(title.value) is not str:
             raise ReportValueError("target title is inconsistent")
         return validate_observed_title(title.value)
+
+    @property
+    def work_title(self) -> str:
+        """The current title in the form searches and title claims use (#2636).
+
+        One Unicode form and single spaces; empty when there is no title.
+        """
+        title = self.current_title
+        return "" if title is None else normalize_title(title)
 
     @property
     def fingerprint(self) -> str:
@@ -1910,7 +1945,13 @@ class LocalClaim:
         if (
             self.state is FieldState.VALID
             and self.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
-            and self.canonical != normalize_title(self.observed)
+            and self.canonical
+            != normalize_title(
+                # A book file's title reads without its soft hyphens (#2522).
+                self.observed.replace(SOFT_HYPHEN, "")
+                if self.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                else self.observed
+            )
         ):
             raise ReportValueError("title claim normalization is inconsistent")
         expected = stable_reference("local", self._reference_data())
@@ -5986,6 +6027,8 @@ def _identity_refused_set_admitted(
     )
     return provider_candidate_set_exact_work_identity_admission(
         provider.identity_refused_candidates,
+        # As stored: the live qualifier's own comparison folds form and spacing,
+        # and a wider form here would refuse sets it kept (#2636).
         target.current_title or "",
         (
             tuple(
@@ -6509,11 +6552,7 @@ class MetadataReport:
         title_values = {field.destination: field.value for field in self.target.fields}
         authors_value = title_values.get(TargetDestination.AUTHORS)
         authors = (
-            tuple(
-                comparison_author(value)
-                for value in authors_value
-                if type(value) is str
-            )
+            tuple(searched_name(value) for value in authors_value if type(value) is str)
             if type(authors_value) is tuple
             else ()
         )
@@ -6549,7 +6588,7 @@ class MetadataReport:
                     companion_isbn_books(
                         kept,
                         provider.audio_editions,
-                        self.target.current_title,
+                        self.target.work_title or None,
                         authors,
                     )
                     != kept
@@ -6733,7 +6772,7 @@ class MetadataReport:
         """
         if self.owner_link is not None and self.owner_link.anchor is not None:
             return self.owner_link.anchor
-        target_title = self.target.current_title
+        target_title = self.target.work_title
         target_authors_value = next(
             (
                 target_field.value
@@ -6745,14 +6784,14 @@ class MetadataReport:
         )
         target_authors = (
             tuple(
-                comparison_author(value)
+                searched_name(value)
                 for value in cast("tuple[str, ...]", target_authors_value)
             )
             if type(target_authors_value) is tuple
             and all(type(value) is str for value in target_authors_value)
             else ()
         )
-        return target_title or "", target_authors
+        return target_title, target_authors
 
     def _planned_work_lanes(
         self, target_authors: tuple[str, ...]
@@ -7008,7 +7047,7 @@ class MetadataReport:
                 for claim in self.local_claims
                 if claim.kind is ClaimKind.TITLE
                 and claim.basis == "target_metadata"
-                and claim.canonical == self.target.current_title
+                and claim.canonical == self.target.work_title
             }
             if (
                 not set(lane.input_references).issubset(work_inputs)
@@ -8629,7 +8668,12 @@ def comparison_links(
             method := _comparison_method(
                 provider.kind,
                 provider.value,
-                claim.observed,
+                # A book file's title is compared as it reads, without its
+                # soft hyphens (#2522).
+                claim.observed.replace(SOFT_HYPHEN, "")
+                if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+                and claim.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                else claim.observed,
             )
         ) is not ComparisonMethod.NONE:
             outcome = Comparison.AGREEMENT

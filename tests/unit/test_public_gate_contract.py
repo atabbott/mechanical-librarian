@@ -531,7 +531,7 @@ def test_plan_assertions_run_on_the_images_own_sqlite() -> None:
         '\\([0-9.]*\\)-.*/\\1/p\' "$RUNNER_TEMP/shipped-sqlite/dpkg-status")"',
         "test \"$(uv run python -c 'import sqlite3; print(sqlite3.sqlite_version)')\" "
         '= "${version:?}"',
-        "uv run python scripts/run_test_tier.py shipped-sqlite",
+        "uv run python scripts/run_test_tier.py shipped-sqlite --workers 2",
     )
 
 
