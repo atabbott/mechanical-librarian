@@ -12,7 +12,7 @@
   link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted);
   [a failed search is compared source by
   source](#amendment-a-failed-search-is-compared-source-by-source-2357) (#2357,
-  proposed)
+  accepted by the owner on 2026-12-25)
 
 ## Context
 
