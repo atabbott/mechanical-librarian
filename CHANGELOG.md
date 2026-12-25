@@ -1064,9 +1064,6 @@ brackets are GitHub issues.
   ("no applicable evidence"), and one whose archive has a file name holding
   a control or text-direction character is refused as a malformed package
   ("parser refused"). Folder entries are not affected (#2439).
-- Four kinds of book content are handled instead of ending the book as
-  "internal failure" or "unknown": a contributor keeps every role, up to
-  all ten, joined with "+" and shown on the report page; a series position
 - **Derived regeneration required.** Four kinds of book content are handled
   instead of ending the book as "internal failure" or "unknown": a
   contributor keeps every role, up to all ten, joined with "+" and shown on
