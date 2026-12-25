@@ -5422,9 +5422,8 @@ def _store_over(
 
 # Pin the shared commit/rollback epilogue the helper's adopters reuse.
 #
-# Not every write path is one.  ``resume_fanout`` and ``enqueue_jobs`` keep
-# their epilogue longhand, for the reasons ``_rollback_on_failure`` records,
-# and neither is covered here.
+# Not every write path is one.  ``resume_fanout`` keeps its epilogue longhand,
+# for the reason ``_rollback_on_failure`` records, and is not covered here.
 def test_commit_failure_rolls_back_and_reports_persistence_unavailable() -> None:
     with tempfile.TemporaryDirectory() as directory:
         store, proxy = _store_over(
@@ -5459,8 +5458,8 @@ def test_store_failure_rolls_back_and_keeps_its_own_identity() -> None:
 # ``_rollback_on_failure`` now takes the extra types explicitly, so there are
 # three distinct sets in the module and one test per set below.  Each drives
 # a real write path over the commit seam and asserts both halves: that the
-# named types are wrapped and rolled back, and that the types the set does
-# *not* name still escape untouched.  Without the negative half a widening
+# named types are wrapped, and that the types the set does *not* name escape
+# as they are; both are rolled back.  Without the negative half a widening
 # could re-scope the six narrow sites and every assertion would still pass.
 def test_narrow_set_lets_a_domain_failure_escape_unwrapped() -> None:
     """``_rollback_on_failure()`` — the six sites #662 consolidated."""
@@ -5472,7 +5471,8 @@ def test_narrow_set_lets_a_domain_failure_escape_unwrapped() -> None:
         )
         with pytest.raises(ProviderRecoveryError):
             store.reconcile_generation(generation=2, now=10)
-        assert "ROLLBACK" not in proxy.statements
+        assert "ROLLBACK" in proxy.statements
+        assert not proxy.in_transaction
         store.close()
 
 
@@ -5519,7 +5519,8 @@ def test_domain_set_lets_an_attribute_error_escape_unwrapped() -> None:
                 failure="transient",
                 now=10,
             )
-        assert "ROLLBACK" not in proxy.statements
+        assert "ROLLBACK" in proxy.statements
+        assert not proxy.in_transaction
         store.close()
 
 
@@ -5583,6 +5584,8 @@ def test_every_call_site_names_the_set_it_wrapped_before() -> None:
         "complete_job": [["ProviderRecoveryError"]],
         "complete_stale_job": [[]],
         "release_target_hold": [[]],
+        # Adopted with the rollback of every failure (#2594).
+        "enqueue_jobs": [[]],
         # The ten this change adopted.
         "complete_missing_jobs": [["ProviderRecoveryError"]],
         "_complete": [["ProviderRecoveryError"]],
