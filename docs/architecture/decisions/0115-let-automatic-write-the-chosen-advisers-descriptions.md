@@ -180,10 +180,12 @@ Two sentences run together without a space, such as "end.next", read as an
 address and leave that rewrite to the owner unless a source has the same
 words. In scripts written without spaces, such as Chinese or Thai, only a
 delegated top-level domain such as `中国` ends a domain, so prose there is
-read as one only when a sentence runs into such a word; an address with such
-text straight after it, as in `example.com에서`, is still found. An invisible
-character the adviser adds that the sources do not have, such as a joiner in
-Persian text, also leaves the rewrite to the owner.
+read as one only when a sentence runs into such a word. An address in ASCII
+with such text straight after it, as in `example.com에서`, is still found; a
+domain named in another script, as in `пример.рф`, needs a space or
+punctuation after it. An invisible character the adviser adds that the
+sources do not have, such as a joiner in Persian text, also leaves the
+rewrite to the owner.
 
 `tests/unit/test_description_advice.py` proves which pieces need a source and
 how they are compared: case and full-width letters aside, character

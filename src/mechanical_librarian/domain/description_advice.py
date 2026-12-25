@@ -221,6 +221,10 @@ _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
 )
 _LINK_OPENINGS = ("](", "]:")
+# Four numbers that may be an IPv4 address with other text beside it.
+_IPV4 = re.compile(
+    r"(?<![a-z0-9])(?<![0-9]\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![a-z0-9]|\.[0-9])"
+)
 # What may be an IPv6 address, in brackets or not; it is checked before it
 # counts.
 _IPV6 = re.compile(r"(?<![0-9a-z:.])[0-9a-f:.]{2,45}(?![0-9a-z:])")
@@ -266,13 +270,21 @@ _UNSPACED_TOP_LEVELS = frozenset(
 )
 
 
-# A top-level domain with text of another script straight after it, as Korean,
-# Japanese and Chinese are written: `example.com에서`, or `example.中国的`
-# where the name before it is ASCII, so a sentence there does not count.
+# A top-level domain that other text runs straight on from: another script, as
+# Korean, Japanese and Chinese are written (`example.com에서`); a hyphen or
+# underscore, where no further label follows (`example.com-the`); or, where the
+# name before it ends as an ASCII name does, `example.中国的`, so neither a
+# sentence nor a numbered list there counts.
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
-    rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
+    rf"|\.[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[\w\-]))"
+    r"|(?:(?<=[a-z])|(?<=[a-z][0-9])|(?<=[a-z][0-9]{2}))"
+    rf"\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
 )
+# The same with a sign after it that NFKC turns into letters or digits, such as
+# a trade mark or footnote number, read before it does.
+_SIGN_ON = re.compile(r"\.[A-Za-z]{2,}+(?=[^\x00-\x7f])")
+_SIGNS = ("<super>", "<sub>", "<circle>", "<square>", "<compat>")
 
 
 def _readings(text: str) -> tuple[str, ...]:
@@ -306,10 +318,18 @@ def _mark(character: str) -> bool:
     return unicodedata.category(character)[0] == "M"
 
 
+def _signs_parted(text: str) -> str:
+    def part(match: re.Match[str]) -> str:
+        sign = unicodedata.decomposition(text[match.end()]).startswith(_SIGNS)
+        return match.group() + (" " if sign else "")
+
+    return _SIGN_ON.sub(part, text)
+
+
 def _parted(shown: str) -> str:
-    """`shown` with a space after each top-level domain that text of another
-    script runs on from, so the address before it is read by itself too. A
-    Latin letter or a mark there is part of the name instead."""
+    """`shown` with a space after each top-level domain that other text runs
+    on from, so the address before it is read by itself too. A Latin letter
+    or a mark there is part of the name instead."""
 
     def part(match: re.Match[str]) -> str:
         following = shown[match.end()]
@@ -479,22 +499,31 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
         if _HOST_TRAIL.fullmatch(match.group(), end):
             start += match.start()
             whole = start if whole is None else min(whole, start)
+    for match in _IPV4.finditer(word):
+        if any(int(number) > 255 for number in match.group().split(".")):
+            continue
+        found.add(match.group())
+        trail = _HOST_TRAIL.match(word, match.end())
+        if trail and word[trail.end() : trail.end() + 1] in _ADDRESS_TAILS:
+            whole = match.start() if whole is None else min(whole, match.start())
     for match in _IPV6.finditer(word):
         literal = match.group().rstrip(".")
+        start = match.start() - 1
+        bracketed = (
+            start >= 0
+            and word[start] == "["
+            and word[match.end() : match.end() + 1] == "]"
+        )
+        # Without brackets, two names or numbers around a double colon are
+        # more likely prose than an address.
+        if not bracketed and literal.count(":") < 3:
+            continue
         try:
             ipaddress.IPv6Address(literal)
         except ValueError:
             continue
-        if literal == "::":
-            continue
         found.add(f"[{literal}]")
-        start = match.start() - 1
-        if (
-            start >= 0
-            and word[start] == "["
-            and word[match.end() : match.end() + 1] == "]"
-            and word[match.end() + 1 : match.end() + 2] in _ADDRESS_TAILS
-        ):
+        if bracketed and word[match.end() + 1 : match.end() + 2] in _ADDRESS_TAILS:
             whole = start if whole is None else min(whole, start)
     found.update(_BARE_SCHEMES.findall(word))
     if whole is None:
@@ -530,7 +559,8 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
     # decodes them in a host, so the addresses of both readings count.
     shown_readings = {
         _shown(reading, decoded=decoded)
-        for reading in _readings(text)
+        for stated in _readings(text)
+        for reading in {stated, _signs_parted(stated)}
         for decoded in (False, True)
     }
     shown_readings.update([_parted(shown) for shown in shown_readings])
