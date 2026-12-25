@@ -306,8 +306,10 @@ _BELOW_FLOOR = pytest.mark.parametrize(
         '"A triumph." \u2014 Critic',
         "A story that ends...",
         "<p>A story.</p>",
+        "\u200b\u2060",
+        "\u3164\u2800",
     ],
-    ids=["placeholder", "praise", "cutoff", "markup"],
+    ids=["placeholder", "praise", "cutoff", "markup", "zero_width", "fillers"],
 )
 
 
@@ -387,13 +389,40 @@ def test_authority_refuses_automatic_decision_below_floor(
         tmp_path, description=description
     )
     with monkeypatch.context() as floor:
-        floor.setattr(
-            description_advice, "automatic_description_floor_met", lambda _text: True
-        )
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
     assert decision.origin == "automatic_policy"
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["&#8203;", "&nbsp;&#x2060;", "&lt;br&gt;&#8203;", "&lt;hr&gt;\u3164"],
+    ids=["zero_width", "spaces", "encoded_line_break", "encoded_rule"],
+)
+def test_advice_whose_references_show_nothing_is_never_automatic(
+    tmp_path: Path, description: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The floor judges the text the reader writes, after its references are
+    decoded and any markup they spell is read, at admission and again at the
+    write (#2347)."""
+    from mechanical_librarian.adapters.persistence import description_advice
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, description=description
+    )
+    with pytest.raises(ValueError, match="description automatic admission unavailable"):
+        store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    with monkeypatch.context() as floor:
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        decision = store.admit(
+            candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+        )
     with pytest.raises(FieldEffectError, match="authority_binding"):
         PersistedFieldEffectAuthority(repository).resolve(decision)
     repository.close()

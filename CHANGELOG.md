@@ -1030,6 +1030,9 @@ brackets are GitHub issues.
 - Covers offers the 25 picks only once enough works have two different covers
   to finish them. Until then Taste profile says how many works are needed and
   To decide shows no entry (#2384).
+- Automatically apply ready description advice no longer writes adviser text
+  with nothing visible in it, which could leave a description blank. You can
+  still choose that text yourself (#2347).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
