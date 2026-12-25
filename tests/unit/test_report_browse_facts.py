@@ -17,6 +17,7 @@ import sqlite3
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -62,6 +63,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.name_variants import name_form_digest, needed_folds
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.search_fold import search_fold
 from tests.support.audiobook_reports import admitted_audiobook_report
 from tests.support.provider_recovery_rail import provider_failure_report
 from tests.support.review_cases import _report
@@ -320,7 +322,10 @@ def _pattern(search: str | None) -> tuple[str | None, str]:
     if search is None:
         return None, "%"
     escaped = (
-        search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        search_fold(search)
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
     )
     return search, f"%{escaped}%"
 
@@ -1334,14 +1339,21 @@ def test_startup_refuses_the_predecessor_store_without_value_flags(
 
 @pytest.mark.parametrize(
     "value",
-    ["The  Book", "The Other　Tale", "  Ada\tLovelace  ", "a   b", "x"],
+    [
+        "The  Book",
+        "The Other　Tale",
+        "  Ada\tLovelace  ",
+        "a   b",
+        "x",
+        "Die Ra\u0308uber",
+    ],
 )
 def test_the_stored_fold_is_the_typed_searchs_fold(value: str) -> None:
-    """A stored key and a typed search fold whitespace and case alike, so a
-    work is found by its own title or author however its spacing reads."""
+    """A stored key and a typed search fold whitespace, case and Unicode form
+    alike, so a work is found by its own title or author however it reads."""
     typed = _review_search(value)
     assert typed is not None
-    assert schema._review_casefold(value) == typed.casefold()
+    assert schema._review_casefold(value) == search_fold(typed)
 
 
 def test_a_title_or_author_with_extra_spaces_is_found_as_typed(
@@ -1386,6 +1398,57 @@ def test_a_title_or_author_with_extra_spaces_is_found_as_typed(
                 "SELECT document FROM metadata_reports WHERE item_id='work-0000'"
             ).fetchone()[0]
         )
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize("stored_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("typed_form", ["NFC", "NFD"])
+def test_a_title_or_author_is_found_in_either_unicode_form(
+    tmp_path: Path,
+    stored_form: Literal["NFC", "NFD"],
+    typed_form: Literal["NFC", "NFD"],
+) -> None:
+    """#2556: a title taken from a macOS file name holds its marks apart from
+    their letters; it is found as typed, and shown as written."""
+    books = (
+        ("Die Räuber", "Jörg Müller", ("Räuber", "müller")),
+        ("ガラスの塔", "ドナルド", ("ガラス", "ドナ")),
+        ("돌의 탑", "김민수", ("돌의", "민수")),
+        ("Мой край", "Андрей Йолкин", ("мой", "йолкин")),
+        ("Żółw", "Ćwik", ("żółw", "ćwik")),
+        ("İstanbul", "Işıl", ("istanbul", "IŞIL")),
+    )
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        reports = [
+            _edge_report(
+                index,
+                unicodedata.normalize(stored_form, title),
+                authors=(unicodedata.normalize(stored_form, author),),
+            )
+            for index, (title, author, _) in enumerate(books)
+        ]
+        for report in reports:
+            _publish(repository, report)
+
+        def found(typed: str) -> list[str]:
+            page = repository.read_current_library_page(
+                _review_search(unicodedata.normalize(typed_form, typed)), 10, 0, None
+            )
+            return [document for _, document in page.rows]
+
+        for report, (_, _, searches) in zip(reports, books, strict=True):
+            for typed in searches:
+                assert found(typed) == [report.to_json()], typed
+        # Negative control: a mark left out is still another word.
+        assert found("Rauber") == []
+        # The report keeps the title as written.
+        document = repository._connection.execute(
+            "SELECT document FROM metadata_reports WHERE item_id='work-0000'"
+        ).fetchone()[0]
+        written = [field["value"] for field in json.loads(document)["target"]["fields"]]
+        assert unicodedata.normalize(stored_form, books[0][0]) in written
     finally:
         repository.close()
 

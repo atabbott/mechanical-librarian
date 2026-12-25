@@ -117,10 +117,10 @@ def test_the_filter_refuses_network_processes_and_exec(machine: str) -> None:
 @pytest.mark.parametrize(
     ("machine", "arch", "changes"),
     (
-        # truncate, chmod, fchmod, fchmodat, fchmodat2, chown, fchownat,
+        # truncate, ftruncate, chmod, fchmod, fchmodat, fchmodat2, chown, fchownat,
         # utimensat, setxattr, fsetxattr, setxattrat, removexattr, removexattrat
-        ("x86_64", 0xC000003E, (76, 90, 91, 268, 452, 92, 260, 280, 188, 190, 463)),
-        ("aarch64", 0xC00000B7, (45, 52, 53, 452, 55, 54, 88, 5, 7, 463, 14, 466)),
+        ("x86_64", 0xC000003E, (76, 77, 90, 91, 268, 452, 92, 260, 280, 188, 190, 463)),
+        ("aarch64", 0xC00000B7, (45, 46, 52, 53, 452, 55, 54, 88, 5, 7, 463, 14, 466)),
     ),
 )
 def test_the_filter_refuses_changes_landlock_does_not_cover(
