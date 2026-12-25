@@ -2153,6 +2153,53 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "submit.disabled" not in SETUP_JS
 
 
+def test_setup_text_boxes_are_edged_with_the_field_line_and_hints_are_quiet_ink() -> (
+    None
+):
+    """A text box's or select's edge holds 3:1 on the box and on the paper, and
+    a hint holds 4.5:1 on the box, in every theme (#2353, DESIGN.md Field Line,
+    WCAG 1.4.11 and 1.4.3). A button keeps the strong line."""
+    rules = dict(
+        (selector.strip(), body)
+        for selector, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", SETUP_CSS)
+    )
+    assert "border:1px solid var(--strong)" in rules["button,input,select"]
+    assert (
+        rules["input,select"]
+        == "border-color:color-mix(in srgb,var(--strong) 64%,var(--ink))"
+    )
+    assert rules["::placeholder"] == "color:var(--quiet);opacity:1"
+    # An invalid field's red edge comes later with a higher specificity.
+    assert SETUP_CSS.index("input,select{border-color") < SETUP_CSS.index(
+        "input[aria-invalid=true],select[aria-invalid=true]{"
+    )
+
+    def luminance(colour: tuple[float, ...]) -> float:
+        channels = [
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in (channel / 255 for channel in colour)
+        ]
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+    def contrast(one: tuple[float, ...], other: tuple[float, ...]) -> float:
+        lighter, darker = sorted((luminance(one), luminance(other)), reverse=True)
+        return (lighter + 0.05) / (darker + 0.05)
+
+    for selector in (":root", ":root[data-theme=dark]", ":root:not([data-theme])"):
+        tokens = {
+            name: tuple(float(int(value[at : at + 2], 16)) for at in (0, 2, 4))
+            for name, value in re.findall(r"(--[\w-]+):#([\da-f]{6})", rules[selector])
+        }
+        edge = tuple(
+            0.64 * strong + 0.36 * ink
+            for strong, ink in zip(tokens["--strong"], tokens["--ink"], strict=True)
+        )
+        for ground in ("--sheet", "--paper"):
+            assert contrast(edge, tokens[ground]) >= 3, (selector, ground)
+            assert contrast(tokens["--strong"], tokens[ground]) < 3
+        assert contrast(tokens["--quiet"], tokens["--sheet"]) >= 4.5, selector
+
+
 def test_setup_pending_buttons_dim_their_colours_not_their_focus_outline() -> None:
     """A pending button keeps an unmixed focus outline (DESIGN.md, #1698)."""
     rules = re.findall(r"([^{}]+)\{([^{}]*)\}", SETUP_CSS)

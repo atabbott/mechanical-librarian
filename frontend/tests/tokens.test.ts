@@ -156,6 +156,18 @@ describe('Design tokens', () => {
     const edge = /^1px solid (.+)$/.exec(property(trigger?.body ?? '', 'border') ?? '')?.[1] ?? ''
     expect(failing(dark, boundaryPairs(edge))).toEqual([])
     expect(failing(dark, boundaryPairs('var(--line)'))).not.toEqual([])
+    // A hint in a field is text, in the supporting ink and at full strength;
+    // the browser's own grey falls short on the night fields.
+    const hint = rules(styles).find(({ selector }) => selector === '::placeholder')?.body ?? ''
+    expect(property(hint, 'opacity')).toBe('1')
+    expect(
+      failing(
+        dark,
+        boundaryPairs(property(hint, 'color') ?? '').map(
+          ([text, ground]) => [text, ground, 4.5] as const,
+        ),
+      ),
+    ).toEqual([])
     const ring = rules(styles).find(({ selector }) => selector === ':focus-visible')?.body ?? ''
     const outline = /^3px solid (.+)$/.exec(property(ring, 'outline') ?? '')?.[1] ?? ''
     expect(failing(dark, boundaryPairs(outline))).toEqual([])

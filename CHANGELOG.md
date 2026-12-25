@@ -1024,6 +1024,13 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Text boxes on the sign-in and setup pages have the darker edge the
+  workspace's text boxes already have, so their outline is clear in both
+  themes. Hint text in search boxes and fields, such as "Search works...", is
+  darker in light and lighter in dark, where it was hard to read. A work's
+  More menu now stays on screen: with large text on a phone, and on a work
+  that has no Find this book, it ran off the left edge and History could not
+  be read (#2353).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
