@@ -451,10 +451,17 @@ class Owner:
     def answer_titles(self) -> None:
         self.sign_in()
         waiting = {str(row["item"]): row for row in self._attention()}
+        written = {
+            write.item_id
+            for write in self.audiobookshelf.landed
+            if write.field == "title"
+        }
         for item, outcome in TITLES.items():
             step = f"title:{item}"
             if item in waiting:
                 self._doing(step)
+                if item in written:
+                    outcome = "keep_current"  # it is the title they chose
                 self._answer(str(waiting[item]["review_case_id"]), "title", outcome)
             self._done(step)
 
@@ -478,10 +485,7 @@ class Owner:
             headers={"idempotency-key": f"{case_id[-60:]}-{destination}-{outcome}"},
             json=payload,
         )
-        if outcome == "owner_entered" and "owner_value_unchanged" in answer.text:
-            # The library holds the title already, so the owner keeps it.
-            self._answer(case_id, destination, "keep_current")
-        elif answer.status_code != 200:
+        if answer.status_code != 200:
             raise Broken("answer_refused", f"{destination} {outcome} {answer.text}")
 
     def give_permission(self) -> None:
