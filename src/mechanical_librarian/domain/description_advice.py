@@ -216,11 +216,11 @@ _QUOTING = "'*`{|~\"("
 # runs straight on from it: a source may be HTML (`book</p>`) or have no
 # space before the next word (`book\u3078`).
 _SOURCE_ADDRESS_END = re.compile(r"""[<>"]|[^\x00-\x7f]""")
-# A scheme, which starts at its first letter: a dot, dash or plus sign before
-# it is the sentence's.
-_SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[+.\-]*+([a-z][a-z0-9+.\-]*)(?=://)")
+# A scheme, which starts at its first letter: a digit, dot, dash or plus sign
+# before it is the sentence's.
+_SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[0-9+.\-]*+([a-z][a-z0-9+.\-]*)(?=://)")
 _BARE_SCHEMES = re.compile(
-    r"(?<![a-z0-9+.\-])[+.\-]*+((?:javascript|vbscript|data|file|mailto|tel|sms):)"
+    r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
 )
 _LINK_OPENINGS = ("](", "]:")
 # Four numbers that may be an IPv4 address with other text beside it.
@@ -281,22 +281,25 @@ _UNSPACED_TOP_LEVELS = frozenset(
 # does not count.
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
-    rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
+    rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})"
+    rf"(?=[\w{_MARKS}])"
 )
-# One that a hyphen or underscore follows (`example.com-the`), unless the next
-# label may go on with a longer name (`example.co-op.net`). Read in a rewrite
-# only, since a source with a longer name does not hold the shorter one.
+# What stands between a top-level domain and the next dot, and the label after
+# that dot, where there is one.
+_NEXT_LABEL = rf"(?=([\w\-{_MARKS}]*+)[.\u3002\uff0e\uff61]([\w\-{_MARKS}]*+)|)"
+# One that a hyphen or underscore follows (`example.com-the`), unless a longer
+# name goes on from it (`example.co-op.net`). Read in a rewrite only, since a
+# source with a longer name does not hold the shorter one.
 _TAIL_ON = re.compile(
-    rf"\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]{{2}}))"
-    r"|\.xn--[a-z0-9\-]*+(?=_)"
+    rf"\.((?!xn--)[a-z]{{2,}}+(?=[\-_])|xn--[a-z0-9\-]*+(?=_)){_NEXT_LABEL}"
 )
 # One in ASCII with any other character after it, before NFKC joins the two:
 # some link finders end the address there, as in `example.comé1`, unless a
-# further label follows, as in `www.straße.de`. Read in a rewrite only, since a
+# longer name goes on, as in `www.straße.de`. Read in a rewrite only, since a
 # browser reads the longer name.
 _ASCII_ON = re.compile(
-    r"[.\u3002\uff0e\uff61](?:[Xx][Nn]--[A-Za-z0-9\-]++|[A-Za-z]{2,}+)"
-    rf"(?=[^\x00-\x7f])(?![\w\-{_MARKS}]*+[.\u3002\uff0e\uff61][^\W\d_]{{2}})"
+    r"[.\u3002\uff0e\uff61]([Xx][Nn]--[A-Za-z0-9\-]++|[A-Za-z]{2,}+)"
+    rf"(?=[^\x00-\x7f]){_NEXT_LABEL}"
 )
 
 
@@ -368,22 +371,39 @@ def _cut_readings(text: str) -> tuple[str, str]:
     """A rewrite's readings that end a name early, where some link finders do.
     A source is not read so: its longer name does not hold the shorter."""
     cut = _signs_parted(text, by_letter_style=True)
-    return cut, _ASCII_ON.sub(r"\g<0> ", cut)
+    return cut, _ASCII_ON.sub(_ended, cut)
+
+
+def _ended(match: re.Match[str]) -> str:
+    """A top-level domain with a space after it, unless it only starts a label
+    of a longer name that is read whole."""
+    top_level, rest, following = match.groups()
+    if following is not None:
+        label, last = (
+            unicodedata.normalize("NFKC", part).casefold()
+            for part in (top_level + rest, following)
+        )
+        if _LABEL.fullmatch(label) and _LABEL.fullmatch(last) and _top_level(last):
+            return match.group()
+    return match.group() + " "
 
 
 def _parted(shown: str, *, as_source: bool) -> str:
     """`shown` with a space after each top-level domain that other text runs
     on from, so the address before it is read by itself too. A Latin letter
-    or a mark there is part of the name instead."""
+    or a mark there is part of the name instead, though a rewrite's
+    `example.中国é` is read both ways."""
 
     def part(match: re.Match[str]) -> str:
         following = shown[match.end()]
-        if _mark(following) or unicodedata.name(following, "").startswith("LATIN"):
+        if (as_source or match.group().isascii()) and (
+            _mark(following) or unicodedata.name(following, "").startswith("LATIN")
+        ):
             return match.group()
         return match.group() + " "
 
     parted = _RUN_ON.sub(part, shown)
-    return parted if as_source else _TAIL_ON.sub(r"\g<0> ", parted)
+    return parted if as_source else _TAIL_ON.sub(_ended, parted)
 
 
 def _in_local_part(character: str) -> bool:
