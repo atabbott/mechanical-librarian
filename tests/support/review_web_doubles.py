@@ -1218,10 +1218,11 @@ class FakeReviewRepository:
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         # The served double holds no cover groups; the Covers view's own
         # suite reads them from real reports (tests/unit/test_review_covers.py).
-        del view, limit, after, review_case_id, before, search
+        del view, limit, after, review_case_id, before, search, show
         return CoverPageSnapshot((), {"decide": 0, "kept": 0, "switched": 0, "all": 0})
 
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
@@ -1235,6 +1236,13 @@ class FakeReviewRepository:
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
         # No record of owner answers here, so no cover is asked again.
         del review_case_id
+        return None
+
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        # No cover comparisons here, so History names no cover picture.
+        del review_case_id, consideration_id, decision_id
         return None
 
     def read_duplicate_candidates(self) -> DuplicateCandidates:

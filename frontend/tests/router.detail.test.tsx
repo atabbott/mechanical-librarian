@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -297,6 +297,31 @@ describe('Library review ownership', () => {
       within(section).getByText(/Read from local evidence, Audible product B0SYNE7P1K/u),
     ).toBeVisible()
     expect(screen.queryByText('local_abc123')).toBeNull()
+  })
+
+  it('names the files set aside on a case whose media has nothing else wrong (#1795)', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn(async () => ({
+        ...detail,
+        sidecarsSetAside: [
+          { code: 'collection' as const, field: null, files: ['Box set.opf'] },
+          {
+            code: 'sidecars_disagree' as const,
+            field: 'contributor' as const,
+            files: ['Book.nfo', 'Book.opf'],
+          },
+        ],
+      })),
+    }
+    renderRoute('/review/case-1?subview=evidence', http)
+
+    const section = await screen.findByRole('region', { name: 'Media health' })
+    const items = within(section).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Box set.opfNot used because it describes a collection that includes this audiobook.',
+      'Book.nfo and Book.opfThe two files disagree on the narrators, so neither file’s value was used.',
+    ])
   })
 
   it('states no media-health section on a case with nothing wrong with its media', async () => {
@@ -2084,6 +2109,85 @@ it('shows no internal cover ids in a cover choice History item (#2177)', async (
   }
   // The carried choice still says which choice it kept.
   expect(entries[1]?.querySelector('.diagnostic-note')).not.toBeNull()
+})
+
+// A cover choice's entry shows the cover it chose or kept, beside its text;
+// every other entry, and one whose picture fails to load, shows none (#2276).
+it('shows the chosen or kept cover beside its History entry (#2276)', async () => {
+  const http = createHttp()
+  const url = (n: number) => `/api/v1/covers/history-choice?entry=${String(n)}`
+  const entry = (
+    outcome: 'selected' | 'kept_incumbent' | 'no_action' | 'stale',
+    decided: Record<string, unknown>,
+    pictureUrl?: string,
+  ) => ({
+    category: 'cover' as const,
+    occurredAt: 1786000000,
+    candidateCount: 2,
+    outcome,
+    policyReasons: [],
+    reviewerStatus: 'completed' as const,
+    supersedesAutomatic: false,
+    ...decided,
+    ...(pictureUrl === undefined ? {} : { pictureUrl }),
+  })
+  http.getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+    items: [
+      entry('selected', { ownerOutcome: 'accept' }, url(1)),
+      entry('kept_incumbent', { ownerOutcome: 'keep_current' }, url(2)),
+      entry('selected', { automaticOutcome: 'candidate' }, url(3)),
+      entry('no_action', { ownerOutcome: 'reject' }),
+      entry('stale', {}),
+      entry('selected', { ownerOutcome: 'accept' }),
+      {
+        category: 'owner' as const,
+        occurredAt: 1786000000,
+        applicationReason: null,
+        destination: 'cover' as const,
+        outcome: 'accept' as const,
+        previousValue: { kind: 'cover', value: 'a'.repeat(64) },
+        selectedValue: { kind: 'cover', value: `cover_${'b'.repeat(64)}` },
+      },
+    ],
+  }))
+  renderRoute('/review/case-1?subview=history', http)
+  const chosen = await screen.findByRole('img', { name: 'The cover you chose' })
+  const kept = screen.getByRole('img', { name: 'The cover you kept' })
+  const automatic = screen.getByRole('img', { name: 'The cover Automatic chose' })
+  for (const [picture, n] of [
+    [chosen, 1],
+    [kept, 2],
+    [automatic, 3],
+  ] as const) {
+    expect(picture).toHaveAttribute('src', url(n))
+    expect(picture).toHaveAttribute('loading', 'lazy')
+    expect(picture).toHaveAttribute('decoding', 'async')
+    expect(picture).not.toHaveAttribute('tabindex')
+    // The picture comes first in its entry, in the cover cards' own frame.
+    const frame = picture.parentElement
+    expect(frame).toHaveClass('library-cover-image', 'history-cover-picture')
+    expect(frame?.parentElement).toHaveClass('diagnostic-entry', 'history-cover-entry')
+    expect(frame?.parentElement?.firstElementChild).toBe(frame)
+  }
+  const entries = [...document.querySelectorAll('.diagnostic-entry')]
+  expect(entries).toHaveLength(7)
+  // A declined change, a stale write, a choice with no picture and the
+  // owner's own Cover entry show no picture and no frame.
+  for (const index of [3, 4, 5, 6]) {
+    expect(entries[index]?.querySelector('img, .library-cover-image')).toBeNull()
+    expect(entries[index]).not.toHaveClass('history-cover-entry')
+  }
+  expect(screen.getAllByRole('img')).toHaveLength(3)
+
+  // A picture that fails to load is left out, and nothing says so.
+  const before = entries[1]?.textContent
+  fireEvent.error(kept)
+  await waitFor(() => expect(screen.queryByRole('img', { name: 'The cover you kept' })).toBeNull())
+  const after = [...document.querySelectorAll('.diagnostic-entry')][1]
+  expect(after?.querySelector('.library-cover-image')).toBeNull()
+  expect(after).not.toHaveClass('history-cover-entry')
+  expect(after?.textContent).toBe(before)
+  expect(screen.getAllByRole('img')).toHaveLength(2)
 })
 
 it('retains unconfirmed incumbent evidence in actual mapped owner history', async () => {

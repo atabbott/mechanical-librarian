@@ -1327,6 +1327,85 @@ def test_connect_requires_session_csrf_and_origin_and_never_returns_key() -> Non
     ]
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    (
+        ("/api/setup/providers", {"providers": []}),
+        (
+            "/api/setup/libraries",
+            {"libraries": [{"name": "books", "library_id": "books"}]},
+        ),
+        ("/api/setup/mounts", {"service_paths": {"books": "/library"}}),
+        ("/api/setup/change", {"step": "connect"}),
+        ("/api/setup/reviewer", {"outcome": "skipped"}),
+        ("/api/setup/reviewer/key", {"api_key": "sk-or-v1-" + "0" * 64}),
+        ("/api/setup/reviewer/selection", {"engine": None}),
+        ("/api/setup/kick-off", {}),
+    ),
+    ids=(
+        "providers",
+        "libraries",
+        "mounts",
+        "change",
+        "reviewer",
+        "reviewer-key",
+        "reviewer-selection",
+        "kick-off",
+    ),
+)
+def test_setup_change_without_the_csrf_header_is_refused_before_any_write(
+    path: str, body: dict[str, object]
+) -> None:
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    reviewer_access.setup_reviewer_state.return_value = (7, False)
+    client, state, _connection = _client(reviewer_access)
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    revision = _reach_sources(client, headers)
+    before = state.document
+    reviewer_access.reset_mock()
+    del headers["x-csrf-token"]
+
+    response = client.post(
+        path, json={"expected_revision": revision, **body}, headers=headers
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"error": "csrf"}}
+    assert state.document == before
+    assert state.promoted is False
+    assert reviewer_access.method_calls == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "/api/setup/libraries?expected_revision=2",
+        "/api/setup/reviewer-access",
+        "/api/setup/reviewer-access/labs",
+    ),
+    ids=("libraries", "reviewer-access", "reviewer-labs"),
+)
+def test_setup_reads_refuse_a_cookie_that_names_no_session(path: str) -> None:
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    reviewer_access.read.return_value = {}
+    reviewer_access.read_labs.return_value = {}
+    client, _state, _connection = _client(reviewer_access)
+    assert _claim(client).status_code == 200
+    reviewer_access.reset_mock()
+    client.cookies.clear()  # Only the made-up session below is sent.
+
+    response = client.get(path, headers={"cookie": "ml_session=" + "f" * 40})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": {"error": "unauthorized"}}
+    assert reviewer_access.method_calls == []
+
+
 def test_surviving_session_rotates_csrf_for_mutation_after_restart() -> None:
     verifier = PasswordHasher().hash("correct horse battery staple")
     session_store = _Sessions()
@@ -2567,3 +2646,54 @@ def test_sign_in_and_setup_state_the_workspace_inter_ranges_exactly() -> None:
     )
     assert len(workspace) == 2
     assert served == workspace
+
+
+@pytest.mark.parametrize(
+    ("fetch_site", "status"),
+    [
+        (None, 200),
+        ("same-origin", 200),
+        ("cross-site", 403),
+        ("same-site", 403),
+        ("none", 403),
+    ],
+    ids=["no-header", "same-origin", "cross-site", "same-site", "typed-address"],
+)
+def test_library_discovery_answers_only_the_setup_page_itself(
+    fetch_site: str | None, status: int
+) -> None:
+    # The session cookie is Lax (#2109): a navigation from another site would
+    # carry it, and this read asks Audiobookshelf for its libraries.
+    client, _state, _connection = _client()
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    connect = client.post(
+        "/api/setup/connect",
+        json={
+            "expected_revision": 2,
+            "name": "primary",
+            "endpoint": "https://abs.invalid",
+            "key": "secret-value",
+        },
+        headers=headers,
+    )
+    discovery = client.get(
+        "/api/setup/libraries",
+        params={"expected_revision": connect.json()["revision"]},
+        headers={
+            "cookie": headers["cookie"],
+            **({} if fetch_site is None else {"sec-fetch-site": fetch_site}),
+        },
+    )
+    assert discovery.status_code == status, discovery.text
+    if status == 403:
+        assert discovery.json() == {"detail": {"error": "origin"}}
+    else:
+        assert [value["library_id"] for value in discovery.json()["libraries"]] == [
+            "books",
+            "podcasts",
+        ]

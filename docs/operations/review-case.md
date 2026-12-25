@@ -21,7 +21,8 @@ Admission returns one typed result:
 | `stale` | The report or media pointer lost currentness. |
 
 A ProposalSet is actionable when any result is `propose_change`,
-`acceptable_choice` or `unresolved_choice`.
+`acceptable_choice` or `unresolved_choice`, or when a bibliographic combination
+keeps title, subtitle and series as they are.
 
 A work written recently keeps its case. When preparation admits a work with
 nothing actionable whose latest verified write, of any field and origin, is
@@ -48,8 +49,10 @@ provider, or that now identifies nothing never reaches admission, unless it
 read a book link the owner changed while it was queued
 ([metadata report](metadata-report.md#after-the-report)).
 
-Failures are redacted to `invalid`, `incompatible`, `currentness` (including
-an unavailable currentness check) or `persistence`.
+Admission failures are redacted to `incompatible`, `currentness` (a currentness
+check that did not finish), `persistence` or `configuration`; a failed
+Audiobookshelf connection keeps its own error. The workbench shows only
+`failed`, `invalid` or `refused`.
 
 A case binds the exact ProposalSet, report, target and file identity, and
 projects the exact bibliographic-relationships document. Exact schema
@@ -59,10 +62,13 @@ versions are listed under
 - Preserve selections are rechecked against the bound target field, so a
   changed value, or a change between missing, null and empty, changes case
   identity.
-- Each destination's proposal ID binds the report, target and result set but
-  not the relationship projection. Adding or removing a tuple changes the
-  case identity without renaming an unchanged field proposal.
-- A rejected tuple makes all three title, subtitle and series fields manual.
+- Each destination's proposal ID binds the report, target, policy, media kind,
+  derived epoch and result set but not the relationship projection. Adding or
+  removing a tuple changes the case identity without renaming an unchanged
+  field proposal.
+- When candidates leave no safe combination
+  (`no_safe_bibliographic_combination`), title, subtitle and series are all
+  manual, except a title elected with `isbn_creator_supported_title`.
 
 The admission transaction recomputes the policy evaluator's output from the
 bound report. Any other ProposalSet is `incompatible` and publishes nothing.
@@ -336,10 +342,11 @@ In Policy, expand Safety and recover the title suspension. Eligible completed
 books re-evaluate their retained evidence; Library shows "Title recovery
 requested", and Activity records a supported unchanged title as no change.
 Recovery applies no metadata, and work waits until the last blocking control
-(such as Pause) is cleared. Books with owner decisions, stale evidence, Ask or
-Ignore policy, or work in progress are not requeued; a held book's new title
-stays held until automatic handling resumes. No eligible books is a successful
-recovery. A failed request keeps the suspension; inspect the state and retry.
+(such as Pause) is cleared. Books whose current case has an owner decision on
+the title, and books with stale evidence, Ask or Ignore policy, or work in
+progress, are not requeued; a held book's new title stays held until automatic
+handling resumes. No eligible books is a successful recovery. A failed request
+keeps the suspension; inspect the state and retry.
 
 ## Covers
 

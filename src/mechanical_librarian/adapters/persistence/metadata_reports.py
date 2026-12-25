@@ -1495,9 +1495,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         )
 
     def pending_retained_cover_removals(
-        self, limit: int
+        self, limit: int, now: int
     ) -> tuple[tuple[str, str, bool], ...]:
-        return self._retained_covers.pending_retained_cover_removals(limit)
+        return self._retained_covers.pending_retained_cover_removals(limit, now)
 
     def complete_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
         self._retained_covers.complete_retained_cover_removal(plan_id, changed_at)
@@ -1739,6 +1739,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def provider_retry_complete(self, report_id: str) -> bool:
         return self._review_preparation.provider_retry_complete(report_id)
+
+    def provider_retry_awaits_discovery(self, work_id: str) -> bool:
+        return self._review_preparation.provider_retry_awaits_discovery(work_id)
 
     def completed_provider_retry_successor(self, source_report_id: str) -> str | None:
         return self._review_preparation.completed_provider_retry_successor(
@@ -2017,11 +2020,18 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         try:
             with self.browse_observation():
                 return self._review_projections.read_review_covers(
-                    view, limit, after, review_case_id, before=before, search=search
+                    view,
+                    limit,
+                    after,
+                    review_case_id,
+                    before=before,
+                    search=search,
+                    show=show,
                 )
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error
@@ -2043,6 +2053,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         try:
             return self._review_projections.read_earlier_cover_choice_preview(
                 review_case_id
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review covers are unavailable") from error
+
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        try:
+            return self._review_projections.read_history_cover_choice(
+                review_case_id, consideration_id, decision_id
             )
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error
