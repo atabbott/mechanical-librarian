@@ -29,6 +29,7 @@ from mechanical_librarian.application.catalogue import (
     CatalogueError,
     CatalogueRepository,
     RefreshCurrentCatalogue,
+    TargetConnectionError,
     catalogue_fingerprint,
 )
 from mechanical_librarian.application.configuration import (
@@ -398,14 +399,11 @@ def test_discovery_reuses_only_entries_read_since_its_own_first_scan(
     assert len(service.detail_requests()) == 2  # an earlier generation's reads
 
 
-def test_a_file_change_preparation_finds_is_read_at_the_rescan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A track reorder changes no list row, so the reused entry keeps the old
-    # file identity; the work's own read finds the change, and the rescan
-    # it asks for must not hand the same entry back for a day.
-    service = FakeAudiobookshelf(2)
-    times = iter([START, START + 300, START + 600])
+def _doubting_stages(
+    service: FakeAudiobookshelf, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ReviewPipelineStages, Callable[[], None]]:
+    """Stages whose returned call is a work's read finding item-0001 changed."""
+    times = iter(range(START, START + 3_000, 300))
 
     def changed(*_arguments: object) -> str:
         raise CurrentnessError("target file changed")
@@ -432,17 +430,73 @@ def test_a_file_change_preparation_finds_is_read_at_the_rescan(
         source_fingerprint=entry.source_fingerprint,
     )
     # The fake library has no mount, so no entry is eligible; that check is
-    # not what this test is about.
+    # not what these tests are about.
     monkeypatch.setattr(stages, "_require_eligible_entry", lambda _action: None)
-    with pytest.raises(ReviewPipelineError) as raised:
-        stages.extract(cast("ReviewPipelineRepository", object()), action, False)
-    assert raised.value.code == "stale"
+
+    def find_change() -> None:
+        with pytest.raises(ReviewPipelineError) as raised:
+            stages.extract(cast("ReviewPipelineRepository", object()), action, False)
+        assert raised.value.code == "stale"
+
+    return stages, find_change
+
+
+def test_a_file_change_preparation_finds_is_read_at_the_rescan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A track reorder changes no list row, so the reused entry keeps the old
+    # file identity; the work's own read finds the change, and the rescan
+    # it asks for must not hand the same entry back for a day.
+    service = FakeAudiobookshelf(2)
+    stages, find_change = _doubting_stages(service, tmp_path, monkeypatch)
+    find_change()
     service.requests.clear()
     stages.discover("primary", "books")  # the rescan: only that item
     assert service.detail_requests() == ["/api/items/item-0001"]
     service.requests.clear()
     stages.discover("primary", "books")  # read once, then reused again
     assert service.detail_requests() == []
+
+
+def test_a_file_change_found_while_the_rescan_reads_it_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The change is found again while the rescan is reading that very item,
+    # so what the rescan publishes may already be out of date.
+    service = FakeAudiobookshelf(2)
+    stages, find_change = _doubting_stages(service, tmp_path, monkeypatch)
+    find_change()
+    served = service.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/items/item-0001":
+            find_change()
+        return served(request)
+
+    monkeypatch.setattr(service, "handler", handler)
+    stages.discover("primary", "books")
+    monkeypatch.setattr(service, "handler", served)
+    service.requests.clear()
+    stages.discover("primary", "books")
+    assert service.detail_requests() == ["/api/items/item-0001"]
+
+
+def test_a_doubt_outlives_a_rescan_that_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = FakeAudiobookshelf(2)
+    stages, find_change = _doubting_stages(service, tmp_path, monkeypatch)
+    find_change()
+    served = service.handler
+    monkeypatch.setattr(
+        service, "handler", lambda _request: httpx.Response(503, json={})
+    )
+    with pytest.raises((TargetConnectionError, ReviewPipelineError)):
+        stages.discover("primary", "books")
+    monkeypatch.setattr(service, "handler", served)
+    service.requests.clear()
+    stages.discover("primary", "books")
+    assert service.detail_requests() == ["/api/items/item-0001"]
 
 
 def _web_default() -> object:

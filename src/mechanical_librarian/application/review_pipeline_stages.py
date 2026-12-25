@@ -303,24 +303,28 @@ class ReviewPipelineStages:
                 now = self._clock()
                 if self._catalogue_reads_valid_from is None:
                     self._catalogue_reads_valid_from = now
+                # Taken out before the read and put back only if it fails, so
+                # a doubt raised while the read runs is kept for the next one.
                 with self._catalogue_doubt_lock:
-                    doubted = frozenset(
-                        key[2]
+                    doubted = {
+                        key
                         for key in self._catalogue_reads_doubted
                         if key[:2] == (connection, library)
+                    }
+                    self._catalogue_reads_doubted -= doubted
+                try:
+                    service.refresh_library(
+                        self._configuration,
+                        connection,
+                        library,
+                        now=now,
+                        valid_from=self._catalogue_reads_valid_from,
+                        read_again=frozenset(key[2] for key in doubted),
                     )
-                service.refresh_library(
-                    self._configuration,
-                    connection,
-                    library,
-                    now=now,
-                    valid_from=self._catalogue_reads_valid_from,
-                    read_again=doubted,
-                )
-                with self._catalogue_doubt_lock:
-                    self._catalogue_reads_doubted.difference_update(
-                        (connection, library, item) for item in doubted
-                    )
+                except BaseException:
+                    with self._catalogue_doubt_lock:
+                        self._catalogue_reads_doubted |= doubted
+                    raise
                 snapshot = repository.snapshot(
                     batch_catalogue_fingerprint(self._configuration)
                 )
