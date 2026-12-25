@@ -389,18 +389,24 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 if row[1] == "queued":
                     self._connection.execute(
                         "UPDATE review_preparation_scans SET requested_at=?,"
-                        "updated_at=? WHERE scan_id=?",
+                        "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                         (requested_at, requested_at, row[0]),
                     )
                 else:
                     self._connection.execute(
-                        "UPDATE review_preparation_scans SET rescan_requested=1,updated_at=? WHERE scan_id=?",
+                        "UPDATE review_preparation_scans SET rescan_requested=1,"
+                        "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                         (requested_at, row[0]),
                     )
             else:
+                # A closed scan queued again moves past its close, as any
+                # reopen does: a request with no trigger, such as a Current
+                # covers change, leaves its finished cycle as history even
+                # within the second the scan closed.
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
-                    "library_id=?,producer_fingerprint=?,requested_at=?,updated_at=?,"
+                    "library_id=?,producer_fingerprint=?,requested_at=?,"
+                    "updated_at=MAX(?,updated_at+(updated_at<9223372036854775807)),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,"
                     "rescan_requested=0 WHERE scan_id=?",
@@ -1054,8 +1060,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 return True
             if action.stage == "discovery":
                 updated = self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='queued',updated_at=? "
-                    "WHERE scan_id=? AND state='discovering'",
+                    "UPDATE review_preparation_scans SET state='queued',"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=? AND state='discovering'",
                     (checked_at, action.scan_id),
                 ).rowcount
             else:
@@ -1141,8 +1147,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             ).fetchone()
             if condition is not None and condition[0] in {"paused", "checking"}:
                 updated = self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='queued',updated_at=? "
-                    "WHERE scan_id=? AND state='discovering'",
+                    "UPDATE review_preparation_scans SET state='queued',"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=? AND state='discovering'",
                     (qualified_at, action.scan_id),
                 ).rowcount
                 if updated != 1:
@@ -1151,7 +1157,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 return False
             epoch = 0 if condition is None else condition[1]
             updated = self._connection.execute(
-                "UPDATE review_preparation_scans SET qualification_epoch=?,updated_at=? "
+                "UPDATE review_preparation_scans SET qualification_epoch=?,"
+                "updated_at=MAX(?,updated_at) "
                 "WHERE scan_id=? AND state='discovering' AND qualification_epoch IS NULL",
                 (epoch, qualified_at, action.scan_id),
             ).rowcount
@@ -1202,7 +1209,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             )
             if action.stage == "discovery":
                 updated = self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='queued',qualification_epoch=NULL,updated_at=? "
+                    "UPDATE review_preparation_scans SET state='queued',qualification_epoch=NULL,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='discovering'",
                     (updated_at, action.scan_id),
                 ).rowcount
@@ -1410,7 +1418,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             ).rowcount
             if updated == 1 and code is None:
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET qualification_epoch=?,updated_at=? "
+                    "UPDATE review_preparation_scans SET qualification_epoch=?,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE connection_name=? AND state='queued' "
                     "AND qualification_epoch IS NULL",
                     (epoch, checked_at, connection),

@@ -666,6 +666,35 @@ def test_a_triggered_requeue_opens_the_cycle_of_a_scan_now_on_a_reopened_scan(
     assert library.triggers() == [("manual_scan", 1), ("reviewer_changed", 1)]
 
 
+def test_scan_now_scans_a_library_whose_closed_scan_resume_opened_again(
+    library: _Library,
+) -> None:
+    """Scan now made while Resume's requeue has a closed scan open again to
+    project its works scans the library, though the run that closed it had
+    rediscovered it three times: that run ended, and the reopened scan has
+    made no rediscovery of its own, so the owner's request is not counted
+    against the earlier run's (#2062). The press was absorbed: the scan
+    completed with no discovery of the library.
+
+    Negative control: with `refresh_count=0` dropped from
+    `_REOPEN_LATEST_SCAN_SQL`, the scan completes when its projections are
+    done, with no discovery queued."""
+    with sqlite3.connect(library.database) as connection:
+        # The closed run rediscovered the library three times.
+        connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    library.now += 60
+    _queue(library)
+    library.read(scan_now=True)
+    scan = "SELECT state,rescan_requested,refresh_count FROM review_preparation_scans"
+    with sqlite3.connect(library.database) as connection:
+        # The projections done, the scan is queued to discover the library.
+        assert connection.execute(scan).fetchall() == [("queued", 0, 0)]
+    library.read()
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(scan).fetchall() == [("completed", 0, 1)]
+    assert library.triggers() == [("manual_scan", 1)]
+
+
 def test_a_requeue_asks_a_failed_cover_answer_only_when_it_is_due(
     library: _Library,
 ) -> None:
