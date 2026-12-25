@@ -35,7 +35,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_role_projection,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
-from mechanical_librarian.domain.metadata_report import normalize_title
+from mechanical_librarian.domain.metadata_report import normalize_file_title
 
 _PACKAGE_FIELDS = {
     EpubPackageField.TITLE: EpubInspectionField.TITLE,
@@ -271,7 +271,7 @@ def package_facts(
             EpubInspectionField.TITLE,
             EpubInspectionField.SUBTITLE,
         }:
-            canonical = normalize_title(observed)
+            canonical = normalize_file_title(observed)
         if canonical is not None and field is EpubInspectionField.DESCRIPTION:
             # Read once, as every description is (#1424).
             shown = stated_description(canonical)
@@ -639,10 +639,9 @@ def rear_facts(
             if is_ancestor and not admitted_cue:
                 continue
             if element.semantics & {"title", "fulltitle"} and not bibliographic_label:
-                field, canonical = (
-                    EpubInspectionField.TITLE,
-                    normalize_title(value),
-                )
+                # A title this product cannot keep is left out (#2522).
+                canonical = normalize_file_title(value)
+                field = None if canonical is None else EpubInspectionField.TITLE
             elif element.semantics & {"contributor"} and not any(
                 credit[0] is opening.OpeningField.CONTRIBUTOR for credit in credits
             ):
