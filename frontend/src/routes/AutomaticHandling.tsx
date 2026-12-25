@@ -36,12 +36,15 @@ export const AutomaticHandlingPanel = ({
     selectedAutomaticKey,
     setAutomaticPanel,
   } = handling
+  // Another field's or work's request leaves this one's controls alone.
+  const requesting =
+    returnAutomatic.isPending && returnAutomatic.variables.key === selectedAutomaticKey
   return (
     <section
       className="automatic-handling-panel"
       aria-label="Automatic handling"
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !returnAutomatic.isPending) {
+        if (event.key === 'Escape' && !requesting) {
           event.preventDefault()
           closeAutomaticPanel()
         }
@@ -84,14 +87,14 @@ export const AutomaticHandlingPanel = ({
             <button
               ref={keepManualHandling}
               type="button"
-              disabled={returnAutomatic.isPending}
+              disabled={requesting}
               onClick={closeAutomaticPanel}
             >
               Keep manual handling
             </button>
             <button
               type="button"
-              disabled={returnAutomatic.isPending || automaticCompletedForSelected}
+              disabled={requesting || automaticCompletedForSelected}
               onClick={() => {
                 if (!selectedAutomaticKey) return
                 returnAutomatic.mutate({
@@ -101,7 +104,7 @@ export const AutomaticHandlingPanel = ({
                 })
               }}
             >
-              {returnAutomatic.isPending ? 'Requesting fresh checks…' : 'Resume after fresh checks'}
+              {requesting ? 'Requesting fresh checks…' : 'Resume after fresh checks'}
             </button>
           </div>
         </>
