@@ -115,7 +115,7 @@ _PYTEST_ARGUMENTS = (
 # partitions of their own or execute through the installed distribution.
 _PARALLEL_TIERS = ("fast", "browser", "shipped-sqlite")
 # The tiers `--test-timeout-seconds` may bound with a per-test deadline.
-_DEADLINE_TIERS = ("fast", "browser")
+_DEADLINE_TIERS = ("fast", "browser", "other-engines")
 # Each fast-tier file's recorded wall time, which `--shard` balances on.
 _FAST_TIMINGS = Path(__file__).with_name("fast_tier_timings.json")
 # The recorded seconds fast shard 1 starts with before any file is dealt. In
@@ -166,6 +166,9 @@ COHORTS = {
     "browser": TestCohort(
         discoveries=(("tests/browser", "test_*.py"),), parallel_unit="function"
     ),
+    # The main journeys in Firefox and WebKit. They stay out of `browser`, whose
+    # required check names and records one Chromium payload.
+    "other-engines": TestCohort(discoveries=(("tests/engines", "test_*.py"),)),
     "slow": TestCohort(discoveries=(("tests/slow", "test_*.py"),)),
     # The hosted `container-image` job runs exactly the probe cases against
     # the binary extracted from the image it just built (#929). The file stays
@@ -1832,8 +1835,8 @@ def main(argv: list[str] | None = None) -> int:
         or arguments.list
     ):
         parser.error(
-            "--test-timeout-seconds requires fast or browser execution and a "
-            "positive integer"
+            "--test-timeout-seconds requires fast, browser or other-engines "
+            "execution and a positive integer"
         )
     if arguments.slow_part is not None and (arguments.tier != "slow" or arguments.list):
         parser.error("--slow-part requires slow execution")

@@ -201,8 +201,10 @@ def _wait_for_writes(page: Page, origin: str) -> None:
 def prepare(shots: Shots, demo: RunningDemo) -> Page:
     """Complete setup through the pages and give write permission."""
 
+    # Each step waits for what it needs next, not for the page's load event,
+    # which Playwright's Firefox does not always report.
     page = shots.context(DESKTOP).new_page()
-    page.goto(shots.origin)
+    page.goto(shots.origin, wait_until="domcontentloaded")
     page.get_by_label("Setup claim token", exact=True).fill(demo.claim_token)
     page.get_by_label("Owner password", exact=True).fill(OWNER_PASSWORD)
     page.get_by_label("Confirm owner password", exact=True).fill(OWNER_PASSWORD)
@@ -213,7 +215,8 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.get_by_role("button", name="Verify and continue").click()
     page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Continue").click()
-    page.locator("input[name=open-enabled]").wait_for()
+    # The step ticks the suited sources a moment after it is drawn.
+    page.locator("input[name=open-enabled]:checked").wait_for()
     for name in UNUSED_SOURCES:
         page.locator(f"input[name={name}-enabled]").uncheck()
     email = page.get_by_role("textbox", name="Open Library contact email")
@@ -223,14 +226,16 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.get_by_role("button", name="Continue").click()
     page.get_by_role("button", name="Skip for now").click()
     page.get_by_role("button", name="Start", exact=True).click()
-    page.wait_for_url(re.compile(r"/library\?"))
+    page.wait_for_url(re.compile(r"/library\?"), wait_until="domcontentloaded")
     # The open preparation page can take a minute or more to notice that the
     # run finished, so the run is read from the API and the page reloaded.
     _wait_for_preparation(page, shots.origin)
-    page.reload()
+    page.reload(wait_until="domcontentloaded")
     page.get_by_text("Preparation complete").first.wait_for()
     page.get_by_role("button", name="Close").click()
-    shots.open(page, "/activity#activity-consent")
+    page.goto(
+        f"{shots.origin}/activity#activity-consent", wait_until="domcontentloaded"
+    )
     page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Confirm write permissions").click()
     _wait_for_writes(page, shots.origin)

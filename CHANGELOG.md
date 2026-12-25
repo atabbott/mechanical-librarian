@@ -1113,6 +1113,10 @@ brackets are GitHub issues.
   The control used to stay partly covered, as with "Save cover settings" and
   the Audiobook operations choices on Policy, Curation. Chrome already did
   this and is unchanged (#2672).
+- In Safari, a cover choice grows with its cover when a phone is turned or the
+  window is widened. The cover was drawn over its details and the Evidence
+  button until the page was opened again. The "Switching by taste" row in
+  Policy, Curation no longer has empty space under its link (#2727).
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
