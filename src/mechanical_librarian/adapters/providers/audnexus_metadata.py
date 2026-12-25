@@ -599,13 +599,9 @@ def _candidate(
             ClaimScope.EDITION,
         ),
     ]
-    format_type = payload.get("formatType")
+    format_type = trimmed_text(payload.get("formatType"))
     if format_type is not None:
-        if (
-            type(format_type) is not str
-            or not format_type.strip()
-            or len(format_type) > 128
-        ):
+        if type(format_type) is not str or not format_type or len(format_type) > 128:
             raise ValueError("provider recording format is malformed")
         evidence.append(
             ProviderEvidence(

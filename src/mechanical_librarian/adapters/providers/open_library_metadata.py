@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
     stated_description,
     trimmed_text,
 )
@@ -1592,9 +1593,10 @@ def _candidate(
     ):
         if field in edition and edition[field] is not None:
             try:
-                evidence.append(
-                    ProviderEvidence(kind, _description(edition[field]), scope)  # type: ignore[arg-type]  # reason: `_description` unwraps an untrusted provider member, so its value stays `object`; `ProviderEvidence` validates it and this `try` already absorbs ValueError/EvidenceValueError for a non-string payload.
-                )
+                described = trimmed_text(_description(edition[field]))
+                if type(described) is not str:
+                    raise ValueError("provider description is malformed")
+                evidence.append(ProviderEvidence(kind, described, scope))
             except (ValueError, EvidenceValueError):
                 pass
     for field, kind in (
@@ -2350,13 +2352,13 @@ def _optional_string_list(value: object, maximum: int) -> tuple[str, ...]:
     """Validate the collection bound before retaining valid source members."""
     if type(value) is not list or len(value) > maximum:
         return ()
-    values: list[str] = []
+    members = StatedMembers()
     for item in value:
         try:
-            values.append(_text(item))
+            members.add(item, _text(item))
         except (ValueError, EvidenceValueError):
             continue
-    return tuple(values)
+    return tuple(members.values)
 
 
 def _leading_strings(value: object) -> tuple[str, ...]:
@@ -2469,14 +2471,14 @@ def _by_statement_projection(value: object) -> tuple[tuple[str, ...], int]:
             return (), 1
     if type(value) is not list or len(value) > _MAX_VALUES:
         return (), 1
-    values: list[str] = []
+    members = StatedMembers()
     rejected = 0
     for member in value:
         try:
-            values.append(_text(member))
+            members.add(member, _text(member))
         except (ValueError, EvidenceValueError):
             rejected += 1
-    return tuple(values), rejected
+    return tuple(members.values), rejected
 
 
 def _by_statement_values(value: object) -> tuple[str, ...]:

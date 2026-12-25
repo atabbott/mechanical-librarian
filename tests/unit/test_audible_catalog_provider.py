@@ -7,7 +7,7 @@ import json
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import httpx
 import pytest
@@ -1347,8 +1347,33 @@ def test_a_report_is_built_whichever_way_the_library_stores_the_title(
     assert MetadataReport.from_json(report.to_json()) == report
 
 
+@pytest.mark.parametrize("title", [None, ""], ids=["null", "empty"])
+def test_a_report_without_a_title_keeps_an_author_no_search_could_name(
+    title: str | None,
+) -> None:
+    """An author with an invisible joiner is stored, not searched for (#2636)."""
+    state = d.TargetFieldState.MISSING if title is None else d.TargetFieldState.EMPTY
+    fields = tuple(
+        d.TargetField(d.TargetDestination.TITLE, state)
+        if field.destination is d.TargetDestination.TITLE
+        else field
+        for field in audio_target("Any", ("Ali\u200cReza Amini",)).fields
+    )
+    report = MetadataReport.create(
+        target=d.TargetFacts("primary", "audio", "item-1", fields),
+        file=d.FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=(),
+        local_reasons=("target_metadata_title",),
+        providers=(),
+        audio=single_track_audio_facts(),
+    )
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
-def test_a_title_carrying_an_accented_series_replays_in_either_form(form: str) -> None:
+def test_a_title_carrying_an_accented_series_replays_in_either_form(
+    form: Literal["NFC", "NFD"],
+) -> None:
     """The recorded series suffix names the composed form a search used (#2636)."""
     stored = unicodedata.normalize(form, "Low Tide: Caf\u00e9 Cycle, Book 2")
     page = _work_page("Low Tide")

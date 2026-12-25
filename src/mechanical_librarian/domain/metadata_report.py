@@ -1244,6 +1244,15 @@ def normalize_title(value: str) -> str:
     return normalized
 
 
+def searched_name(value: str) -> str:
+    """One stored author in the form a search asks for it (#2636).
+
+    `normalize_title`'s form without its refusals: the library may store a
+    name no search could ask for, and its report is still built.
+    """
+    return " ".join(unicodedata.normalize("NFC", comparison_author(value)).split())
+
+
 def normalize_date_value(value: str) -> tuple[str, DatePrecision]:
     """Validate one ISO-like lexical date without increasing its precision."""
     try:
@@ -6000,10 +6009,7 @@ def _identity_refused_set_admitted(
         provider.identity_refused_candidates,
         target.work_title,
         (
-            tuple(
-                normalize_title(comparison_author(value))
-                for value in cast("tuple[str, ...]", authors)
-            )
+            tuple(searched_name(value) for value in cast("tuple[str, ...]", authors))
             if type(authors) is tuple and all(type(value) is str for value in authors)
             else ()
         ),
@@ -6522,11 +6528,7 @@ class MetadataReport:
         title_values = {field.destination: field.value for field in self.target.fields}
         authors_value = title_values.get(TargetDestination.AUTHORS)
         authors = (
-            tuple(
-                normalize_title(comparison_author(value))
-                for value in authors_value
-                if type(value) is str
-            )
+            tuple(searched_name(value) for value in authors_value if type(value) is str)
             if type(authors_value) is tuple
             else ()
         )
@@ -6758,7 +6760,7 @@ class MetadataReport:
         )
         target_authors = (
             tuple(
-                normalize_title(comparison_author(value))
+                searched_name(value)
                 for value in cast("tuple[str, ...]", target_authors_value)
             )
             if type(target_authors_value) is tuple

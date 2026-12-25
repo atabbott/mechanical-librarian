@@ -541,7 +541,10 @@ def stated_description(value: object) -> object:
 
 # The blank space a source may leave at either end of a value. Any other
 # control or space character stays, for the caller's validation to refuse.
-_EDGE_SPACE = " \t\r\n\u00a0\u3000"
+_EDGE_SPACE = (
+    " \t\r\n\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
 
 
 def trimmed_text(value: object) -> object:
@@ -554,9 +557,29 @@ def trimmed_text(value: object) -> object:
     return value.strip(_EDGE_SPACE) if type(value) is str else value
 
 
+class StatedMembers:
+    """One stated list's members, each counted once however it is spaced.
+
+    A member that only blank space tells apart from another is that member
+    again. A list that states the same text twice keeps both, as stated.
+    """
+
+    def __init__(self) -> None:
+        self.values: list[str] = []
+        self._spaced: set[str] = set()
+
+    def add(self, stated: object, text: str) -> None:
+        spaced = stated != text
+        if text not in self.values or not (spaced or text in self._spaced):
+            self.values.append(text)
+        if spaced:
+            self._spaced.add(text)
+
+
 __all__ = [
     "DESCRIPTION_OVERSIZED",
     "HTML_VISIBLE_TEXT_VERSION",
+    "StatedMembers",
     "UNPROJECTABLE_DESCRIPTION",
     "carries_markup",
     "decoded_description",

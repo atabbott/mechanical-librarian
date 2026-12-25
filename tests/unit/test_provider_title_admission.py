@@ -72,8 +72,29 @@ def test_blank_space_around_a_stated_value_is_not_part_of_it(
     kind: ClaimKind,
 ) -> None:
     """A stray space or line end at a source loses nothing (#2637)."""
-    for stated in (" Lucy Ng ", "Lucy Ng\r\n", "\u00a0Lucy Ng\t"):
+    for stated in (" Lucy Ng ", "Lucy Ng\r\n", "\u00a0Lucy Ng\u2009\t"):
         assert field(kind, stated) == (FieldState.VALID, "Lucy Ng")
     assert field(kind, "Lucy  Ng ") == (FieldState.VALID, "Lucy  Ng")
     assert field(kind, "  ") == (FieldState.MALFORMED, None)
     assert field(kind, "Lucy Ng\x1f") == (FieldState.MALFORMED, None)
+
+
+def test_a_name_repeated_with_a_stray_space_is_one_name() -> None:
+    """Blank space makes no second author; a true repeat stays as stated."""
+    for module in (google_books_metadata, open_library_metadata):
+        read = module._optional_string_list
+        assert read(["Lucy Ng", "Lucy Ng "], 8) == ("Lucy Ng",)
+        assert read([" Lucy Ng", "Ada Marlowe", "Lucy Ng"], 8) == (
+            "Lucy Ng",
+            "Ada Marlowe",
+        )
+        assert read(["Lucy Ng", "Lucy Ng"], 8) == ("Lucy Ng", "Lucy Ng")
+    assert open_library_metadata._by_statement_values(
+        ["By Lucy Ng", "By Lucy Ng "]
+    ) == ("By Lucy Ng",)
+
+
+def test_a_hardcover_role_is_read_without_its_blank_space() -> None:
+    assert hardcover_metadata._role("Author ") == "Author"
+    with pytest.raises(ValueError):
+        hardcover_metadata._role(" ")

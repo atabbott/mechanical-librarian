@@ -1530,7 +1530,7 @@ def _audio_edition(
     narrators: list[str] = []
     for item in () if overflow else contributions:
         try:
-            role = validate_role_projection(item["contribution"]).casefold()
+            role = _role(item["contribution"]).casefold()
         except (EvidenceValueError, TypeError):
             continue
         author = _optional_mapping(item["author"])
@@ -2503,7 +2503,7 @@ def _parse_edition_enrichment_overflow(
         # An illustrator or translator names no one the work is by, so it is
         # passed over as `_contributions` does, rather than refused (#1380).
         role = contribution["contribution"]
-        if role is not None and validate_role_projection(role).casefold() != "author":
+        if role is not None and _role(role).casefold() != "author":
             continue
         if (
             author_id in author_ids
@@ -3198,7 +3198,7 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
         )
     for contribution in contributions:
         try:
-            role = validate_role_projection(contribution["contribution"]).casefold()
+            role = _role(contribution["contribution"]).casefold()
         except EvidenceValueError:
             # The claim projection records the malformed role. It cannot
             # safely support identity evidence, but it must not discard the
@@ -3280,7 +3280,7 @@ def _contributions(
             role = None
         else:
             try:
-                role = validate_role_projection(raw_role).casefold()
+                role = _role(raw_role).casefold()
             except EvidenceValueError:
                 if rejected:
                     rejected.reject()
@@ -3689,6 +3689,10 @@ def _identifier(value: object) -> int:
     if type(value) is not int or type(value) is bool or not 1 <= value <= 2_147_483_647:
         raise ValueError("provider identity invalid")
     return value
+
+
+def _role(value: object) -> str:
+    return validate_role_projection(trimmed_text(value))
 
 
 def _text(value: object, maximum: int) -> str:
