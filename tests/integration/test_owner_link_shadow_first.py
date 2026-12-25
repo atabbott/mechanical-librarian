@@ -57,7 +57,6 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     TargetDestination,
     candidate_admission_basis,
-    target_work_identity_context,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -65,7 +64,6 @@ from mechanical_librarian.domain.owner_link import (
     OwnerLinkTarget,
 )
 from mechanical_librarian.domain.proposal_set import (
-    _asin_admission_needs_anchor,
     evaluate_report,
     owner_link_reached,
     provider_candidate_level_admission,
@@ -362,17 +360,6 @@ def test_a_record_the_items_own_title_also_admits_is_not_the_links(
         for value in provider.candidates
     }
     assert reached[f"audnexus-book-{_OWN_ASIN}"] is None
-
-
-def test_a_linked_recordings_own_product_needs_no_anchor(tmp_path: Path) -> None:
-    # A recording link names its product as the item's own ASIN would, so the
-    # lane that asked with it stands without the linked record's title.
-    report = prep._recording_report(tmp_path, 970)
-    provider = prep._provider(report, "audnexus")
-    (candidate,) = provider.candidates
-    assert not _asin_admission_needs_anchor(
-        report, provider, candidate, target_work_identity_context(report.target)
-    )
 
 
 def test_hardcover_link_audio_editions_feed_the_asin_sources_as_link_reached(

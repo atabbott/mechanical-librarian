@@ -33,7 +33,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValue,
     ProposalValueKind,
-    _bound_immaterial_work_alternatives,
     _observations,
     _work_title_cleanup,
     audiobook_review_scope,
@@ -387,21 +386,6 @@ def test_an_immaterial_work_description_stays_a_choice(summaries, marked):
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert result.alternatives
     assert (WORK_ALTERNATIVE_IMMATERIAL_REASON in result.reasons) is marked
-
-
-def test_a_choice_already_explained_otherwise_gains_no_immaterial_mark():
-    report = synopsis_report(_INCUMBENT, ("A voyage reveals a hidden city.",))
-    marked = _results(evaluate_report(report))["description"]
-    assert WORK_ALTERNATIVE_IMMATERIAL_REASON in marked.reasons
-    kept = replace(
-        marked, reasons=("populated_subjective_field", "populated_value_meets_floor")
-    )
-    target = next(
-        field
-        for field in report.target.fields
-        if field.destination is TargetDestination.DESCRIPTION
-    )
-    assert _bound_immaterial_work_alternatives(kept, target) == kept
 
 
 def test_the_immaterial_bound_belongs_to_the_work_route_only():

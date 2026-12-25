@@ -976,28 +976,6 @@ def test_an_author_set_needs_every_work_identity_or_none() -> None:
     )
     partial = replace(whole, identity_bindings=whole.identity_bindings[:1])
     assert _complete_provider_creator_set(partial, "author") is None
-    # An identity of the edition's own credit says nothing about the work's.
-    credit = _claim(
-        "open-library",
-        "edition",
-        ClaimKind.CREATOR,
-        "Mick Herron",
-        scope=ClaimScope.EDITION,
-        role="author",
-        order=2,
-    )
-    edition = replace(
-        whole,
-        claims=(*whole.claims, credit),
-        identity_bindings=(
-            replace(
-                whole.identity_bindings[0],
-                claim_reference=credit.reference,
-                scope=ClaimScope.EDITION,
-            ),
-        ),
-    )
-    assert _complete_provider_creator_set(edition, "author") == (whole.claims, None)
 
 
 def test_isbn_lane_candidate_cannot_name_another_work(

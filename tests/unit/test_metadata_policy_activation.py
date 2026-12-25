@@ -450,20 +450,29 @@ _STAMPED_COMMANDS: tuple[tuple[str, tuple[object, ...]], ...] = (
 )
 
 
+@pytest.mark.parametrize("instant", (-1, True), ids=("before_zero", "not_a_number"))
 @pytest.mark.parametrize(
     ("command", "subject"), _STAMPED_COMMANDS, ids=[c for c, _ in _STAMPED_COMMANDS]
 )
-def test_an_owner_policy_command_records_only_a_whole_time_from_zero(
-    command: str, subject: tuple[object, ...]
+def test_an_owner_policy_command_refuses_a_time_that_is_not_one(
+    command: str, subject: tuple[object, ...], instant: object
 ) -> None:
     repository = _PostureRepository()
     notebook = PolicyNotebook(cast("PolicyImpactRepository", repository), (), {})
 
     with pytest.raises(MetadataPolicyApplicationError, match="is invalid"):
-        getattr(notebook, command)(*subject, -1)
-    with pytest.raises(MetadataPolicyApplicationError, match="is invalid"):
-        getattr(notebook, command)(*subject, True)
+        getattr(notebook, command)(*subject, instant)
     assert repository.recorded == []
+
+
+@pytest.mark.parametrize(
+    ("command", "subject"), _STAMPED_COMMANDS, ids=[c for c, _ in _STAMPED_COMMANDS]
+)
+def test_an_owner_policy_command_is_recorded_from_time_zero(
+    command: str, subject: tuple[object, ...]
+) -> None:
+    repository = _PostureRepository()
+    notebook = PolicyNotebook(cast("PolicyImpactRepository", repository), (), {})
 
     getattr(notebook, command)(*subject, 0)
     assert repository.recorded == [(*subject, 0)]

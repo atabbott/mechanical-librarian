@@ -3283,7 +3283,7 @@ def test_the_current_covers_language_is_its_own_sources_label(
 ) -> None:
     # A label no language name is known for is given as the source states it
     # (#1363 Q4). A current cover whose own source labels none has no language
-    # fault, although another candidate is French.
+    # issue, although another candidate is French.
     stage, french = _language_stage(("en",), current_label)
     assert {"exclusion": "edition_language", "reference": french} in stage["exclusions"]
     assert ("edition_language" in stage["issues"]) is (language is not None)

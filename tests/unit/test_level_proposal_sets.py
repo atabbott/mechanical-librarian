@@ -775,23 +775,20 @@ def test_an_ignored_combination_member_keeps_the_live_group(category: str) -> No
 
 
 @pytest.mark.parametrize(
-    ("changes", "level"),
-    (
-        ({}, _IDENTIFIER),
-        ({"live": evaluate_report(_report())}, _WIDER[0]),
-        ({"live": None}, _WIDER[0]),
-    ),
+    ("live_set", "level"),
+    (("its_own", _IDENTIFIER), ("another", _WIDER[0]), ("none", _WIDER[0])),
     ids=("identifier", "another_live_set", "no_live_set"),
 )
 def test_a_derivation_refuses_a_live_set_or_level_it_cannot_use(
-    changes: dict[str, Any], level: WorkIdentityLevel
+    live_set: str, level: WorkIdentityLevel
 ) -> None:
     """`identifier` has no level set, and a level set is derived only beside
     the live set its case was opened over."""
     report = _report(_refused(_synopsis()))
     live, case = _sources(report)
+    given: Any = {"its_own": live, "another": evaluate_report(_report()), "none": None}
     with pytest.raises(LevelProposalSetError):
-        derive_level(report, changes.get("live", live), case, _policy(report), 1, level)
+        derive_level(report, given[live_set], case, _policy(report), 1, level)
 
 
 def test_manual_field_without_an_eligible_level_alternative_keeps_live() -> None:

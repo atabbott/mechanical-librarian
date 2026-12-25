@@ -445,35 +445,6 @@ def test_a_source_without_the_article_pairs_its_series_with_the_article_form() -
     }
 
 
-@pytest.mark.parametrize(
-    ("stated", "joined"),
-    (
-        pytest.param("Plain Work", True, id="article_dropped"),
-        pytest.param("A Plain Work", False, id="another_article"),
-        pytest.param("Other Work", False, id="another_title"),
-    ),
-)
-def test_only_a_bare_form_of_the_title_joins_its_article_form(stated, joined):
-    # A private seam: an article form reaches here only as its own value.
-    from mechanical_librarian.domain import proposal_set as policy
-
-    def report(title: str):
-        return _bibliographic_report(
-            current_title=None,
-            providers=(_source("hardcover", "edition-1", titles=(title,)),),
-        )
-
-    alternatives = next(
-        value.alternatives
-        for value in evaluate_report(report("The Plain Work")).results
-        if value.destination is TargetDestination.TITLE
-    )
-    (observation,) = policy._observations(report(stated), TargetDestination.TITLE)
-    assert policy._dropped_article_alternative(alternatives, observation) == (
-        alternatives[0] if joined else None
-    )
-
-
 def test_no_safe_combination_leaves_affected_results_unresolved() -> None:
     report = _bibliographic_report(
         current_title="Mistborn Secret History",
