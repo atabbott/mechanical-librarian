@@ -29,7 +29,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -199,7 +199,7 @@ class ITunesSearchMetadataProvider(SchemaRejections):
         maximum_bytes: int,
         timeout_seconds: float = 5.0,
         *,
-        pacer: ProviderRequestPacer | None = None,
+        pacer: ITunesSearchPacer | None = None,
         responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -483,8 +483,8 @@ class ITunesSearchMetadataProvider(SchemaRejections):
         )
 
     def _cover_wait(self, deadline: float | None = None) -> bool:
-        """Pace a cover fetch on the same shared start pacer the search uses."""
-        return True if self._pacer is None else self._pacer.wait(deadline)
+        """Pace a cover fetch on the shared pacer's own cover clock."""
+        return True if self._pacer is None else self._pacer.asset_wait(deadline)
 
     def _result(
         self,
@@ -561,13 +561,18 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
     429 is stated explicitly because the session treats an unrecognised status
     as terminal, and a throttled adapter that never retries reads as an outage.
     Only the `Retry-After` value is projected out of the headers.
+
+    The store throttles with an empty 403 and no `Retry-After`, which clears
+    within seconds; it sends no credential, so a 403 is never an authorisation
+    failure the owner could fix. It is a rate limit, retried after the
+    session's backoff on the same pacer.
     """
     if facts.status_code == 429:
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category="http_429",
             retryable=True,
-            retry_after=bounded_retry_after(
+            retry_after=retry_after_seconds(
                 facts.headers.get("retry-after"), now=facts.now
             ),
         )
@@ -576,7 +581,9 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
     if facts.status_code == 401:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_401")
     if facts.status_code == 403:
-        return ProviderFailure(ProviderStatus.AUTHORIZATION, category="http_403")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED, category="http_403_throttled", retryable=True
+        )
     return None
 
 
@@ -845,7 +852,26 @@ def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
     return validate_projection_text(value, "provider evidence value", maximum)
 
 
-ITunesSearchPacer = ProviderRequestPacer
+class ITunesSearchPacer(ProviderRequestPacer):
+    """iTunes Search's shared request pacer, with a second one for covers.
+
+    Apple limits the Search API to about 20 calls a minute, so searches start
+    at most once every three seconds. Covers come from Apple's image hosts,
+    not the Search API, and keep their own one-second clock.
+    """
+
+    def __init__(
+        self,
+        minimum_interval_seconds: float = 3.0,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        super().__init__(minimum_interval_seconds, clock=clock, sleep=sleep)
+        self._assets = ProviderRequestPacer(1.0, clock=clock, sleep=sleep)
+
+    def asset_wait(self, deadline: float | None = None) -> bool:
+        return self._assets.wait(deadline)
 
 
 __all__ = [

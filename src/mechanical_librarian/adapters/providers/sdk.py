@@ -31,11 +31,12 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     bounded_attempt_elapsed,
-    bounded_retry_after,
+    retry_after_seconds,
     transient_transport_failure,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -270,6 +271,7 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None = None,
         oversize_keeps_budget: bool = False,
+        pacing_cost: int = 1,
     ) -> dict[str, Any]:
         """Return one decoded JSON object within the observation's bounds.
 
@@ -292,6 +294,7 @@ class BoundedProviderSession:
             classify=classify,
             maximum_bytes=maximum_bytes,
             oversize_keeps_budget=oversize_keeps_budget,
+            pacing_cost=pacing_cost,
             read=_json_object,
         )
 
@@ -308,13 +311,15 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None = None,
         oversize_keeps_budget: bool = False,
+        pacing_cost: int = 1,
         read: Callable[[bytes], _Read],
     ) -> _Read:
         """Return one bounded success body as `read` admits it.
 
         `read` runs inside the attempt, so a `ProviderFailure` it raises is
         recorded as that attempt's terminal outcome, exactly as a refused JSON
-        body is for `request_json`.
+        body is for `request_json`. Every sent attempt, a retry included,
+        costs `pacing_cost` on the shared pacer.
         """
         if maximum_bytes is not None and (
             type(maximum_bytes) is not int or maximum_bytes < 1
@@ -341,6 +346,7 @@ class BoundedProviderSession:
                     classify=classify,
                     maximum_bytes=maximum_bytes,
                     oversize_keeps_budget=oversize_keeps_budget,
+                    pacing_cost=pacing_cost,
                     read=read,
                 )
             except (asyncio.CancelledError, KeyboardInterrupt):
@@ -380,7 +386,10 @@ class BoundedProviderSession:
                 if (
                     can_retry
                     and delay is not None
-                    and not self._delay_fits(delay, deadline=deadline)
+                    and (
+                        delay > IN_REQUEST_RETRY_AFTER_SECONDS
+                        or not self._delay_fits(delay, deadline=deadline)
+                    )
                 ):
                     can_retry = False
                 if not can_retry or delay is None:
@@ -390,6 +399,28 @@ class BoundedProviderSession:
                         delay=delay,
                         outcome=("exhausted" if error.retryable else "terminal"),
                     )
+                    # A source that asks to be left alone for a while is not
+                    # asked again within this request; recovery reads the hold
+                    # to schedule its next try. A 429's hold is for a rate
+                    # limit and a 503's for an unavailable source, so neither
+                    # sets the schedule of the other's failure. Only the
+                    # source's own Retry-After is held, never the backoff. A
+                    # 503's wait short enough to retry within the request is
+                    # not held, so recovery keeps its own schedule for it.
+                    kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
+                        error.category
+                    )
+                    if (
+                        self._pacer is not None
+                        and kind is not None
+                        and error.retry_after is not None
+                        and (
+                            error.retry_after > IN_REQUEST_RETRY_AFTER_SECONDS
+                            if kind == "transient"
+                            else error.retry_after >= 1
+                        )
+                    ):
+                        self._pacer.note_retry_after(error.retry_after, kind=kind)
                     raise
                 try:
                     self._clocks.sleep(delay)
@@ -439,6 +470,7 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None,
         oversize_keeps_budget: bool,
+        pacing_cost: int,
         read: Callable[[bytes], _Read],
     ) -> _Read:
         if self.remaining_response_bytes <= 0:
@@ -460,7 +492,7 @@ class BoundedProviderSession:
                     oversize_keeps_budget=oversize_keeps_budget,
                     read=read,
                 )
-        if self._pacer is not None and not self._pacer.wait(deadline):
+        if self._pacer is not None and not self._pacer.wait(deadline, cost=pacing_cost):
             raise self._incomplete(ProviderIncompleteCause.DEADLINE)
         remaining = self._bounds.timeout_seconds
         if deadline is not None:
@@ -631,7 +663,7 @@ class BoundedProviderSession:
                 ProviderStatus.UNAVAILABLE,
                 category="http_503",
                 retryable=True,
-                retry_after=bounded_retry_after(
+                retry_after=retry_after_seconds(
                     response.headers.get("retry-after"),
                     now=now,
                 ),
