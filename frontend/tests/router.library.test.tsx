@@ -5885,17 +5885,17 @@ describe('Library route', () => {
       'unavailable',
       'openrouter',
       null,
-      'Visual review is unavailable.',
+      'Cover review is unavailable.',
     ],
-    ['a reviewer failed', 'failed', null, null, 'Visual review is unavailable.'],
+    ['a reviewer failed', 'failed', null, null, 'Cover review is unavailable.'],
     [
       'a refused reviewer profile',
       'unavailable',
       null,
       'profile contract requires process_limit=32',
-      'Visual review is unavailable.',
+      'Cover review is unavailable.',
     ],
-    ['a completed review', 'completed', 'anthropic', null, 'Visual review complete'],
+    ['a completed review', 'completed', 'anthropic', null, 'Cover review complete'],
   ] as const)(
     'labels the cover comparison when %s',
     async (_case, reviewerStatus, reviewerEngine, reviewerUnavailableReason, label) => {
@@ -5932,8 +5932,8 @@ describe('Library route', () => {
         )
       for (const other of [
         'Manual cover comparison',
-        'Visual review is unavailable.',
-        'Visual review complete',
+        'Cover review is unavailable.',
+        'Cover review complete',
       ].filter((text) => text !== label))
         expect(within(comparison).queryByText(other, { exact: true })).toBeNull()
     },
@@ -5944,7 +5944,7 @@ describe('Library route', () => {
   it.each([
     ['epub', true],
     ['m4b', false],
-  ] as const)('offers Retry visual review on a %s cover: %s', async (mediaKind, offered) => {
+  ] as const)('offers Retry cover review on a %s cover: %s', async (mediaKind, offered) => {
     const { consideration, coverField } = coverChecks()
     const http = {
       ...createHttp(),
@@ -5982,8 +5982,8 @@ describe('Library route', () => {
     expect(within(comparison).getByText('Manual cover comparison', { exact: true })).toBeVisible()
     await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
     if (offered)
-      expect(await screen.findByRole('button', { name: 'Retry visual review' })).toBeVisible()
-    else expect(screen.queryByRole('button', { name: 'Retry visual review' })).toBeNull()
+      expect(await screen.findByRole('button', { name: 'Retry cover review' })).toBeVisible()
+    else expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
   })
 
   // A cover the owner took over from Automatic shows the existing Resume
