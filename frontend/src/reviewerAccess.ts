@@ -211,7 +211,9 @@ export const useReviewerAccess = (http: ReviewHttp, onKeyReplaced?: () => void) 
           : labs.data?.keys_configured[action.service] === true
         : false,
     // A stale refusal or a lost answer reads both views again.
-    onError: async (error) => {
+    onError: async (error, _action, replacedSavedKey) => {
+      // The offer deletes nothing, so a key that may have been replaced is enough.
+      if (replacedSavedKey && uncertainWriteOutcome(error)) onKeyReplaced?.()
       if (
         uncertainWriteOutcome(error) ||
         (error instanceof ApiError && error.code === 'reviewer_access_stale')

@@ -4030,6 +4030,24 @@ describe('restore point offer after a replaced key or password', () => {
     expect(offer()).not.toBeInTheDocument()
   })
 
+  it('offers the delete when an OpenRouter key removal has no answer', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.clearOpenRouter = vi.fn(async () => {
+      throw new AmbiguousMutationError()
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('OpenRouter'))
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    await user.click(row.getByRole('button', { name: 'Confirm remove OpenRouter key' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+  })
+
   it('offers the delete when a key save has no answer', async () => {
     const user = userEvent.setup()
     const http = savingHttp()
