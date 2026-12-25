@@ -8683,6 +8683,7 @@ describe('why a case’s recording was accepted (#1300)', () => {
     whole_minutes: false,
     title_match: 'band_parenthesized_series_name',
     series_name: 'Example Saga',
+    series_numbered: false,
     series_kept: false,
   }
   const recording = async (over: Record<string, unknown>) => {
@@ -8708,8 +8709,18 @@ describe('why a case’s recording was accepted (#1300)', () => {
       wholeMinutes: false,
       titleMatch: 'band_parenthesized_series_name',
       seriesName: 'Example Saga',
+      seriesNumbered: false,
       seriesKept: false,
     })
+  })
+
+  it('refuses a basis that does not say whether the number went too', async () => {
+    const unsaid = Object.fromEntries(
+      Object.entries(match).filter(([key]) => key !== 'series_numbered'),
+    )
+    await expect(
+      readCase(await recording({ recording_match_basis: unsaid })),
+    ).rejects.toMatchObject(refused('required@/recording_match_basis/series_numbered'))
   })
 
   it('refuses it off a recording scope or beside the chapter basis', async () => {

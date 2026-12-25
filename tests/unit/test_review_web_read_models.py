@@ -4265,6 +4265,7 @@ def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
         "whole_minutes": False,
         "title_match": "band_parenthesized_series_name",
         "series_name": "Example Saga",
+        "series_numbered": False,
         "series_kept": False,
     }
     assert body["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
@@ -4297,9 +4298,36 @@ def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
                 "series_kept": True,
             }
         },
+        # A number goes only with a series name, and an inverted prefix
+        # always carries one (#1300).
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_numbered": True,
+            }
+        },
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+            }
+        },
+        {"recording_match_basis": {**expected, "series_numbered": None}},
     ):
         with pytest.raises(ValidationError):
             _CaseDetailResponse.model_validate({**body, **changed})
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+                "series_numbered": True,
+            },
+        }
+    )
     # A whole-minute reading may sit past the band from the stated value.
     _CaseDetailResponse.model_validate(
         {

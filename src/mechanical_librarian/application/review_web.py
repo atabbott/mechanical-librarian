@@ -2203,6 +2203,7 @@ class InspectCurrentReviewCase:
                         "whole_minutes": match["whole_minutes"],
                         "title_match": match["title_match"],
                         "series_name": match["series_name"],
+                        "series_numbered": match["series_numbered"],
                         "series_kept": match["series_kept"],
                     }
                 ),

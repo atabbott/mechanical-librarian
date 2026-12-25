@@ -422,7 +422,8 @@ source's running time and this audiobook's, and that they agree within 90
 seconds. When the source gives whole minutes and only that reading agrees, it
 says so. When the recording's title matched only once something was removed or
 ignored, a sentence before them says what: a series name in brackets or before
-the title (and that the source lists the recording in that series), the full
+the title, with its number when that went too (and that the source lists the
+recording in that series), the full
 stops in an author's initials, "Unabridged", a series after a colon, a file
 name's author and underscores, or accents; or that the title is close and the
 narrator or series number agrees. Beside a note above, the running times
@@ -432,7 +433,8 @@ When the series name was removed this way and the case offers no Series
 choice, a Title choice without that name says "Choosing this removes “…” from
 the title. It is already the series." when the work's Series already names it,
 and otherwise "Choosing this removes “…” from the title, and nothing here adds
-it as the series."
+it as the series." When the series' number left the title with its name, both
+say "removes “…” and its number from the title".
 
 ## Covers
 

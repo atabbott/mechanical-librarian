@@ -10,11 +10,14 @@ type TitleMatch = NonNullable<RecordingMatchBasisView['titleMatch']>
 const subject = 'The matched recording’s title'
 
 // A pair holds the text before and after the series name, which the
-// component isolates in a <bdi>; a single string names no series.
+// component isolates in a <bdi>; a single string names no series. `numbered`
+// says the rung removed the series' number with its name.
 export const titleMatchSentences = {
-  band_parenthesized_series_name: (source: string) => [
+  band_parenthesized_series_name: (source: string, numbered: boolean) => [
     `${subject} matches this audiobook’s once the series name “`,
-    `” in brackets is removed, and ${source} lists it in that series.`,
+    numbered
+      ? `” and its number in brackets are removed, and ${source} lists it in that series.`
+      : `” in brackets is removed, and ${source} lists it in that series.`,
   ],
   band_order_inverted_series_prefix: (source: string) => [
     `${subject} matches this audiobook’s once the series name “`,
@@ -36,7 +39,10 @@ export const titleMatchSentences = {
     `${subject} matches this audiobook’s once the author’s name and underscores from the file name are removed.`,
   ],
   latin_combining_marks: () => [`${subject} matches this audiobook’s once accents are ignored.`],
-} as const satisfies Record<TitleMatch, (source: string) => readonly [string, string?]>
+} as const satisfies Record<
+  TitleMatch,
+  (source: string, numbered: boolean) => readonly [string, string?]
+>
 
 const seriesProductions: ReadonlySet<TitleMatch> = new Set([
   'band_parenthesized_series_name',
@@ -56,6 +62,8 @@ export const runtimeSentences = (value: RecordingMatchBasisView, named: boolean)
 
 export interface SeriesSetAside {
   name: string
+  /** The title loses the series' number with its name. */
+  numbered: boolean
   /** The work's Series already names it. */
   kept: boolean
 }
@@ -71,14 +79,18 @@ export const seriesSetAside = (detail: CaseDetailView): SeriesSetAside | null =>
   const seriesOffered = detail.fields.some(
     (field) => field.destination === 'series' && field.proposedValues.length > 0,
   )
-  return seriesOffered ? null : { name: basis.seriesName, kept: basis.seriesKept }
+  return seriesOffered
+    ? null
+    : { name: basis.seriesName, numbered: basis.seriesNumbered, kept: basis.seriesKept }
 }
 
 /** Whether a proposed title leaves out the series name, case aside. */
 export const titleDropsSeries = (title: string, series: string) =>
   !title.toLocaleLowerCase('en').includes(series.toLocaleLowerCase('en'))
 
-export const seriesSetAsideLine = ({ name, kept }: SeriesSetAside) =>
-  kept
-    ? `Choosing this removes “${name}” from the title. It is already the series.`
-    : `Choosing this removes “${name}” from the title, and nothing here adds it as the series.`
+export const seriesSetAsideLine = ({ name, numbered, kept }: SeriesSetAside) => {
+  const removed = `Choosing this removes “${name}”${numbered ? ' and its number' : ''} from the title`
+  return kept
+    ? `${removed}. It is already the series.`
+    : `${removed}, and nothing here adds it as the series.`
+}

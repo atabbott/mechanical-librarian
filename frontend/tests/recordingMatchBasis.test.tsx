@@ -28,6 +28,7 @@ const basis = (over: Partial<RecordingMatchBasisView> = {}): RecordingMatchBasis
   wholeMinutes: false,
   titleMatch: 'band_parenthesized_series_name',
   seriesName: 'Example Saga',
+  seriesNumbered: false,
   seriesKept: false,
   ...over,
 })
@@ -62,9 +63,19 @@ describe('the running-time and title sentences', () => {
       'The matched recording’s title matches this audiobook’s once the series name “Example Saga” and its number before the title are removed, and Audible lists it in that series.',
     ],
   ] as const)('names the series %s removed, then the running times', (titleMatch, sentence) => {
-    renderBasis(basis({ titleMatch }))
+    renderBasis(
+      basis({ titleMatch, seriesNumbered: titleMatch !== 'band_parenthesized_series_name' }),
+    )
     expect(note()).toHaveTextContent(`${sentence} ${runtimeLine}`)
     // The series name is the owner's own text, isolated from the sentence.
+    expect(note().querySelector('bdi')).toHaveTextContent('Example Saga')
+  })
+
+  it('says the number in brackets went with the series name', () => {
+    renderBasis(basis({ seriesNumbered: true }))
+    expect(note()).toHaveTextContent(
+      `The matched recording’s title matches this audiobook’s once the series name “Example Saga” and its number in brackets are removed, and Audible lists it in that series. ${runtimeLine}`,
+    )
     expect(note().querySelector('bdi')).toHaveTextContent('Example Saga')
   })
 
@@ -148,7 +159,11 @@ const bandCase = (over: Partial<CaseDetailView> = {}): CaseDetailView => ({
 
 describe('the series a title choice removes', () => {
   it('is named for a band series production with no Series choice', () => {
-    expect(seriesSetAside(bandCase())).toEqual({ name: 'Example Saga', kept: false })
+    expect(seriesSetAside(bandCase())).toEqual({
+      name: 'Example Saga',
+      numbered: false,
+      kept: false,
+    })
   })
 
   it.each([
@@ -214,6 +229,35 @@ describe('the case views', () => {
     expect(radio).toHaveAccessibleDescription(
       'Choosing this removes “Example Saga” from the title. It is already the series.',
     )
+  })
+
+  it.each([
+    [
+      false,
+      'Choosing this removes “Example Saga” and its number from the title, and nothing here adds it as the series.',
+    ],
+    [
+      true,
+      'Choosing this removes “Example Saga” and its number from the title. It is already the series.',
+    ],
+  ])('says the number goes too (series kept: %s)', async (seriesKept, line) => {
+    renderRoute(
+      '/library?lens=all&preview=case-1',
+      http(
+        bandCase({
+          recordingMatchBasis: basis({ seriesNumbered: true, seriesKept }),
+          fields: [
+            {
+              ...decorated,
+              currentValue: 'Plain Work (Example Saga, Book 3)',
+              currentRaw: 'Plain Work (Example Saga, Book 3)',
+            },
+          ],
+        }),
+      ),
+    )
+    const radio = await screen.findByRole('radio', { name: 'Choose proposed value: Plain Work' })
+    expect(radio).toHaveAccessibleDescription(line)
   })
 
   it('says nothing on a title card that keeps the series name', async () => {

@@ -2720,6 +2720,9 @@ class RecordingMatchBasis(TypedDict):
     # or `None` for an exact title or where no lane retains one.
     title_match: str | None
     series_name: str | None
+    # The rung removed the series' number with its name: always for an
+    # inverted prefix, and for a parenthetical ending in one.
+    series_numbered: bool
     # The target's own Series already names it, so choosing the plain title
     # loses nothing from the series.
     series_kept: bool
@@ -2818,6 +2821,7 @@ def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
     if stated is None or observation.authority is None:
         return None
     series_name: str | None = None
+    series_numbered = False
     series_kept = False
     if title_match in _SERIES_TITLE_PRODUCTIONS:
         stripped = band_stripped_series(
@@ -2826,7 +2830,8 @@ def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
         )
         if stripped is None:
             return None
-        series_name = stripped[0]
+        series_name, position = stripped
+        series_numbered = position is not None
         series_kept = _target_series_named(report.target, series_name)
     return {
         "provider": observation.provider,
@@ -2839,6 +2844,7 @@ def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
         is not CorroborationOutcome.CORROBORATED,
         "title_match": title_match,
         "series_name": series_name,
+        "series_numbered": series_numbered,
         "series_kept": series_kept,
     }
 

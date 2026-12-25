@@ -1389,6 +1389,9 @@ class _RecordingMatchBasis(_ClosedModel):
         | None
     )
     series_name: StrictStr | None = Field(min_length=1, max_length=512)
+    # The rung removed the series' number with its name; an inverted prefix
+    # always carries one.
+    series_numbered: StrictBool
     # The target's own Series already names it.
     series_kept: StrictBool
 
@@ -1407,6 +1410,11 @@ class _RecordingMatchBasis(_ClosedModel):
             > self.band_seconds
             or (self.series_name is not None) != series_production
             or (self.series_kept and self.series_name is None)
+            or (self.series_numbered and self.series_name is None)
+            or (
+                self.title_match == "band_order_inverted_series_prefix"
+                and not self.series_numbered
+            )
         ):
             raise ValueError("recording match basis is inconsistent")
         for value in (self.provider, self.candidate):

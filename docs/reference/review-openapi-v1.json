@@ -14084,6 +14084,10 @@
             ],
             "title": "Series Name"
           },
+          "series_numbered": {
+            "title": "Series Numbered",
+            "type": "boolean"
+          },
           "source": {
             "maxLength": 64,
             "minLength": 1,
@@ -14126,6 +14130,7 @@
           "whole_minutes",
           "title_match",
           "series_name",
+          "series_numbered",
           "series_kept"
         ],
         "title": "_RecordingMatchBasis",

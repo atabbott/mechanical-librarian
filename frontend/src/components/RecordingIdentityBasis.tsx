@@ -77,7 +77,8 @@ function admissionSentence(value: RecordingAdmissionBasisView, timed: boolean) {
 // Which title rule matched, then the two running times (#1300). The series
 // name is the owner's own title text, isolated like a searched title.
 function matchSentences(value: RecordingMatchBasisView) {
-  const title = value.titleMatch && titleMatchSentences[value.titleMatch](value.source)
+  const title =
+    value.titleMatch && titleMatchSentences[value.titleMatch](value.source, value.seriesNumbered)
   const [before, after] = title ?? []
   return (
     <>

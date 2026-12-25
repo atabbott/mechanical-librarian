@@ -11,6 +11,7 @@
       "whole_minutes": false,
       "title_match": null,
       "series_name": null,
+      "series_numbered": false,
       "series_kept": false
     },
     "recording_identity_basis": null,

@@ -666,6 +666,8 @@ export interface RecordingMatchBasisView {
   wholeMinutes: boolean
   titleMatch: RecordingMatchBasisDto['title_match']
   seriesName: string | null
+  /** The rung removed the series' number with its name. */
+  seriesNumbered: boolean
   /** The case's own Series already names it. */
   seriesKept: boolean
 }
@@ -3343,6 +3345,7 @@ const mapRecordingMatchBasis = (
         wholeMinutes: value.whole_minutes,
         titleMatch: value.title_match,
         seriesName: value.series_name,
+        seriesNumbered: value.series_numbered,
         seriesKept: value.series_kept,
       }
 
