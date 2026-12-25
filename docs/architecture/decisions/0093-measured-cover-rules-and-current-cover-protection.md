@@ -398,3 +398,17 @@ replaces or is suggested. The owner can still choose it by hand.
 The EPUB opening pages' "omnibus" fact is not used. It is recorded whenever
 the word appears, so it cannot tell an omnibus from a part of one, and the
 report does not keep it.
+
+## Amendment: any new comparison decides an unwritten cover again (#2329)
+
+- Status: proposed
+
+An automatic cover choice that was never written is decided again by any new
+comparison that chooses a cover, not only after the Current covers setting
+changes: after another policy or reviewer setting is saved, after a cover
+lookup finishes, or when the work is read again. The earlier choice is
+withdrawn and the new one replaces it. A comparison that chooses nothing
+withdraws it only if the cover setting changed. Once a write has started, only
+a strictly better cover or a replacement takes its place. A write that may have
+been sent before its connection was lost is read back, and the new write waits
+for that read.
