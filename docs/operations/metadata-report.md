@@ -373,8 +373,8 @@ where the exact band found nothing.
   state what the rung stripped. An ebook's `band_parenthesized_series_name`
   needs no runtime, and a product that states no series may admit it unless the
   bracket names a volume, part or collection or ends in a bare number. A local
-  title with a variant or format term (abridged, dramatised, full cast and
-  similar) never admits.
+  title with a variant or format term (abridged, "Hörspiel", full cast
+  and similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
   product, and the reverse.
 - **Listed translator:** an Audible or Audnexus author suffixed `translator`,

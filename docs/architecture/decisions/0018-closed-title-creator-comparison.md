@@ -266,6 +266,7 @@ author whom an audiobook listing credits as translator is never proposed for
 removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.
 
+<<<<<<< HEAD
 ## Spelling marks amendment (#2554, #2581)
 
 - Status: accepted (2026-12-25, by the owner)
@@ -301,3 +302,28 @@ can reorder a run of text and stay refused, as does every other format
 character. A path, a description and an audio track's file name also still
 refuse the three direction marks. Because step 3 now calls more values
 agreement, the comparison policy moves from `-v6` to `-v7`.
+=======
+## Edition words in other languages (#2784)
+
+- Status: accepted (2026-12-25, by the owner)
+
+A closed list of phrases in fifteen languages says that a recording or edition
+is abridged, unabridged or a radio play: "Gekürzte Lesung", "Version
+intégrale", "抄訳", "Hörspiel" (`domain/edition_words.py`). A phrase counts only
+when it is the whole of a title's closing label, a source's edition statement or
+a file's performance tag. The label is in brackets, or follows a last colon,
+comma or spaced dash.
+
+An abridged or unabridged label refuses what the English word refuses. An
+abridged label carries the title-variant veto, on ebooks too, and either one
+conflicts with a source record that states the other cut. A radio-play label
+conflicts with nothing, and a file's tag that says radio play is not read: on
+2026-12-25 Audible's German catalogue listed 36 of 40 products titled "Hörspiel"
+as unabridged. A source record that states a radio play still conflicts with a
+local unabridged or abridged reading, in every one of these languages as "Hörspiel"
+did before. A title with any of the labels is not admitted through its series
+decoration. Two audiobooks with the same abridged title match as they do for
+"(Abridged)". No label is removed from a title: only the English
+" (Unabridged)" may be ignored in matching. The closing words "translation" and
+"adaptation" are not read in other languages.
+>>>>>>> t2784
