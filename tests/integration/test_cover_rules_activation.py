@@ -255,7 +255,7 @@ def _reprepare(service: CoverConsiderationService, prepared: _Prepared) -> str:
 
 
 def _planned(
-    prepared: _Prepared, reason: str = "below_floor"
+    prepared: _Prepared, reason: str | None = "below_floor"
 ) -> tuple[GuardedFieldApplication, FieldEffectOperation, FakeTargetService]:
     (selection,) = _selections(prepared.repository)
     automatic = CoverAutomaticDecision.from_json(selection["decision_document"])

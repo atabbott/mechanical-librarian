@@ -153,6 +153,12 @@ brackets are GitHub issues.
   review until its next scheduled search, up to 90 days later. Saving the policy
   now prepares it again, and the policy preview counts it. See
   [automation policy](docs/product/automation-policy.md) (#2735).
+- A cover Automatic chose for a book with none is no longer lost when the covers
+  are compared again before it is written. That happens after a saved policy,
+  Book matching or cover reviewer change, a finished lookup or a new reading.
+  The new comparison now chooses again, where the cover used to go to Attention.
+  A cover already being written is left as it is. A book already sent there
+  returns when its covers are next compared (#2329).
 
 ## 0.39.0 — Owner trust (in progress)
 
