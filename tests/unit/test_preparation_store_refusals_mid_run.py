@@ -5,6 +5,7 @@ waiting for a scan (#2509). Each test reopens the store as a start does."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -16,7 +17,9 @@ from mechanical_librarian.adapters.persistence.review_scans import (
     SQLiteReviewScanRepository,
 )
 from mechanical_librarian.application.review_pipeline import pipeline_scan_id
+from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.preparation_pipeline import PRODUCER, entry
 from tests.support.review_cases import _report
 from tests.unit.test_owner_settings_store import (
@@ -312,3 +315,150 @@ def _reopened(path: Path) -> None:
     source.close()
     target.close()
     open_repository(copy, create=False).close()
+
+
+@pytest.mark.parametrize("gap", (0, 5))
+def test_a_book_sent_back_by_a_retry_keeps_the_store(tmp_path: Path, gap: int) -> None:
+    """A retryable failure past reading sends the book back below its row;
+    the store that left was once refused at the next start (#2599)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository = open_repository(path)
+    report = _report()
+    repository.publish(report, lambda: True)
+    _scan_now(repository, "ebooks", "lib-1", 10)
+    discovery = repository.claim_review_pipeline_action(10)
+    assert discovery is not None and discovery.stage == "discovery"
+    repository.complete_review_discovery(discovery, 1, "a" * 64, _entries(report), 10)
+    extraction = repository.claim_review_pipeline_action(11)
+    assert extraction is not None
+    assert (extraction.item_id, extraction.stage) == ("item-1", "extraction")
+    repository.advance_review_pipeline_action(extraction, report.report_id, 11)
+    at = 12 + gap
+    while True:
+        action = repository.claim_review_pipeline_action(at)
+        assert action is not None
+        if action.item_id == "item-1":
+            assert action.stage == "provider"
+            repository.fail_review_pipeline_action(action, "transient", True, at)
+            break
+        repository.fail_review_pipeline_action(action, "failed", False, at)
+        at += 1
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def test_a_held_connection_for_a_book_the_run_does_not_show(tmp_path: Path) -> None:
+    """Audiobookshelf unreachable while a book of a library outside the
+    visible run is read holds the run all the same; the run once stayed
+    running, which the next start refused (#2568)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(path, (("fiction", "lib-1", 2),))
+    # A scan no trigger asked for, so the run does not show it.
+    repository.request_review_scan("primary", "history", "lib-2", PRODUCER, 25)
+    at = 30
+    while True:
+        action = repository.claim_review_pipeline_action(at)
+        assert action is not None
+        if action.stage == "discovery":
+            assert action.library == "history"
+            repository.complete_review_discovery(
+                action,
+                1,
+                "9" * 64,
+                (
+                    replace(
+                        entry("h-1", "8" * 64), library="history", library_id="lib-2"
+                    ),
+                ),
+                at,
+            )
+        elif action.library == "history":
+            repository.defer_for_target_connection(action, "unavailable", at)
+            break
+        else:
+            repository.fail_review_pipeline_action(action, "transient", True, at)
+        at += 1
+    shown = repository.preparation_presentation(at)
+    assert shown is not None and shown.state.value == "blocked"
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def _settings(
+    revision: int, names: tuple[str, ...], level: str
+) -> OwnerSettingsDocument:
+    document = _settings_with_libraries(revision, ("ebooks",)).model_dump()
+    template = document["libraries"][0]
+    ids = {"ebooks": "library-1", "history": "library-2"}
+    document["libraries"] = [
+        {**template, "name": name, "library_id": ids[name]} for name in sorted(names)
+    ]
+    document["matching"]["work_identity"] = level
+    return OwnerSettingsDocument.model_validate(document)
+
+
+def test_book_matching_waits_for_a_library_added_back_while_paused(
+    tmp_path: Path,
+) -> None:
+    """Book matching's check, made at every save, once reopened the old scan
+    of a library added back while paused, beside the addition waiting for
+    Resume, which the next start refused. It now waits for Resume, which
+    checks that library's books (#2569)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository, store = _seed_full_store(path, ("ebooks",))
+    report = _report()
+    repository.publish(report, lambda: True)
+    proposal = evaluate_report(report)
+    repository.publish_proposal(proposal)
+    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+    repository.request_review_scan(
+        "primary",
+        "ebooks",
+        "library-1",
+        "f" * 64,
+        10,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None and discovery.stage == "discovery"
+    listed = tuple(
+        replace(item, library="ebooks", library_id="library-1")
+        for item in _entries(report)
+    )
+    repository.complete_review_discovery(discovery, 1, "1" * 64, listed, 11)
+    outputs = {
+        "extraction": report.report_id,
+        "proposal": proposal.proposal_set_id,
+        "admission": case_id,
+    }
+    at = 12
+    while (action := repository.claim_review_pipeline_action(at)) is not None:
+        if action.item_id == "item-1":
+            repository.advance_review_pipeline_action(
+                action, outputs.get(action.stage), at + 1
+            )
+        else:
+            repository.fail_review_pipeline_action(action, "failed", False, at)
+        at += 2
+    other = "title_and_creator"
+    store.write(_settings(2, ("ebooks", "history"), other), 1, (), accepted_at=100)
+    store.write(_settings(3, ("history",), other), 2, (), accepted_at=101)
+    repository.recover_review_pipeline((("primary", "history", "library-2", "f" * 64),))
+    repository.set_review_pipeline_paused(True, 103)
+    store.write(_settings(4, ("ebooks", "history"), other), 3, (), accepted_at=104)
+    _reopened(path)
+    work = "SELECT stage,state FROM review_preparation_work WHERE item_id='item-1'"
+    assert repository._connection.execute(work).fetchone() != ("projection", "queued")
+    repository.resume_review_pipeline(
+        (
+            ("primary", "ebooks", "library-1", "f" * 64),
+            ("primary", "history", "library-2", "f" * 64),
+        ),
+        105,
+    )
+    assert repository._connection.execute(work).fetchone() == ("projection", "queued")
+    repository.close()
+    open_repository(path, create=False).close()

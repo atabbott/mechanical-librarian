@@ -1326,11 +1326,10 @@ brackets are GitHub issues.
   preparation persistence failed". The save was lost before and is now
   kept. The app still started normally afterwards (#2509).
 - The app no longer reports its database as unavailable or incompatible at
-  a later start after a Book matching change and then a new listing of a
-  library sent an already prepared book back to be read again. This could
-  happen straight away or once that book was read again later. The app now
-  starts normally. A database already refused is not repaired by this build
-  (#2599).
+  a later start after a prepared book was sent back to be read again, by a
+  Book matching change and a new listing of its library, or by a search
+  that failed for a moment and was retried. The app now starts normally. A
+  database already refused is not repaired by this build (#2599).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
