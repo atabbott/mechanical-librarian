@@ -234,3 +234,65 @@ def test_a_fault_recovered_inside_a_snapshot_still_refuses_it(
     with _small_temp_space(), pytest.raises(FieldEffectError, match="persistence"):
         reader.field_effect_activity_snapshot(recovered)
     assert _read(reader)["page"] == 1
+
+
+KEYS = 30_000
+
+
+def _add_keys(root: SQLiteMetadataReportRepository) -> None:
+    """Many narrow adviser attempts: their keys alone outgrow the temp space."""
+    connection = root._connection
+    (case_id,) = connection.execute(
+        "SELECT review_case_id FROM review_cases LIMIT 1"
+    ).fetchone()
+    # Every third time is shared by two attempts, so ties reach every page.
+    connection.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<?-1) "
+        "INSERT INTO description_advice_attempts "
+        "SELECT printf('description_attempt_%032x',i),?,?,'openai',"
+        "CASE WHEN i%5000=7 THEN 'oracle-rare' ELSE 'oracle' END,"
+        "'succeeded',NULL,?,?+i-(i%3=1) FROM n",
+        (KEYS, "e" * 64, json.dumps({"review_case_id": case_id}), SEED_NOW, SEED_NOW),
+    )
+    connection.commit()
+
+
+def test_pages_and_searches_need_no_temp_space_however_long_the_history(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger's own order, placed without a sort of every key (#2613)."""
+    _add_keys(ledger.root)
+    reads = (
+        (None, 1, "all"),
+        (None, 2, "all"),
+        # Deeper than the keys a page holds: placed by its times first.
+        (None, 300, "all"),
+        (None, (KEYS + 24) // 25, "all"),
+        (None, 999_999, "all"),
+        (None, 1, "metadata"),
+        ("oracle-rare", 1, "all"),
+        ("oracle", 1, "all"),
+        ("oracle", 200, "all"),
+        ("oracle", 999_999, "all"),
+    )
+    with _small_temp_space():
+        placed = [
+            _read(ledger.canonical, search, page, 25, kind)
+            for search, page, kind in reads
+        ]
+    repository = type(ledger.canonical._field_effect_activity)
+
+    def unranked(*_: object, **__: object) -> None:
+        raise activity._UnrankedKey
+
+    monkeypatch.setattr(repository, "_ranked_ledger_page", unranked)
+    monkeypatch.setattr(repository, "_ranked_search_page", unranked)
+    assert placed == [
+        _read(ledger.canonical, search, page, 25, kind) for search, page, kind in reads
+    ]
+    totals = [cast(int, read["total"]) for read in placed]
+    assert totals[:5] == [totals[0]] * 5 and totals[0] > KEYS
+    assert totals[6:] == [KEYS // 5000, KEYS, KEYS, KEYS]
+    last = (totals[0] + 24) // 25
+    assert [read["page"] for read in placed][2:5] == [300, (KEYS + 24) // 25, last]

@@ -386,7 +386,9 @@ rendered from. It grants no authority and feeds no write.
   row, in reads of at most 2,048 rows, and renders again only events whose
   witnesses differ. After a restore, witnesses of missing rows are swept out
   the same way. Until then Activity serves the canonical query, and
-  each request first takes about a quarter second of those steps.
+  each request first takes about a quarter second of those steps. That
+  query reads the history's keys unsorted and keeps only those of the page it
+  shows, so it needs no temporary space however long the history (#2613).
 - Mutable tables are re-witnessed whole at each changed revision.
   Insert-only tables (whose triggers refuse update and delete) record
   `max(rowid)` and `count(*)`, and a refresh reads only rows above that mark;
