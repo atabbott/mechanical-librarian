@@ -37,6 +37,9 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone Saga, Book Twelve",
         "Stone Saga, Book 2 of 3",
         "Stone Saga (Teil 2 von 3)",
+        "Stone Saga, Nr. 2",
+        "Stone Saga «Tome 2»",
+        "Stone Saga / Band 2",
     ),
 )
 def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) -> None:
@@ -59,6 +62,11 @@ def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) ->
         ("石塔 第二卷", "石塔"),
         ("돌의 탑 제3권", "돌의 탑"),
         ("البرج: الجزء 2", "البرج"),
+        ("البرج: الجزء ٢", "البرج"),
+        ("البرج، الجزء 2", "البرج"),
+        ("البرج ٢", "البرج"),
+        ("石塔、第二卷", "石塔"),
+        ("塔の物語〈2〉", "塔の物語"),
         ("המגדל: כרך 2", "המגדל"),
     ),
 )
@@ -88,6 +96,13 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
             ("Stormfall",),
             id="series_named_for_its_first_book",
         ),
+        pytest.param(
+            "Stormfall: 1 (Stormfall Chronicles)",
+            "Stormfall",
+            ("Stormfall Chronicles",),
+            id="bracketed_series_named_for_its_first_book",
+        ),
+        pytest.param("Stone Saga: Book Ivory", "Stone Saga", (), id="word_after_book"),
         pytest.param("Stone Saga, Book 2", "Stone Saga, Book 2", (), id="same"),
         pytest.param("Stone Saga, Book 2", "Stone Saga, Volume 2", (), id="kept"),
         pytest.param("Stone Saga: A Novel", "Stone Saga", (), id="no_number"),
@@ -106,8 +121,10 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
     current = "Stone Saga, Book 2: Stormfall"
 
     assert leaves_only_the_series(current, "Stone Saga", ("Stone Saga",))
-    # A longer word that starts with the series' name does not repeat it.
-    assert leaves_only_the_series("Earth, Book 2: Earthfall", "Earth", ("Earth",))
+    # The book's own name may hold the series' name, whole or inside a word.
+    for own in ("Earthfall", "Earth-Born", "The Earth Returns"):
+        assert leaves_only_the_series(f"Earth, Book 2: {own}", "Earth", ("Earth",))
+    assert leaves_only_the_series("탑 제3권 탑돌이", "탑", ("탑",))
     # Nothing says "Stone Saga" is a series, so the rest may be a subtitle.
     assert not leaves_only_the_series(current, "Stone Saga", ())
 

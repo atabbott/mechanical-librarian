@@ -44,6 +44,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.dropped_volume import (
     named_within,
+    series_label,
     text_after_dropped_volume,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
@@ -2945,10 +2946,10 @@ def leaves_only_the_series(
 
     The current title must go on from the candidate with a volume number. When
     the evidence names a series, the candidate is only the series if a series
-    name holds it and nothing after the number repeats it: "Stormfall: Book 1
-    of the Stormfall Saga" is the book "Stormfall". When the evidence names no
-    series, a title that ends with the number is not reduced, because nothing
-    says the candidate is a book's own title.
+    name holds it, unless a label after the number names the series again:
+    "Stormfall: Book 1 of the Stormfall Saga" is the book "Stormfall". When the
+    evidence names no series, a title that ends with the number is not reduced,
+    because nothing says the candidate is a book's own title.
     """
     beyond = text_after_dropped_volume(current, candidate)
     if beyond is None:
@@ -2957,8 +2958,8 @@ def leaves_only_the_series(
     if not names:
         return not beyond
     name = series_name_equivalence_key(candidate)
-    return any(named_within(name, value) for value in names) and not named_within(
-        name, beyond
+    return any(named_within(name, value) for value in names) and not (
+        series_label(beyond) and named_within(name, beyond)
     )
 
 

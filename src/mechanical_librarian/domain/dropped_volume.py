@@ -19,8 +19,12 @@ from mechanical_librarian.domain.work_identity import (
     _relation_tokens,
 )
 
-_OPENERS: Final = " .,:;-–—([【・"
-_CLOSERS: Final = " .,:;-–—)]】"
+_LEADING_MARKS: Final = re.compile(r"\A[^\w#]+")
+# Text after a number that names the series the number belongs to: "of the
+# Stormfall Saga", "(Stone Saga)".
+_SERIES_LABEL: Final = re.compile(
+    r"\W*(?:[(\[【「『《〈«]|\b(?:of|in|from|von|der|des|van|de|du|di|del|della)\b)"
+)
 
 
 def _either(words: Iterable[str]) -> str:
@@ -28,7 +32,7 @@ def _either(words: Iterable[str]) -> str:
 
 
 _WORD = rf"(?:{_either(OTHER_LANGUAGE_VOLUME_WORDS)})"
-_MARKER = rf"(?:(?:book|bk|volume|vol|part|no|{_WORD})\b\.? ?#?|#)"
+_MARKER = rf"(?:(?:book|bk|volume|vol|part|no|nr|{_WORD})\b\.? ?#?|#)"
 _COUNT = r"[0-9]{1,3}(?:[.,][0-9]{1,2})?"
 _CJK_NUMBER = r"(?:[0-9]{1,3}|[一二三四五六七八九十百〇零两]{1,4})"
 _COUNT_WORD = _either(
@@ -40,9 +44,9 @@ _COUNT_WORD = _either(
 # form: "book 2", "book 2 of 3", "#2", "band ii", "part two", "t. 2",
 # "2. kötet", "第2巻", "上", "2" or "ii". Four digits are a year.
 _VOLUME: Final = re.compile(
-    rf"(?:{_MARKER} ?(?:{_COUNT}|[ivxl]{{1,7}}|{_COUNT_WORD})"
-    rf"|[tv]\.? ?{_COUNT}"
-    rf"|{_COUNT}\.? {_WORD}"
+    rf"(?:{_MARKER} ?(?:{_COUNT}|[ivxl]{{1,7}}|{_COUNT_WORD})(?!\w)"
+    rf"|[tv]\.? ?{_COUNT}(?!\w)"
+    rf"|{_COUNT}\.? {_WORD}(?!\w)"
     rf"|(?:第|제) ?{_CJK_NUMBER} ?[巻卷部册冊集話话章篇權권부편]"
     rf"|{_CJK_NUMBER} ?[巻卷册冊권]"
     r"|[上中下][巻卷册冊]?(?!\w)"
@@ -51,14 +55,20 @@ _VOLUME: Final = re.compile(
 )
 
 
+def _comparable(title: str) -> str:
+    """A title's comparison form with every digit written 0 to 9: NFKC turns
+    "２" and "Ⅱ" into "2" and "II", and the Arabic "٢" is a decimal digit too."""
+    key = title_article_key(unicodedata.normalize("NFKC", title))
+    return "".join(
+        str(unicodedata.decimal(character)) if character.isdecimal() else character
+        for character in key
+    )
+
+
 def _after_title(current: str, candidate: str) -> str:
     """What the current title says after the candidate, or nothing when it does
     not open with the candidate as whole words."""
-    # Full-width "２" and "（", and the one-character "Ⅱ", read as "2", "(", "II".
-    ours, theirs = (
-        title_article_key(unicodedata.normalize("NFKC", value))
-        for value in (current, candidate)
-    )
+    ours, theirs = _comparable(current), _comparable(candidate)
     if not theirs or not ours.startswith(theirs):
         return ""
     after = ours[len(theirs) :]
@@ -74,9 +84,17 @@ def _after_title(current: str, candidate: str) -> str:
 def text_after_dropped_volume(current: str, candidate: str) -> str | None:
     """The rest of the current title, in its comparison form, after a candidate
     it opens with and the volume number that follows; None when no number does."""
-    after = _after_title(current, candidate).lstrip(_OPENERS)
+    after = _LEADING_MARKS.sub("", _after_title(current, candidate), count=1)
     volume = _VOLUME.match(after)
-    return None if volume is None else after[volume.end() :].strip(_CLOSERS)
+    if volume is None:
+        return None
+    rest = after[volume.end() :]
+    return rest if re.search(r"\w", rest) else ""
+
+
+def series_label(rest: str) -> bool:
+    """Whether the text after a volume number only says which series it is in."""
+    return _SERIES_LABEL.match(rest) is not None
 
 
 def _loose(name: str) -> str:
@@ -86,8 +104,9 @@ def _loose(name: str) -> str:
 
 def named_within(name: str, text: str) -> bool:
     """Whether a text holds a name as whole words, read loosely: "Turmsaga" in
-    "Die Turmsaga", never "Earth" in "Earthfall". Japanese, Chinese and Korean
-    set no space between words, so there any place counts."""
+    "Die Turmsaga", never "Earth" in "Earthfall". Japanese and Chinese set no
+    space between words, and Korean joins particles to them, so there any place
+    counts."""
     inner = _loose(name)
     if not inner:
         return False
@@ -96,4 +115,4 @@ def named_within(name: str, text: str) -> bool:
     return re.search(start + re.escape(inner) + end, _loose(text)) is not None
 
 
-__all__ = ["named_within", "text_after_dropped_volume"]
+__all__ = ["named_within", "series_label", "text_after_dropped_volume"]
