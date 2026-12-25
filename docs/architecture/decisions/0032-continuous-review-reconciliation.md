@@ -112,8 +112,10 @@ whose whole list row is unchanged, by a digest of the row as returned, and
 whose entry was read less than 24 hours ago and since the scan stages' first
 scan. Every other item is read as before: a new item, a changed row, an
 entry read before a start, an upgrade or a settings save, one read 24 hours
-ago or more or at a time later than now, and an item that changed while it
-was read. A configuration change already makes the catalogue stale, so its
+ago or more or at a time later than now, an item that changed while it was
+read, and an item whose preparation found its files changed since its entry
+was read. The record of those items is kept in memory only, because every
+entry is read after a start anyway. A configuration change already makes the catalogue stale, so its
 next scan reads everything. The 24-hour read is the safety net for changes the
 row does not show, track order among them, and for any Audiobookshelf version
 that behaves differently. Scan now follows the same rule; a restart reads

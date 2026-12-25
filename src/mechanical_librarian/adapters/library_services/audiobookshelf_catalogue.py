@@ -188,9 +188,11 @@ class AudiobookshelfCatalogueReader:
                 for summary in summaries:
                     # The whole row, so any value Audiobookshelf changes in
                     # it reads the item again: a library-wide rename changes
-                    # the row but not `updatedAt` (#2373).
+                    # the row but not `updatedAt` (#2373). A lone surrogate,
+                    # half of an emoji, is hashed as it is, so one damaged
+                    # row leaves the library read (#2582).
                     digest = hashlib.sha256(
-                        canonical_json(summary).encode("utf-8")
+                        canonical_json(summary).encode("utf-8", "surrogatepass")
                     ).hexdigest()
                     previous = (reusable or {}).get(summary["id"])
                     if previous is not None and previous.listing_digest == digest:

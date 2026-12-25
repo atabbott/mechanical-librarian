@@ -41,10 +41,15 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
+from mechanical_librarian.application.metadata_report import CurrentnessError
 from mechanical_librarian.application.provider_recovery_evidence import (
     ProviderFailureObserver,
 )
-from mechanical_librarian.application.review_pipeline import ReviewPipelineRepository
+from mechanical_librarian.application.review_pipeline import (
+    PipelineAction,
+    ReviewPipelineError,
+    ReviewPipelineRepository,
+)
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
 from mechanical_librarian.domain.owner_settings import ServerSettings
 from mechanical_librarian.infrastructure.configuration import ReviewInput
@@ -325,42 +330,64 @@ def test_read_bookkeeping_is_validated(fields: dict[str, object]) -> None:
         )
 
 
+def test_an_item_named_to_read_again_is_read_again(
+    repository: CatalogueRepository,
+) -> None:
+    service = FakeAudiobookshelf(2)
+    _scan(service, repository, START)
+    service.requests.clear()
+    RefreshCurrentCatalogue(service.reader(), repository).refresh_library(
+        _configuration(),
+        "primary",
+        "books",
+        now=START + 300,
+        valid_from=START,
+        read_again=frozenset({"item-0001"}),
+    )
+    assert service.detail_requests() == ["/api/items/item-0001"]
+
+
+def _unreachable(*_arguments: object) -> object:
+    raise AssertionError("discovery alone must not reach this")
+
+
+def _stages(
+    service: FakeAudiobookshelf,
+    catalogue_path: Path,
+    clock: Callable[[], int],
+    generate_report: Callable[..., str] | None = None,
+) -> ReviewPipelineStages:
+    return ReviewPipelineStages(
+        configuration=_configuration(),
+        catalogue=lambda create: open_catalogue(catalogue_path, create=create),
+        catalogue_reader=service.reader(),
+        probe_connection=cast("Callable[..., None]", _unreachable),
+        connections=frozenset({"primary"}),
+        repository_factory=cast("Callable[[], ReviewPipelineRepository]", _unreachable),
+        recover_artifacts=lambda: None,
+        generate_report=generate_report or cast("Callable[..., str]", _unreachable),
+        create_proposal_set=cast("Callable[..., str]", _unreachable),
+        admit_review_case=cast("Callable[..., str]", _unreachable),
+        cover_considerations=cast(
+            "Callable[[ReviewPipelineRepository], CoverConsiderationService]",
+            _unreachable,
+        ),
+        recovery_observer=cast(ProviderFailureObserver, object()),
+        drain_outbox=cast("Callable[..., None]", _unreachable),
+        discovery_lock=threading.Lock(),
+        clock=clock,
+    )
+
+
 def test_discovery_reuses_only_entries_read_since_its_own_first_scan(
     tmp_path: Path,
 ) -> None:
     service = FakeAudiobookshelf(2)
     catalogue_path = tmp_path / "catalogue.sqlite3"
     times = iter([START, START + 300, START + 400])
-
-    def unreachable(*_arguments: object) -> object:
-        raise AssertionError("discovery alone must not reach this")
-
-    def stages() -> ReviewPipelineStages:
-        return ReviewPipelineStages(
-            configuration=_configuration(),
-            catalogue=lambda create: open_catalogue(catalogue_path, create=create),
-            catalogue_reader=service.reader(),
-            probe_connection=cast("Callable[..., None]", unreachable),
-            connections=frozenset({"primary"}),
-            repository_factory=cast(
-                "Callable[[], ReviewPipelineRepository]", unreachable
-            ),
-            recover_artifacts=cast("Callable[[], None]", unreachable),
-            generate_report=cast("Callable[..., str]", unreachable),
-            create_proposal_set=cast("Callable[..., str]", unreachable),
-            admit_review_case=cast("Callable[..., str]", unreachable),
-            cover_considerations=cast(
-                "Callable[[ReviewPipelineRepository], CoverConsiderationService]",
-                unreachable,
-            ),
-            recovery_observer=cast(ProviderFailureObserver, object()),
-            drain_outbox=cast("Callable[..., None]", unreachable),
-            discovery_lock=threading.Lock(),
-            clock=lambda: next(times),
-        )
-
-    first = stages()
-    restarted = stages()  # composed while the first still scans
+    first = _stages(service, catalogue_path, lambda: next(times))
+    # composed while the first still scans
+    restarted = _stages(service, catalogue_path, lambda: next(times))
     first.discover("primary", "books")  # its first scan, START: reads both
     assert len(service.detail_requests()) == 2
     service.requests.clear()
@@ -369,6 +396,53 @@ def test_discovery_reuses_only_entries_read_since_its_own_first_scan(
     service.requests.clear()
     restarted.discover("primary", "books")  # its first scan, START + 400
     assert len(service.detail_requests()) == 2  # an earlier generation's reads
+
+
+def test_a_file_change_preparation_finds_is_read_at_the_rescan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A track reorder changes no list row, so the reused entry keeps the old
+    # file identity; the work's own read finds the change, and the rescan
+    # it asks for must not hand the same entry back for a day.
+    service = FakeAudiobookshelf(2)
+    times = iter([START, START + 300, START + 600])
+
+    def changed(*_arguments: object) -> str:
+        raise CurrentnessError("target file changed")
+
+    stages = _stages(
+        service, tmp_path / "catalogue.sqlite3", lambda: next(times), changed
+    )
+    generation, fingerprint, entries = stages.discover("primary", "books")
+    entry = next(value for value in entries if value.item_id == "item-0001")
+    action = PipelineAction(
+        "work-1",
+        "scan-1",
+        "extraction",
+        1,
+        "primary",
+        "books",
+        "library-1",
+        "0" * 64,
+        catalogue_generation=generation,
+        catalogue_fingerprint=fingerprint,
+        item_id="item-0001",
+        file_identity=entry.file_identity,
+        source_revision=0,
+        source_fingerprint=entry.source_fingerprint,
+    )
+    # The fake library has no mount, so no entry is eligible; that check is
+    # not what this test is about.
+    monkeypatch.setattr(stages, "_require_eligible_entry", lambda _action: None)
+    with pytest.raises(ReviewPipelineError) as raised:
+        stages.extract(cast("ReviewPipelineRepository", object()), action, False)
+    assert raised.value.code == "stale"
+    service.requests.clear()
+    stages.discover("primary", "books")  # the rescan: only that item
+    assert service.detail_requests() == ["/api/items/item-0001"]
+    service.requests.clear()
+    stages.discover("primary", "books")  # read once, then reused again
+    assert service.detail_requests() == []
 
 
 def _web_default() -> object:

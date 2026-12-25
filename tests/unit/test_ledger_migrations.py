@@ -1867,8 +1867,10 @@ def test_the_frozen_v8_fixture_migrates_to_format_9_keeping_its_saved_interval(
     """The step changes nothing: format 9's settings schema names a 300
     second default, and the frozen v8 owner settings, which name 900, keep
     900, as every other ledger row stays."""
-    step = ledger_migrations.LEDGER_MIGRATIONS[7]
-    assert (step.source, step.replaced, step.created) == (8, (), frozenset())
+    (step,) = (
+        value for value in ledger_migrations.LEDGER_MIGRATIONS if value.source == 8
+    )
+    assert (step.replaced, step.created) == ((), frozenset())
     path = _copy(tmp_path / "data", _V8)
     before = ledger_dump(path)
     status, lines, outcome = _run(path)

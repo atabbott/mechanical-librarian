@@ -201,19 +201,21 @@ def reusable_entries(
     *,
     now: int,
     valid_from: int,
+    read_again: frozenset[str] = frozenset(),
 ) -> dict[str, CatalogueEntry]:
     """The previous entries of ``library`` a scan at ``now`` may reuse (#2373).
 
     Only an entry read since ``valid_from`` (when the scan stages were composed,
     so a new build never reuses what an older one made), no later than
     ``now`` and less than a day before it. An entry whose item changed while it
-    was read is always read again.
+    was read, or an item in ``read_again``, is always read again.
     """
     return {
         entry.item_id: entry
         for entry in entries
         if (entry.connection, entry.library, entry.library_id)
         == (library.connection, library.name, library.library_id)
+        and entry.item_id not in read_again
         and entry.listing_digest is not None
         and entry.read_at is not None
         and entry.unread != "changed"
@@ -339,12 +341,14 @@ class RefreshCurrentCatalogue:
         *,
         now: int | None = None,
         valid_from: int | None = None,
+        read_again: frozenset[str] = frozenset(),
     ) -> int:
         """Read one library into a new generation.
 
         Given ``now``, entries the previous generation read recently, since
         ``valid_from``, are reused while their list rows are unchanged
-        (#2373); without it every item is read.
+        (#2373), except the items named in ``read_again``; without it every
+        item is read.
         """
         if (now is None) != (valid_from is None) or any(
             value is not None and (type(value) is not int or value < 0)
@@ -382,7 +386,11 @@ class RefreshCurrentCatalogue:
                     library,
                     maximum,
                     reusable=reusable_entries(
-                        existing, library, now=now, valid_from=valid_from
+                        existing,
+                        library,
+                        now=now,
+                        valid_from=valid_from,
+                        read_again=read_again,
                     ),
                     read_at=now,
                 )
