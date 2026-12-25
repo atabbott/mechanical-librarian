@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.evidence_extractors import isolated_kindle
 from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
     IsolatedKindleInspector,
 )
@@ -168,3 +169,65 @@ def test_the_inspector_refuses_a_file_past_the_source_bound() -> None:
             IsolatedKindleInspector().inspect(mount, "book.azw3", 16)
 
     assert raised.value.outcome is KindleInspectionOutcome.RESOURCE_LIMIT
+
+
+def test_a_header_of_control_characters_crosses_the_protocol() -> None:
+    # About 175,000 cp1252 control characters are within every header bound,
+    # but escaped they took the child's report past 1 MiB, so the parent saw a
+    # child failure and the owner was told to scan again. They are dropped
+    # at the reader instead, as the claim grammar would drop them.
+    data = KindleBook(
+        codepage=1252,
+        records=[
+            exth(503, b"The Synthetic Lighthouse"),
+            *[exth(103, b"\x01" * 11_700)] * 15,
+        ],
+    ).build()
+
+    result = _child(data)
+
+    assert result.outcome is KindleInspectionOutcome.SUCCESS
+    assert [value.record for value in result.values] == [
+        KindleRecord.FULL_NAME,
+        KindleRecord.LONG_TITLE,
+    ]
+    with tempfile.TemporaryDirectory() as root:
+        mount = _mounted(data, Path(root))
+
+        inspected = IsolatedKindleInspector().inspect(mount, "book.azw3", 1 << 20)
+
+    assert [(claim.kind, claim.canonical) for claim in inspected.claims] == [
+        (ClaimKind.TITLE, "The Synthetic Lighthouse")
+    ]
+
+
+def test_a_file_changed_while_its_header_was_read_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The child reads the descriptor while the parent holds it; a file whose
+    # bytes move before the parent digests it again was not the file read.
+    data = full_book().build()
+    real_child = run_kindle_inspector_child
+
+    with tempfile.TemporaryDirectory() as root:
+        mount = _mounted(data, Path(root))
+        path = Path(root) / "book.azw3"
+
+        def child_then_rewrite(
+            descriptor: int, source: Fingerprint, limits: KindleHeaderLimits
+        ) -> KindleInspection:
+            result = real_child(descriptor, source, limits)
+            os.chmod(path, 0o644)
+            with path.open("r+b") as handle:
+                handle.seek(len(data) - 1)
+                handle.write(bytes([data[-1] ^ 0xFF]))
+            return result
+
+        monkeypatch.setattr(
+            isolated_kindle, "run_kindle_inspector_child", child_then_rewrite
+        )
+
+        with pytest.raises(ItemInspectionError) as raised:
+            IsolatedKindleInspector().inspect(mount, "book.azw3", 1 << 20)
+
+    assert raised.value.outcome is KindleInspectionOutcome.UNSTABLE_SOURCE

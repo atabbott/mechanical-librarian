@@ -241,6 +241,9 @@ Amendment 1), never its text, images or cover. Its claims have the
   accepted on its own;
 - an ASIN (113 or 504) only in an ASIN's shape; no lane reads it.
 
+A value holding a control character, a line break included, is dropped
+whole, as the EPUB's grammar would drop it.
+
 The report's `local.kindle` section names the record each claim was read
 from, and three facts: declared encryption, format generation (`mobi`, `kf8`
 or `joint`) and whether a cover is declared. Discovery asks the target's

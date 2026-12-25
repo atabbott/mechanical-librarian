@@ -6,6 +6,7 @@ import struct
 
 import pytest
 
+from mechanical_librarian.adapters.evidence_extractors import kindle_header
 from mechanical_librarian.adapters.evidence_extractors.kindle_header import (
     read_kindle_header,
 )
@@ -189,6 +190,79 @@ def test_a_value_invalid_for_its_codepage_is_dropped_whole() -> None:
             (KindleRecord.FULL_NAME, "Synthetic Lighthouse Notes"),
             (KindleRecord.PUBLISHER, "Example Press"),
         ]
+
+
+@pytest.mark.parametrize(
+    ("codepage", "control"),
+    [
+        (65001, "\x00"),
+        (65001, "\x01"),
+        (65001, "\t"),
+        (65001, "\n"),
+        (65001, "\r"),
+        (65001, "\x1f"),
+        (65001, "\x7f"),
+        (65001, "\u0085"),
+        (65001, "\u009f"),
+        (1252, "\x01"),
+        (1252, "\n"),
+    ],
+    ids=[
+        "nul",
+        "c0",
+        "tab",
+        "line_feed",
+        "carriage_return",
+        "unit_separator",
+        "delete",
+        "c1_next_line",
+        "c1_last",
+        "cp1252_c0",
+        "cp1252_line_feed",
+    ],
+)
+def test_a_value_holding_a_control_character_is_dropped_whole(
+    codepage: int, control: str
+) -> None:
+    # The claim grammar refuses every control character, and each C0 one
+    # costs six bytes once the child's report escapes it, so the reader drops
+    # the value before it is counted or sent.
+    book = KindleBook(
+        codepage=codepage,
+        records=[
+            exth(
+                100,
+                f"Ada{control}Testwriter".encode(
+                    "cp1252" if codepage == 1252 else "utf-8"
+                ),
+            ),
+            exth(101, b"Example Press"),
+        ],
+    )
+
+    result, _ = _read(book.build())
+
+    assert result.outcome is KindleInspectionOutcome.SUCCESS
+    assert _values(result) == [
+        (KindleRecord.FULL_NAME, "Synthetic Lighthouse Notes"),
+        (KindleRecord.PUBLISHER, "Example Press"),
+    ]
+
+
+def test_a_report_past_the_protocol_bound_is_a_resource_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A header the bounds admit cannot reach the child's 1 MiB report once
+    # control characters are dropped, so the last check is proved at a lower
+    # bound: the report the child would send is measured, never cut.
+    data = full_book().build()
+    whole, _ = _read(data)
+    size = len(whole.to_json().encode("utf-8"))
+
+    monkeypatch.setattr(kindle_header, "MAX_KINDLE_REPORT_BYTES", size)
+    assert _read(data)[0] == whole
+    monkeypatch.setattr(kindle_header, "MAX_KINDLE_REPORT_BYTES", size - 1)
+    assert _read(data)[0] == KindleInspection(KindleInspectionOutcome.RESOURCE_LIMIT)
 
 
 def test_an_over_long_value_is_dropped_whole_and_one_at_the_bound_kept() -> None:

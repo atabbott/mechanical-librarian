@@ -14,6 +14,7 @@ loaded by the isolated EPUB child entry point and runs only there.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import struct
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from mechanical_librarian.domain.kindle_inspection import (
     EXTH_COVER_OFFSET,
     EXTH_KF8_BOUNDARY,
     EXTH_TEXT_RECORDS,
+    MAX_KINDLE_REPORT_BYTES,
     RECORD_GROUPS,
     KindleEncryption,
     KindleGeneration,
@@ -46,6 +48,10 @@ _NO_INDEX = 0xFFFFFFFF
 _CODECS = {1252: "cp1252", 65001: "utf-8"}
 # The most bytes one value of `value_characters` can take in either codepage.
 _BYTES_PER_CHARACTER = 4
+# C0, DEL and C1. The claim grammar refuses a value holding any of them, and
+# each C0 character costs six bytes once the child's report escapes it, so a
+# header of them could pass the report's bound while within every other.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 
 
 class _Malformed(Exception):
@@ -98,12 +104,18 @@ def _record_zero(
 
 
 def _decode(data: bytes, codec: str, limits: KindleHeaderLimits) -> str | None:
-    """Strictly decode one value, or drop it whole."""
+    """Strictly decode one value, or drop it whole.
+
+    A value holding a control character is dropped too: no claim could keep
+    it, and nothing is repaired.
+    """
     if not data or len(data) > limits.value_characters * _BYTES_PER_CHARACTER:
         return None
     try:
         text = data.decode(codec, "strict")
     except UnicodeDecodeError:
+        return None
+    if _CONTROL.search(text) is not None:
         return None
     return text if 1 <= len(text) <= limits.value_characters else None
 
@@ -206,7 +218,14 @@ def read_kindle_header(
         return KindleInspection(KindleInspectionOutcome.MALFORMED)
     except _OverLimit:
         return KindleInspection(KindleInspectionOutcome.RESOURCE_LIMIT)
-    return KindleInspection(KindleInspectionOutcome.SUCCESS, source, facts, values)
+    inspection = KindleInspection(
+        KindleInspectionOutcome.SUCCESS, source, facts, values
+    )
+    # The report the child would send is measured, never cut: one past the
+    # protocol's bound is a resource limit, not a child failure.
+    if len(inspection.to_json().encode("utf-8")) > MAX_KINDLE_REPORT_BYTES:
+        return KindleInspection(KindleInspectionOutcome.RESOURCE_LIMIT)
+    return inspection
 
 
 def inspect_kindle_descriptor(
