@@ -5070,6 +5070,60 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             True,
             ("Changes made for you are paused for this field.", None),
         ),
+        # Where the sources disagree the field's note says so, so the header
+        # is left out and the note is kept (#2321).
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+                "notices": ["competing_evidence"],
+            },
+            False,
+            (None, None),
+        ),
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+                "notices": ["competing_evidence"],
+            },
+            True,
+            ("Changes made for you are paused for this field.", None),
+        ),
+        # Without that note no other words state the reason, so the fallback
+        # stays rather than leave the field without one.
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "No value was chosen for you, and no more specific reason is known.",
+                None,
+            ),
+        ),
+        # A current value no source confirms is named (#2321).
+        (
+            "title",
+            "target_only_preservation",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+            },
+            False,
+            (
+                "No source confirms the current value, so changing it is left to you.",
+                None,
+            ),
+        ),
         # A paused field still states the condition after its prefix (#1802).
         (
             "title",

@@ -891,10 +891,20 @@ function CoverReviewStatus({
   consideration: CoverConsideration
   field: ReviewField
 }) {
+  // With no reviewer asked (no AI model connected, or an audiobook's covers,
+  // which are never reviewed visually) nothing is wrong, so the comparison is
+  // a manual one. A reviewer that was asked and could not answer, or whose
+  // profile is refused, still says so (#2320).
+  const noReviewerAsked =
+    consideration.reviewerStatus === 'unavailable' &&
+    consideration.reviewerEngine === null &&
+    consideration.reviewerUnavailableReason === null
   const reviewerLabel =
     consideration.reviewerStatus === 'completed'
       ? 'Visual review complete'
-      : consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+      : (consideration.reviewerStatus === 'failed' ||
+            consideration.reviewerStatus === 'unavailable') &&
+          !noReviewerAsked
         ? 'Visual review is unavailable.'
         : 'Manual cover comparison'
   // A review that failed at chat time says what to change (#1330-#1332).
@@ -903,7 +913,14 @@ function CoverReviewStatus({
     : reviewerUnavailableDetail(consideration.reviewerUnavailableReason)
   return (
     <>
-      <p className="reviewer-unavailable-detail">{reviewerLabel}</p>
+      {/* A manual comparison is the plain state, not a notice (#2320). */}
+      <p
+        className={
+          reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
+        }
+      >
+        {reviewerLabel}
+      </p>
       {reviewerDetail ? (
         <p className="reviewer-unavailable-detail">
           <SettingsPathText text={reviewerDetail} />
@@ -1060,8 +1077,11 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
+  // An audiobook's covers are never reviewed visually, so a retry could
+  // never run a review (#2320).
   const reviewerUnavailable =
-    consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio')
   return (
     <section
       ref={trackSection}
