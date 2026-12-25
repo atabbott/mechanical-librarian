@@ -13,7 +13,11 @@ position offered for a title that names a collection, and a series that only
 groups an author's books.
 
 The proof is `record_proves_book`. The title and creator comparison it rests
-on is the one place a later comparison rule (#2250) changes.
+on is the one place a later comparison rule (#2250) changes. A record that
+reached the report only through the owner's link or its anchor
+(`owner_link_reached`, #1477) proves nothing by itself: a value only such
+records prove is `OWNER_LINK_ONLY`, which the rich preview hands to the
+link gate citing only those records, so it is withheld and offered as on main.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
+    owner_link_reached,
     provider_candidate_represents_target_series_work,
 )
 from mechanical_librarian.domain.work_identity import comparison_author
@@ -75,8 +80,11 @@ _PROVIDER_FAILURE_KINDS: Final = frozenset(
 )
 # The closed words a title, subtitle or edition statement names part of a
 # book by: a prologue, an excerpt, a sample or one part (#1311).
+# "Part" heading a hyphenated compound ("Part-Time") names no part; "Part 2"
+# and "Part-2" do.
 _PART_OF_BOOK: Final = re.compile(
-    r"\b(?:prologue|excerpts?|samples?|sampler|part)\b", re.IGNORECASE
+    r"\b(?:prologue|excerpts?|samples?|sampler|part(?![-\u2010\u2011][^\W\d_]))\b",
+    re.IGNORECASE,
 )
 # The closed words a record's own title or subtitle names a translation or an
 # adaptation by. An abridgement is the same work and is not refused here.
@@ -98,6 +106,10 @@ _COLLECTION: Final = re.compile(
 # One book's position: one unsigned number, never a range or a list.
 _ONE_POSITION: Final = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,2})?$")
 
+# The value only records the owner's link reached prove: main's link gate
+# reason, which the rich preview leaves to that gate (#1477, S26).
+OWNER_LINK_ONLY: Final = "owner_link_unqualified"
+
 # The reasons this check records, in the order a field reports the first that
 # applies to any of its alternatives (`first_refusal`).
 REFUSAL_PRECEDENCE: Final = (
@@ -113,6 +125,7 @@ REFUSAL_PRECEDENCE: Final = (
     "book_part_or_excerpt",
     "series_position_in_collection",
     "series_author_grouping",
+    OWNER_LINK_ONLY,
     "target_work_applicability_unproved",
 )
 
@@ -259,7 +272,9 @@ def proven_record_refusal(
 
     ``records`` are the provider records the value's alternative cites.
     ``offered`` is a series value's memberships. ``every`` keeps main's rule
-    that every record is proven, for a list of several series (#987).
+    that every record is proven, strictly, for a list of several series
+    (#987). A record only the owner's link reached proves nothing by itself;
+    where only such records prove the value, the answer is `OWNER_LINK_ONLY`.
     """
     held = tuple(dict.fromkeys(records))
     if not held:
@@ -305,13 +320,53 @@ def proven_record_refusal(
             return "series_position_in_collection"
         if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
-    proven = tuple(
-        record_proves_book(report, provider, candidate, level)
-        for provider, candidate in held
+    proofs = tuple(_proof(report, record, level, every) for record in held)
+    settled = all if every else any
+    if settled(proof == "proven" for proof in proofs):
+        return None
+    if settled(proof is not None for proof in proofs):
+        return OWNER_LINK_ONLY
+    return "target_work_applicability_unproved"
+
+
+def proof_records(
+    report: MetadataReport,
+    records: Iterable[Record],
+    *,
+    level: LevelEvidence | None = None,
+    every: bool = False,
+    link_only: bool = False,
+) -> tuple[Record, ...]:
+    """The records a fill cites: each proven to be this book (#1311).
+
+    With ``link_only``, for an `OWNER_LINK_ONLY` value, only those the owner's
+    link reached, so the link gate sees the value stand on them alone.
+    """
+    return tuple(
+        record
+        for record in dict.fromkeys(records)
+        if (proof := _proof(report, record, level, every)) is not None
+        and (not link_only or proof == "link")
     )
-    if not (all(proven) if every else any(proven)):
-        return "target_work_applicability_unproved"
-    return None
+
+
+def _proof(
+    report: MetadataReport,
+    record: Record,
+    level: LevelEvidence | None,
+    every: bool,
+) -> Literal["proven", "link"] | None:
+    """Whether a record proves the book by itself, only through the link, or not.
+
+    With ``every`` (a list of several series) the proof is main's strict
+    series rule, never a Book matching level's admission.
+    """
+    provider, candidate = record
+    if not record_proves_book(report, provider, candidate, None if every else level):
+        return None
+    return (
+        "proven" if owner_link_reached(report, provider, candidate) is None else "link"
+    )
 
 
 def first_refusal(reasons: Iterable[str]) -> str | None:
@@ -423,11 +478,13 @@ def _author_grouping(
 __all__ = [
     "EMPTY_TARGET_STATES",
     "FAILED_LOOKUP_STATUSES",
+    "OWNER_LINK_ONLY",
     "REFUSAL_PRECEDENCE",
     "ProvenRecordField",
     "failed_lookup_kind",
     "first_refusal",
     "item_languages",
+    "proof_records",
     "proven_record_refusal",
     "record_proves_book",
     "source_language_differs",

@@ -39,6 +39,7 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
+    OWNER_LINK_ONLY,
     proven_record_refusal,
     record_proves_book,
 )
@@ -144,7 +145,10 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
     """Each source text whose stating records pass `proven_record_refusal`.
 
     Records state the same text when their canonical description text is
-    equal; the text the adviser reads is each proven record's own.
+    equal; the text the adviser reads is each proven record's own. A text
+    only records the owner's link reached prove is read too, as on main: the
+    adviser only suggests, and advice beside such a record is never applied
+    automatically (`owner_link_records`, #1477, S26).
     """
     stated: dict[str, list[tuple[ProviderObservation, ProviderCandidate, str]]] = {}
     for provider in report.providers:
@@ -173,7 +177,7 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
                     ((provider, candidate) for provider, candidate, _ in records),
                     "description",
                 )
-                is None
+                in {None, OWNER_LINK_ONLY}
                 for provider, candidate, value in records
                 if record_proves_book(report, provider, candidate)
             }

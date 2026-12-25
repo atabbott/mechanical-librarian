@@ -229,9 +229,10 @@ choose at every Book matching level. They take no part in an automatic choice,
 cover switch or description fill, and never supply an ISBN or ASIN, until the
 link rules pass their own qualification (#1479). A field set to Automatic
 then reads "Only the book you linked supports this value, so it is left to
-you." The shadow record notes what Automatic would have chosen. For an empty
-series, description or genre list whose linked record does not itself match
-the book, the fill's own check refuses first
+you." The shadow record notes what Automatic would have chosen. In an empty
+series, description or genre list such a record never counts as the one that
+proves the value: a value only such records prove reads the same sentence,
+even beside an agreeing record from another source
 ([Filling an empty field](#filling-an-empty-field)). While a work is
 linked to a recording whose running time only you accepted, nothing on it is
 decided automatically, and the policy preview shows no write for it
@@ -280,10 +281,13 @@ Whatever the records prove, the field is left to you when:
 
 - the book's title names more than one book, such as an omnibus, a box set
   or "Books 1-3", and a source gives one book's place in a series;
-- the book or a record is a prologue, an excerpt, a sample or a part;
+- the book or a record is a prologue, an excerpt, a sample or a part (a word
+  that starts with "Part-", such as "Part-Time", is not a part);
 - a record is a translation or an adaptation, or, except for an audiobook
   description or genre list, its language differs from the book's known
-  language (those leave such a record out instead, as before);
+  language (those leave such a record out instead, as before). A translator
+  or adapter named for the work or its edition, or a statement of what it was
+  translated from, counts, even on an edition its own ISBN proves;
 - the only series offered names one of the book's authors, so it groups that
   author's books rather than naming a series.
 

@@ -80,10 +80,12 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
+    OWNER_LINK_ONLY,
     Record,
     failed_lookup_kind,
     first_refusal,
     item_languages,
+    proof_records,
     proven_record_refusal,
     record_proves_book,
     source_language_differs,
@@ -329,8 +331,9 @@ def _fill_evidence(
 
     An alternative takes part when `proven_record_refusal` passes for the
     records it cites, after an audiobook's language gate has withheld its
-    other-language sources (#1317). A description cites only its proven
-    records' claims, as on main; a genre list every claim it cites.
+    other-language sources (#1317). Each cites only its proven records'
+    claims, as a description did on main, so the owner-link gate reads what
+    the value stands on.
     """
     known = frozenset() if report.audio is None else item_languages(report)
     taxonomy = field == "genres"
@@ -358,29 +361,19 @@ def _fill_evidence(
         if cited and not kept:
             refusals.append("candidate_language_differs")
             continue
-        reason = proven_record_refusal(
-            report,
-            _cited_records(kept, retained_claims),
-            field,
-            level=level,
-        )
-        if reason is not None:
+        records = _cited_records(kept, retained_claims)
+        reason = proven_record_refusal(report, records, field, level=level)
+        # A value only the owner's link proves cites only those records, so
+        # the link gate withholds it and offers it, as on main (#1477, S26).
+        link_only = reason == OWNER_LINK_ONLY and report.owner_link is not None
+        if reason is not None and not link_only:
             refusals.append(reason)
             continue
         alternatives.append(alternative)
-        references[alternative.alternative_id] = (
-            kept
-            if taxonomy
-            else tuple(
-                reference
-                for reference in kept
-                if record_proves_book(
-                    report,
-                    cast(ProviderObservation, retained_claims[reference].provider),
-                    cast(ProviderCandidate, retained_claims[reference].candidate),
-                    level,
-                )
-            )
+        references[alternative.alternative_id] = _proof_references(
+            kept,
+            retained_claims,
+            proof_records(report, records, level=level, link_only=link_only),
         )
     sources = tuple(
         candidate
@@ -724,6 +717,12 @@ def _project_at(
             candidate.alternative_id, candidate.evidence_references
         )
     )
+    if (
+        field == "series"
+        and destination == "automatic"
+        and target.state in EMPTY_TARGET_STATES
+    ):
+        references = _series_fill(report, candidate, retained_claims, level)[1]
     if field == "subtitle" and destination == "automatic":
         # The corroborating local claim is the decisive eligibility evidence;
         # the durable record cites it alongside the provider claim.
@@ -1321,15 +1320,8 @@ def _automatic_series_abstention(
     ):
         return "series_membership_incomplete"
     if target.state in EMPTY_TARGET_STATES:
-        offered = tuple(cast("tuple[TargetSeries, ...]", candidate.value.value))
-        return proven_record_refusal(
-            report,
-            records,
-            "series",
-            level=level,
-            offered=offered,
-            every=len(offered) != 1,
-        )
+        reason, _ = _series_fill(report, candidate, retained_claims, level)
+        return reason
     if any(
         not provider_candidate_represents_target_series_work(report, provider, source)
         for provider in field_evidence_providers(report)
@@ -1338,6 +1330,57 @@ def _automatic_series_abstention(
     ):
         return "target_work_applicability_unproved"
     return None
+
+
+def _series_fill(
+    report: MetadataReport,
+    candidate: ProposalAlternative,
+    retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None,
+) -> tuple[str | None, tuple[str, ...]]:
+    """An empty series value's refusal and the references its fill cites (#1311).
+
+    The fill cites only the records that prove it, beside any local claim, so
+    the owner-link gate reads what the value stands on. A value only the
+    owner's link proves is not refused here: it cites only those records, and
+    the gate withholds it and offers it, as on main (#1477, S26).
+    """
+    offered = tuple(cast("tuple[TargetSeries, ...]", candidate.value.value))
+    every = len(offered) != 1
+    records = _cited_records(candidate.evidence_references, retained_claims)
+    reason = proven_record_refusal(
+        report, records, "series", level=level, offered=offered, every=every
+    )
+    if reason == OWNER_LINK_ONLY and report.owner_link is not None:
+        cited = proof_records(
+            report, records, level=level, every=every, link_only=True
+        )
+        return None, _proof_references(
+            candidate.evidence_references, retained_claims, cited
+        )
+    if reason is not None:
+        return reason, ()
+    cited = proof_records(report, records, level=level, every=every)
+    return None, _proof_references(
+        candidate.evidence_references, retained_claims, cited
+    )
+
+
+def _proof_references(
+    references: tuple[str, ...],
+    retained_claims: dict[str, _RetainedClaim],
+    records: tuple[Record, ...],
+) -> tuple[str, ...]:
+    """The references of these records' claims, and every non-record reference."""
+    held = set(records)
+    return tuple(
+        reference
+        for reference in references
+        if (retained := retained_claims.get(reference)) is None
+        or type(retained.provider) is not ProviderObservation
+        or type(retained.candidate) is not ProviderCandidate
+        or (retained.provider, retained.candidate) in held
+    )
 
 
 def series_claim_pairs(

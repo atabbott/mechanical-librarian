@@ -1446,18 +1446,15 @@ def test_series_fills_beside_an_agreeing_unproved_source() -> None:
 
     unproved_references = {claim.reference for claim in unproved.claims}
     # #1311: an agreeing record that proves nothing no longer blocks the
-    # empty series field the two proven records fill.
+    # empty series field the two proven records fill, and an empty field's
+    # fill cites only its proven records, as a description already did.
     assert all(
         fields[field].outcome == "projected"
         for field in ("description_fill", "tags", "genres", "series")
     )
     assert all(
         not (set(fields[field].source_evidence_references) & unproved_references)
-        for field in ("description_fill", "tags")
-    )
-    assert all(
-        set(fields[field].source_evidence_references) & unproved_references
-        for field in ("genres",)
+        for field in ("description_fill", "tags", "genres", "series")
     )
 
 

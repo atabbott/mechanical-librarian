@@ -28,12 +28,15 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
     LocalClaim,
     MetadataReport,
+    OwnerLinkFacts,
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidence,
     ProviderEvidenceKind,
+    ProviderLaneDispatch,
     ProviderLaneObservation,
     ProviderObservation,
     ProviderQueryKind,
@@ -43,17 +46,39 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
     TargetSeries,
+    lane_dispatch_outcome,
 )
-from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    LevelEvidence,
+    evaluate_report,
+    owner_link_reached,
+    owner_link_records,
+    provider_candidate_represents_target_work,
+)
 from mechanical_librarian.domain.proven_record import (
+    OWNER_LINK_ONLY,
     REFUSAL_PRECEDENCE,
     first_refusal,
     proven_record_refusal,
 )
+from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
 from mechanical_librarian.domain.rich_metadata_preview import (
+    RichFieldPreview,
     compile_rich_metadata_preview,
 )
+from mechanical_librarian.domain.shadow_outcome import (
+    OWNER_LINK_WOULD_ADMIT_RULE,
+    _rich_field_outcome,
+)
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
+from tests.support.owner_links import (
+    LINKED_AUTHOR,
+    LINKED_TITLE,
+    WORK_LINK,
+    link_lane,
+    linked_candidate,
+)
 from tests.support.proposal_evidence import _claim, _fields, _local_isbn, _report
 
 _TITLE = "Real Tigers"
@@ -310,8 +335,14 @@ def _audiobook(
     target_title: str = "Synthetic Journey",
     product: dict[str, object] | None = None,
     populated: bool = False,
+    language: str | None = None,
+    failed_lookup: bool = False,
 ) -> MetadataReport:
-    """A recording-admitted audiobook; each other record has no lane."""
+    """A recording-admitted audiobook; each other record has no lane.
+
+    ``language`` is the book's own local language claim; ``failed_lookup``
+    adds a failed retry of the Audnexus ASIN lane that found the product.
+    """
     base = synthetic_audiobook_product_lookup_report(
         (product or _audio_product(),),
         recording_runtime="58200.000",
@@ -343,16 +374,40 @@ def _audiobook(
         )
         for index, other in enumerate(others)
     )
+    providers = list(base.providers)
+    if failed_lookup:
+        index = next(
+            index
+            for index, value in enumerate(providers)
+            if value.provider == "audnexus"
+        )
+        first = providers[index].lanes[0]
+        failed = replace(
+            first,
+            identity="lane_" + "b" * 64,
+            status=ProviderStatus.UNAVAILABLE,
+            candidates=(),
+            dispatch=None,
+        )
+        outcome = lane_dispatch_outcome(failed, starved=False)
+        assert outcome is not None
+        failed = replace(failed, dispatch=ProviderLaneDispatch(outcome))
+        providers[index] = replace(
+            providers[index],
+            query_kind=ProviderQueryKind.DISCOVERY,
+            lanes=tuple(sorted((first, failed), key=lambda value: value.identity)),
+        )
     return MetadataReport.create(
         target=TargetFacts(
             base.target.connection, base.target.library, base.target.item, fields
         ),
         file=base.file,
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
-        providers=tuple(
-            sorted((*base.providers, *extra), key=lambda value: value.provider)
+        local_claims=(
+            *base.local_claims,
+            *(() if language is None else (_local_language(language),)),
         ),
+        local_reasons=base.local_reasons,
+        providers=tuple(sorted((*providers, *extra), key=lambda value: value.provider)),
         audio=base.audio,
     )
 
@@ -515,6 +570,16 @@ def test_a_failed_lookup_the_value_depends_on_abstains() -> None:
     }
 
 
+def test_a_failed_audiobook_lookup_the_value_depends_on_abstains() -> None:
+    fields = _preview(_audiobook(failed_lookup=True))
+
+    assert {field: value[:2] for field, value in fields.items()} == {
+        "series": ("abstain", "series_provider_failure_asin"),
+        "description_fill": ("abstain", "provider_failure_asin"),
+        "genres": ("abstain", "provider_failure_asin"),
+    }
+
+
 # ----------------------------------------------------------------- refusals
 
 
@@ -606,6 +671,30 @@ def test_a_part_of_a_book_refuses_every_field(where: str, text: str) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("title", "filled"),
+    (
+        ("Part-Time Spies", True),
+        ("A Part\u2011Time Life", True),
+        ("Real Tigers Part Two", False),
+        ("Real Tigers Part-2", False),
+        ("Real Tigers, Part 2", False),
+    ),
+    ids=("part_time", "part_time_nb_hyphen", "part_two", "part_2_hyphen", "part_2"),
+)
+def test_part_heading_a_hyphenated_word_names_no_part(title: str, filled: bool) -> None:
+    report = _ebook(_candidate("catalogue", title=title), title=title)
+
+    fields = _preview(report)
+
+    if filled:
+        assert _filled(fields) == _ALL_FILLED
+    else:
+        assert {field: value[:2] for field, value in fields.items()} == {
+            field: ("abstain", "book_part_or_excerpt") for field in _FIELDS
+        }
+
+
 def test_an_audiobook_prologue_refuses_every_field() -> None:
     title = "Synthetic Journey: Prologue"
     fields = _preview(
@@ -649,6 +738,67 @@ def test_an_ebook_with_no_known_language_refuses_no_language() -> None:
     report = _ebook(_candidate("catalogue"), _candidate("other-0", language="fr"))
 
     assert _filled(_preview(report)) == _ALL_FILLED
+
+
+def test_an_audiobook_record_in_another_language_refuses_its_series_only() -> None:
+    """Its description and genres keep #1317's gate, which leaves it out."""
+    report = _audiobook(_audio_record("other-0", language="fr"), language="en")
+
+    fields = _preview(report)
+
+    assert fields["series"][:2] == ("abstain", "candidate_language_differs")
+    assert fields["description_fill"][:3] == ("projected", None, _DESCRIPTION)
+    assert fields["genres"][:3] == ("projected", None, _GENRES)
+    assert _filled(_preview(_audiobook(_audio_record("other-0"), language="en"))) == (
+        _ALL_FILLED
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ("edition_translator", "translation_statement"),
+)
+def test_a_proven_record_naming_a_translation_still_refuses(shape: str) -> None:
+    """Wider than the work-identity veto, which reads WORK-scope roles only.
+
+    An English edition of a translated novel, proven by its own ISBN, that
+    names its translator at edition scope or states what it translates
+    loses an empty fill. Kept on purpose: it fails closed (#1311).
+    """
+    proven = _candidate("catalogue")
+    if shape == "edition_translator":
+        proven = replace(
+            proven,
+            claims=(
+                *proven.claims,
+                _claim(
+                    "catalogue",
+                    "edition-1",
+                    ClaimKind.CONTRIBUTOR,
+                    "Other Person",
+                    scope=ClaimScope.EDITION,
+                    role="translator",
+                    order=40,
+                ),
+            ),
+        )
+    else:
+        proven = replace(
+            proven,
+            evidence=(
+                ProviderEvidence(
+                    ProviderEvidenceKind.TRANSLATION_STATEMENT,
+                    "Translated from the Swedish",
+                    ClaimScope.EDITION,
+                ),
+            ),
+        )
+
+    fields = _preview(_ebook(proven))
+
+    assert {field: value[:2] for field, value in fields.items()} == {
+        field: ("abstain", "source_translation_or_adaptation") for field in _FIELDS
+    }
 
 
 @pytest.mark.parametrize(
@@ -708,28 +858,638 @@ def test_several_series_keep_the_every_record_proven_rule() -> None:
     assert beside[:2] == ("abstain", "target_work_applicability_unproved")
 
 
-@_MEDIA
-def test_a_populated_field_keeps_mains_rule(medium: str) -> None:
-    """Nothing the library holds is replaced, and main's rules decide there."""
-    contradicting = _other(medium, title="Different Book", author="Other Author")
-    report = (
-        _ebook(_candidate("catalogue"), contradicting, populated=True)
-        if medium == "ebook"
-        else _audiobook(contradicting, populated=True)
+def test_several_series_never_prove_through_a_book_matching_level() -> None:
+    """Main's several-series check never read the level; one series may."""
+    report = _ebook(_candidate("catalogue"), _candidate("other-0", isbn=False))
+    records = tuple(
+        (provider, candidate)
+        for provider in report.providers
+        for candidate in provider.candidates
+    )
+    unproved = next(record for record in records if record[0].provider == "other-0")
+    level = LevelEvidence(
+        report,
+        WorkIdentityLevel.TITLE_AND_CREATOR,
+        tuple(() for _ in report.providers),
+        tuple(
+            frozenset({unproved[1].identity})
+            if provider is unproved[0]
+            else frozenset()
+            for provider in report.providers
+        ),
+        {},
+    )
+    two = (TargetSeries(*_SERIES), TargetSeries("Second Series", "1"))
+
+    assert level.admits(*unproved)
+    assert proven_record_refusal(report, (unproved,), "series", level=level) is None
+    assert (
+        proven_record_refusal(
+            report, (unproved,), "series", level=level, offered=two, every=True
+        )
+        == "target_work_applicability_unproved"
+    )
+    assert (
+        proven_record_refusal(
+            report, records, "series", level=level, offered=two, every=True
+        )
+        == "target_work_applicability_unproved"
     )
 
-    fields = _preview(report)
 
-    assert all(value[0] != "projected" for value in fields.values())
-    assert all(
-        value[1]
-        not in {
-            "target_work_contradicted",
-            "source_translation_or_adaptation",
-            "book_part_or_excerpt",
+def _populated(case: str) -> MetadataReport:
+    """The reports main's outcomes were taken from (below), by case name."""
+    medium, _, name = case.partition("-")
+    if name in {"alone", "failed_lookup", "omnibus_title", "prologue_title"}:
+        if medium == "audiobook":
+            title = "Synthetic Journey: Prologue" if name == "prologue_title" else None
+            return (
+                _audiobook(populated=True)
+                if title is None
+                else _audiobook(populated=True, target_title=title)
+            )
+        return _ebook(
+            _candidate("catalogue"),
+            populated=True,
+            failed_lookup=name == "failed_lookup",
+            title={
+                "omnibus_title": "Slough House Omnibus",
+                "prologue_title": "Real Tigers: Prologue",
+            }.get(name, _TITLE),
+        )
+    other = _other(
+        medium,
+        **{  # type: ignore[arg-type]
+            "contradicting": {"title": "Different Book", "author": "Other Author"},
+            "agreeing_unprovable": {},
+            "translation": {"role": "translator"},
+            "other_language": {"language": "fr"},
+            "different_series": {"series": ("Other Series", "2")},
+            "different_genres": {"genres": ("Romance",)},
+            "author_series": {
+                "series": (
+                    "Mick Herron Books"
+                    if medium == "ebook"
+                    else "Example Author Books",
+                    "1",
+                )
+            },
+        }[name],
+    )
+    if medium == "ebook":
+        return _ebook(
+            _candidate("catalogue"),
+            other,
+            populated=True,
+            language="en" if name == "other_language" else None,
+        )
+    return _audiobook(other, populated=True)
+
+
+_POPULATED_OPTIONS = {
+    "fill": {
+        "description_fill": "safe_plain_text",
+        "genres": "fill_empty",
+        "series": "source_order",
+    },
+    "add": {
+        "description_fill": "replace_safe_plain_text",
+        "genres": "add",
+        "series": "all_qualified",
+    },
+    "replace": {
+        "description_fill": "replace_safe_plain_text",
+        "genres": "replace",
+        "series": "primary_narrative",
+    },
+}
+# Taken from the base commit's own code (main ab181e3) over the same reports
+# and options: (outcome, reason, desired value) for series, description and
+# genres. The source references matched too.
+_MAINS_POPULATED_OUTCOMES = {
+    "audiobook-agreeing_unprovable:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-agreeing_unprovable:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-agreeing_unprovable:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "audiobook-alone:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-alone:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-alone:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "audiobook-author_series:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-author_series:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-author_series:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "audiobook-contradicting:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-contradicting:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-contradicting:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "audiobook-different_genres:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("abstain", "ambiguous_evidence", None),
+    ),
+    "audiobook-different_genres:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-different_genres:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("abstain", "ambiguous_evidence", None),
+    ),
+    "audiobook-different_series:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-different_series:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-different_series:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "audiobook-other_language:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-other_language:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-other_language:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "audiobook-prologue_title:add": (
+        ("abstain", "no_candidate", None),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("abstain", "no_candidate", None),
+    ),
+    "audiobook-prologue_title:fill": (
+        ("abstain", "no_candidate", None),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-prologue_title:replace": (
+        ("abstain", "no_candidate", None),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("abstain", "no_candidate", None),
+    ),
+    "audiobook-translation:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "audiobook-translation:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "audiobook-translation:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept as it is."),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-agreeing_unprovable:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-agreeing_unprovable:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-agreeing_unprovable:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-alone:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-alone:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-alone:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-author_series:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-author_series:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-author_series:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-contradicting:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-contradicting:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-contradicting:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-different_genres:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("abstain", "ambiguous_evidence", None),
+    ),
+    "ebook-different_genres:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-different_genres:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("abstain", "ambiguous_evidence", None),
+    ),
+    "ebook-different_series:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-different_series:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-different_series:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-failed_lookup:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-failed_lookup:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-failed_lookup:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-omnibus_title:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("abstain", "target_work_contradicted", None),
+    ),
+    "ebook-omnibus_title:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-omnibus_title:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("abstain", "target_work_contradicted", None),
+    ),
+    "ebook-other_language:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-other_language:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-other_language:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-prologue_title:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-prologue_title:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-prologue_title:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+    "ebook-translation:add": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Kept", "Mystery", "Thriller"]),
+    ),
+    "ebook-translation:fill": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("no_op", "target_preserved", "Kept."),
+        ("no_op", "target_preserved", ["Kept"]),
+    ),
+    "ebook-translation:replace": (
+        ("no_op", "target_preserved", [{"name": "Kept", "sequence": "1"}]),
+        ("abstain", "automatic_unqualified", None),
+        ("projected", None, ["Mystery", "Thriller"]),
+    ),
+}
+
+
+def _plain(value: object) -> object:
+    """A preview value as its JSON reads: tuples as lists."""
+    if isinstance(value, (list, tuple)):
+        return [_plain(member) for member in value]
+    if isinstance(value, dict):
+        return {key: _plain(member) for key, member in value.items()}
+    return value
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    tuple(
+        (case, tuple(list(value) for value in values))
+        for case, values in _MAINS_POPULATED_OUTCOMES.items()
+    ),
+    ids=str,
+)
+def test_a_populated_field_keeps_mains_rule(
+    case: str, expected: tuple[tuple[object, ...], ...]
+) -> None:
+    """Nothing the library holds is decided differently from main."""
+    name, _, label = case.partition(":")
+    report = _populated(name)
+    options = dict(MetadataPolicyProfile.builtin().options)
+    options.update(_POPULATED_OPTIONS[label])
+    destinations = dict(MetadataPolicyProfile.builtin().destinations)
+    destinations.update({field: "automatic" for field in _FIELDS})
+    policy = resolve_policy(
+        MetadataPolicyProfile.create("Populated", options, destinations),
+        report.target.library,
+    )
+    proposal = evaluate_report(report, policy.resolved_id, destinations)
+    fields = {
+        field.field: (field.outcome, field.reason, field.desired_value)
+        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        if field.field in _FIELDS
+    }
+
+    assert tuple(_plain(fields[field]) for field in _FIELDS) == expected
+
+
+# ------------------------------------------------------- the owner's link
+
+_DESTINATIONS = {
+    "series": TargetDestination.SERIES,
+    "description_fill": TargetDestination.DESCRIPTION,
+    "genres": TargetDestination.GENRES,
+}
+
+
+def _linked(*others: ProviderCandidate) -> MetadataReport:
+    """A work link whose anchor, not the book's own title, a record matches.
+
+    The catalogue record names the linked book, so only the anchor proves it
+    (`owner_link_anchor`); the link lane's own record is `owner_link`.
+    """
+    base = _ebook(
+        _candidate("catalogue", title=LINKED_TITLE, author=LINKED_AUTHOR),
+        *others,
+        title="Wrong Local Title",
+    )
+    kept = linked_candidate(
+        "open_library", "open-library-edition-1", "open-library-work-OL1W"
+    )
+    link = ProviderObservation(
+        "open_library",
+        ProviderStatus.CANDIDATES,
+        (),
+        (kept,),
+        ProviderQueryKind.LINK,
+        authority="open_library",
+        lanes=(
+            link_lane(
+                "open_library",
+                WORK_LINK.identity,
+                kept,
+                status=ProviderStatus.CANDIDATES,
+            ),
+        ),
+    )
+    return MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=tuple(
+            sorted((*base.providers, link), key=lambda value: value.provider)
+        ),
+        owner_link=OwnerLinkFacts(
+            "ebook",
+            "work",
+            "open_library",
+            WORK_LINK.identity,
+            "admitted",
+            anchor=(LINKED_TITLE, (LINKED_AUTHOR,)),
+        ),
+    )
+
+
+def _rich_fields(report: MetadataReport) -> dict[str, RichFieldPreview]:
+    options = dict(MetadataPolicyProfile.builtin().options)
+    options.update(
+        {
+            "description_fill": "safe_plain_text",
+            "genres": "fill_empty",
+            "series": "source_order",
         }
-        for value in fields.values()
     )
+    destinations = dict(MetadataPolicyProfile.builtin().destinations)
+    destinations.update({field: "automatic" for field in _FIELDS})
+    policy = resolve_policy(
+        MetadataPolicyProfile.create("Linked", options, destinations),
+        report.target.library,
+    )
+    proposal = evaluate_report(report, policy.resolved_id, destinations)
+    return {
+        field.field: field
+        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        if field.field in _FIELDS
+    }
+
+
+_AGREEING_BESIDE_THE_LINK = _candidate(
+    "other-0", title=LINKED_TITLE, author=LINKED_AUTHOR, isbn=False
+)
+
+
+@pytest.mark.parametrize(
+    "others", ((), (_AGREEING_BESIDE_THE_LINK,)), ids=("alone", "beside_agreeing")
+)
+def test_a_value_only_the_owners_link_proves_is_left_to_the_link_gate(
+    others: tuple[ProviderCandidate, ...],
+) -> None:
+    """Review 1, B1: an agreeing unprovable record no longer lets it through.
+
+    The fill cites only the records that prove it, all reached through the
+    link, so the gate withholds it with ADR-0092's would-admit note and the
+    owner is offered it. Before the fix, the series and genres cited the
+    agreeing record too, so the gate let them be decided automatically.
+    """
+    report = _linked(*others)
+    reached = {
+        claim.reference
+        for provider in report.providers
+        for candidate in provider.candidates
+        if owner_link_reached(report, provider, candidate) is not None
+        for claim in candidate.claims
+    }
+    unreached = {
+        claim.reference
+        for provider in report.providers
+        for candidate in provider.candidates
+        if owner_link_reached(report, provider, candidate) is None
+        for claim in candidate.claims
+    }
+
+    for name, field in _rich_fields(report).items():
+        assert field.outcome == "projected", name
+        assert set(field.source_evidence_references) <= reached, name
+        assert not set(field.source_evidence_references) & unreached, name
+        gate = owner_link_only(
+            report,
+            field.source_evidence_references,
+            _DESTINATIONS[name],
+            field.desired_value,
+            field.current_value,
+        )
+        assert gate, name
+        outcome = _rich_field_outcome(
+            field,
+            category=name,
+            destination=_DESTINATIONS[name].value,
+            policy_destination="automatic",
+            proposal_id="review_proposal_" + "c" * 64,
+            catalogue_sha256="d" * 64,
+            link_only=gate,
+        )
+        assert (outcome.disposition, outcome.reason_code) == (
+            "abstention",
+            "owner_link_unqualified",
+        ), name
+        assert outcome.candidate_id is None
+        assert outcome.to_data()["would_admit"] == {
+            "alternative_reference": field.source_candidate_id,
+            "rule": OWNER_LINK_WOULD_ADMIT_RULE,
+        }
+
+
+@pytest.mark.parametrize("field", ("series", "description", "genres"))
+@pytest.mark.parametrize(
+    "others", ((), (_AGREEING_BESIDE_THE_LINK,)), ids=("alone", "beside_agreeing")
+)
+def test_a_record_only_the_link_reached_proves_nothing_by_itself(
+    field: str, others: tuple[ProviderCandidate, ...]
+) -> None:
+    """Review 1, B1, the second layer: the check itself names the link."""
+    report = _linked(*others)
+    records = tuple(
+        (provider, candidate)
+        for provider in report.providers
+        for candidate in provider.candidates
+        if provider.provider != "open_library"
+    )
+    offered = (TargetSeries(*_SERIES),) if field == "series" else ()
+
+    assert (
+        proven_record_refusal(report, records, field, offered=offered)  # type: ignore[arg-type]
+        == OWNER_LINK_ONLY
+    )
+
+
+def test_the_adviser_still_reads_a_description_only_the_link_proves() -> None:
+    """As on main: advice only suggests, and is never applied beside the link."""
+    report = _linked(_AGREEING_BESIDE_THE_LINK)
+
+    projected = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
+
+    assert projected.descriptions == (_DESCRIPTION,)
+    # `admit_by_automatic_policy` applies nothing beside such a record.
+    assert owner_link_records(report)
 
 
 # ----------------------------------------------------------- the adviser
@@ -786,6 +1546,77 @@ def test_the_adviser_reads_nothing_new_beside_a_held_description() -> None:
 
 
 # ------------------------------------------------------ the function itself
+
+
+def _mains_adviser_texts(report: MetadataReport) -> tuple[str, ...]:
+    """Main's adviser input: every text a strictly proven record states."""
+    return tuple(
+        sorted(
+            {
+                claim.value
+                for provider in report.providers
+                for candidate in provider.candidates
+                if provider_candidate_represents_target_work(
+                    report, provider, candidate
+                )
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.DESCRIPTION
+                and claim.scope is ClaimScope.WORK
+                and claim.state is FieldState.VALID
+                and type(claim.value) is str
+            }
+        )
+    )
+
+
+_ADVISER_UNCHANGED = {
+    "one_proven": lambda: _ebook(_candidate("catalogue")),
+    "agreeing": lambda: _ebook(_candidate("catalogue"), _candidate("other-0")),
+    "other_text": lambda: _ebook(
+        _candidate("catalogue"),
+        _candidate("other-0", description="Another description of some length."),
+    ),
+    "linked": lambda: _linked(_AGREEING_BESIDE_THE_LINK),
+    "audiobook": lambda: _audiobook(_audio_record("other-0")),
+}
+_ADVISER_REFUSED = {
+    "translation": lambda: _ebook(
+        _candidate("catalogue"), _candidate("other-0", role="translator")
+    ),
+    "language": lambda: _ebook(
+        _candidate("catalogue"), _candidate("other-0", language="fr"), language="en"
+    ),
+    "contradiction": lambda: _ebook(
+        _candidate("catalogue"),
+        _candidate("other-0", title="Different Book", author="Other Author"),
+    ),
+    "failed_lookup": lambda: _ebook(_candidate("catalogue"), failed_lookup=True),
+}
+
+
+@pytest.mark.parametrize("case", tuple(_ADVISER_UNCHANGED))
+def test_the_adviser_request_is_mains_where_the_rule_refuses_nothing(
+    case: str,
+) -> None:
+    """Review 1, m5: the request digest an owner's chosen description is
+    carried by (ADR-0108, step 5) does not move for these empty fields."""
+    report = _ADVISER_UNCHANGED[case]()
+
+    projected = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
+
+    assert projected.descriptions == _mains_adviser_texts(report) != ()
+
+
+@pytest.mark.parametrize("case", tuple(_ADVISER_REFUSED))
+def test_the_adviser_has_nothing_to_advise_where_the_rule_refuses(case: str) -> None:
+    """Review 1, m5, the documented consequence: main advised here; now the
+    report asks no description question, so a chosen description recorded on
+    an earlier case is not carried and the record still holds the field."""
+    report = _ADVISER_REFUSED[case]()
+
+    assert _mains_adviser_texts(report) == (_DESCRIPTION,)
+    with pytest.raises(ValueError):
+        DescriptionAdviceInput.from_report(report, DescriptionPreferences())
 
 
 def test_the_function_needs_a_cited_record() -> None:

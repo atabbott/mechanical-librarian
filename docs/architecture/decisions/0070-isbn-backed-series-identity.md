@@ -94,6 +94,12 @@ whether the records a value cites may fill it automatically:
    Descriptions, genres and the description adviser's input use this proof
    too. Rule 2 of #1311 (#2250) widens the title and creator comparison inside
    this one predicate (`record_proves_book`) and changes nothing else here.
+   A record that reached the report only through the owner's link or its
+   anchor (`owner_link_reached`, #1477) proves nothing by itself. A value
+   only such records prove cites only them, so the owner-link gate withholds
+   it with its would-admit note and offers it, as before; the adviser still
+   reads its text, since advice beside such a record is never applied
+   automatically.
 3. A failed lookup the value depends on still abstains, as for series before.
 4. Whatever the records prove, it refuses, in this order: a translation or an
    adaptation; a record in a language other than the book's known one (an
@@ -101,9 +107,15 @@ whether the records a value cites may fill it automatically:
    record out); a prologue, excerpt, sample or part; for a series, a title
    naming several books offered one book's position, and a single series
    whose name holds one of the book's or the record's authors. Each is read
-   from closed word lists and roles. A case that none of them names is not
-   detected, and the PR says so.
-5. A list of several series keeps this ADR's every-record rule until #987
+   from closed word lists and roles. A translator or adapter role counts at
+   any scope, and so does a translation statement, which is wider than the
+   work-identity veto (WORK-scope roles only): an English edition of a
+   translated novel that names its translator loses an empty fill, by
+   choice, since it fails closed. "Part" heading a hyphenated word ("Part-Time")
+   is not a part. A case that none of them names is not detected, and the PR
+   says so.
+5. A list of several series keeps this ADR's every-record rule, with the
+   strict proof and never a Book matching level's admission, until #987
    decides how several series are written. A field that holds a value keeps
    the rules above unchanged, and so do tags.
 
