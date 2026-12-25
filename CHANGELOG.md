@@ -1720,6 +1720,11 @@ brackets are GitHub issues.
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
+- The container's health check now allows a start 10 minutes before it can be
+  reported unhealthy, up from 1 minute: a start checks the whole database, and
+  on a large library a normal start was reported unhealthy part-way through. A
+  container that shows the waiting page is `starting` for those 10 minutes
+  (#2492).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
