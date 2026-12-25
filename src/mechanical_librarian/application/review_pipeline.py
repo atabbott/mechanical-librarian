@@ -506,7 +506,6 @@ def inspection_failure_code(outcome: EpubInspectionOutcome) -> str:
         EpubInspectionOutcome.INVALID_REFERENCE,
         EpubInspectionOutcome.MALFORMED,
         EpubInspectionOutcome.RESOURCE_LIMIT,
-        EpubInspectionOutcome.TIMEOUT,
         EpubInspectionOutcome.CANCELLATION,
     }:
         return "parser_refused"
@@ -515,6 +514,9 @@ def inspection_failure_code(outcome: EpubInspectionOutcome) -> str:
         EpubInspectionOutcome.INVALID_CONFIGURATION,
         EpubInspectionOutcome.CHILD_FAILURE,
         EpubInspectionOutcome.INTERNAL_FAILURE,
+        # A busy machine runs out of time on a file it reads another day, so
+        # replacing the file is not the remedy (#2573).
+        EpubInspectionOutcome.TIMEOUT,
     }:
         return "internal_failure"
     raise ReviewPipelineError("state")
@@ -543,7 +545,6 @@ def audio_inspection_failure_code(outcome: AudioInspectionOutcome) -> str:
         AudioInspectionOutcome.MALFORMED,
         AudioInspectionOutcome.PROBE_FAILURE,
         AudioInspectionOutcome.RESOURCE_LIMIT,
-        AudioInspectionOutcome.TIMEOUT,
         AudioInspectionOutcome.CANCELLATION,
     }:
         return "parser_refused"
@@ -551,6 +552,8 @@ def audio_inspection_failure_code(outcome: AudioInspectionOutcome) -> str:
         AudioInspectionOutcome.INVALID_CONFIGURATION,
         AudioInspectionOutcome.CHILD_FAILURE,
         AudioInspectionOutcome.INTERNAL_FAILURE,
+        # As for an EPUB: the machine, not the file (#2573).
+        AudioInspectionOutcome.TIMEOUT,
     }:
         return "internal_failure"
     raise ReviewPipelineError("state")

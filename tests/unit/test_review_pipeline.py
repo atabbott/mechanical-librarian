@@ -105,6 +105,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationSupervisor,
     TargetConnectionCondition,
     audio_inspection_failure_code,
+    inspection_failure_code,
     pipeline_scan_id,
 )
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
@@ -12689,7 +12690,7 @@ def test_shutdown_deadline_retains_active_worker_and_durable_claim() -> None:
         (AudioInspectionOutcome.MALFORMED, "parser_refused"),
         (AudioInspectionOutcome.PROBE_FAILURE, "parser_refused"),
         (AudioInspectionOutcome.RESOURCE_LIMIT, "parser_refused"),
-        (AudioInspectionOutcome.TIMEOUT, "parser_refused"),
+        (AudioInspectionOutcome.TIMEOUT, "internal_failure"),
         (AudioInspectionOutcome.CANCELLATION, "parser_refused"),
         (AudioInspectionOutcome.INVALID_CONFIGURATION, "internal_failure"),
         (AudioInspectionOutcome.CHILD_FAILURE, "internal_failure"),
@@ -12705,6 +12706,12 @@ def test_every_audio_inspection_outcome_reaches_the_owner_with_a_name(
     three different things to an owner, and each has to say which it was.
     """
     assert audio_inspection_failure_code(outcome) == code
+
+
+def test_an_epub_that_ran_out_of_time_is_not_called_too_complex() -> None:
+    """As for an audiobook: a busy machine is not the file's doing (#2573)."""
+    code = inspection_failure_code(EpubInspectionOutcome.TIMEOUT)
+    assert code == "internal_failure"
 
 
 def test_the_audio_outcome_vocabulary_is_exactly_what_the_mapping_answers() -> None:
