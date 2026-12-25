@@ -181,6 +181,7 @@ def test_description_advice_never_reads_a_level_admitted_synopsis() -> None:
 
 _SOURCES = (
     "A story set in Paris. More at https://example.com/book (the publisher).",
+    "Ein wunder\u00adbares Buch \u2764\ufe0f.",
     "Write to Jane.Doe@example.org, or see [the site](https://example.com/).",
     "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u062a\u0627\u0628",
 )
@@ -232,6 +233,25 @@ _SOURCES = (
         ("Version 1.2.3 is out. Vol. 2.", False),
         ("a." * 8192, False),
         ("a-" * 8192, False),
+        ("Visit evil\u00ad.com today.", True),
+        ("Visit evil\ufe0f.com today.", True),
+        ("Visit evil.\u200dcom today.", True),
+        ("Ein wunder\u00adbares Buch \u2764\ufe0f.", False),
+        ("Visit \u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444", True),
+        ("Write to x@\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444", True),
+        ("[see [here]](javascript:x)", True),
+        ("[a](javascript:f(g(1)))", True),
+        ("> [1]: javascript:x", True),
+        ("- [1]: /x", True),
+        ("Visit evil.com@ now", True),
+        ("Visit a.-evil.com- now", True),
+        ("a--" * 5461, False),
+        ("a__" * 5461, False),
+        ("a-_" * 5461, False),
+        ("a--b." * 3276, False),
+        ("](" * 8192, True),
+        ("]:" * 8192, True),
+        ("a@" * 8192, False),
     ],
     ids=[
         "plain",
@@ -277,6 +297,25 @@ _SOURCES = (
         "version_and_volume",
         "long_run_of_labels",
         "long_run_of_hyphens",
+        "sourced_soft_hyphen_splitting_a_domain",
+        "sourced_variation_selector_splitting_a_domain",
+        "sourced_joiner_splitting_a_domain",
+        "sourced_invisible_characters",
+        "cyrillic_domain",
+        "cyrillic_email",
+        "markdown_link_text_with_brackets",
+        "markdown_destination_with_nested_parentheses",
+        "link_definition_in_a_quote",
+        "link_definition_in_a_list",
+        "domain_before_a_lone_at_sign",
+        "domain_between_hyphens",
+        "long_run_of_double_hyphens",
+        "long_run_of_double_underscores",
+        "long_run_of_hyphen_underscores",
+        "long_run_of_hyphenated_labels",
+        "long_run_of_link_openings",
+        "long_run_of_definition_openings",
+        "long_run_of_at_signs",
     ],
 )
 def test_rewrite_addresses_and_invisible_characters_need_a_source(
@@ -285,6 +324,19 @@ def test_rewrite_addresses_and_invisible_characters_need_a_source(
     """#2771: a link, an address or an invisible character counts only when a
     source description holds it whole."""
     assert adds_unsourced_address(text, _SOURCES) is adds
+
+
+def test_reading_addresses_takes_linear_time() -> None:
+    """The longest description, in the shapes that once took seconds, reads
+    in well under a second each (#2771, review rounds 1 and 2)."""
+    import time
+
+    shapes = ("a.", "a-", "a.b-", "a--", "a__", "a-_", "a--b.", "](", "]:", "a@")
+    started = time.perf_counter()
+    for shape in shapes:
+        text = (shape * (16_384 // len(shape)))[:16_384]
+        adds_unsourced_address(text, (text[:4096],) * 4)
+    assert time.perf_counter() - started < 2
 
 
 def test_no_sources_hold_nothing() -> None:

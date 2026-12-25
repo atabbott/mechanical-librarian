@@ -172,32 +172,38 @@ def automatic_description_floor_met(text: str) -> bool:
     )
 
 
-# What in a rewrite can send its reader elsewhere: a Markdown link or link
-# definition, a web address with a scheme or `www.`, an email address, an IP
-# address and a bare domain such as `example.com`, with any path after it
-# (#2771). A domain ends in ASCII letters, so sentences in scripts without
-# spaces never read as one. Each pattern starts only where the one before it
-# could not have, so a long run of letters and dots is read in linear time.
-_ADDRESSES = (
-    re.compile(r"\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)"),
-    re.compile(r"^[ \t]*\[[^\[\]\n]+\]:[ \t]*\S+", re.MULTILINE),
-    re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*://\S+", re.IGNORECASE),
-    re.compile(r"(?<![^\W_])www\.\S+", re.IGNORECASE),
-    re.compile(
-        r"(?<![\w.%+\-])[\w.%+\-]+@(?:[^\W_][\w\-]*\.)+[a-z]{2,63}", re.IGNORECASE
-    ),
-    re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)(?::\d+)?(?:/\S*)?"),
-    re.compile(
-        r"(?<![^\W_])(?<![^\W_][.\-@_])(?:[^\W_](?:[\w\-]*[^\W_])?\.)+[a-z]{2,63}"
-        r"(?![^\W_]|@)(?::\d+)?(?:/\S*)?",
-        re.IGNORECASE,
-    ),
+# What in a rewrite can send its reader elsewhere (#2771): a domain or IP
+# address, wherever it stands; an email address; a scheme such as `https:`
+# or `javascript:`; and a Markdown link's or link definition's destination.
+# The text is read in one pass over its runs of word characters, dots and
+# hyphens, so no input takes longer than linear time to read.
+_RUNS = re.compile(r"[\w.\-]+")
+_SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*(?=://)")
+_BARE_SCHEMES = re.compile(
+    r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
 )
-# Punctuation that ends the sentence an address stands in, not the address.
-_ADDRESS_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
+_LINK_OPENINGS = ("](", "]:")
+_DESTINATION = re.compile(r"[ \t]*(\S*)")
+# Punctuation that ends the sentence or link a destination stands in.
+_DESTINATION_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
 # Full stops a browser reads as the dot between a domain's labels; NFKC has
 # already turned the full-width and half-width ones into these two.
 _LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": "."})
+_LABEL = re.compile(r"[^\W_](?:[\w\-]{0,61}[^\W_])?")
+# Scripts written without spaces between words: a domain never ends in their
+# letters, so a sentence that ends in one and runs on is not read as one.
+_UNSPACED_SCRIPTS = (
+    "CJK",
+    "HIRAGANA",
+    "KATAKANA",
+    "HANGUL",
+    "THAI",
+    "LAO",
+    "KHMER",
+    "MYANMAR",
+    "TIBETAN",
+    "YI ",
+)
 
 
 def _readings(text: str) -> tuple[str, ...]:
@@ -211,36 +217,99 @@ def _readings(text: str) -> tuple[str, ...]:
 
 
 def _shown(text: str) -> str:
-    """`text` as an address in it reads: NFKC, with every full stop a
-    browser takes for a dot read as one."""
-    return unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS)
+    """`text` as an address in it reads: NFKC, casefolded, with every full
+    stop a browser takes for a dot read as one and every invisible character
+    left out, so none can split an address the text still shows."""
+    folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
+    return "".join(
+        character for character in folded if not invisible_character(character)
+    )
+
+
+def _top_level(label: str) -> bool:
+    return (
+        2 <= len(label) <= 63
+        and label.isalpha()
+        and not any(
+            unicodedata.name(character, "").startswith(_UNSPACED_SCRIPTS)
+            for character in label
+        )
+    )
+
+
+def _hosts(run: str) -> tuple[list[str], bool]:
+    """The domains and IP addresses in one run of word characters, dots and
+    hyphens, and whether the first starts the run. Hyphens or underscores at
+    a label's edge end a name there, so `a.-evil.com-` holds `evil.com`."""
+    found: list[str] = []
+    chain: list[str] = []
+    starts = False
+    chain_at = 0
+
+    def close() -> None:
+        nonlocal starts, chain
+        if len(chain) == 4 and all(
+            label.isdigit() and len(label) <= 3 and int(label) <= 255 for label in chain
+        ):
+            host = ".".join(chain)
+        else:
+            ends = max(
+                (at for at, label in enumerate(chain) if at and _top_level(label)),
+                default=0,
+            )
+            host = ".".join(chain[: ends + 1]) if ends else ""
+        if host:
+            starts = starts or (not found and chain_at == 0)
+            found.append(host)
+        chain = []
+
+    for at, label in enumerate(run.split(".")):
+        trimmed = label.strip("-_")
+        if not _LABEL.fullmatch(trimmed):
+            close()
+            continue
+        leading = trimmed != label.rstrip("-_")
+        if leading or not chain:
+            close()
+            # A name after a hyphen or underscore does not start the run.
+            chain_at = -1 if leading else at
+        chain.append(trimmed)
+        if trimmed != label.lstrip("-_"):
+            close()
+    close()
+    return found, starts
 
 
 def _addresses(text: str) -> set[str]:
     found: set[str] = set()
     for reading in _readings(text):
         shown = _shown(reading)
-        for pattern in _ADDRESSES:
-            for match in pattern.finditer(shown):
-                address = match.group().strip().casefold()
-                if not address.startswith("["):
-                    address = address.rstrip(_ADDRESS_TRAIL)
-                if address:
-                    found.add(address)
+        runs = list(_RUNS.finditer(shown))
+        for index, match in enumerate(runs):
+            hosts, _ = _hosts(match.group())
+            following = runs[index + 1] if index + 1 < len(runs) else None
+            if (
+                following is not None
+                and following.start() == match.end() + 1
+                and shown[match.end()] == "@"
+            ):
+                domains, starts = _hosts(following.group())
+                if starts:
+                    found.add(match.group().strip(".-") + "@" + domains[0])
+                    continue
+            found.update(hosts)
+        found.update(_SCHEMES.findall(shown))
+        found.update(_BARE_SCHEMES.findall(shown))
+        for opening in _LINK_OPENINGS:
+            at = shown.find(opening)
+            while at != -1:
+                # A link inside a destination is part of it, so the search
+                # goes on after the destination and reads each character once.
+                destination = _DESTINATION.match(shown, at + 2)
+                assert destination is not None
+                found.add(opening + destination.group(1).rstrip(_DESTINATION_TRAIL))
+                at = shown.find(opening, max(destination.end(), at + 2))
     return found
-
-
-def _sourced_address(address: str, sources: tuple[str, ...]) -> bool:
-    """Whether a source states `address` whole: not as part of a longer
-    name, so `evil.com` is not found in `devil.com` or `evil.com.example`."""
-    if address.startswith("["):
-        return any(address in source for source in sources)
-    pattern = re.compile(
-        r"(?<![^\W_])(?<![^\W_][.\-_])"
-        + re.escape(address)
-        + r"(?![^\W_]|[.\-@_][^\W_])"
-    )
-    return any(pattern.search(source) for source in sources)
 
 
 def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
@@ -248,22 +317,30 @@ def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
     that none of the source descriptions it was made from holds (#2771).
 
     Automatic never writes such a rewrite; the owner can still choose it.
-    The link and address forms are `_ADDRESSES`, compared without regard to
-    case; an invisible character is a format character or another that shows
-    nothing, such as a zero-width space or joiner, compared exactly. Text
-    and sources are read as stated and with references decoded.
+    Addresses are read by `_addresses`, regardless of case, width and the
+    invisible characters around them; an invisible character is a format
+    character or another that shows nothing, such as a zero-width space or
+    joiner, compared exactly. Text and sources are read as stated and with
+    references decoded.
     """
-    readings = tuple(reading for source in sources for reading in _readings(source))
-    folded = tuple(_shown(reading).casefold() for reading in readings)
+    stated = tuple(sources)
     invisible = {
         character
         for reading in _readings(text)
         for character in reading
         if invisible_character(character)
     }
-    return any(
-        not any(character in reading for reading in readings) for character in invisible
-    ) or any(not _sourced_address(address, folded) for address in _addresses(text))
+    if invisible and not invisible <= {
+        character
+        for source in stated
+        for reading in _readings(source)
+        for character in reading
+    }:
+        return True
+    added = _addresses(text)
+    if not added:
+        return False
+    return not added <= set().union(*(_addresses(source) for source in stated))
 
 
 DESCRIPTION_OUTPUT_SCHEMA = description_document(
