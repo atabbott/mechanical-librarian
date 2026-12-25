@@ -268,14 +268,16 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                 "SELECT count(*) FROM cover_taste_builds WHERE trigger='cadence' AND day=?",
                 (_day(now),),
             ).fetchone()[0]
-            # S9: kept rules that leave no rule or word to write make a
-            # cadence build pointless, though it would still cost a request.
+            # S9: kept rules that leave no rule, word or character to write
+            # make a cadence build pointless, though it would still cost a
+            # request.
             budget = taste_budget(tuple(rule.text for rule in self._newest()[1]))
             if (
                 (last is not None and last[0] in {"requested", "running"})
                 or scheduled >= TASTE_SCHEDULED_BUILDS_PER_DAY
                 or budget["rules"] <= 0
                 or budget["words"] <= 0
+                or budget["characters"] <= 0
             ):
                 transaction.commit()
                 return False
@@ -487,6 +489,11 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                     removed,
                     built,
                 )
+                # A profile with no rules could never be judged by, since a
+                # verdict cites 1 to 3 of them: it is refused like any other
+                # unusable output, and the version in use stays (ADR-0095).
+                if not profile.rules:
+                    raise CoverTasteError("taste profile has no rules")
             except CoverTasteError:
                 self._connection.execute(
                     "UPDATE cover_taste_builds SET state='failed',failure=?,"

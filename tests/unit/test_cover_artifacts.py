@@ -391,6 +391,29 @@ def test_the_flat_grey_regression_holds_through_the_decoder() -> None:
     assert flat(11) == flat(12)
 
 
+def test_the_difference_hash_sets_a_bit_where_the_left_sample_is_brighter() -> None:
+    """#2534: the near-duplicate study measured the same-art dHash bound with
+    the product's own definition, a bit where a sample is brighter than its
+    right neighbour, not imagehash's, which is the opposite. A falling
+    gradient sets every bit, a rising one and a flat grey none."""
+    from mechanical_librarian.adapters.cover_measures import difference_hash
+
+    def gradient(rising: bool) -> Image.Image:
+        image = Image.new("L", (320, 480))
+        image.putdata(
+            [
+                (x if rising else 319 - x) * 255 // 319
+                for _y in range(480)
+                for x in range(320)
+            ]
+        )
+        return image
+
+    assert difference_hash(gradient(rising=False)) == "f" * 16
+    assert difference_hash(gradient(rising=True)) == "0" * 16
+    assert difference_hash(Image.new("RGB", (320, 480), (128, 128, 128))) == "0" * 16
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_the_perceptual_hash_matches_imagehash_on_ordinary_images(seed: int) -> None:
     """The stabilised transform keeps imagehash's bits, which the study used."""

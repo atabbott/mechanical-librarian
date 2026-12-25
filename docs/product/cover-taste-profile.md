@@ -166,7 +166,8 @@ A rebuild keeps your rules and edited rules word for word, ahead of the
 model's in each section, and the model is asked not to repeat, reword or
 contradict them. It does not write again a rule you removed or the wording you
 replaced: such a repeat is left out. While your rules leave no room for
-another rule or word, no rebuild is scheduled; Try again still asks for one.
+another rule, word or character, no rebuild is scheduled; Try again still
+asks for one.
 
 ## Settings
 

@@ -871,7 +871,9 @@ def test_description_text_model_needs_pricing_without_changing_cover_capability(
         "mistralai/mistral-small-2603",
     ),
 )
-@pytest.mark.parametrize("result_kind", ("valid", "invented", "wrong_model", "fenced"))
+@pytest.mark.parametrize(
+    "result_kind", ("valid", "invented", "wrong_model", "fenced", "duplicate_keys")
+)
 def test_real_cover_producer_admission_http_and_strict_observer(model, result_kind):
     from mechanical_librarian.application.cover_observation import (
         OUTPUT_SCHEMA_VERSION,
@@ -912,6 +914,15 @@ def test_real_cover_producer_admission_http_and_strict_observer(model, result_ki
         content = json.dumps(result)
         if result_kind == "fenced":
             content = "```json\n" + content + "\n```"
+        if result_kind == "duplicate_keys":
+            # #2535: an invented picture first, then the valid observations;
+            # the repeated member is refused, never resolved to the last one.
+            content = (
+                '{"observations":[{"candidate_reference":"cover_ref_'
+                + "0" * 64
+                + '"}],'
+                + content[1:]
+            )
         return httpx.Response(
             200,
             json={
@@ -933,13 +944,17 @@ def test_real_cover_producer_admission_http_and_strict_observer(model, result_ki
             )
             assert len(json.loads(report.document)["observations"]) == 2
         else:
-            with pytest.raises((ValueError, OpenRouterReviewerError)):
+            with pytest.raises((ValueError, OpenRouterReviewerError)) as refused:
                 observe_cover_packet(
                     openrouter_cover_profile(model),
                     packet.document.encode(),
                     images,
                     reviewer.run,
                 )
+            if result_kind == "duplicate_keys":
+                # Refused by the adapter's parse, not later by admission.
+                assert isinstance(refused.value, OpenRouterReviewerError)
+                assert refused.value.code == "malformed_response"
     finally:
         reviewer.close()
     assert len(posted) == 1

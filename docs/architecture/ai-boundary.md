@@ -86,11 +86,12 @@ observation, decision or write.
 
 - **Inputs.** Up to 50 recorded choices, each with up to 4 previews and at
   most 100 images per request. A choice whose preview bytes are missing is
-  dropped, never sent partly. The packet also carries `kept`, the owner's and
-  edited rules of the newest version (section and text, at most 40);
-  `left_out`, the texts the owner removed or replaced (at most 100 and 16,384
-  code points); and `budget`, the rules, words and characters the kept rules
-  leave. Owner text is a model input here: each text passes the owner-text
+  dropped, never sent partly; when fewer than 25 choices are left, nothing is
+  sent or counted and the build ends `unavailable`. The packet also carries
+  `kept`, the owner's and edited rules of the newest version (section and
+  text, at most 40); `left_out`, the texts the owner removed or replaced (at
+  most 100 and 16,384 code points); and `budget`, the rules, words and
+  characters the kept rules leave. Owner text is a model input here: each text passes the owner-text
   rule within 400 code points, and the instruction says rule text is data.
 - **Closed facts per image.** The original's decoded width and height (each
   1–8,192, area at most 16,777,216); shape `fits` or `wrong_shape` against the
@@ -113,9 +114,9 @@ observation, decision or write.
   owner's and edited rules stay word for word, ahead of the model's in each
   section, and a model rule whose key (NFKC, case-folded, without a trailing
   full stop) equals a kept or removed text is left out and counted. A merge
-  over a bound ends the build `invalid_output`, or `unknown_charge` without
-  usage, and keeps the version in use. No cadence build is scheduled while
-  the kept rules leave no rule or word.
+  over a bound or with no rule ends the build `invalid_output`, or
+  `unknown_charge` without usage, and keeps the version in use. No cadence
+  build is scheduled while the kept rules leave no rule, word or character.
 - **Ceilings.** One build at a time and at most 4 scheduled a UTC day. Each
   request is counted durably before dispatch against
   `cover_taste_build_daily_requests`. A timeout after sending or a reply
