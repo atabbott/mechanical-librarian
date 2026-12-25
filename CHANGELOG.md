@@ -753,6 +753,11 @@ brackets are GitHub issues.
   title or author search and 25 works a page; All's wall of 50 covers sits
   beside it. Switched opens one switch at a time beside its list, with Show
   under the search. Previous and Next replace Show more covers (#2194).
+- Tooling: two workbench scripts check your library's correctness on a
+  random sample of works. One writes a private sheet that shows 50 works one
+  at a time, each field's value with Right, Wrong or Not sure, and times each
+  work. The other reads the labels it saves and prints each field's share
+  right with a 95% range, and the time a work took (#2778).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
