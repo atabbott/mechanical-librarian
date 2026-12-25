@@ -366,6 +366,11 @@ _WAITING_STAMP_SQL = (
 # revokes the authority, and a later report admits a new case (#1430). It
 # counts a write that stopped trying, or whose description formatting can't be
 # written, the same way (#2245).
+# Stops nothing plans again as they stand, so status reads them as history
+# (#2608). A consent stop released its decision, which a later grant plans
+# again (#2245).
+_CLOSED_FAILURES = ("consent", "dependency", "not_applied", "restart_readback")
+
 _OWNER_ACTION_FAILURES = (
     "target_changed",
     "third_value",
@@ -8037,9 +8042,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
                 + " AND (state!='stale' OR ("
                 + _STOPPED_WRITE_CURRENT_SQL
-                # A consent stop released its decision, which a later grant
-                # plans again: the stop is history (#2245).
-                + " AND json_extract(document,'$.failure')!='consent'"
+                # Left out here so that history never fills the read's limit.
+                + " AND json_extract(document,'$.failure') NOT IN "
+                + repr(_CLOSED_FAILURES)
                 + " AND NOT ("
                 + _STOPPED_FOR_OWNER_SQL
                 + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"

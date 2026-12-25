@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mechanical_librarian.adapters.persistence import regeneration
 from mechanical_librarian.application.field_effects import TargetEffectResult
 from mechanical_librarian.application.operations import (
@@ -86,18 +88,19 @@ def _title_causes(effects: _EffectEnvironment) -> set[tuple[object, object]]:
     }
 
 
-def test_a_write_closed_unconfirmed_after_a_restart_is_not_planned_in_status(
-    effects: _EffectEnvironment,
+@pytest.mark.parametrize("failure", ["restart_readback", "dependency", "not_applied"])
+def test_a_write_closed_for_good_is_not_planned_in_status(
+    effects: _EffectEnvironment, failure: str
 ) -> None:
-    """A write whose outcome could not be confirmed after a restart closes
-    with `restart_readback`: nothing plans it again and its ledger row reads
-    "Prepared change closed". Status leaves it out as closed history instead
-    of listing it as planned work (#2608)."""
+    """A write that could not be confirmed after a restart, or closed on
+    another cause nothing retries, reads "Prepared change closed" in its ledger
+    row. Status leaves it out as closed history instead of listing it as
+    planned work (#2608)."""
     operation = _plan(effects, suffix="d")
     _current_case(effects, operation)
     assert ("healthy_activity", "planned") in _title_causes(effects)
     effects.repository.transition_field_effect(
-        operation.plan.plan_id, "planned", "stale", effects.clock(), "restart_readback"
+        operation.plan.plan_id, "planned", "stale", effects.clock(), failure
     )
     assert _title_causes(effects) == set()
 
