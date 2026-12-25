@@ -57,7 +57,7 @@ _VOLUME: Final = re.compile(
 # words and as `_loose` reads them.
 _SERIES_WORDS: Final = frozenset(
     "series serie serien seria serija serijal serisi dizisi reihe reeks sarja "
-    "sorozat серия серии σειρα סדרה سلسلة "
+    "sorozat серия серии серія поредица σειρα סדרה הסדרה سلسلة السلسلة "
     "cycle ciclo cyclus cyklus zyklus cykl ciklus цикл "
     "trilogy trilogie trilogien trilogin trilogia trilogija trylogia uclemesi "
     "трилогия τριλογια".split()
@@ -188,7 +188,7 @@ def leaves_only_the_series(
             return not (
                 _is_first(volume)
                 and _SERIES_LABEL.match(rest)
-                and named_within(candidate, rest)
+                and series == _loose(candidate)
             )
         if named or not (names or rest):
             return True
