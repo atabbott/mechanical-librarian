@@ -187,11 +187,16 @@ _PREPARATION_FOLDERS = (
 )
 
 
-def _own_file(path: Path) -> bool:
+def _present(path: Path) -> bool:
     try:
-        information = path.lstat()
-    except OSError:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    return True
+
+
+def _own_file(path: Path) -> bool:
+    information = path.lstat()
     return (
         stat.S_ISREG(information.st_mode)
         and not information.st_mode & 0o022
@@ -208,12 +213,15 @@ def _unfinished_preparation_start(data_path: Path) -> set[str]:
     left = {
         name
         for name in _PREPARATION_FOLDERS
-        if _private_directory(data_path / name)
+        if _present(data_path / name)
+        and _private_directory(data_path / name)
         and not any((data_path / name).iterdir())
     }
-    if _own_file(private / _RECOVERY):
+    if _present(private / _RECOVERY) and _own_file(private / _RECOVERY):
         left |= {
-            f"private/{name}" for name in _RECOVERY_NAMES if _own_file(private / name)
+            f"private/{name}"
+            for name in _RECOVERY_NAMES
+            if _present(private / name) and _own_file(private / name)
         }
     return left
 

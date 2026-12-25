@@ -1030,3 +1030,20 @@ def test_an_unreadable_folder_is_not_an_unrecognised_volume(
         _select(tmp_path)
     assert type(raised.value) is FirstBootError
     assert isinstance(raised.value.__cause__, PermissionError)
+
+
+def test_an_unreadable_preparation_folder_keeps_its_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _preparation_start(tmp_path)
+    listing = Path.iterdir
+
+    def iterdir(path: Path) -> Any:
+        if path == tmp_path / "artifacts":
+            raise PermissionError(13, "denied", str(path))
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(FirstBootError) as raised:
+        _select(tmp_path, resume=True)
+    assert isinstance(raised.value.__cause__, PermissionError)
