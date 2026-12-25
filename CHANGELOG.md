@@ -1376,6 +1376,11 @@ brackets are GitHub issues.
   as long as the source asked, up to a day, before it tries that source again;
   a retry already scheduled keeps its time. Other lookups still go to the
   source at its usual pace (#2432).
+- Once Google Books or Hardcover says its daily quota is spent, no more
+  lookups are sent to it until the quota renews. Before, preparation sent at
+  least one for every later book, or one every 100 seconds to Google Books,
+  and each was refused. Those lookups now wait for the reset. A restart or a
+  settings save asks the source again (#2652, #2662).
 - An item whose tag, genre, narrator or series name in Audiobookshelf holds an
   invisible character, such as the joiner inside some emoji or a soft hyphen,
   now gets its proposals. Before, it got none. The character is ignored only

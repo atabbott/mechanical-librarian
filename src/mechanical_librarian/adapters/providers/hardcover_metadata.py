@@ -24,6 +24,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    hold_spent_quota,
     retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
@@ -369,6 +370,7 @@ class HardcoverMetadataProvider(SchemaRejections):
             aggregate_ceiling_bytes=MAX_AGGREGATE_RESPONSE_BYTES,
         )
         self._name, self._client = name, client
+        self._pacer = pacer
         self._session = BoundedProviderSession(
             name,
             client,
@@ -543,10 +545,17 @@ class HardcoverMetadataProvider(SchemaRejections):
                 self._edition_covers(
                     observation, lookup, served, fan_out, audio_covers, deadline
                 )
+                attempts = self._session.attempt_records[attempts_before:]
                 diagnostics = owner_link_lane_diagnostics(
                     observation,
-                    provider_attempt_diagnostics(
-                        self._session.attempt_records[attempts_before:],
+                    # A lane the quota hold stopped sent nothing, so it states
+                    # no rate limit of its own beside the exact daily evidence
+                    # of the lane that met it (#2652).
+                    ()
+                    if not attempts
+                    and observation.status is ProviderStatus.RATE_LIMITED
+                    else provider_attempt_diagnostics(
+                        attempts,
                         status=observation.status.value,
                         incomplete_causes=self._session.incomplete_causes[
                             incomplete_causes_before:
@@ -1252,9 +1261,14 @@ class HardcoverMetadataProvider(SchemaRejections):
             },
             deadline=deadline,
             query_retry=query_retry,
-            classify=_classify,
+            classify=self._classify,
             read=_raw,
         )
+
+    def _classify(self, facts: ProviderResponseFacts) -> ProviderFailure:
+        failure = _classify(facts)
+        hold_spent_quota(self._pacer, failure)
+        return failure
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
@@ -1572,12 +1586,15 @@ def _hardcover_throttle(
     standing = headers.get("ratelimit")
     if standing is not None:
         entries = _rate_limit_standing(standing)
-        if entries is None or set(entries) != {"daily", "rate"}:
+        if entries is None or "daily" not in entries:
             return None
         daily = entries["daily"]
-        rate = entries["rate"]
         if daily["r"] == 0 and 1 <= daily["t"] <= 86_400:
             return "quota_exhausted", daily["t"]
+        # Hardcover leaves the plan's own entry out only once the day is spent.
+        rate = entries.get("rate")
+        if rate is None:
+            return None
         if daily["r"] > 0 and rate["r"] == 0 and 1 <= rate["t"] <= 60:
             return "burst_throttled", rate["t"]
         return None

@@ -41,6 +41,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderEvidence,
     ProviderEvidenceKind,
+    ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
@@ -1531,6 +1532,77 @@ def test_google_rate_limit_grammar_is_closed_and_records_exact_evidence(
         assert delay == record.delay_seconds
 
 
+def _limit(unit: object, kind: str = "ErrorInfo") -> dict[str, object]:
+    return {
+        "@type": f"type.googleapis.com/google.rpc.{kind}",
+        "reason": "RATE_LIMIT_EXCEEDED",
+        "metadata": {"service": "books.googleapis.com", "quota_unit": unit},
+    }
+
+
+_DAILY_LIMIT = _limit("1/d/{project}")
+
+
+@pytest.mark.parametrize(
+    ("reason", "details", "category"),
+    (
+        ("rateLimitExceeded", [_DAILY_LIMIT], "quota_exhausted"),
+        (
+            "rateLimitExceeded",
+            [_DAILY_LIMIT, {"@type": "type.googleapis.com/google.rpc.Help"}],
+            "quota_exhausted",
+        ),
+        ("rateLimitExceeded", [_limit("1/min/{project}")], "burst_throttled"),
+        (
+            "rateLimitExceeded",
+            [_DAILY_LIMIT, _limit("1/min/{project}")],
+            "burst_throttled",
+        ),
+        ("rateLimitExceeded", [_limit(None)], "burst_throttled"),
+        ("rateLimitExceeded", [_limit("1/d/{project}", "Help")], "burst_throttled"),
+        ("rateLimitExceeded", [{**_DAILY_LIMIT, "metadata": 7}], "burst_throttled"),
+        ("rateLimitExceeded", [7], "burst_throttled"),
+        ("rateLimitExceeded", {"quota_unit": "1/d/{project}"}, "burst_throttled"),
+        # The details only tell a day from a burst; they claim nothing alone.
+        ("quotaExceeded", [_DAILY_LIMIT], "http_429"),
+    ),
+)
+def test_a_spent_day_named_as_a_rate_limit_is_read_from_its_limit(
+    reason: str, details: object, category: str
+) -> None:
+    """Google Books answered a spent day in this shape on 25 December 2026."""
+    pacer = ProviderRequestPacer(clock=lambda: 0.0)
+    result = GoogleBooksMetadataProvider(
+        "google_books",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    429,
+                    json={
+                        "error": {
+                            "code": 429,
+                            "errors": [{"domain": "global", "reason": reason}],
+                            "status": "RESOURCE_EXHAUSTED",
+                            "details": details,
+                        }
+                    },
+                )
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        clock=lambda: 0.0,
+        # An hour before midnight Pacific.
+        wall_clock=lambda: 1_787_896_800.0,
+    ).observe(_lookup())
+    assert result.observation.status is ProviderStatus.RATE_LIMITED
+    assert result.evidence.attempt_records[-1].category == category
+    spent = category == "quota_exhausted"
+    held = category == "burst_throttled"
+    assert pacer.retry_after_remaining("quota_exhausted") == (3_600 if spent else None)
+    assert pacer.remaining_burst() == (100 if held else None)
+
+
 def test_google_authentication_status_outranks_untrusted_quota_reason() -> None:
     provider = GoogleBooksMetadataProvider(
         "google_books",
@@ -1990,6 +2062,73 @@ def test_shared_google_burst_stops_later_lanes_and_work_until_expiry() -> None:
     resumed = observe()
     assert resumed.observation.status is ProviderStatus.NO_MATCH
     assert resumed.observation.request_accounting.initial_dispatches == 2
+    assert len(requests) == 3
+
+
+def test_a_spent_daily_quota_stops_later_lanes_and_work_until_the_reset() -> None:
+    """One daily answer is the last request before midnight Pacific (#2652)."""
+    now = [0.0]
+    spent = 3_600.0
+    # An hour before midnight Pacific.
+    wall = 1_787_900_400.0 - spent
+    requests: list[httpx.Request] = []
+
+    def sleep(delay: float) -> None:
+        now[0] += delay
+
+    pacer = ProviderRequestPacer(clock=lambda: now[0], sleep=sleep)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return (
+            httpx.Response(
+                403, json={"error": {"errors": [{"reason": "dailyLimitExceeded"}]}}
+            )
+            if now[0] < spent
+            else httpx.Response(200, json={"totalItems": 0})
+        )
+
+    def provider() -> GoogleBooksMetadataProvider:
+        return GoogleBooksMetadataProvider(
+            "google",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            65_536,
+            pacer=pacer,
+            clock=lambda: now[0],
+            wall_clock=lambda: wall + now[0],
+            sleep=sleep,
+        )
+
+    def observe() -> ProviderObservation:
+        result = provider().observe(_identifier_first_plan())
+        return replace(
+            result.observation,
+            diagnostics=provider_result_diagnostics(
+                result.observation, result.evidence
+            ),
+        )
+
+    def decide(observation: ProviderObservation) -> tuple[str, int | None] | None:
+        return provider_recovery_decision(
+            observation,
+            now=int(wall + now[0]),
+            google_burst_remaining=pacer.remaining_burst,
+            retry_after_remaining=pacer.retry_after_remaining,
+        )
+
+    first = observe()
+    assert len(requests) == 1
+    assert first.request_accounting.undispatched_incomplete == 1
+    assert decide(first) == ("quota_exhausted", 3_600)
+    for later in (600.0, 3_599.0):
+        now[0] = later
+        held = observe()
+        assert held.status is ProviderStatus.RATE_LIMITED
+        assert held.request_accounting.initial_dispatches == 0
+        assert decide(held) == ("quota_exhausted", 3_600 - int(later))
+    assert len(requests) == 1
+    now[0] = spent
+    assert observe().status is ProviderStatus.NO_MATCH
     assert len(requests) == 3
 
 

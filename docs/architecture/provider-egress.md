@@ -158,7 +158,8 @@ and a deadline of at most 20 seconds. Before sending, it waits once, at most
 refused as busy if the pacer does not admit it; a source whose recovery entry
 is deferring requests is refused without waiting. A 429 or quota answer is
 reported to the owner with its wait. It may arm only the pacer's in-memory
-burst hold, and it writes no [provider recovery](#provider-recovery) state.
+burst or daily-quota hold, and it writes no
+[provider recovery](#provider-recovery) state.
 
 A search neither reads nor writes the provider-answer store, writes no
 report, and keeps no request text or answer anywhere but the session's memory

@@ -11,7 +11,10 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderStatus,
 )
-from mechanical_librarian.domain.provider_recovery import MAX_TIMESTAMP
+from mechanical_librarian.domain.provider_recovery import (
+    MAX_RECOVERY_DELAY,
+    MAX_TIMESTAMP,
+)
 
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 _BURST_DELAYS = {"google_books": 100, "hardcover": 60}
@@ -36,7 +39,9 @@ def provider_recovery_decision(
     the same process-local pacer that recorded its `Retry-After`; an
     unavailable source takes the wait its 503 asked for. `retry_after_remaining`
     reads the hold by kind, so a 429's hold never schedules a 503 and a 503's
-    never schedules a rate limit.
+    never schedules a rate limit. Its "quota_exhausted" kind is the hold a
+    spent daily quota set on every request: a lookup that hold kept from
+    sending anything waits for the same reset (#2652).
     """
     if type(now) is not int or not 0 <= now <= MAX_TIMESTAMP:
         raise ValueError("provider recovery observation is invalid")
@@ -68,19 +73,14 @@ def provider_recovery_decision(
         }
         generic = FailureCategory.QUOTA_RATE_LIMIT in categories
         authority = getattr(observation, "authority", None)
-        # The reader belongs to the same composed Google pacer. A generic
+        # The readers belong to the source's own composed pacer. A generic
         # *physical* 429 must keep its precedence; an entirely undispatched
         # observation may inherit only that trusted process-local window.
+        inherited = not specific and _undispatched(observation, statuses)
+        quota = _held(retry_after_remaining, "quota_exhausted") if inherited else None
+        if quota is not None:
+            return "quota_exhausted", quota
         if authority == "google_books" and google_burst_remaining is not None:
-            accounting = observation.request_accounting
-            inherited = (
-                not specific
-                and accounting.logical_requests > 0
-                and accounting.initial_dispatches == 0
-                and accounting.retry_dispatches == 0
-                and accounting.undispatched_incomplete > 0
-                and all(status is ProviderStatus.RATE_LIMITED for status in statuses)
-            )
             if (
                 inherited
                 or not generic
@@ -111,6 +111,21 @@ def provider_recovery_decision(
     return None
 
 
+def _undispatched(
+    observation: ProviderObservation, statuses: tuple[ProviderStatus, ...]
+) -> bool:
+    """Whether a rate-limited observation sent nothing: its source was held."""
+    accounting = getattr(observation, "request_accounting", None)
+    return (
+        accounting is not None
+        and accounting.logical_requests > 0
+        and accounting.initial_dispatches == 0
+        and accounting.retry_dispatches == 0
+        and accounting.undispatched_incomplete > 0
+        and all(status is ProviderStatus.RATE_LIMITED for status in statuses)
+    )
+
+
 def _generic_rate_limit(
     retry_after_remaining: Callable[[str], int | None] | None,
 ) -> tuple[str, int | None]:
@@ -121,7 +136,8 @@ def _held(
     retry_after_remaining: Callable[[str], int | None] | None, kind: str
 ) -> int | None:
     remaining = None if retry_after_remaining is None else retry_after_remaining(kind)
-    return remaining if type(remaining) is int and 1 <= remaining <= 86_400 else None
+    longest = MAX_RECOVERY_DELAY if kind == "quota_exhausted" else 86_400
+    return remaining if type(remaining) is int and 1 <= remaining <= longest else None
 
 
 def adapter_faulted(value: object) -> bool:
