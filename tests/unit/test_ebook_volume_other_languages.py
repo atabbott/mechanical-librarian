@@ -22,6 +22,9 @@ from tests.unit.test_work_identity import _band_replay
         pytest.param("塔 (第二卷)", "塔", id="chinese"),
         pytest.param("La torre (Libro 2)", "La torre", id="spanish"),
         pytest.param("De toren (Deel 2)", "De toren", id="dutch"),
+        pytest.param("Turmsaga (Bd. 2)", "Turmsaga", id="german_abbreviated"),
+        pytest.param("Башня (Кн. 2)", "Башня", id="russian_abbreviated"),
+        pytest.param("A torony (2. kötet)", "A torony", id="hungarian_number_first"),
     ),
 )
 def test_a_bracketed_volume_is_not_the_bare_title(
@@ -37,6 +40,7 @@ def test_a_bracketed_volume_is_not_the_bare_title(
         pytest.param("Turm (Turmsaga)", "Turm", id="german_series_name"),
         pytest.param("Turm (Turmsaga, #2)", "Turm", id="german_series_position"),
         pytest.param("Le donjon (Tom et Lou)", "Le donjon", id="name_word_alone"),
+        pytest.param("Kitchen (Mom and Deli)", "Kitchen", id="word_inside_a_name"),
     ),
 )
 def test_a_bracketed_series_name_still_admits_the_bare_title(

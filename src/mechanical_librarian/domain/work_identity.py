@@ -2308,8 +2308,7 @@ def _ebook_series_decoration(
     return bool(tokens) and not (
         any(token in _EBOOK_PART_WORDS for token in tokens)
         # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
-        or (position is not None and name.casefold() in OTHER_LANGUAGE_VOLUME_WORDS)
-        or _COUNTED_VOLUME_ONLY.fullmatch(inside) is not None
+        or _BARE_OTHER_LANGUAGE_POSITION.fullmatch(inside) is not None
         or (position is None and tokens[-1].isdigit())
         or (position is None and _ROMAN_NUMERAL.fullmatch(tokens[-1]) is not None)
         or (position is None and tokens[-1] in _NUMBER_WORDS)
@@ -2343,11 +2342,21 @@ _COUNTED_VOLUME = (
     rf"(?:(?:第|제)[\t\n\r\f\v ]*{_CJK_COUNT}[\t\n\r\f\v ]*[巻卷部册冊集話话章篇권부편]"
     rf"|{_CJK_COUNT}[\t\n\r\f\v ]*[巻卷册冊권])"
 )
-_COUNTED_VOLUME_ONLY = re.compile(rf"[\t\n\r\f\v ]*{_COUNTED_VOLUME}[\t\n\r\f\v ]*")
+# A volume word ends where a letter would continue it, so "Dell", "Bindi" and
+# "Tomic" are never "del", "bind" and "tom" before a numeral.
+_WHOLE_VOLUME_WORD = rf"(?:{_VOLUME_WORD})(?![^\W\d_])"
+_WORD_POSITION = (
+    rf"(?:{_WHOLE_VOLUME_WORD}\.?[\t\n\r\f\v ]*#?[\t\n\r\f\v ]*{_VOLUME_NUMBER}"
+    rf"|\d{{1,3}}\.?[\t\n\r\f\v ]*{_WHOLE_VOLUME_WORD}\.?)"
+)
 _OTHER_LANGUAGE_POSITION = re.compile(
-    rf"(?:^|[\s,.;:#-])(?:(?:{_VOLUME_WORD})\.?[\t\n\r\f\v ]*#?[\t\n\r\f\v ]*"
-    rf"{_VOLUME_NUMBER}|\d{{1,3}}\.?[\t\n\r\f\v ]*(?:{_VOLUME_WORD}))[\t\n\r\f\v ]*$"
+    rf"(?:^|[\s,.;:#-]){_WORD_POSITION}[\t\n\r\f\v ]*$"
     rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v ]*$",
+    re.IGNORECASE,
+)
+# A bracket holding a position alone: "Band 2", "Bd. 2", "2. kötet", "第2巻".
+_BARE_OTHER_LANGUAGE_POSITION = re.compile(
+    rf"[\t\n\r\f\v ]*(?:{_WORD_POSITION}|{_COUNTED_VOLUME})[\t\n\r\f\v ]*",
     re.IGNORECASE,
 )
 

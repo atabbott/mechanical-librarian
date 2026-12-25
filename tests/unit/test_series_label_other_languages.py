@@ -64,6 +64,9 @@ def test_other_languages_name_the_series_label_a_replacement_deletes(
         ("Salzwiese (Bandit)", "Salzwiese"),
         ("Le marais (Tombeau)", "Le marais"),
         ("Salzwiese", "Salzwiese"),
+        ("Case Pending - A Novel by Christopher Dell", "Case Pending"),
+        ("Steve Irwin's Legacy: Bindi", "Steve Irwin's Legacy"),
+        ("Saltmarsh (Tomic)", "Saltmarsh"),
     ),
 )
 def test_text_that_is_no_series_position_names_nothing(
