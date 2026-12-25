@@ -20,8 +20,9 @@ class FirstBootError(ValueError):
 
 
 class VolumeUnrecognised(FirstBootError):
-    """The volume could be read, and what it holds is none of the states
-    first boot knows; a failure while reading it stays a `FirstBootError`."""
+    """The volume could be read, holds no application database, and what it
+    holds is none of the states first boot knows; a failure while reading it,
+    or a volume with a database, stays a `FirstBootError`."""
 
 
 class FirstBootMode(str, Enum):
@@ -197,6 +198,12 @@ def select_first_boot_mode(
             reviewer_empty = _reviewer_setup_entries(data_path)
         except OSError as error:
             raise FirstBootError("first boot state is unavailable") from error
+        except VolumeUnrecognised as error:
+            # Beside a database this may be an install, which an owner must
+            # never be told to empty (#2379).
+            if database_name in entries:
+                raise FirstBootError("first boot state is unavailable") from error
+            raise
     if not entries or (entries == {"reviewer"} and reviewer_empty):
         return FirstBootMode.INITIALIZE_SETUP
     # A clean rebuild may keep the provider and reviewer answers and the
@@ -279,7 +286,11 @@ def select_first_boot_mode(
         raise
     except Exception as error:
         raise FirstBootError("first boot state is unavailable") from error
-    raise VolumeUnrecognised("first boot state is unavailable")
+    # The volume holds the application database, but the probes could not
+    # show it complete or in setup. They answer no for a database that failed
+    # to read as well as for a foreign one, so this is not an unrecognised
+    # volume: an owner of an install must never be told to empty /data.
+    raise FirstBootError("first boot state is unavailable")
 
 
 __all__ = [

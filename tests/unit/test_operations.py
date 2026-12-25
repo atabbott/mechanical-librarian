@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -76,7 +76,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
-from mechanical_librarian.infrastructure.first_boot import FirstBootMode
+from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
 from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ledger_partition import rewrite
 from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
@@ -685,6 +685,72 @@ def test_container_keeps_the_cause_when_checking_the_volume_fails(
         container.main([])
     assert not isinstance(raised.value, SystemExit)
     assert raised.value.__cause__ is error
+    serve.assert_not_called()
+
+
+def _owner_settings_locked() -> Exception:
+    # What activating a complete store raises on a busy database.
+    from mechanical_librarian.domain.owner_settings import OwnerSettingsError
+
+    wrapped = OwnerSettingsError("owner settings are unavailable")
+    wrapped.__cause__ = sqlite3.OperationalError("database is locked")
+    return wrapped
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_owner_settings_locked(), PermissionError(13, "denied"), TypeError("a defect")],
+    ids=["busy_database", "unreadable", "defect"],
+)
+def test_a_volume_with_a_database_is_never_told_to_be_emptied(
+    tmp_path: Path, error: Exception
+) -> None:
+    """When /data holds the application database, a start that cannot tell
+    it is complete or in setup does not tell the owner to empty /data: the
+    probes cannot say whether the database is foreign or only failed to
+    read (second review of #2423)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    for name in ("application.sqlite3", "catalogue.sqlite3"):
+        (root / name).write_bytes(b"")
+    (root / "private").mkdir(mode=0o700)
+    (root / "private" / "provider-recovery.sqlite").write_bytes(b"")
+    repository = MagicMock()
+    repository.owner_settings_store.return_value.activate_runtime.side_effect = error
+    repository.setup_state_store.return_value.read.side_effect = error
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "open_repository", return_value=repository),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(Exception) as raised,
+    ):
+        container.main([])
+    assert not isinstance(raised.value, SystemExit)
+    serve.assert_not_called()
+
+
+def test_a_reviewer_folder_beside_a_database_is_not_an_unrecognised_volume(
+    tmp_path: Path,
+) -> None:
+    """A wrong reviewer folder on a volume with a database keeps the
+    traceback rather than the empty-/data line."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "application.sqlite3").write_bytes(b"")
+    (root / "reviewer").mkdir(mode=0o755)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(Exception) as raised,
+    ):
+        container.main([])
+    assert not isinstance(raised.value, SystemExit)
     serve.assert_not_called()
 
 
@@ -1774,9 +1840,10 @@ def test_container_entrypoint_preserves_retained_reviewer_authority(
     ):
         for _ in range(2):
             if credential and not resumable:
-                with pytest.raises(SystemExit) as refused:
+                # A database is present, so this is no unrecognised volume.
+                with pytest.raises(FirstBootError) as refused:
                     container.main([])
-                assert refused.value.code == container.VOLUME_UNRECOGNISED
+                assert type(refused.value) is FirstBootError
                 serve.assert_not_called()
                 assert not (auth.parent / "jobs").exists()
             else:
