@@ -199,6 +199,19 @@ def release_moved_preparation_work(connection: sqlite3.Connection) -> None:
     _renumber_completions(connection, run_id)
 
 
+def _presentation_time(connection: sqlite3.Connection, at: int) -> int:
+    """The time a presentation write records: never before its run's own.
+
+    The host clock can be set back while a run is open. Every row's time
+    stays between the run's start and its latest time, so a write keeps the
+    run's latest time until the clock passes it again (#2479).
+    """
+    run = connection.execute(
+        "SELECT updated_at FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone()
+    return at if run is None else max(at, cast(int, run[0]))
+
+
 def deferred_preparation_enrollment_id(connection: str, library: str) -> str:
     material = f"{connection}\0{library}"
     return "deferred_enrollment:" + hashlib.sha256(material.encode()).hexdigest()
@@ -266,6 +279,7 @@ def defer_preparation_library_addition(
     settings_revision: int,
 ) -> None:
     """Accept one paused library addition without creating claimable work."""
+    accepted_at = _presentation_time(connection, accepted_at)
     row_id = deferred_preparation_enrollment_id(connection_name, library_name)
     run_id, _replacing_terminal = _visible_preparation_run(
         connection,
@@ -423,6 +437,7 @@ def accept_preparation_trigger(
     previous_rescan_requested: bool = False,
 ) -> None:
     """Extend the visible nonterminal run or atomically replace its terminal run."""
+    accepted_at = _presentation_time(connection, accepted_at)
     deferred = (
         connection.execute(
             "SELECT run_id,ordinal FROM review_preparation_presentation "
@@ -543,6 +558,7 @@ def record_preparation_names(
     entries: tuple[CatalogueEntry, ...],
     updated_at: int,
 ) -> None:
+    updated_at = _presentation_time(connection, updated_at)
     run = connection.execute(
         "SELECT run_id FROM review_preparation_presentation WHERE row_id='run'"
     ).fetchone()
@@ -625,6 +641,7 @@ def reopen_preparation_projection(
     ``trigger`` names why the projections were requeued: title recovery, or
     confirming Automatic (#1573).
     """
+    updated_at = _presentation_time(connection, updated_at)
     run = connection.execute(
         "SELECT run_id FROM review_preparation_presentation WHERE row_id='run'"
     ).fetchone()
@@ -722,6 +739,7 @@ def reopen_preparation_projection(
 def refresh_preparation_presentation(
     connection: sqlite3.Connection, updated_at: int
 ) -> None:
+    updated_at = _presentation_time(connection, updated_at)
     run = connection.execute(
         "SELECT run_id FROM review_preparation_presentation WHERE row_id='run'"
     ).fetchone()
@@ -735,6 +753,7 @@ def refresh_preparation_run_state(
     connection: sqlite3.Connection, updated_at: int
 ) -> None:
     """Refresh only the bounded run envelope, never its work population."""
+    updated_at = _presentation_time(connection, updated_at)
     run = connection.execute(
         "SELECT run_id FROM review_preparation_presentation WHERE row_id='run'"
     ).fetchone()
@@ -888,11 +907,31 @@ def _reconcile_terminal_preparation_recovery(
             (work_id, cycle_id),
         )
     if ready_switches or failed_switches:
+        # Only a checked book can be ready, so ready stops at checked: a
+        # book whose requeued projection failed and then passed in one run
+        # was counted ready the first time already (#2482).
         connection.execute(
-            "UPDATE review_preparation_presentation SET ready=MIN(total,ready+?),"
+            "UPDATE review_preparation_presentation SET ready=MIN(checked,ready+?),"
             "failed=MIN(total,failed+?) WHERE row_id='run'",
             (ready_switches, failed_switches),
         )
+
+
+def _keep_scan_after_its_cycle(
+    connection: sqlite3.Connection, scan_id: str, finished_at: int
+) -> None:
+    """Keep a closed scan's time no earlier than the cycle that finished with it.
+
+    A finished cycle is history once its scan's time passes the cycle's, and
+    each write that moves a closed scan on puts its time past its own. The
+    cycle records the run's time, which stays ahead of a clock set back
+    (#2479), so the scan's time follows it; with a steady clock it is already
+    there.
+    """
+    connection.execute(
+        "UPDATE review_preparation_scans SET updated_at=MAX(updated_at,?) WHERE scan_id=?",
+        (finished_at, scan_id),
+    )
 
 
 def _adopt_enrollment_states(connection: sqlite3.Connection, updated_at: int) -> None:
@@ -932,6 +971,7 @@ def _adopt_enrollment_states(connection: sqlite3.Connection, updated_at: int) ->
                 "cycle_state=?,updated_at=? WHERE row_id=?",
                 (scan_state, updated_at, row_id),
             )
+            _keep_scan_after_its_cycle(connection, scan_id, updated_at)
         elif cycle_id is not None and cycle_state not in {
             "completed",
             "completed_with_failures",
@@ -939,6 +979,7 @@ def _adopt_enrollment_states(connection: sqlite3.Connection, updated_at: int) ->
             if scan_state in {"completed", "completed_with_failures"}:
                 _reconcile_terminal_preparation_recovery(connection, scan_id, cycle_id)
                 _clear_preparation_recovery(connection, scan_id, cycle_id)
+                _keep_scan_after_its_cycle(connection, scan_id, updated_at)
             connection.execute(
                 "UPDATE review_preparation_presentation SET cycle_state=?,updated_at=? WHERE row_id=? AND cycle_state<>?",
                 (scan_state, updated_at, row_id, scan_state),
@@ -967,10 +1008,12 @@ def refresh_preparation_work(
     connection: sqlite3.Connection, work_id: str, updated_at: int
 ) -> None:
     """Advance one enrolled work's high water in a fixed number of queries."""
+    updated_at = _presentation_time(connection, updated_at)
     presentation = connection.execute(
         "SELECT work.run_id,work.work_stage,work.work_outcome,work.updated_at,work.current_work_state,work.completion_sequence,"
-        "work.recovery_high_water_stage,work.recovery_high_water_outcome,work.cycle_id "
-        "FROM review_preparation_presentation AS work JOIN review_preparation_presentation AS enrollment "
+        "work.recovery_high_water_stage,work.recovery_high_water_outcome,work.cycle_id,run.started_at "
+        "FROM review_preparation_presentation AS work JOIN review_preparation_presentation AS run "
+        "ON run.row_id='run' JOIN review_preparation_presentation AS enrollment "
         "ON enrollment.row_kind='enrollment' AND enrollment.scan_id=work.scan_id "
         "AND enrollment.cycle_id=work.cycle_id AND enrollment.cycle_state NOT IN ('completed','completed_with_failures') "
         "WHERE work.row_id=? AND work.row_kind='work'",
@@ -1027,7 +1070,13 @@ def refresh_preparation_work(
             "presentation_recovery_outcome=? WHERE work_id=?",
             (marker_stage, marker_outcome, work_id),
         )
-    outcome_at = presentation[3] if old_outcome is not None else authoritative[2]
+    # The work's own time is the clock's, which can stand before the run's
+    # start or after its latest time when the clock was set back (#2479).
+    outcome_at = (
+        presentation[3]
+        if old_outcome is not None
+        else min(max(authoritative[2], presentation[9]), updated_at)
+    )
     completion_sequence = presentation[5]
     if old_outcome is None and outcome is not None:
         completion_sequence = _next_completion_sequence(
@@ -1058,15 +1107,21 @@ def refresh_preparation_work(
     )
     old_active = presentation[4] == "running"
     new_active = authoritative[1] == "running"
+    # Only a checked book can be ready, and no run fails more books than it
+    # has. A book this run already counted can come back as a new row, when
+    # a newer scan took its work over and its projection was requeued, so
+    # ready stops at checked and failed at the total (#2482).
     connection.execute(
         "UPDATE review_preparation_presentation SET updated_at=?,active_count=active_count+?,read=read+?,"
         "searches_finished=searches_finished+?,compared=compared+?,checked=checked+?,"
-        "ready=ready+?,failed=failed+?,completion_count=completion_count+? "
+        "ready=MIN(checked+?,ready+?),failed=MIN(total,failed+?),completion_count=completion_count+? "
         "WHERE row_id='run' AND run_id=?",
         (
             updated_at,
             int(new_active) - int(old_active),
-            *increments,
+            *increments[:4],
+            increments[3],
+            *increments[4:],
             int(old_outcome is None and outcome is not None),
             presentation[0],
         ),
@@ -1078,7 +1133,7 @@ def _refresh_preparation_presentation(
     connection: sqlite3.Connection, updated_at: int
 ) -> None:
     run = connection.execute(
-        "SELECT run_id,state,read,searches_finished,compared,checked,ready,failed,total "
+        "SELECT run_id,state,read,searches_finished,compared,checked,ready,failed,total,started_at "
         "FROM review_preparation_presentation WHERE row_id='run'"
     ).fetchone()
     if run is None or run[1] in {state.value for state in TERMINAL_PREPARATION_STATES}:
@@ -1199,7 +1254,9 @@ def _refresh_preparation_presentation(
                 stage,
                 current_state,
                 outcome,
-                old_updated_at if old_outcome is not None else work_updated_at,
+                old_updated_at
+                if old_outcome is not None
+                else min(max(work_updated_at, run[9]), updated_at),
                 completion_sequence,
                 None if recovered else marker_stage,
                 None if recovered else marker_outcome,
@@ -1820,8 +1877,12 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                         authoritative_stage,
                         authoritative_state,
                     )
+                    # A row keeps the outcome it recorded before its
+                    # enrollment last moved, as a rediscovery requeueing the
+                    # book moves it. Times are whole seconds, so a move in
+                    # the second the outcome was recorded counts (#2481).
                     sticky_observation = (
-                        enrollment[2] or work_updated_at < enrollment[1]
+                        enrollment[2] or work_updated_at <= enrollment[1]
                     )
                     presentation_rank = _STAGE_ORDER[work_stage]
                     observed_rank = _STAGE_ORDER[observed_stage]
@@ -1856,8 +1917,13 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                             and not sticky_observation
                             and not recovery
                         )
+                        # A finished cycle's row is history once its scan
+                        # moved on, even a row whose book had not finished:
+                        # a scan a poll reopened after the run ended can
+                        # finish that book with nothing enrolled to show it.
                         or (
                             work_outcome != observed_outcome
+                            and not enrollment[2]
                             and not (
                                 work_outcome is not None
                                 and (sticky_observation or recovery)

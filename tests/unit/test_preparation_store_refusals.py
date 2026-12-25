@@ -10,13 +10,28 @@ which runs the start-up check of the Preparation presentation.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import review_preparation, review_scans
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    refresh_preparation_presentation,
+)
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    requeue_case_projection,
+)
+from mechanical_librarian.adapters.persistence.review_scans import (
+    SQLiteReviewScanRepository,
+)
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.preparation_pipeline import PRODUCER
+from tests.unit.test_preparation_presentation import _discovered_run
 from tests.unit.test_preparation_scan_takeover import (
+    PRODUCERS,
     _change_matching,
     _claim,
     _closed_first_boot_library,
@@ -54,7 +69,9 @@ def _run_times(library: _Library) -> tuple[int, int]:
 # --- #2479: the host clock set back during a run ------------------------------
 
 
-@pytest.mark.parametrize("step_back", (0, 1, 30), ids=("steady", "one_second", "half_minute"))
+@pytest.mark.parametrize(
+    "step_back", (0, 1, 30), ids=("steady", "one_second", "half_minute")
+)
 def test_a_claim_after_the_clock_steps_back_leaves_a_store_that_opens(
     tmp_path: Path, step_back: int
 ) -> None:
@@ -70,7 +87,9 @@ def test_a_claim_after_the_clock_steps_back_leaves_a_store_that_opens(
     run_at, newest_at = _run_times(library)
     assert run_at == newest_at == 35
     library.reopen()
-    library.repository.fail_review_pipeline_action(action, "failed", False, 35 - step_back)
+    library.repository.fail_review_pipeline_action(
+        action, "failed", False, 35 - step_back
+    )
     assert library.repository.claim_review_pipeline_action(35 - step_back) is None
     run_at, newest_at = _run_times(library)
     assert run_at == newest_at == 35
@@ -132,7 +151,7 @@ def test_a_stale_book_past_three_rediscoveries_keeps_a_pending_scan_now(
     library.repository.close()
 
 
-# --- #2481: a stale rediscovery in the second a book failed -------------------
+# --- #2481 and #2434: a move in the second a book's outcome was recorded ------
 
 
 @pytest.mark.parametrize("gap", (0, 1), ids=("same_second", "next_second"))
@@ -166,6 +185,66 @@ def test_a_rediscovery_in_the_second_a_book_went_stale_leaves_a_store_that_opens
     library.repository.close()
 
 
+@pytest.mark.parametrize("scan", ("closed", "reopened"))
+@pytest.mark.parametrize("press", (33, 30), ids=("later_second", "same_second"))
+def test_scan_now_in_the_second_a_failed_book_was_recorded_leaves_a_store_that_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan: str, press: int
+) -> None:
+    """#2434: while another library keeps the run open, Scan now on a finished
+    library in the second its failed book was recorded. The book keeps its
+    failed outcome under the new cycle, and the rule that lets it was strict
+    about the second."""
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(
+        path, (("fiction", "lib-1", 1), ("history", "lib-2", 1))
+    )
+    connection = repository._connection
+    connection.execute(
+        "UPDATE review_preparation_work SET state='failed',failure_code='transient',"
+        "updated_at=30 WHERE library_name='fiction'"
+    )
+    connection.execute(
+        "UPDATE review_preparation_work SET state='running',updated_at=30 "
+        "WHERE library_name='history'"
+    )
+    refresh_preparation_presentation(connection, 30)
+    connection.commit()
+    settle_at = 30 if press == 30 else 31
+    assert repository.claim_review_pipeline_action(settle_at) is None
+    rows = connection.execute(
+        "SELECT work_id,scan_id FROM review_preparation_work "
+        "WHERE library_name='fiction'"
+    ).fetchall()
+    if scan == "reopened":
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(connection, rows, press, None)
+        connection.execute("COMMIT")
+    else:
+
+        def requeue(
+            connection: sqlite3.Connection, _name: str, _library: str, at: int
+        ) -> None:
+            review_preparation.requeue_projection_work(connection, rows, at, None)
+
+        monkeypatch.setattr(review_scans, "make_failed_cover_answers_due", requeue)
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        PRODUCER,
+        press,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    repository.close()
+    repository = open_repository(path, create=False)
+    assert repository._connection.execute(
+        "SELECT current_work_state,work_outcome FROM review_preparation_presentation "
+        "WHERE row_kind='work' AND scan_id=?",
+        (rows[0][1],),
+    ).fetchall() == [("queued", "failed")]
+    repository.close()
+
+
 # --- #2482: Book matching saved twice around a failed book --------------------
 
 
@@ -189,4 +268,168 @@ def test_book_matching_saved_twice_around_a_failed_book_counts_it_ready_once(
     ).fetchone()
     assert (checked, ready) == (1, 1)
     library.reopen()
+    library.repository.close()
+
+
+# --- Found by a random-sequence model of the same steps -----------------------
+#
+# Each sequence is a plan the model shrank to the steps that matter. Every
+# step is followed by a reopen; on the base each plan's last reopen refused.
+
+
+def _run_plan(library: _Library, plan: tuple[tuple[int, str], ...]) -> None:
+    proposal = evaluate_report(library.report)
+    outputs = {
+        "extraction": library.report.report_id,
+        "provider": None,
+        "proposal": proposal.proposal_set_id,
+        "admission": library.case_id,
+        "projection": None,
+    }
+    for at, step in plan:
+        repository = library.repository
+        connection = repository._connection
+        if step == "poll":
+            repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, at)
+        elif step == "scan_now":
+            _scan_now(library, at)
+        elif step == "covers":
+            connection.execute("BEGIN IMMEDIATE")
+            SQLiteReviewScanRepository(connection).request_review_scan(
+                "primary", "ebooks", "lib-1", PRODUCER, at, waiting_work=True
+            )
+            connection.execute("COMMIT")
+        elif step == "resume":
+            connection.execute("BEGIN IMMEDIATE")
+            requeue_case_projection(connection, library.case_id, at)
+            connection.execute("COMMIT")
+        elif step == "matching":
+            _change_matching(library, at)
+        elif step == "nothing":
+            assert repository.claim_review_pipeline_action(at) is None
+        elif step == "restart":
+            assert repository.claim_review_pipeline_action(at) is None
+            library.reopen()
+            library.repository.recover_review_pipeline(PRODUCERS)
+        else:
+            kind, _, outcome = step.partition(":")
+            action = _claim(library, at)
+            if kind in {"discovery", "discovery_drops_item_2"}:
+                assert action.stage == "discovery"
+                if outcome == "fails":
+                    repository.fail_review_pipeline_action(
+                        action, "library_unavailable", False, at
+                    )
+                else:
+                    entries = _entries(library.report)
+                    repository.complete_review_discovery(
+                        action,
+                        at,
+                        f"{at:064x}",
+                        entries[:1] if kind == "discovery_drops_item_2" else entries,
+                        at,
+                    )
+            else:
+                assert f"{action.item_id}/{action.stage}" == kind
+                if outcome == "advances":
+                    repository.advance_review_pipeline_action(
+                        action, outputs[action.stage], at
+                    )
+                else:
+                    repository.fail_review_pipeline_action(action, outcome, False, at)
+        library.reopen()
+
+
+@pytest.mark.parametrize(
+    ("item_2_code", "plan"),
+    (
+        pytest.param(
+            "failed",
+            (
+                (31, "matching"),
+                (33, "item-1/projection:failed"),
+                (35, "nothing"),
+                (35, "poll"),
+                (36, "discovery_drops_item_2"),
+                (38, "matching"),
+                (39, "item-1/projection:advances"),
+            ),
+            id="ready_again_under_a_newer_scan",
+        ),
+        pytest.param(
+            "failed",
+            (
+                (25, "matching"),
+                (27, "item-1/projection:failed"),
+                (40, "nothing"),
+                (43, "poll"),
+                (43, "discovery"),
+                (46, "matching"),
+                (47, "item-1/projection:failed"),
+            ),
+            id="failed_again_under_a_newer_scan",
+        ),
+        pytest.param(
+            "failed",
+            (
+                (24, "covers"),
+                (24, "resume"),
+                (24, "discovery"),
+                (24, "scan_now"),
+                (24, "item-1/projection:stale"),
+                (24, "nothing"),
+                (24, "discovery_drops_item_2"),
+                (30, "item-1/extraction:advances"),
+                (32, "item-1/provider:failed"),
+                (32, "matching"),
+            ),
+            id="matching_retries_a_failed_search",
+        ),
+        pytest.param(
+            "failed",
+            (
+                (24, "poll"),
+                (28, "matching"),
+                (31, "discovery:fails"),
+                (36, "poll"),
+                (40, "discovery"),
+                (40, "item-1/projection:stale"),
+            ),
+            id="unfinished_book_of_an_ended_run_finishes_later",
+        ),
+        pytest.param(
+            "stale",
+            (
+                (34, "matching"),
+                (36, "item-1/projection:advances"),
+                (32, "restart"),
+                (32, "resume"),
+            ),
+            id="clock_back_then_resume_reopens_a_closed_scan",
+        ),
+        pytest.param(
+            "failed",
+            (
+                (23, "covers"),
+                (19, "scan_now"),
+                (18, "discovery:fails"),
+                (17, "poll"),
+            ),
+            id="clock_back_then_poll_queues_a_closed_scan",
+        ),
+    ),
+)
+def test_a_found_sequence_leaves_a_store_that_opens_after_every_step(
+    tmp_path: Path, item_2_code: str, plan: tuple[tuple[int, str], ...]
+) -> None:
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3", item_2_code)
+    _run_plan(library, plan)
+    read, searches, compared, checked, ready, failed, total = (
+        library.repository._connection.execute(
+            "SELECT read,searches_finished,compared,checked,ready,failed,total "
+            "FROM review_preparation_presentation WHERE row_kind='run'"
+        ).fetchone()
+    )
+    assert read >= searches >= compared >= checked >= ready
+    assert failed <= total
     library.repository.close()

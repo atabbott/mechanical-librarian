@@ -1086,6 +1086,12 @@ brackets are GitHub issues.
   up one of several works whose retries had come due at the same time. In
   each case it now starts normally and preparation carries on. An install
   that already stops this way is not repaired by this build (#2444).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after the host clock is set back during preparation, a
+  rescan or Scan now in the second a book's failure is recorded, saving Book
+  matching around a failed book, or a book going stale while Scan now waits,
+  which is kept. Installs stopped by the same-second case or an ended run's
+  unfinished book now open; others are not repaired (#2479-#2482, #2434).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
