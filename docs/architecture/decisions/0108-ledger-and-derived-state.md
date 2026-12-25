@@ -33,7 +33,10 @@
   use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, accepted);
   [a chosen cover on a case that takes no
   comparison](#amendment-a-chosen-cover-on-a-case-that-takes-no-comparison-2268)
-  (#2268, accepted 2026-12-24)
+  (#2268, accepted 2026-12-24);
+  [derived state the open refuses is regenerated on
+  start](#amendment-derived-state-the-open-refuses-is-regenerated-on-start-2462)
+  (#2462, accepted 2026-12-25)
 
 ## Owner answers this record rests on
 
@@ -605,6 +608,7 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container entry point migrates before the server starts, or shows the waiting page |
 | an extra or altered ledger object | refuses, as today |
 | an extra or altered derived object | refuses before any write; the container entry point regenerates before the server starts, or shows the waiting page |
+| ledger exact, derived this build's, content the server's open refuses | the server's open refuses before any write; the container entry point then runs the command's check before any regeneration, and when it accepts the database, regenerates once per build with `--retire-pending` before the server starts ([amendment](#amendment-derived-state-the-open-refuses-is-regenerated-on-start-2462)); when the check refuses, nothing changes and the refusal stands as today; when the volume is too full, the waiting page says so; when the open still refuses on the start that regenerated, that start exits with the open's error; when the open refuses on a later start and the derived state is still that build's own marked regeneration, the waiting page shows with reason `stopped` and nothing changes |
 
 The server process never drops, migrates or regenerates; the container
 entry point runs the index update, the regeneration or the migration before
@@ -1965,3 +1969,51 @@ its index and triggers, and an index on `field_effect_no_changes` by item key,
 destination and time, so a field's latest keep is read without a scan.
 `DERIVED_VERSION` moves to 28 for the attention trigger, so the container's
 start regenerates derived state once. No clean rebuild is needed.
+
+## Amendment: derived state the open refuses is regenerated on start (#2462)
+
+- Status: accepted (2026-12-25, the owner's own answer), as drafted. The
+  owner chose the behaviour on a decision card on 2026-12-24.
+
+Two defects (#2444, #2445) left derived preparation rows out of step with
+their work rows. The objects and versions were this build's, so the Startup
+table's "opens" row applied, yet the server's open refused the content.
+Every start exited with `first boot state is unavailable`,
+`regenerate-derived` said "Nothing to regenerate" and the upgrade on start
+did nothing. Settings could not be reached, so the owner had no repair.
+
+When the server's own open refuses a database that is current for this
+build, because its derived state no longer fits together, the container
+entry point first checks the database as `regenerate-derived` checks one
+before any regeneration: the ledger's structure, a dry run over a scratch
+copy that includes the open's own content checks, and room on the volume.
+When that admission accepts the database, the entry point runs the command's
+steps once with `--retire-pending`, restore point included, as a full
+regeneration, then starts the server. The ledger is kept. Preparation starts
+again from the beginning, and unwritten answers are kept or asked again as
+in any regeneration. On a start that regenerates this way, one
+`derived_regeneration` log line with `outcome` `refused` comes before the
+usual `started` and `regenerated`. When admission refuses, for an altered
+ledger object, a newer build's ledger, ledger content the command itself
+refuses or another container holding `/data`, nothing changes, the earlier
+restore point stays and the start exits with the open's own error as today.
+When the volume is too full, the waiting page says so and nothing changes.
+
+The regeneration happens once per build. Its audit row is marked with
+`rebuilt_at_start` in its counts document. When a later start finds the open
+refusing again and the derived state is still the one that build's own
+marked regeneration made, with no regeneration since, the entry point does
+not regenerate again. It shows the waiting page with reason `stopped` and
+nothing changes. A newer build tries once more. An ordinary upgrade's
+regeneration does not count as the marked one. When the regeneration
+finishes and the open still refuses on that same start, that start exits
+with the open's error as today, and the next start shows the waiting page.
+So the container never regenerates on every restart, automatic or by hand.
+The restore point that regeneration took holds the database as the open
+refused it. The server process still never regenerates.
+
+**Effect on "Regenerate silently at startup".** The
+[upgrade-on-start amendment](#amendment-upgrade-on-start-2155) gave startup
+the command's authority over another build's database. This extends it to
+this build's database when the open refuses its content, by the owner's
+answer, and no wider: the steps and the restore point are the command's.

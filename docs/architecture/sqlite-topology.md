@@ -100,11 +100,12 @@ the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
 The Activity reader and the shadow preview use their own settings, described
 below.
 
-Connections register SQL functions: `ml_casefold` folds search and browse
-keys, `ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
-`ml_name_form_digest` key a name form, `ml_cover_consideration_current`
-decides cover currentness and `ml_pin_fingerprint` fingerprints a pin. A
-report insert needs the first four.
+Connections register SQL functions: `ml_casefold` folds the case, spacing and
+Unicode form of search and browse keys and reads Turkish `İ` and `ı` as `i`,
+`ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
+`ml_name_form_digest` key a name form, `ml_cover_consideration_current` decides
+cover currentness and `ml_pin_fingerprint` fingerprints a pin. A report insert
+needs the first four.
 
 ### Opening and file binding
 
@@ -393,7 +394,8 @@ rendered from. It grants no authority and feeds no write.
   a lower mark, a reused key or an unexplained count re-witnesses the table.
 - Each read re-verifies the next 256 insert-only rows in a rolling sweep,
   finding an in-place edit that keeps mark and count; a clean step also
-  renders 16 stored events again.
+  renders the next 16 events its witnesses or order rows name again, so an
+  event changed or removed in the file is found.
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
@@ -416,9 +418,16 @@ rendered from. It grants no authority and feeds no write.
 Trigger classification reads the live schema with `pragma_table_list`
 (SQLite 3.37 or later).
 
-Activity also keeps its last prepared counts and the permission check's plan
-examples (a read of at most 100 rows) on that connection and serves them only
-while the revision and file identity are unchanged. A refusal is never kept.
+Activity also keeps its last prepared counts, its count of stopped writes to
+retry and the permission check's plan examples (a read of at most 100 rows) on
+that connection. It serves them while the revision and file identity are
+unchanged, or when only Library visits have committed since (#2517): a visit
+writes `library_visit` alone, which none of the three reads. The visit reads the
+file's change counter and identity under its write lock and, once committed,
+records on the root binding that its commit alone followed. The reader compares
+the state it reads under its own shared lock. Any other commit, a file whose
+identity moved or a reader with no binding counts again. A refusal is never
+kept.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A

@@ -42,7 +42,6 @@ from mechanical_librarian.application.provider_retry_successor import (
     ProviderRetrySuccessorError,
 )
 from mechanical_librarian.application.review_pipeline import (
-    ReviewPipelineDraining,
     ReviewPipelineError,
     ReviewPreparationPipeline,
     ReviewSuccessorHeld,
@@ -168,16 +167,13 @@ class ProviderRecoveryActivation:
         except CurrentnessError:
             raise
         except ReviewSuccessorHeld as held:
-            # Claims stopped, or the scan the work joined is still being
-            # discovered, before the staged successor ran. The answer is
-            # published and the work stays queued, so the member is held as
-            # it was; a later attempt finishes the staged work without asking
-            # the provider again (#2301).
-            raise TargetConnectionHeld(
-                "preparation is stopping"
-                if isinstance(held, ReviewPipelineDraining)
-                else "preparation is discovering"
-            ) from None
+            # Claims stopped, the scan the work joined is still being
+            # discovered, or its target connection is paused (#2336), before
+            # the staged successor finished. The answer is published and the
+            # work stays queued, so the member is held as it was; a later
+            # attempt finishes the staged work without asking the provider
+            # again (#2301).
+            raise TargetConnectionHeld(f"preparation is {held.code}") from None
         except Exception as error:
             raise ProviderRecoveryAttemptFailure(
                 evidence[0] if evidence else RecoveryAttemptEvidence("terminal_failure")

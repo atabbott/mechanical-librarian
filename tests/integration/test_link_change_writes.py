@@ -79,10 +79,10 @@ from tests.support.description_advice import (
 from tests.support.description_advice import _preserved_description_report
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.field_effects import CAPABILITY, Clock
+from tests.support.level_offers import owner_client
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, current_proposal
-from tests.unit.test_level_offer_binding import owner_client
 
 # How each change starts and ends: the link the work was read under, and the
 # link, or none, the owner leaves it with.

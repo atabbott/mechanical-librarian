@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 import httpx
 
+from mechanical_librarian._version import SOURCE_USER_AGENT
 from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
 )
@@ -31,7 +32,10 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
@@ -106,9 +110,6 @@ from mechanical_librarian.domain.work_identity import (
 INVENTAIRE_ORIGIN = "https://inventaire.io"
 INVENTAIRE_ENTITIES_URL = INVENTAIRE_ORIGIN + "/api/entities/by-uris"
 INVENTAIRE_SEARCH_URL = INVENTAIRE_ORIGIN + "/api/search"
-INVENTAIRE_USER_AGENT = (
-    "MechanicalLibrarian/0.19.0 (+https://github.com/atabbott/mechanical-librarian)"
-)
 
 _ENTITY_URI = re.compile(r"^(?:inv|wd):[A-Za-z0-9_-]{1,96}$")
 _IMAGE_PATH = re.compile(r"^/img/entities/[0-9a-f]{40}$")
@@ -1102,7 +1103,7 @@ def _optional_entity_label(
             continue
         try:
             valid[key] = validate_projection_text(
-                value, "provider entity label", MAX_SCALAR_CHARACTERS
+                trimmed_text(value), "provider entity label", MAX_SCALAR_CHARACTERS
             )
         except (EvidenceValueError, ValueError):
             reject(1)
@@ -1138,7 +1139,7 @@ def _claim_strings(entity: dict[str, Any], key: str) -> tuple[str, ...]:
             raise ValueError("provider claim value is malformed")
         values.append(
             validate_projection_text(
-                member, "provider claim value", MAX_SCALAR_CHARACTERS
+                trimmed_text(member), "provider claim value", MAX_SCALAR_CHARACTERS
             )
         )
     return tuple(values)
@@ -1242,7 +1243,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(value, "provider evidence value", maximum)
+        text = validate_projection_text(
+            trimmed_text(value), "provider evidence value", maximum
+        )
         if kind is ClaimKind.PUBLICATION_DATE:
             text = normalize_date_value(text)[0]
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
@@ -1513,7 +1516,7 @@ def _cover_descriptor(
         ),
         wait,
         CoverRedirects.NONE,
-        INVENTAIRE_USER_AGENT,
+        SOURCE_USER_AGENT,
         CoverSourceState.ABSENT if value is None else None,
     )
 
@@ -1539,7 +1542,7 @@ def _work_cover_descriptor(
         CoverProvenance(provider, CoverDesignation.WORK, identity),
         wait,
         CoverRedirects.NONE,
-        INVENTAIRE_USER_AGENT,
+        SOURCE_USER_AGENT,
     )
 
 
@@ -1573,7 +1576,7 @@ def _owner_cover(entity: dict[str, Any]) -> OwnerSearchCover | None:
         return None
     if path is None:
         return None
-    return OwnerSearchCover(INVENTAIRE_ORIGIN + path, user_agent=INVENTAIRE_USER_AGENT)
+    return OwnerSearchCover(INVENTAIRE_ORIGIN + path, user_agent=SOURCE_USER_AGENT)
 
 
 def _overflow_candidate(index: int) -> ProviderCandidate:
@@ -1585,7 +1588,6 @@ __all__ = [
     "INVENTAIRE_ENTITIES_URL",
     "INVENTAIRE_ORIGIN",
     "INVENTAIRE_SEARCH_URL",
-    "INVENTAIRE_USER_AGENT",
     "InventaireMetadataProvider",
     "InventairePacer",
 ]

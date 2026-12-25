@@ -12,12 +12,14 @@ import hashlib
 import json
 import os
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -748,6 +750,57 @@ def test_a_file_name_utf8_cannot_carry_still_reaches_the_child() -> None:
         (value.field.value, value.surface.value, value.observed_value)
         for value in _all_facts(report)
     }
+
+
+@pytest.mark.parametrize(
+    ("stopped_by", "outcome"),
+    (
+        (signal.SIGKILL, AudioInspectionOutcome.CHILD_FAILURE),
+        (signal.SIGTERM, AudioInspectionOutcome.CHILD_FAILURE),
+        (signal.SIGSEGV, AudioInspectionOutcome.PROBE_FAILURE),
+        (signal.SIGXCPU, AudioInspectionOutcome.PROBE_FAILURE),
+    ),
+    ids=("killed", "terminated", "crashed", "out of cpu"),
+)
+def test_a_probe_the_machine_stopped_is_not_the_files_failure(
+    tmp_path: Path, stopped_by: signal.Signals, outcome: AudioInspectionOutcome
+) -> None:
+    """The kernel stops a probe when memory runs out, and replacing the file
+    does not help; a crash or the probe's own CPU ceiling is the file's
+    (#2573)."""
+    media = tmp_path / "book.m4b"
+    media.write_bytes(b"synthetic")
+    spawn = subprocess.Popen
+
+    def stopped(_command: list[str], **options: Any) -> subprocess.Popen[bytes]:
+        kill = f"import os; os.kill(os.getpid(), {int(stopped_by)})"
+        return spawn([sys.executable, "-c", kill], **options)
+
+    descriptor = os.open(media, os.O_RDONLY)
+    try:
+        with (
+            patch.object(process, "resolve_probe_path", return_value=sys.executable),
+            patch.object(process.subprocess, "Popen", stopped),
+        ):
+            document, ended = process.run_probe_child(
+                descriptor, AudioInspectionLimits()
+            )
+    finally:
+        os.close(descriptor)
+
+    assert document is None
+    assert ended is outcome
+
+
+def test_the_probe_meets_its_cpu_ceiling_before_the_kernel_kills_it() -> None:
+    limits = (
+        "import resource; from mechanical_librarian.bootstrap import probe_shim;"
+        "probe_shim.apply_limits(); print(resource.getrlimit(resource.RLIMIT_CPU))"
+    )
+    applied = subprocess.run(
+        [sys.executable, "-c", limits], capture_output=True, check=True, text=True
+    )
+    assert applied.stdout.strip() == "(30, 31)"
 
 
 def test_a_probe_failure_stops_the_capability_before_the_second_child() -> None:

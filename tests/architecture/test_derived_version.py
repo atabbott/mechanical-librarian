@@ -89,6 +89,16 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: a series label or bracketed volume written in another
     # language asks or refuses, as an English one does (#2557, #2562).
     31: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2557),
+    32: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2522),
+    # A manual revision: the search fold reads a title in either Unicode form
+    # and Turkish letters as a plain i (#2556), and a title's trailing ISBN is
+    # set off by whitespace, never by a letter (#2667).
+    33: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2556),
+    # A manual revision: a value a source repeats with a stray space is kept
+    # once, and a library title stored with separate accent characters no
+    # longer stops its report, so a report an earlier build stored can hold
+    # another answer (#2636).
+    34: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2636),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

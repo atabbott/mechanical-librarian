@@ -140,7 +140,7 @@ export function FieldDecisionCanvas({
   const choiceFailure =
     choiceStatus.text !== '' &&
     !choiceStatus.offerChanged &&
-    (controller.decision.isError || controller.reloadRequired)
+    (controller.failed || controller.reloadRequired)
   const failureLine = useRef<HTMLParagraphElement>(null)
   // A line that arrives below the window is brought just into view, so a
   // choice that changed nothing never looks as if nothing happened.
@@ -602,6 +602,7 @@ export function FieldDecisionCanvas({
             </div>
             {selectedAdvice ? (
               <DescriptionAdvicePreparation
+                key={selectedReviewCaseId}
                 advice={selectedAdvice}
                 reviewCaseId={selectedReviewCaseId}
                 disabled={controller.recording || controller.reloadRequired || controller.checking}
@@ -646,7 +647,7 @@ export function FieldDecisionCanvas({
           status={
             staleNotice || (ownerStatusShown ? controller.statusFor(selected.destination) : '')
           }
-          failed={controller.decision.isError}
+          failed={controller.failed}
           submit={(outcome, value) => {
             const key = choose(selected, outcome, value)
             setOwnerCommand(ownerKey)
@@ -656,7 +657,11 @@ export function FieldDecisionCanvas({
         />
       ) : null}
       {selected.manualHold ? (
-        <AutomaticHandlingPanel handling={automaticHandling} selected={selected} />
+        <AutomaticHandlingPanel
+          handling={automaticHandling}
+          reviewCaseId={selectedReviewCaseId}
+          selected={selected}
+        />
       ) : selected.resumeFailed ? (
         <ResumeFailedLine />
       ) : null}

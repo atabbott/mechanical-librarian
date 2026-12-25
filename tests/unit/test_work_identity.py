@@ -191,6 +191,19 @@ def test_closed_creator_display_possibility_rejects_outside_shapes(
             "080442957X",
             id="isbn_10_check_letter",
         ),
+        # Any whitespace separates the ISBN, as a space does (#2667).
+        (
+            "Plain Work\tISBN 9780306406157",
+            WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+            "Plain Work",
+            "9780306406157",
+        ),
+        (
+            "Plain Work ISBN\t9780306406157\n",
+            WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+            "Plain Work",
+            "9780306406157",
+        ),
         (
             "Plain Work: A subtitle",
             WorkTitleTransformationFamily.SUBTITLE_SEGMENT,
@@ -217,6 +230,9 @@ def test_consensus_election_grammar_returns_closed_reversible_matches(
         "Plain Work ASIN B012345678",
         "Plain Work ISBN 9780306406158",
         "Plain Work 9780306406157",
+        # No letter separates or ends the ISBN (#2667).
+        "The FortISBN 9780306406157",
+        "Plain Work ISBN 9780306406157 rn",
         "Plain Work [Illustrated Edition]",
         "Plain Work [RETAIL]",
         "Plain Work - A subtitle",
