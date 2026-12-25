@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from mechanical_librarian.application.batch import BatchSelection, CatalogueSnapshot
@@ -312,3 +314,70 @@ def test_an_audiobook_too_large_to_report_still_stops_on_a_provider_refusal() ->
         {"completed": 0, "skipped": 0, "failed": 1, "entries": 2, "stopped": True},
         False,
     )
+
+
+def _exercise_three(
+    report: Callable[[CatalogueEntry], tuple[str, tuple[ProviderStatus, ...]]],
+    current: Callable[[str], CatalogueEntry] = entry,
+) -> tuple[ForegroundBatchRun, list[dict[str, object]]]:
+    items = ("one", "two", "three")
+    lines: list[dict[str, object]] = []
+    run = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, tuple(entry(item) for item in items)),
+        selections=tuple(
+            BatchSelection(
+                "primary",
+                "books",
+                "library",
+                item,
+                "a" * 64,
+                "singular-supported",
+                True,
+            )
+            for item in items
+        ),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda _generation, _fingerprint, key: current(key[3]),
+        report=report,
+        emit=lines.append,
+    )
+    return run, lines
+
+
+_STOPPED_AT_THE_SECOND = [
+    {"item": "one", "outcome": "completed", "report": "report_one"},
+    {"item": "two", "outcome": "stopped"},
+    {
+        "summary": {
+            "completed": 1,
+            "skipped": 0,
+            "failed": 0,
+            "entries": 3,
+            "stopped": True,
+        }
+    },
+]
+
+
+def test_an_interruption_ends_with_one_summary_and_reaches_the_caller() -> None:
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        if value.item_id == "two":
+            raise KeyboardInterrupt
+        return f"report_{value.item_id}", ()
+
+    run, lines = _exercise_three(report)
+    with pytest.raises(KeyboardInterrupt):
+        run.run()
+    assert lines == _STOPPED_AT_THE_SECOND
+
+
+def test_an_unreadable_catalogue_stops_with_one_summary() -> None:
+    def current(item: str) -> CatalogueEntry:
+        if item == "two":
+            raise OSError("unreadable")
+        return entry(item)
+
+    run, lines = _exercise_three(lambda value: (f"report_{value.item_id}", ()), current)
+    assert run.run() is False
+    assert lines == _STOPPED_AT_THE_SECOND

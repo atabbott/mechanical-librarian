@@ -30,8 +30,9 @@ no shared ports module or generic provider, reviewer or job framework.
   `AuthorityCurrentness`, `ConsentCurrentness`, `DependencyCurrentness`,
   `CoverRecovery` and `CoverArtifactReader` supply the guards each claim
   rechecks.
-- **Reviewers.** `OpenRouterClient`, `ReviewerAccessRepository`, `CoverConsiderationStore` and
-  `DescriptionAdviceRepository`; see [below](#reviewers).
+- **Reviewers.** `OpenRouterClient`, `LabClient`, `TasteBuildClient`,
+  `TasteJudgeClient`, `ReviewerAccessRepository`, `CoverConsiderationStore`
+  and `DescriptionAdviceRepository`; see [below](#reviewers).
 - **Provider recovery.** `ProviderRecoveryStore` and its observers lease and
   retry failed provider lanes
   ([provider recovery](../operations/provider-recovery.md)).
@@ -43,9 +44,10 @@ no shared ports module or generic provider, reviewer or job framework.
 ## Browser operations
 
 The web layer receives one pre-composed `ReviewApplication`, never a
-repository. Its named operations run behind one admission gate, except
-Library and Attention, which read through their own borrowed read connection.
-The SQLite adapter alone owns transactions
+repository. Its named operations that use the application database's shared
+connection, Library and Attention included, run behind one admission gate.
+Activity reads through its own query-only connection, and sessions have their
+own database. The SQLite adapter alone owns transactions
 ([ADR-0042](decisions/0042-compose-authenticated-browser-operations.md),
 [ADR-0077](decisions/0077-owned-responsive-review-reads.md),
 [overview](overview.md#serialisation-and-storage)).
@@ -72,12 +74,14 @@ never copy clients, pacers or locks.
 
 ## Reviewers
 
-The OpenRouter client serves four installed callers: cover considerations,
-description advice, the taste profile builder and the taste judge. Each request is one
-sanitised canonical JSON input, a pinned instruction and a closed output
-schema. The result is one locally validated JSON object or a typed, value-free
-failure. The cover caller adds only report-bound PNG previews. Callers persist
-only locally admitted output.
+The OpenRouter client and the direct Anthropic and OpenAI clients
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)) serve the same
+installed callers: cover considerations, description advice, the taste profile
+builder and the taste judge. Each request is one sanitised canonical JSON
+input, a pinned instruction and a closed output schema. The result is one
+locally validated JSON object or a typed, value-free failure. The cover caller
+adds only report-bound PNG previews. Callers persist only locally admitted
+output.
 
 Reviewer adapters receive no target or provider credentials and have no
 decision or write authority. A cover retry is an explicit owner action,

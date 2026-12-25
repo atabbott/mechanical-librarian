@@ -39,6 +39,7 @@ from tests.integration.test_screens_across_regeneration import (
     _client as _screens_client,
 )
 from tests.integration.test_screens_across_regeneration import _store as _screens_store
+from tests.support.level_offers import field_of
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import prepared, regenerate
 from tests.support.review_web_doubles import idle_preparation
@@ -46,7 +47,6 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_level_offer_binding import field_of
 from tests.unit.test_owner_answer_holds import _store
 
 _ORIGIN = "https://review.test"
@@ -147,6 +147,7 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
 
             store.publish(
@@ -170,6 +171,7 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
 
             headers = {
@@ -314,6 +316,7 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
     finally:
         store.close()
@@ -344,6 +347,7 @@ def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wir
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
 
 
@@ -377,6 +381,7 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
         # The case's history projects its cover comparisons, so the served
         # application holds the comparison service, as the product does.

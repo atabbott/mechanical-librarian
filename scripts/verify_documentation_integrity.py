@@ -17,7 +17,8 @@ missing index rows, so the claims are enforced here instead:
 5. no heading in a living document carries an issue reference such as
    `(#1070)`: a section named after the issue that added it is the start of a
    ledger, and the corpus once grew dozens of them before anyone noticed;
-6. no living document exceeds `WORD_BUDGET` words. A document that needs more
+6. no living document exceeds `WORD_BUDGET` words, or its own budget in
+   `WORD_BUDGETS` where the owner allowed it more. A document that needs more
    is several documents, or is carrying history that git already keeps;
 7. every version identifier on the compatibility page is the code's current
    one (`scripts/compatibility_versions.py`, which imports the product to
@@ -65,6 +66,23 @@ CORPUS_ROOT = Path("docs")
 CORPUS_ENTRY_POINT = CORPUS_ROOT / "README.md"
 CHANGELOG = Path("CHANGELOG.md")
 WORD_BUDGET = 6000
+# Documents the owner allowed past `WORD_BUDGET`, each with its own cap:
+# review-experience.md (2026-12-24, #2332: "We can make it longer than 6,000
+# words if it is helpful"); security, SQLite topology and automation policy
+# (2026-12-24, when queued changes merged together took them just over:
+# "Over limits is fine"). Automation policy 6,600 since bundle 22, when the
+# documentation corrections (#2524) merged with bundle 21's changes took it
+# 25 words over, 6,700 since bundle 26, when the apostrophe rule (#2638)
+# merged with them took it 34 over, and 6,800 since bundle 29, when the title
+# marks and script rule (#2555) took it 68 over, under the same word.
+# Review experience 6,600 since #2418's write permission paragraph took it 20
+# over, under the same word.
+WORD_BUDGETS = {
+    Path("docs") / "product" / "review-experience.md": 6600,
+    Path("docs") / "architecture" / "security.md": 6500,
+    Path("docs") / "architecture" / "sqlite-topology.md": 6500,
+    Path("docs") / "product" / "automation-policy.md": 6800,
+}
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the
 # decisions rather than being decisions, so they are named out explicitly.
@@ -380,10 +398,11 @@ def oversized_documents(root: Path) -> tuple[str, ...]:
         if _is_decision(document) or document == CHANGELOG:
             continue
         words = len((root / document).read_text(encoding="utf-8").split())
-        if words > WORD_BUDGET:
+        budget = WORD_BUDGETS.get(document, WORD_BUDGET)
+        if words > budget:
             findings.append(
                 f"{document.as_posix()} has {words} words, over the"
-                f" {WORD_BUDGET}-word budget; split it or cut what is no longer true"
+                f" {budget}-word budget; split it or cut what is no longer true"
             )
     return tuple(findings)
 

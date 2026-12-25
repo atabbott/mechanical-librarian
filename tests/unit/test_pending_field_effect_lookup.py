@@ -36,6 +36,8 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _RECORD_NAMES_AUTHORED_SQL,
     _RECORD_NAMES_HUMAN_SQL,
     _RECORDED_ONLY_EXCLUDED_SQL,
+    _WAITING_STAMP_APPENDED,
+    _WAITING_STAMP_ROWS,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -450,8 +452,9 @@ def test_plan_entries_list_exactly_the_counted_decisions(
     assert statement.count(_CURRENT_PREDICATE) == 1
     listed = connection.execute(statement).fetchall()
     assert Counter(row[:4] for row in listed) == _counted(repository)
+    # The arms' early test drops only what this filter drops, so both go (#2699).
     unfiltered = connection.execute(
-        statement.replace(_CURRENT_PREDICATE, "1 ")
+        _before_2699(statement).replace(_CURRENT_PREDICATE, "1 ")
     ).fetchall()
     assert Counter(row[:4] for row in unfiltered) != _counted(repository)
     assert pending[0] in {row[4] for row in unfiltered} - {row[4] for row in listed}
@@ -994,6 +997,11 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             ["SCAN effect USING INDEX field_effects_waiting"],
             "field_effects_waiting",
         ),
+        "consent counts": (
+            repository.field_effect_consent_summary,
+            ["SCAN effect USING INDEX field_effects_waiting"],
+            "field_effects_waiting",
+        ),
         "description target": (
             _quietly(lambda: repository._description_advice._target_unchanged(binding)),
             [
@@ -1009,6 +1017,8 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             traced
             for traced in _traced_selects(connection, call)
             if "FROM field_effects" in traced
+            # The consent summary's count of stopped writes is its own read.
+            and "effect.state='stale'" not in traced
         )
         statements[name] = statement
         assert _effect_steps(_plan(connection, statement, ())) == expected, name
@@ -1033,6 +1043,7 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
     for name, states in (
         ("claim", _FIELD_EFFECT_READY_STATES_SQL),
         ("waiting", _FIELD_EFFECT_WAITING_STATES_SQL),
+        ("consent counts", _FIELD_EFFECT_WAITING_STATES_SQL),
     ):
         respelled = "(" + ",".join(reversed(states[1:-1].split(","))) + ")"
         altered = statements[name].replace(states, respelled)
@@ -1539,7 +1550,78 @@ _STATEMENTS_1204 = {
 }
 
 
+# #2699 dropped the decisions already written first, started the owner arm at
+# the record and read the published cases once. The counts and plan statements
+# as they stood before it; the documents statements never changed.
+_OPEN_2699 = (
+    "COALESCE((SELECT MAX(CASE state WHEN 'stale' THEN 2 WHEN 'superseded' THEN 0 "
+    "WHEN 'abandoned' THEN 0 ELSE 1 END) FROM field_effects WHERE decision_id={}),0)"
+    "<>1 AND "
+)
+_PUBLISHED_2699 = "FROM current_review_case_lineages lineage JOIN " + _PACKAGE_JOIN
+_REWRITES_2699 = (
+    (
+        ",published AS MATERIALIZED (SELECT lineage.review_case_id,"
+        "lineage.connection_name,lineage.library_name,lineage.item_id "
+        + _PUBLISHED_2699
+        + ") ",
+        "",
+    ),
+    (
+        "FROM owner_field_answers answer CROSS JOIN human_decisions human "
+        "ON human.decision_id=answer.answer_id WHERE answer.source='human' AND "
+        + _OPEN_2699.format("answer.answer_id"),
+        "FROM human_decisions human WHERE ",
+    ),
+    (
+        "human.review_case_id IN (SELECT review_case_id FROM published) AND NOT EXISTS "
+        "(SELECT 1 FROM human_decisions later WHERE "
+        "later.review_case_id=human.review_case_id AND "
+        "later.destination=human.destination AND later.ordinal>human.ordinal "
+        "AND later.outcome NOT IN ('pin','unpin')) AND "
+        + _episode_decision_sql("human"),
+        "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM "
+        "current_review_case_lineages) THEN "
+        + _CURRENT_OWNER_DECISION
+        + " END AND "
+        + _episode_decision_sql("human")
+        + " AND "
+        + _RECORD_NAMES_HUMAN_SQL,
+    ),
+    (
+        "+automatic.review_case_id IN (SELECT review_case_id FROM published) AND "
+        + _OPEN_2699.format("automatic.decision_id"),
+        "+automatic.review_case_id IN (SELECT lineage.review_case_id "
+        + _PUBLISHED_2699
+        + ") AND ",
+    ),
+)
+_READABLE_2699 = re.compile(
+    r"FROM published lineage CROSS JOIN \(SELECT 1 WHERE \(SELECT count\(\*\) FROM "
+    r"human_decisions human WHERE .*?\)>=0\) readable CROSS JOIN pending "
+    r"ON pending\.review_case_id=lineage\.review_case_id "
+)
+
+
+def _before_2699(statement: str) -> str:
+    if ",published AS MATERIALIZED (" not in statement:
+        return statement
+    for now, then in _REWRITES_2699:
+        assert statement.count(now) == 1, now
+        statement = statement.replace(now, then)
+    statement, restored = _READABLE_2699.subn(
+        "FROM pending JOIN current_review_case_lineages lineage "
+        "ON lineage.review_case_id=pending.review_case_id JOIN " + _PACKAGE_JOIN + " ",
+        statement,
+    )
+    assert restored == 1
+    return statement.replace(
+        "ORDER BY pending.decision_id,lineage.item_id)", "ORDER BY pending.decision_id)"
+    )
+
+
 def _before_1205(name: str, statement: str) -> str:
+    statement = _before_2699(statement)
     for before, after in _LINEAGE_REWRITES[
         "counts" if name in {"counts", "plan"} else "documents"
     ]:
@@ -1668,6 +1750,49 @@ def _before_2040(statement: str) -> str:
     )
 
 
+# #1261's additions to the pending relation and the counts statement: each
+# arm carries an automatic field decision's qualification, and the counts
+# group by it.
+_QUALIFICATION_1261 = (
+    "json_array(json_extract(automatic.document,'$.policy_category'),"
+    "json_extract(automatic.document,'$.policy_option'),"
+    "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
+)
+# Once in each arm of every statement over the pending relation.
+_ARMS_1261 = (
+    ("'human' origin,NULL qualification ", "'human' origin "),
+    ("'automatic' origin," + _QUALIFICATION_1261, "'automatic' origin "),
+    ("'cover','automatic',NULL ", "'cover','automatic' "),
+    ("'description','human',NULL ", "'description','human' "),
+    ("'description','automatic',NULL ", "'description','automatic' "),
+)
+# Only in the counts statement.
+_COUNTS_1261 = (
+    (
+        "pending.destination,pending.qualification,count(*) ",
+        "pending.destination,count(*) ",
+    ),
+    (
+        "pending.destination,pending.qualification ORDER BY",
+        "pending.destination ORDER BY",
+    ),
+)
+
+
+def _before_1261(statement: str) -> str:
+    """Remove #1261's qualification column from the statements that read the
+    pending relation; the documents statements never carried it."""
+    if "WITH pending AS (" not in statement:
+        return statement
+    counts = _COUNTS_1261[0][0] in statement
+    for added, original in _ARMS_1261 + _COUNTS_1261:
+        assert statement.count(added) == (
+            1 if counts or (added, original) in _ARMS_1261 else 0
+        )
+        statement = statement.replace(added, original)
+    return statement
+
+
 def _before_2153(statement: str) -> str:
     """Remove #2153's owner-description tests: a carried description waits
     for its case's package, as a carried owner decision does, which only
@@ -1768,7 +1893,13 @@ def test_lineage_membership_restores_the_1204_text(
                             _before_1205(
                                 name,
                                 _before_2038(
-                                    _before_2038b(_before_2040(_before_2153(statement)))
+                                    _before_2038b(
+                                        _before_2040(
+                                            _before_2153(
+                                                _before_1261(_before_2699(statement))
+                                            )
+                                        )
+                                    )
                                 ),
                             )
                         )
@@ -2031,8 +2162,12 @@ def _lineage_memberships(
 def test_lineage_lists_are_built_once_and_arms_keep_their_scans(
     store: tuple[sqlite3.Connection, list[str]],
 ) -> None:
+    """The documents statements; the counts and plan read the published cases
+    once for every arm (`test_the_prepared_counts_start_from_what_is_unwritten`)."""
     connection, _ = store
-    for name, statement in _statements(connection).items():
+    statements = _statements(connection)
+    for name in ("documents", "cursor"):
+        statement = statements[name]
         assert not _scans_lineage_per_decision(connection, statement), name
         assert _arm_drivers(connection, statement) == {"SCAN human", "SCAN automatic"}
         # The owner arm's membership test probes #1211's case index once per
@@ -2223,3 +2358,621 @@ def test_the_revision_moves_with_a_committed_change(
     _effect(connection, "revision", pending[0], "{}")
     connection.commit()
     assert repository.field_effect_revision() != before
+
+
+def _prepared_statements(connection: sqlite3.Connection) -> dict[str, str]:
+    statements = _statements(connection)
+    return {name: statements[name] for name in ("counts", "plan")}
+
+
+def _listed_statement(connection: sqlite3.Connection, *decisions: str) -> str:
+    repository = SQLiteMetadataReportRepository(connection)
+    (statement,) = _traced_selects(
+        connection, lambda: repository.prepared_field_effect_decisions(decisions)
+    )
+    return statement
+
+
+def _assert_as_before_2699(
+    connection: sqlite3.Connection, statements: dict[str, str]
+) -> bool:
+    """The counts and plan answer and refuse as they did; whether they refuse."""
+    connection.commit()
+    refused = set()
+    for name, statement in statements.items():
+        answer = _answer(connection, statement)
+        assert answer == _answer(connection, _before_2699(statement)), name
+        refused.add(answer == ("refused", "malformed JSON"))
+    assert len(refused) == 1
+    return refused.pop()
+
+
+def _counted_total(connection: sqlite3.Connection) -> int:
+    repository = SQLiteMetadataReportRepository(connection)
+    return sum(_counted(repository).values())
+
+
+def _damage(connection: sqlite3.Connection, table: str, key: str, value: str) -> None:
+    """Leave a document no read can parse, as a damaged file would: no check,
+    trigger or index sees the change."""
+    connection.commit()
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute("PRAGMA writable_schema=ON")
+    hidden = connection.execute(
+        "SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master WHERE tbl_name=? "
+        "AND (name=? OR name='field_effects_companion_decision')",
+        (table, f"{table}_no_update"),
+    ).fetchall()
+    connection.executemany(
+        "DELETE FROM sqlite_master WHERE name=?", [(row[1],) for row in hidden]
+    )
+    connection.commit()
+    connection.execute("PRAGMA writable_schema=RESET")
+    changed = connection.execute(
+        f"UPDATE {table} SET document='{{not json' WHERE {key}=?", (value,)
+    ).rowcount
+    connection.commit()
+    connection.execute("PRAGMA writable_schema=ON")
+    connection.executemany("INSERT INTO sqlite_master VALUES(?,?,?,?,?)", hidden)
+    connection.commit()
+    connection.execute("PRAGMA writable_schema=RESET")
+    connection.execute("PRAGMA ignore_check_constraints=OFF")
+    assert changed == 1
+
+
+def _owner_row(
+    connection: sqlite3.Connection,
+    after: str,
+    outcome: str,
+    document: dict[str, object],
+    destination: str = "authors",
+) -> str:
+    """A later owner row on the case of the owner decision `after`, for its
+    field unless `destination` names another."""
+    decision_id = "human_decision_" + _digest(f"{outcome}-{destination}-{after}")
+    ordinal = next_ordinal(connection)
+    connection.execute(
+        "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
+        "target_fingerprint,destination,actor,outcome,selected_value_document,"
+        "idempotency_digest,request_digest,occurred_at,document,"
+        "connection_name,library_name,item_id,target_field_document) "
+        "SELECT ?,?,review_case_id,proposal_id,target_fingerprint,?,actor,"
+        "?,selected_value_document,?,?,occurred_at,?,"
+        "connection_name,library_name,item_id,target_field_document "
+        "FROM human_decisions WHERE decision_id=?",
+        (
+            ordinal,
+            decision_id,
+            destination,
+            outcome,
+            _digest("idempotency-" + decision_id),
+            _digest("request-" + decision_id),
+            json.dumps({"decision_id": decision_id, **document}),
+            after,
+        ),
+    )
+    return decision_id
+
+
+def _case_of(connection: sqlite3.Connection, decision_id: str) -> str:
+    ((case_id,),) = connection.execute(
+        "SELECT review_case_id FROM automatic_decisions WHERE decision_id=? "
+        "UNION ALL SELECT review_case_id FROM human_decisions WHERE decision_id=?",
+        (decision_id, decision_id),
+    ).fetchall()
+    return str(case_id)
+
+
+def _unpublish(connection: sqlite3.Connection, case_id: str) -> None:
+    connection.execute(
+        "UPDATE current_review_packages SET checkpoint=checkpoint+1 "
+        "WHERE review_case_id=?",
+        (case_id,),
+    )
+
+
+def _written(connection: sqlite3.Connection, decision_id: str) -> None:
+    _effect(connection, "written-" + decision_id, decision_id, "{}", "verified")
+
+
+def _description_unpublished(connection: sqlite3.Connection, case_id: str) -> str:
+    decision_id = "automatic_decision_" + _digest("description")
+    connection.commit()
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute(
+        "INSERT INTO automatic_description_decisions VALUES(?,?,?,?,'{}')",
+        (
+            decision_id,
+            case_id,
+            "description_candidate_" + _digest("candidate"),
+            _digest("description-idempotency"),
+        ),
+    )
+    connection.execute(
+        "INSERT INTO current_description_decisions VALUES(?,?)", (case_id, decision_id)
+    )
+    _unpublish(connection, case_id)
+    connection.commit()
+    connection.execute("PRAGMA foreign_keys=ON")
+    return decision_id
+
+
+# Every document whose damage refused the counts and plan although no change
+# they count reads it: each decision here is written, replaced or unpublished.
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        "owner-written",
+        "owner-replaced",
+        "owner-unpublished",
+        "corrective-case",
+        "automatic-written",
+        "automatic-unpublished",
+        "automatic-not-chosen",
+        "automatic-description",
+    ],
+)
+def test_prepared_counts_refuse_every_document_they_refused(
+    store: tuple[sqlite3.Connection, list[str]], damaged: str
+) -> None:
+    """Dropping the written decisions first hides no refusal (#2699)."""
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    automatic = next(value for value in pending if value.startswith("automatic_"))
+    owner = next(value for value in pending if value.startswith("human_"))
+    table, key = "human_decisions", "decision_id"
+    value = owner
+    if damaged == "owner-written":
+        _written(connection, owner)
+    elif damaged == "owner-replaced":
+        connection.execute(
+            "DELETE FROM owner_field_answers WHERE answer_id=?", (owner,)
+        )
+        _owner_row(connection, owner, "reject", {})
+    elif damaged == "owner-unpublished":
+        _unpublish(connection, _case_of(connection, owner))
+    elif damaged == "corrective-case":
+        # Not the record's answer, so only the refusal still reads its case.
+        _owner_row(connection, owner, "keep_current", {"follows": owner})
+        table, key, value = (
+            "review_cases",
+            "review_case_id",
+            _case_of(connection, owner),
+        )
+    elif damaged == "automatic-description":
+        value = _description_unpublished(connection, _case_of(connection, owner))
+        table = "automatic_description_decisions"
+    else:
+        table, value = "automatic_decisions", automatic
+        if damaged == "automatic-written":
+            _written(connection, automatic)
+        elif damaged == "automatic-unpublished":
+            _unpublish(connection, _case_of(connection, automatic))
+        else:
+            ((value,),) = connection.execute(
+                "SELECT decision_id FROM automatic_decisions "
+                "WHERE json_extract(document,'$.outcome')<>'candidate' LIMIT 1"
+            ).fetchall()
+    assert not _assert_as_before_2699(connection, statements)
+    _damage(connection, table, key, value)
+    assert _assert_as_before_2699(connection, statements)
+    repository = SQLiteMetadataReportRepository(connection)
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.pending_field_effect_decision_counts()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.pending_field_effect_plan_entries(2, 60, ("books",))
+    # With no published case neither read a decision, so neither refused one.
+    connection.execute("UPDATE current_review_packages SET checkpoint=checkpoint+9")
+    assert not _assert_as_before_2699(connection, statements)
+    assert repository.pending_field_effect_decision_counts() == ()
+
+
+@pytest.mark.parametrize(
+    ("shape", "refuses"),
+    [
+        ("pending", True),
+        ("before-a-landed-write", True),
+        ("after-a-landed-write", False),
+        ("companion-of-pending", True),
+        ("companion-of-written", False),
+        ("replaced", False),
+        ("unpublished", False),
+        ("description-unpublished", False),
+    ],
+)
+def test_prepared_counts_read_a_stopped_write_only_where_they_did(
+    store: tuple[sqlite3.Connection, list[str]], shape: str, refuses: bool
+) -> None:
+    """A stopped write's damaged document refuses the counts only through a
+    decision that is otherwise pending on a published case, so the early test
+    may neither read it nor drop its decision."""
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    owner = next(value for value in pending if value.startswith("human_"))
+    named = "human_decision_absent" if shape.startswith("companion") else owner
+    if shape == "description-unpublished":
+        named = _description_unpublished(connection, _case_of(connection, owner))
+        connection.execute("DROP TRIGGER automatic_description_decisions_no_update")
+        connection.execute(
+            "UPDATE automatic_description_decisions SET document=json_object("
+            "'binding',json_object('policy_generation',"
+            "(SELECT generation FROM metadata_policy_state)))"
+        )
+    if shape == "after-a-landed-write":
+        _written(connection, owner)
+    _effect(
+        connection,
+        "stopped",
+        named,
+        _companion(owner) if shape.startswith("companion") else "{}",
+        "stale",
+    )
+    if shape in {"before-a-landed-write", "companion-of-written"}:
+        _written(connection, owner)
+    if shape == "replaced":
+        connection.execute(
+            "DELETE FROM owner_field_answers WHERE answer_id=?", (owner,)
+        )
+    if shape == "unpublished":
+        _unpublish(connection, _case_of(connection, owner))
+    assert not _assert_as_before_2699(connection, statements)
+    _damage(connection, "field_effects", "plan_id", "effect_plan_" + _digest("stopped"))
+    assert _assert_as_before_2699(connection, statements) is refuses
+
+
+def test_a_listed_read_refuses_only_the_listed_decisions(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """A plan file's check of its rows reads those decisions' documents alone,
+    where the counts read every owner decision's (#2699)."""
+    connection, pending = store
+    repository = SQLiteMetadataReportRepository(connection)
+    damaged, intact = (value for value in pending[-2:])
+    assert repository.prepared_field_effect_decisions((damaged, intact)) == {
+        damaged,
+        intact,
+    }
+    plan = _plan(connection, _listed_statement(connection, damaged, intact), ())
+    assert (
+        "SEARCH human USING INDEX sqlite_autoindex_human_decisions_1 (decision_id=?)"
+        in plan
+    ), plan
+    assert not {"SCAN human", "SCAN automatic"} & set(plan), plan
+    _damage(connection, "human_decisions", "decision_id", damaged)
+    assert repository.prepared_field_effect_decisions((intact,)) == {intact}
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.prepared_field_effect_decisions((damaged,))
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.pending_field_effect_decision_counts()
+
+
+def test_prepared_counts_follow_every_write_state(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """A decision waits again only once its write was superseded, abandoned, or
+    stopped by a lost connection or a withdrawn permission."""
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    before = _counted_total(connection)
+    held = ("planned", "claimed", "applying", "reconciling", "retryable", "verified")
+    for origin in ("automatic_", "human_"):
+        decisions = [value for value in pending if value.startswith(origin)]
+        for index, state in enumerate(held):
+            _effect(connection, origin + state, decisions[index], "{}", state)
+            assert not _assert_as_before_2699(connection, statements)
+            before -= 1
+            assert _counted_total(connection) == before, state
+        for state, failure, open_again in (
+            ("superseded", None, True),
+            ("abandoned", None, True),
+            ("stale", "connection", True),
+            ("stale", "consent", True),
+            ("stale", "authority", False),
+        ):
+            label = f"{origin}{state}-{failure}"
+            document = json.dumps({"failure": failure})
+            _effect(connection, label, decisions[-1], document, state)
+            assert not _assert_as_before_2699(connection, statements)
+            assert _counted_total(connection) == before - (not open_again), label
+        before -= 1
+
+
+def test_a_later_pin_leaves_the_answer_prepared_and_a_later_answer_does_not(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    owner = next(value for value in pending if value.startswith("human_"))
+    before = _counted_total(connection)
+    for outcome in ("pin", "unpin"):
+        _owner_row(connection, owner, outcome, {})
+        assert not _assert_as_before_2699(connection, statements)
+        assert _counted_total(connection) == before, outcome
+    _owner_row(connection, owner, "reject", {})
+    assert not _assert_as_before_2699(connection, statements)
+    assert _counted_total(connection) == before - 1
+
+
+def _assert_prepared(
+    connection: sqlite3.Connection, decision_id: str, total: int, prepared: bool
+) -> None:
+    """The counts add up to `total`, and the counts, the plan and a plan file's
+    check of its rows agree on whether `decision_id` is prepared."""
+    connection.commit()
+    repository = SQLiteMetadataReportRepository(connection)
+    assert _counted_total(connection) == total
+    listed = repository.pending_field_effect_plan_entries(None, 100, ("books",))
+    assert len(listed) == total
+    assert (decision_id in {entry[4] for entry in listed}) is prepared
+    assert repository.prepared_field_effect_decisions((decision_id,)) == (
+        {decision_id} if prepared else set()
+    )
+
+
+def test_a_later_answer_for_another_field_leaves_the_answer_prepared(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    owner = next(value for value in pending if value.startswith("human_"))
+    before = _counted_total(connection)
+    _assert_prepared(connection, owner, before, True)
+    _owner_row(connection, owner, "reject", {}, destination="genres")
+    _assert_prepared(connection, owner, before, True)
+    assert not _assert_as_before_2699(connection, statements)
+
+
+def test_an_answer_from_before_the_case_returned_is_not_prepared(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """A work that returns to earlier content opens its case again, and an
+    answer at or below the new episode's floor is history even while the record
+    still names it (#1358)."""
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    owner = next(value for value in pending if value.startswith("human_"))
+    ((ordinal,),) = connection.execute(
+        "SELECT ordinal FROM human_decisions WHERE decision_id=?", (owner,)
+    ).fetchall()
+    before = _counted_total(connection)
+    connection.execute(
+        "INSERT INTO review_case_episodes(review_case_id,decision_floor,event_floor) "
+        "VALUES(?,?,0)",
+        (_case_of(connection, owner), ordinal - 1),
+    )
+    _assert_prepared(connection, owner, before, True)
+    connection.execute("UPDATE review_case_episodes SET decision_floor=?", (ordinal,))
+    _assert_prepared(connection, owner, before - 1, False)
+    assert not _assert_as_before_2699(connection, statements)
+
+
+def test_a_limited_plan_lists_the_first_work_of_a_case_current_for_two(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """The two rows of one decision tie by its id; the plan keeps the earlier
+    work's, as it did when it walked the works in order (#2699)."""
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    first = min(value for value in pending if value.startswith("human_"))
+    case_id = _case_of(connection, first)
+    # Inserted last and sorted first, so storage order alone picks the other.
+    for table in ("current_review_case_lineages", "current_review_packages"):
+        columns = ",".join(
+            row[1]
+            for row in connection.execute(f"PRAGMA table_info({table})")
+            if row[1] not in {"item_id", "package_position"}
+        )
+        connection.execute(
+            f"INSERT INTO {table}(item_id,{columns}) SELECT 'an-earlier-item',{columns} "
+            f"FROM {table} WHERE review_case_id=?",
+            (case_id,),
+        )
+    assert not _assert_as_before_2699(connection, statements)
+    repository = SQLiteMetadataReportRepository(connection)
+    listed = repository.pending_field_effect_plan_entries(1, 60, ("books",))
+    assert [entry[5] for entry in listed if entry[4] == first] == ["an-earlier-item"]
+
+
+def test_the_prepared_counts_start_from_what_is_unwritten(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """The indexes the counts and the plan rely on (#2699), on the runner's
+    SQLite and on the image's, whose planner differs."""
+    connection, _ = store
+    for name, statement in _prepared_statements(connection).items():
+        tree = _plan_tree(connection, statement)
+        steps = [path[0] for path in tree]
+
+        def within(prefix: str, tree: list[tuple[str, ...]] = tree) -> set[str]:
+            return {
+                path[0]
+                for path in tree
+                if any(step.startswith(prefix) for step in path[1:])
+                and not any(step.startswith("CORRELATED") for step in path[1:])
+            }
+
+        # One read of the published cases, which every arm and the join reuse.
+        assert steps.count("MATERIALIZE published") == 1, name
+        assert (
+            sum(
+                re.match(r"(SCAN|SEARCH) package\b", step) is not None for step in steps
+            )
+            == 1
+        ), name
+        assert not _scans_lineage_per_decision(connection, statement), name
+        # The owner arm goes from the record to each decision by its id.
+        relation = within("MATERIALIZE pending") | within("CO-ROUTINE pending")
+        assert any(step.startswith("SCAN answer") for step in relation), (
+            name,
+            relation,
+        )
+        assert (
+            "SEARCH human USING INDEX sqlite_autoindex_human_decisions_1 (decision_id=?)"
+        ) in relation, (name, relation)
+        assert "SCAN human" not in relation, name
+        # The automatic arm still reads every decision, which is what refuses
+        # a damaged one.
+        assert "SCAN automatic" in relation, name
+        # Both arms find a decision's writes by index, and so does the join.
+        assert steps.count(_DECISION_ARM) == 3, name
+        assert steps.count(_COMPANION_ARM) == 1, name
+        assert any(
+            step.startswith(
+                "SEARCH later USING INDEX human_decisions_case_destination "
+                "(review_case_id=? AND destination=? AND rowid>?"
+            )
+            for step in steps
+        ), (name, steps)
+        # The refusals' own read of every owner decision, once.
+        assert "SCAN human" in within("SCALAR SUBQUERY"), name
+        assert steps.count("SCAN human") == 1, name
+        # The joined relation is indexed by case, never walked per case.
+        assert "SEARCH pending USING AUTOMATIC COVERING INDEX (review_case_id=?)" in (
+            steps
+        ), (name, steps)
+
+
+def test_the_waiting_stamp_appends_only_to_tables_that_refuse_a_rewrite(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """The highest rowid names all of a table only while the table refuses
+    both an update and a delete (#2653)."""
+    connection, _ = store
+    refused = {
+        (table, event)
+        for table, statement in connection.execute(
+            "SELECT tbl_name,sql FROM sqlite_master WHERE type='trigger'"
+        )
+        for event in ("UPDATE", "DELETE")
+        if re.search(
+            rf"BEFORE {event} ON {table}\s+BEGIN\s+SELECT RAISE\(ABORT", statement
+        )
+    }
+    for table in (*_WAITING_STAMP_APPENDED, "field_effect_no_changes"):
+        assert {(table, "UPDATE"), (table, "DELETE")} <= refused, table
+    assert not set(_WAITING_STAMP_APPENDED) & set(_WAITING_STAMP_ROWS)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [*_WAITING_STAMP_APPENDED, "field_effect_no_changes", *_WAITING_STAMP_ROWS],
+)
+def test_the_waiting_stamp_moves_with_each_table_it_lists(
+    store: tuple[sqlite3.Connection, list[str]], table: str
+) -> None:
+    """A new row in any table of the stamp moves it, and so does any hashed
+    column of a changeable one, whoever wrote it (#2653). The constraints are
+    dropped here to write one synthetic value everywhere."""
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    for (trigger,) in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)
+    ).fetchall():
+        connection.execute(f"DROP TRIGGER {trigger}")
+    names = [
+        name
+        for (name,) in connection.execute(
+            "SELECT name FROM pragma_table_info(?)", (table,)
+        )
+    ]
+    values = {name: "7" for name in names}
+    if table == "review_case_field_facts":
+        values["destination"] = "description"
+    for name in ("document", "canonical_json"):
+        if name in values:
+            values[name] = "{}"
+    connection.execute(f"DELETE FROM {table}")
+    connection.commit()
+    before = repository.field_effect_waiting_stamp()
+    assert before is not None
+    assert repository.field_effect_waiting_stamp() == before
+    connection.execute(
+        f"INSERT INTO {table}({','.join(names)}) VALUES({','.join('?' * len(names))})",
+        tuple(values.values()),
+    )
+    connection.commit()
+    stamps = [before, repository.field_effect_waiting_stamp()]
+    columns = _WAITING_STAMP_ROWS.get(table, "")
+    hashed = (
+        names
+        if columns == "*"
+        else [name for name in names if name in columns.split(",")]
+    )
+    # The description's facts alone are hashed, so their destination goes last.
+    for column in sorted(hashed, key=lambda name: name == "destination"):
+        connection.execute(f"UPDATE {table} SET {column}='8'")
+        connection.commit()
+        stamps.append(repository.field_effect_waiting_stamp())
+    assert None not in stamps
+    assert all(one != other for one, other in itertools.pairwise(stamps))
+
+
+def test_the_waiting_stamp_keeps_unlike_rows_apart(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """No two sets of rows share a stamp because their text runs together: a
+    missing value is not an empty one, a number is not its text, and it counts
+    where one value or row ends and the next begins (#2653)."""
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    stamps = []
+    # The item, its proposal set, its report and its case.
+    for rows in (
+        [("a", None, "b", "c")],
+        [("a", "", "b", "c")],
+        [("a", "None", "b", "c")],
+        [("a", "b", "c", None)],
+        [("a", None, "b", "7")],
+        [("a", None, "b", b"7")],
+        [("ab", "c", "d", "e")],
+        [("a", "bc", "d", "e")],
+        [("a', 'b", "c", "d", "e")],
+        [("a", "b', 'c", "d", "e")],
+        [("a,b", "c", "d", "e")],
+        [("a", "b,c", "d", "e")],
+        [("a", "b", "c", "d"), ("e", "f", "g", "h")],
+        [("a", "b", "c", "de"), ("", "f", "g", "h")],
+        [("a", "b", "c", "d")],
+        [],
+    ):
+        connection.execute("DELETE FROM current_review_packages")
+        connection.executemany(
+            "INSERT INTO current_review_packages(package_position,connection_name,"
+            "library_name,item_id,proposal_set_id,report_id,review_case_id,"
+            "checkpoint,outcome) VALUES(?,'primary','books',?,?,?,?,1,'ready')",
+            [(position, *row) for position, row in enumerate(rows, 1)],
+        )
+        connection.commit()
+        stamps.append(repository.field_effect_waiting_stamp())
+    assert None not in stamps
+    assert len(set(stamps)) == len(stamps)
+
+
+def test_the_waiting_stamp_claims_nothing_once_a_permission_is_given_or_unread(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """Past a permission an evaluation asks the library, and a store that
+    could not be read said nothing: neither has a stamp, and neither leaves a
+    transaction open (#2653)."""
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    assert repository.field_effect_waiting_stamp() is not None
+    connection.execute(
+        "INSERT INTO field_effect_consents(consent_id,current,updated_at,document) "
+        "VALUES(?,1,1,'{}')",
+        ("effect_consent_" + _digest("waiting-stamp"),),
+    )
+    connection.commit()
+    assert repository.field_effect_waiting_stamp() is None
+    assert not connection.in_transaction
+    connection.execute("UPDATE field_effect_consents SET current=0")
+    connection.commit()
+    assert repository.field_effect_waiting_stamp() is not None
+    connection.execute("ALTER TABLE owner_links RENAME TO owner_links_unread")
+    connection.commit()
+    assert repository.field_effect_waiting_stamp() is None
+    assert not connection.in_transaction

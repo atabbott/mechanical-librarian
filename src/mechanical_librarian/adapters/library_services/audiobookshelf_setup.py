@@ -9,6 +9,9 @@ from typing import Any, cast
 
 import httpx
 
+from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
+    transport_error_chain,
+)
 from mechanical_librarian.domain.setup_state import SetupLibraryCandidate
 
 
@@ -38,23 +41,29 @@ class AudiobookshelfSetupProbe:
     def discover(self, endpoint: str, key: str) -> tuple[SetupLibraryCandidate, ...]:
         payload = self._libraries(endpoint, key)
         libraries = cast("list[dict[str, Any]]", payload["libraries"])
-        return tuple(
-            SetupLibraryCandidate(
-                library_id=item["id"],
-                name=item["name"],
-                media_kind="book" if item.get("mediaType") == "book" else "unsupported",
-                # Audiobookshelf's own "audiobooks only" switch on a book
-                # library; anything but an exact true leaves the default.
-                audiobooks_only=type(item.get("settings")) is dict
-                and item["settings"].get("audiobooksOnly") is True,
-                service_paths=tuple(
-                    folder["fullPath"]
-                    for folder in item.get("folders", [])
-                    if type(folder) is dict and type(folder.get("fullPath")) is str
-                ),
+        try:
+            return tuple(
+                SetupLibraryCandidate(
+                    library_id=item["id"],
+                    name=item["name"],
+                    media_kind="book"
+                    if item.get("mediaType") == "book"
+                    else "unsupported",
+                    # Audiobookshelf's own "audiobooks only" switch on a book
+                    # library; anything but an exact true leaves the default.
+                    audiobooks_only=type(item.get("settings")) is dict
+                    and item["settings"].get("audiobooksOnly") is True,
+                    service_paths=tuple(
+                        folder["fullPath"]
+                        for folder in item.get("folders", [])
+                        if type(folder) is dict and type(folder.get("fullPath")) is str
+                    ),
+                )
+                for item in libraries
             )
-            for item in libraries
-        )
+        except ValueError:
+            # A name, id or folder holding half of a surrogate pair (#2582).
+            raise AudiobookshelfSetupProbeError("malformed") from None
 
     def _libraries(self, endpoint: str, key: str) -> dict[str, object]:
         try:
@@ -121,15 +130,9 @@ class AudiobookshelfSetupProbe:
         except httpx.TimeoutException:
             raise AudiobookshelfSetupProbeError("timeout") from None
         except httpx.TransportError as error:
-            # `httpcore` re-raises without `from`, so the underlying socket or
-            # certificate error is the implicit context rather than the
-            # declared cause. The whole chain is read before choosing, and a
-            # certificate failure outranks the connection error carrying it.
-            chain: list[BaseException] = []
-            current: BaseException | None = error
-            while current is not None and all(current is not seen for seen in chain):
-                chain.append(current)
-                current = current.__cause__ or current.__context__
+            # The whole chain is read before choosing, and a certificate
+            # failure outranks the connection error carrying it.
+            chain = transport_error_chain(error)
             if any("SSL" in type(link).__name__.upper() for link in chain):
                 raise AudiobookshelfSetupProbeError("tls") from None
             if any(isinstance(link, socket.gaierror) for link in chain):
@@ -137,6 +140,9 @@ class AudiobookshelfSetupProbe:
             if any(isinstance(link, ConnectionRefusedError) for link in chain):
                 raise AudiobookshelfSetupProbeError("refused") from None
             raise AudiobookshelfSetupProbeError("unavailable") from None
+        except httpx.InvalidURL:
+            # A redirect that names no address (#2583).
+            raise AudiobookshelfSetupProbeError("redirect") from None
         except (httpx.HTTPError, OSError):
             raise AudiobookshelfSetupProbeError("unavailable") from None
         except (UnicodeError, ValueError, RecursionError):

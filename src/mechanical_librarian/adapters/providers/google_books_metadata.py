@@ -21,6 +21,8 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    hold_spent_quota,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -35,8 +37,11 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
@@ -99,6 +104,8 @@ _MAX_AGGREGATE_RESPONSE_BYTES = 2_097_152
 _MAX_ATTEMPTS_PER_QUERY = 6
 _MAX_ATTEMPTS_PER_OBSERVATION = 54
 _BURST_WINDOW_SECONDS = 100
+# The unit Google's error details give its "Queries per day" limit.
+_DAILY_QUOTA_UNIT = "1/d/{project}"
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 GOOGLE_BOOKS_HTML_VISIBLE_TEXT_VERSION = "google-books-html-visible-text-v1"
 _FIELDS = (
@@ -578,6 +585,7 @@ class GoogleBooksMetadataProvider(SchemaRejections):
         failure = _classify(facts)
         if failure.category == "burst_throttled" and self._pacer is not None:
             self._pacer.hold_burst(_BURST_WINDOW_SECONDS)
+        hold_spent_quota(self._pacer, failure)
         return failure
 
 
@@ -621,7 +629,12 @@ def _owner_search_record(
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
     """Read Google's own status and reason vocabulary off one response."""
-    return _provider_error(facts.status_code, facts.payload, now=facts.now)
+    return _provider_error(
+        facts.status_code,
+        facts.payload,
+        now=facts.now,
+        retry_after=facts.headers.get("retry-after"),
+    )
 
 
 def _candidates(
@@ -711,12 +724,11 @@ def _candidate(
         identifier_value = _text(identifier["identifier"])
         if identifier_type not in {"ISBN_10", "ISBN_13"}:
             continue
-        compact = "".join(
-            value for value in identifier_value if value.isdigit() or value in "Xx"
-        ).upper()
-        if isbn_family(compact) is None:
-            raise ValueError("provider ISBN is malformed")
-        isbns.append(compact)
+        isbns.append(
+            "".join(
+                value for value in identifier_value if value.isdigit() or value in "Xx"
+            ).upper()
+        )
     returned_families = {
         value for isbn in isbns if (value := isbn_family(isbn)) is not None
     }
@@ -760,6 +772,7 @@ def _candidate(
             )
         )
 
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for isbn in sorted(set(isbns)):
         add(
             ClaimKind.ISBN,
@@ -930,7 +943,7 @@ def _optional_string_list(
             # members are deliberately not inspected or retained.
             schema_rejections(1)
         return ()
-    values: list[str] = []
+    members = StatedMembers[str]()
     for item in value:
         try:
             text = _text(item)
@@ -938,8 +951,8 @@ def _optional_string_list(
             if schema_rejections is not None:
                 schema_rejections(1)
             continue
-        values.append(text)
-    return tuple(values)
+        members.add(item, text)
+    return members.values
 
 
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
@@ -951,9 +964,11 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -965,16 +980,26 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
-def _provider_error(status_code: int, payload: bytes, *, now: float) -> ProviderFailure:
+def _provider_error(
+    status_code: int, payload: bytes, *, now: float, retry_after: str | None
+) -> ProviderFailure:
+    """Name one refusal. Only a rate limit that is neither the daily nor the
+    burst limit takes the response's own wait; those two have fixed ones."""
     if status_code == 401:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_401")
     reasons = _error_reasons(payload)
     daily = reasons & {"dailyLimitExceeded", "dailyLimitExceededUnreg"}
     burst = reasons & {"rateLimitExceeded", "userRateLimitExceeded"}
-    if daily and not burst and reasons <= daily:
+    # Google also names a spent day with a burst's own reason, and then only
+    # the limit in the error's details says which it is (#2652).
+    if (daily and reasons <= daily) or (
+        burst and reasons <= burst and _names_only_the_daily_limit(payload)
+    ):
         local = datetime.fromtimestamp(now, tz=_PACIFIC)
         reset = datetime.combine(
             local.date() + timedelta(days=1), datetime_time.min, tzinfo=_PACIFIC
@@ -984,7 +1009,7 @@ def _provider_error(status_code: int, payload: bytes, *, now: float) -> Provider
             category="quota_exhausted",
             retry_after=max(1, math.ceil(reset.timestamp() - now)),
         )
-    if burst and not daily and reasons <= burst:
+    if burst and reasons <= burst:
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category="burst_throttled",
@@ -997,7 +1022,11 @@ def _provider_error(status_code: int, payload: bytes, *, now: float) -> Provider
         "userRateLimitExceeded",
         "quotaExceeded",
     }:
-        return ProviderFailure(ProviderStatus.RATE_LIMITED, category="http_429")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED,
+            category="http_429",
+            retry_after=retry_after_seconds(retry_after, now=now),
+        )
     if reasons & {"keyInvalid", "ipRefererBlocked"}:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_403")
     if status_code == 403:
@@ -1015,6 +1044,27 @@ def _error_reasons(payload: bytes) -> frozenset[str]:
         )
     except (AttributeError, TypeError, ValueError, UnicodeError, RecursionError):
         return frozenset()
+
+
+def _names_only_the_daily_limit(payload: bytes) -> bool:
+    """Whether every limit Google's error details name is its daily one."""
+    try:
+        value = decode_json(payload)
+        units = [
+            item["metadata"].get("quota_unit")
+            for item in value.get("error", {}).get("details", [])  # type: ignore[attr-defined]  # reason: the decoded payload is deliberately duck-typed here; a non-mapping body raises AttributeError, which this try block already catches.
+            if item.get("@type") == "type.googleapis.com/google.rpc.ErrorInfo"
+        ]
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        UnicodeError,
+        RecursionError,
+    ):
+        return False
+    return bool(units) and all(unit == _DAILY_QUOTA_UNIT for unit in units)
 
 
 def _google_books_work_query(value: WorkQuery) -> str:

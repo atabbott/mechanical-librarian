@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import pytest
 
@@ -32,6 +32,8 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.schema import (
     _NO_UPDATE_SQL,
     _create_schema,
+    _name_form_digest,
+    _name_form_key,
     _pin_fingerprint,
     _review_value_flags,
     build_partition,
@@ -41,6 +43,7 @@ from mechanical_librarian.application.cover_consideration import (
 )
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
+    LedgerAltered,
     MetadataReportError,
 )
 from mechanical_librarian.application.review_web import (
@@ -59,9 +62,13 @@ from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
     ReportValueError,
+    TargetDestination,
     TargetFacts,
+    TargetField,
+    TargetFieldState,
     default_target_fields,
 )
+from mechanical_librarian.domain.name_variants import name_form_digest
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
@@ -120,12 +127,52 @@ _EARLIER_BUILD_INDEX = (
 )
 
 
+# Four forms of each synthetic person's name (#1522): as given, cased, in
+# name order and spaced. Each four works in a row hold the four forms of one
+# author and of one narrator, so the Names reads group every person.
+_NAME_FORMS = (
+    "Given{0} Family{0}",
+    "GIVEN{0} FAMILY{0}",
+    "Family{0}, Given{0}",
+    "Given{0}  Family{0}",
+)
+
+
+def _person(number: int) -> str:
+    """A synthetic name part of letters only, so a comma inverts it."""
+    return "".join(chr(97 + number // 26**place % 26) for place in range(3))
+
+
+def _named_fields(title: str, index: int) -> tuple[TargetField, ...]:
+    """A work's fields holding two authors and a narrator, in varied forms."""
+    held = {
+        TargetDestination.AUTHORS: (
+            _NAME_FORMS[index % 4].format(_person(index // 4)),
+            f"Second Writer {_person(index % 97)}",
+        ),
+        TargetDestination.NARRATORS: (
+            _NAME_FORMS[(index + 1) % 4].format(_person(index // 4 + 9_000)),
+        ),
+    }
+    return tuple(
+        TargetField(field.destination, TargetFieldState.VALUE, held[field.destination])
+        if field.destination in held
+        else field
+        for field in default_target_fields(title)
+    )
+
+
 def _representative_database(
-    path: Path, works: int = _WORKS, *, updated_in_place: bool = False
+    path: Path,
+    works: int = _WORKS,
+    *,
+    updated_in_place: bool = False,
+    names: bool = False,
 ) -> sqlite3.Connection:
     """A store of `works` works. `updated_in_place` builds it under an
     earlier build's plain indexes, then updates them to this build's in place
-    as `regenerate-derived` does, changing no row (#2149)."""
+    as `regenerate-derived` does, changing no row (#2149). With `names` each
+    work holds authors and a narrator in varied forms (#1522)."""
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA foreign_keys=ON")
     connection.create_function(
@@ -135,6 +182,8 @@ def _representative_database(
     )
     connection.create_function("ml_value_flags", 2, _review_value_flags)
     connection.create_function("ml_pin_fingerprint", 2, _pin_fingerprint)
+    connection.create_function("ml_name_form_key", 1, _name_form_key)
+    connection.create_function("ml_name_form_digest", 1, _name_form_digest)
     connection.create_function(
         "ml_cover_consideration_current", 2, lambda _document, _replay: 0
     )
@@ -172,7 +221,7 @@ def _representative_database(
                 "primary",
                 "books",
                 item_id,
-                default_target_fields(title),
+                _named_fields(title, index) if names else default_target_fields(title),
             ),
             file=FileFacts(0, identity, f"{works + index:064x}"),
             local_claims=actionable_source.local_claims,
@@ -688,7 +737,8 @@ def test_representative_attention_expectation_counts_only_remaining_owner_action
 )
 def test_exact_schema_requires_each_measured_index(index_name: str) -> None:
     """A missing derived index asks for `regenerate-derived`, which puts it
-    back in place; a missing ledger index refuses as before (#2149)."""
+    back in place; a missing ledger index refuses as an altered ledger
+    (#2149, #2379)."""
     with tempfile.TemporaryDirectory() as directory:
         database = Path(directory) / "application.sqlite3"
         repository = open_repository(database)
@@ -705,8 +755,7 @@ def test_exact_schema_requires_each_measured_index(index_name: str) -> None:
         with pytest.raises(MetadataReportError) as raised:
             open_repository(database, create=False)
         if table in schema.LEDGER_TABLES:
-            assert type(raised.value) is MetadataReportError
-            assert str(raised.value) == "database is unavailable or incompatible"
+            assert type(raised.value) is LedgerAltered
         else:
             assert type(raised.value) is DerivedIndexUpdateRequired
 
@@ -1682,6 +1731,9 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
         file_settings = application._settings
         assert file_settings is not None
         document = file_settings.read().document
+        # The file's Settings view counts through the same method.
+        assert counted == ["identifier"]
+        counted.clear()
         connection = fixture.repository._connection
         connection.execute(
             "INSERT INTO owner_settings(singleton,revision,document) VALUES(1,1,?)",
@@ -1980,3 +2032,60 @@ def test_the_publish_time_cover_gate_reads_only_keyed_rows() -> None:
             assert cover_answer_owed(connection, case_id) is False
         finally:
             connection.close()
+
+
+def test_name_variant_reads_group_in_sql_within_the_read_budget(
+    tmp_path: Path,
+) -> None:
+    """The Names reads (#1522): one statement each, keyed by index, within
+    the read budget; grouping reads no document, a works page its own rows'."""
+    connection = _representative_database(
+        tmp_path / "application.sqlite3", works=200, names=True
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        narrator = _NAME_FORMS[0].format(_person(9_000))
+        calls: dict[str, Callable[[], object]] = {
+            "summary": repository.read_name_variant_counts,
+            "authors": lambda: repository.read_name_groups(
+                "primary", "books", "authors", 51, 0
+            ),
+            "narrators": lambda: repository.read_name_groups(
+                "primary", "books", "narrators", 51, 50
+            ),
+            "works": lambda: repository.read_name_works(
+                "primary", "books", "narrators", name_form_digest(narrator), 21, 0
+            ),
+        }
+        results = {}
+        for name, call in calls.items():
+            result, steps, elapsed = _call_with_step_limit(
+                connection, _READ_VM_STEP_BUDGET, call
+            )
+            assert steps <= _READ_VM_STEP_BUDGET, name
+            assert elapsed < _READ_WALL_BUDGET_SECONDS, name
+            results[name] = result
+            (statement,) = _traced_selects(connection, call)
+            plan = _plan(connection, statement, ())
+            assert any("SEARCH nf USING PRIMARY KEY (report_id=?" in s for s in plan)
+            assert not any(re.match(r"SCAN (nf|mr|facts|report|rc)\b", s) for s in plan)
+            if name == "works":
+                sorter, page = statement.split("page AS MATERIALIZED", 1)
+                assert "document" not in sorter
+                assert "report.document" in page
+                assert any("SEARCH facts USING PRIMARY KEY" in s for s in plan)
+            else:
+                assert "document" not in statement and "json_" not in statement
+        # Every four works hold four forms of one author and of one narrator.
+        assert [
+            (count.role, count.groups, count.works)
+            for count in cast(tuple[Any, ...], results["summary"])
+        ] == [("authors", 50, 200), ("narrators", 50, 200)]
+        authors = cast(Any, results["authors"])
+        assert (authors.total_groups, len(authors.groups)) == (50, 50)
+        assert all(len(group.forms) == 4 for group in authors.groups)
+        assert cast(Any, results["narrators"]).groups == ()
+        works = cast(Any, results["works"])
+        assert (works.form, works.total, len(works.works)) == (narrator, 1, 1)
+    finally:
+        repository.close()

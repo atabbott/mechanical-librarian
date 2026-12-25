@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
+from unittest import mock
 
 import httpx
 
@@ -20,6 +22,7 @@ from mechanical_librarian.adapters.providers.audnexus_metadata import (
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
+from mechanical_librarian.application import cover_identity
 from mechanical_librarian.application.configuration import (
     LibraryConfiguration,
     MediaMountConfiguration,
@@ -36,6 +39,7 @@ from mechanical_librarian.application.metadata_report import (
     TargetFile,
     TargetSnapshot,
 )
+from mechanical_librarian.domain import proposal_set, reviewer_decision_summary
 from mechanical_librarian.domain.cover_evidence import (
     CoverSource,
 )
@@ -63,6 +67,42 @@ from tests.support.metadata_report_doubles import (
 AUDIO_TITLE = "Ember Tide Protocol"
 AUDIO_AUTHOR = "Corin Halloway"
 AUDIO_LINK = OwnerLinkTarget(OwnerLinkScope.WORK, "hardcover", "4321", AUDIO_TITLE)
+
+# The work link's audio edition: a second recording, kept only through the
+# link's anchor.
+LEAD_ASIN = "B0SYNL0NG3"
+
+
+_LEAD_EDITION = {
+    "id": 77,
+    "book_id": 4321,
+    "asin": LEAD_ASIN,
+    "audio_seconds": 58_200,
+    "image": None,
+    "language": None,
+    "contributions": [
+        {
+            "id": 7,
+            "contribution": "Author",
+            "author": {"id": 9, "name": AUDIO_AUTHOR},
+        },
+        {
+            "id": 8,
+            "contribution": "Narrator",
+            "author": {"id": 10, "name": "Ilsa Brandt"},
+        },
+    ],
+}
+
+
+def _ungated() -> ExitStack:
+    """Every shadow-first gate opened: the link's records count as any other."""
+    stack = ExitStack()
+    for module in (proposal_set, reviewer_decision_summary, cover_identity):
+        stack.enter_context(
+            mock.patch.object(module, "owner_link_reached", return_value=None)
+        )
+    return stack
 
 
 def _audible(request: httpx.Request, *, search: bool) -> httpx.Response:

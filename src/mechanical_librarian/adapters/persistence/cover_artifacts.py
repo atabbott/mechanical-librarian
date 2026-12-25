@@ -173,9 +173,16 @@ class CoverArtifactStore:
             raise MetadataReportError("artifact is invalid")
         try:
             directory = self._directory()
-            descriptor = os.open(
-                digest, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=directory
-            )
+            try:
+                # Non-blocking, so a pipe under the name is refused below
+                # rather than waited on for a writer.
+                descriptor = os.open(
+                    digest,
+                    os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+                    dir_fd=directory,
+                )
+            finally:
+                os.close(directory)
             try:
                 information = os.fstat(descriptor)
                 if (
@@ -194,7 +201,6 @@ class CoverArtifactStore:
                 content = b"".join(chunks)
             finally:
                 os.close(descriptor)
-                os.close(directory)
         except MetadataReportError:
             raise
         except OSError as error:

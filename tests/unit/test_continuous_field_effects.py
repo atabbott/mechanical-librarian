@@ -4,8 +4,10 @@ import dataclasses
 import hashlib
 import json
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from queue import Queue
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
@@ -78,6 +80,11 @@ class _Repository:
             for plan_id, library in self.ready
         }
 
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
+
     def field_effect_readback_pending(self, *_field):
         return False
 
@@ -99,7 +106,10 @@ class _Repository:
     def field_effect_revision(self):
         return (0, 0)
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def field_effect_waiting_stamp(self):
+        return None
+
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return ()
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -158,7 +168,7 @@ class _RecoveryRepository(_Repository):
             for plan_id in self.plans + self.actions
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -209,7 +219,7 @@ class _StuckRecoveryRepository(_Repository):
             for plan_id in self.plans
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -251,6 +261,9 @@ class _PagedRepository:
         self.decisions = decisions
         self.suspensions: dict[tuple[str, str, str], tuple[str, int]] = {}
         self.revision = 0
+        # What the waiting decisions were evaluated from: None claims nothing,
+        # as while a write permission is current.
+        self.stamp: str | None = None
         self.whole_reads = 0
         self.case_reads: list[str] = []
         self.retries_asked: list[int] = []
@@ -277,6 +290,9 @@ class _PagedRepository:
 
     def field_effect_revision(self):
         return (self.revision, 0)
+
+    def field_effect_waiting_stamp(self):
+        return self.stamp
 
     def field_effect_connection_replan(self, decision_id):
         return None
@@ -350,6 +366,7 @@ class _PagedRepository:
                 "origin": "human",
                 "destination": destination,
                 "count": count,
+                "stale_manifest": 0,
             }
             for (library, destination), count in sorted(counts.items())
         )
@@ -425,6 +442,11 @@ class _PagedRepository:
         for key in lifted:
             del self.suspensions[key]
         return len(lifted)
+
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
 
     def revive_due_field_effect_retries(self, now, limit=100):
         # Which stopped writes are due is the repository's
@@ -610,6 +632,7 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
                     "origin": "human",
                     "destination": "title",
                     "count": 10,
+                    "stale_manifest": 0,
                 }
                 for index in range(groups)
             )
@@ -1331,9 +1354,9 @@ def test_preplan_cover_authority_drift_retires_the_selected_consideration() -> N
     assert repository.retired == [(decision.decision_id, 102)]
 
 
-def test_a_cover_revive_refused_for_pending_cleanup_is_scheduled_once_it_completes() -> (
-    None
-):
+def test_a_cover_revive_refused_for_pending_cleanup_is_scheduled_once_it_completes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """A superseded cover's revive waits for its own cleanup, and the lane plans
     it again on the first pass after that cleanup completes (#1415)."""
     pending = [True]
@@ -1393,6 +1416,7 @@ def test_a_cover_revive_refused_for_pending_cleanup_is_scheduled_once_it_complet
     for _ in range(3):
         service._run_until_idle()
     assert planner.planned == [decision_id] * 2
+    assert _walk_causes(capsys) == ["start", "cleanup"]
 
 
 def _bindable_f20_decision(occurred_at: int) -> AutomaticDecision:
@@ -1594,7 +1618,18 @@ def test_return_to_automatic_recovers_the_persisted_request_after_restart() -> N
     assert repository.hold is None
 
 
-def test_pending_return_paging_reaches_completed_request_after_first_hundred() -> None:
+@pytest.mark.parametrize(
+    ("requested", "identities"),
+    (
+        ([10] * 101, range(101)),
+        # The page ends in a later request whose identity sorts first.
+        ([9] * 99 + [10, 10], (*range(1, 100), 0, 100)),
+    ),
+    ids=("one_second", "later_last_request"),
+)
+def test_pending_return_paging_reaches_completed_request_after_first_hundred(
+    requested: list[int], identities: Sequence[int]
+) -> None:
     repository = _HoldRepository()
     repository.pending = None
     rows = tuple(
@@ -1603,11 +1638,13 @@ def test_pending_return_paging_reaches_completed_request_after_first_hundred() -
             "alpha",
             f"work-{index:03d}",
             "title",
-            f"resume-{index:03d}",
+            f"resume-{identity:03d}",
             "review_scan",
-            10,
+            requested_at,
         )
-        for index in range(101)
+        for index, (requested_at, identity) in enumerate(
+            zip(requested, identities, strict=True)
+        )
     )
     cleared = []
 
@@ -1712,6 +1749,53 @@ def test_failed_or_superseded_scan_never_releases_manual_hold() -> None:
     progress.updated_at = 11
     service.schedule()
     assert repository.hold is not None
+
+
+def _resuming_service(repository, progress) -> ContinuousGuardedApplication:
+    return ContinuousGuardedApplication(
+        repository,
+        cast(
+            "dict[tuple[str, str], GuardedFieldApplication]",
+            {("primary", "alpha"): _Planner()},
+        ),
+        {("primary", "alpha"): _AllowedCapability()},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: 20,
+        lambda *_: progress,
+        scan_progress=lambda *_: progress,
+    )
+
+
+def test_a_scan_that_states_no_time_neither_starts_nor_finishes_a_resume() -> None:
+    """When a scan ran is what ties it to the request, so one that does not
+    say is refused as the request's scan and never completes one."""
+    progress = SimpleNamespace(
+        scan_id="review_scan", state="completed", rescan_requested=False
+    )
+    repository = _HoldRepository()
+    service = _resuming_service(repository, progress)
+    with pytest.raises(GuardedApplicationError, match="scan"):
+        service.return_to_automatic("review_case", "title")
+    assert repository.pending is None
+
+    repository.pending = (
+        *("primary", "alpha", "work", "title"),
+        *("resume-first-hold", "review_scan", 10),
+    )
+    service.schedule()
+    assert repository.hold is not None
+
+
+@pytest.mark.parametrize("shape", (list, lambda row: (*row, "more")), ids=("list", "8"))
+def test_a_malformed_open_resume_is_a_storage_fault(shape) -> None:
+    repository = _HoldRepository()
+    repository.pending = shape(
+        ("primary", "alpha", "work", "title", "resume-first-hold", "review_scan", 10)
+    )
+    service = _resuming_service(repository, SimpleNamespace())
+    with pytest.raises(GuardedApplicationError, match="persistence"):
+        service.schedule()
 
 
 def test_later_manual_hold_cannot_be_released_by_older_scan() -> None:
@@ -1863,6 +1947,7 @@ def test_enable_grants_only_field_locally_eligible_destinations() -> None:
     assert repository.grants is not None
     assert repository.backup_checks == [True]
     assert "subtitle" not in repository.grants[1][0][1]
+    assert repository.grants == ("primary", (("alpha", eligible),), 1)
 
 
 def test_enable_rejects_a_stale_visible_destination_subset() -> None:
@@ -1894,6 +1979,64 @@ def test_enable_rejects_a_stale_visible_destination_subset() -> None:
         service.enable((("alpha", ("title",)),))
 
     assert repository.grants is None
+
+
+@pytest.mark.parametrize(
+    "grants",
+    ((), (("alpha",),), (("gamma", ("title",)),), (("alpha", ["title"]),)),
+    ids=("none", "no_destinations", "unconfigured_library", "destination_list"),
+)
+def test_enable_refuses_malformed_grants_as_consent(grants) -> None:
+    service = _readiness_service(_PagedRepository(_decisions(1)), _Authority())
+    with pytest.raises(GuardedApplicationError) as raised:
+        service.enable(grants)
+    assert raised.value.code == "consent"
+
+
+def test_enable_observes_the_capability_again_after_activity_read_it() -> None:
+    """Activity may show a readiness up to 30 seconds old; consent never
+    rests on it."""
+    service = _readiness_service(_ActivityPagedRepository(_decisions(1)), _Authority())
+    capabilities = cast("list[dict[str, object]]", service.activity()["capabilities"])
+    assert capabilities[0]["state"] == "allowed"
+    service._capabilities[("primary", "alpha")] = cast(
+        "CapabilityObserver", _DeniedCapability()
+    )
+
+    with pytest.raises(GuardedApplicationError, match="capability"):
+        service.enable((("alpha", tuple(sorted(SUPPORTED_DESTINATIONS))),))
+
+
+def test_enable_refuses_a_connection_lost_in_the_same_second() -> None:
+    """A loss recorded in the second it is observed outlasts that observation,
+    so nothing is granted, not even the destinations that answered later."""
+    now = [1]
+
+    class AnsweringCapability(_AllowedCapability):
+        def observe(self, probe):
+            now[0] += 1
+            return super().observe(probe)
+
+    repository = _PagedRepository(_decisions(1))
+    repository.suspensions[("connection", "primary", "")] = (
+        "connection_unavailable",
+        1,
+    )
+    service = ContinuousGuardedApplication(
+        repository,
+        cast(
+            "dict[tuple[str, str], GuardedFieldApplication]",
+            {("primary", "alpha"): _Planner()},
+        ),
+        {("primary", "alpha"): AnsweringCapability()},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: now[0],
+        lambda *_: None,
+    )
+
+    with pytest.raises(GuardedApplicationError, match="capability"):
+        service.enable((("alpha", tuple(sorted(SUPPORTED_DESTINATIONS))[1:]),))
 
 
 def _readiness_service(repository, authority) -> ContinuousGuardedApplication:
@@ -2058,6 +2201,7 @@ def test_waiting_is_split_by_next_step_and_counted_per_destination() -> None:
                     "origin": "human",
                     "destination": "title",
                     "count": 2,
+                    "stale_manifest": 0,
                 },
                 {
                     "connection": "primary",
@@ -2065,6 +2209,7 @@ def test_waiting_is_split_by_next_step_and_counted_per_destination() -> None:
                     "origin": "automatic",
                     "destination": "authors",
                     "count": 3,
+                    "stale_manifest": 0,
                 },
             )
 
@@ -2248,6 +2393,110 @@ def test_activity_accepts_activated_recovery_states_and_rejects_unknown_state() 
         service(
             ({"state": "unknown", "affected_count": 1, "next_eligible_at": None},)
         ).activity()
+
+
+def test_a_store_with_no_writes_has_nothing_waiting() -> None:
+    """A summary that names no counts and no holds is an empty queue."""
+
+    class Repository(_PagedRepository):
+        def field_effect_activity_data(self, _limit):
+            return {"lapsed_consents": []}
+
+    service = ContinuousGuardedApplication(
+        Repository([]),
+        {},
+        {},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: 1,
+        lambda *_: None,
+        activity_only=True,
+    )
+
+    assert service.activity()["waiting"] == {
+        "awaiting_permission": 0,
+        "scheduled": 0,
+        "retrying": 0,
+        "held_for_recovery": 0,
+        "applying": 0,
+    }
+
+
+def _recovery_activity(rows) -> dict[str, object]:
+    return ContinuousGuardedApplication(
+        _ActivityPagedRepository([]),
+        {},
+        {},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: 1,
+        lambda *_: None,
+        activity_only=True,
+        provider_recovery_snapshot=lambda: rows,
+    ).activity()
+
+
+_RECOVERY_ROW = {
+    "state": "waiting",
+    "affected_count": 1,
+    "next_eligible_at": 100,
+    "failure_reasons": ["transient"],
+    "dispatch_reasons": [
+        "missing_corroboration",
+        "zero_provider_evidence",
+        "settleable_disagreement",
+        "blanket_scan",
+    ],
+}
+
+
+@pytest.mark.parametrize("count", (1, 100), ids=("one", "most"))
+def test_activity_shows_a_recovery_that_states_why_it_failed_and_was_asked(
+    count: int,
+) -> None:
+    rows = (_RECOVERY_ROW,) * count
+    assert _recovery_activity(rows)["provider_recovery"] == list(rows)
+
+
+@pytest.mark.parametrize(
+    "reasons",
+    (["private"], ["blanket_scan", "blanket_scan"]),
+    ids=("unknown", "repeated"),
+)
+def test_activity_refuses_malformed_dispatch_reasons(reasons: list[str]) -> None:
+    with pytest.raises(GuardedApplicationError, match="activity"):
+        _recovery_activity(({**_RECOVERY_ROW, "dispatch_reasons": reasons},))
+
+
+def _transitions(stored: int) -> dict[str, object]:
+    class Repository(_ActivityPagedRepository):
+        def field_effect_activity_transitions(self, event_id, after_sequence=None):
+            assert (event_id, after_sequence) == ("event", 3)
+            return tuple({"sequence": index} for index in range(4, 4 + stored))
+
+    service = _plan_service([])
+    service._repository = cast(
+        "continuous_field_effects.ContinuousFieldEffectRepository", Repository([])
+    )
+    return service.activity_transitions("event", 3)
+
+
+@pytest.mark.parametrize(
+    ("stored", "more"), ((20, False), (21, True)), ids=("last_page", "more")
+)
+def test_a_page_of_transitions_holds_twenty_and_says_whether_more_follow(
+    stored: int, more: bool
+) -> None:
+    """The store reads one past the page, which only says that more follow."""
+    assert _transitions(stored) == {
+        "events": [{"sequence": index} for index in range(4, 24)],
+        "has_more": more,
+    }
+
+
+def test_a_page_of_transitions_past_its_bound_is_refused() -> None:
+    with pytest.raises(GuardedApplicationError, match="activity"):
+        _transitions(22)
 
 
 def test_activity_strips_valid_cleanup_and_rejects_malformed_cleanup() -> None:
@@ -2975,9 +3224,13 @@ def test_a_notice_reads_its_case_and_plans_a_decision_behind_the_cursor(
     assert walked == 21
 
     repository.decisions = decisions
+    announced: list[tuple[str, str | None]] = []
+    service.attach_updates(lambda topic, case: announced.append((topic, case)))
     service.case_changed(late.review_case_id)
     service._run_until_idle()
 
+    # Open pages read Activity again only for a change that was planned.
+    assert announced == ([("activity", None)] if consented else [])
     assert repository.whole_reads == walked
     assert repository.case_reads == [late.review_case_id]
     assert planners[("primary", "beta")].planned == (
@@ -3101,6 +3354,65 @@ def test_a_changed_case_that_fails_is_read_again_not_replayed() -> None:
     assert authority.resolved.count(noticed.decision_id) == 2
 
 
+def test_a_noticed_case_leaves_the_other_changed_cases_queued() -> None:
+    """Reading one case again replaces its own queued decisions, and only
+    those: another's is still planned, and a withdrawn one is not."""
+    decisions = _decisions(4)
+    first, waiting, withdrawn, late = decisions
+    service, repository, planners, _, _ = _walk_service(
+        [], consented=[value.review_case_id for value in decisions]
+    )
+    service._run_until_idle()
+    repository.decisions = [first, waiting, withdrawn]
+    for value in repository.decisions:
+        service.case_changed(value.review_case_id)
+    assert service.run_cycle()
+    planned = planners[("primary", "beta")].planned
+    assert planned == [first.decision_id]
+
+    repository.decisions = [waiting, late]
+    service.case_changed(withdrawn.review_case_id)
+    service.case_changed(late.review_case_id)
+    service._run_until_idle()
+
+    assert planned == [value.decision_id for value in (first, waiting, late)]
+
+
+def test_a_changed_case_that_fails_leaves_the_other_changed_cases_queued() -> None:
+    decisions = _decisions(2)
+    failing, waiting = decisions
+    service, repository, planners, authority, _ = _walk_service(
+        [], consented=(waiting.review_case_id,)
+    )
+    service._run_until_idle()
+    repository.decisions = decisions
+    authority.failing[failing.decision_id] = RuntimeError("unexpected")
+    for value in decisions:
+        service.case_changed(value.review_case_id)
+    with pytest.raises(RuntimeError):
+        service.run_cycle()
+
+    repository.decisions = [waiting]
+    service._run_until_idle()
+
+    assert planners[("primary", "beta")].planned == [waiting.decision_id]
+
+
+def test_a_full_page_of_one_case_does_not_prove_a_decision_withdrawn() -> None:
+    """A full page may not be the whole case, so a decision missing from it is
+    still reported as failing."""
+    failing, *others = _decisions(101)
+    service, repository, _, authority, _ = _walk_service([failing])
+    repository.pending_field_effect_case_decision_documents = lambda _case: tuple(
+        value.to_json() for value in others
+    )
+    authority.failing[failing.decision_id] = FieldEffectError("authority_binding")
+
+    service._run_until_idle()
+
+    assert service._failed_decision == (failing.decision_id, "authority_binding")
+
+
 @pytest.mark.parametrize(
     ("change", "afters"),
     [
@@ -3132,12 +3444,17 @@ def test_a_buffered_page_is_dropped_when_it_may_be_stale(
     ]
 
 
+def _walk_causes(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    """What started each completed walk, as the operator's events say."""
+    return [json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()]
+
+
 @pytest.mark.parametrize("named", [True, False], ids=["case", "no-case"])
 @pytest.mark.parametrize(
     "state", ["unplanned_probes", "revives_awaiting_cleanup", "replans_waiting"]
 )
 def test_a_notice_restarts_the_walk_while_a_withdrawal_must_clear_state(
-    state: str, named: bool
+    state: str, named: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """While a lost connection or a revive's cleanup holds state a withdrawal
     must clear, a notice starts the walk over as a wake does (#1402, #1415)."""
@@ -3160,6 +3477,7 @@ def test_a_notice_restarts_the_walk_while_a_withdrawal_must_clear_state(
 
     assert repository.case_reads == []
     assert repository.afters == [None, None]
+    assert _walk_causes(capsys) == ["start", "notice"]
 
 
 class _RacingCapability:
@@ -3179,7 +3497,9 @@ class _RacingCapability:
 
 
 @pytest.mark.parametrize("raced", [False, True], ids=["quiet", "raced"])
-def test_a_notice_racing_a_probe_record_starts_the_walk_over(raced: bool) -> None:
+def test_a_notice_racing_a_probe_record_starts_the_walk_over(
+    raced: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
     """A notice may withdraw the decision whose probe is being recorded, so
     the probe is not recorded and the walk starts over (#1423, #2115)."""
     decisions = _decisions(1)
@@ -3198,8 +3518,38 @@ def test_a_notice_racing_a_probe_record_starts_the_walk_over(raced: bool) -> Non
         while service.run_cycle():
             pass
         assert repository.afters[-1] is None and len(repository.afters) == 2
+        assert _walk_causes(capsys) == ["notice"]
     else:
         assert list(service._unplanned_probes) == [("primary", "beta")]
+
+
+def test_each_waiting_library_is_observed_though_the_loss_outlasts_the_first() -> None:
+    """A loss recorded in the second it is observed outlasts that observation;
+    the pass still observes the other libraries waiting on it (#1402)."""
+    service, repository, _, _, _ = _walk_service([])
+    observed: list[str] = []
+
+    class Recording(_AllowedCapability):
+        def observe(self, probe):
+            observed.append(probe.work_id)
+            return super().observe(probe)
+
+    repository.next_field_effect_connection_replan = lambda _connection, library, *_: (
+        "plan",
+        library,
+        "title",
+    )
+    for key in service._applications:
+        service._capabilities[key] = cast("CapabilityObserver", Recording())
+        service._replans_waiting.add(key)
+    repository.suspensions[("connection", "primary", "")] = (
+        "connection_unavailable",
+        1,
+    )
+
+    service._observe_waiting_connections()
+
+    assert observed == ["alpha", "beta"]
 
 
 @pytest.mark.parametrize("raced", [False, True], ids=["quiet", "raced"])
@@ -3256,6 +3606,205 @@ def test_an_unsolicited_walk_follows_a_moved_database_at_most_every_ten_minutes(
         json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()
     ]
     assert causes == ["start", "revision"]
+
+
+def _checked(service, repository, now) -> None:
+    """A library check moves the database, and the ten minutes pass."""
+    repository.revision += 1
+    now[0] += 600
+    service._run_until_idle()
+
+
+def test_a_check_that_moved_nothing_evaluation_reads_starts_no_walk(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """While no write permission is given, a database that moved with the same
+    stamp brings back no waiting decision, whatever the number of checks; a
+    stamp that moved, or none, does (#2653)."""
+    service, repository, _, authority, now = _walk_service(_decisions(150))
+    repository.stamp = "first"
+    service._run_until_idle()
+    for _ in range(3):
+        _checked(service, repository, now)
+    assert (repository.whole_reads, len(authority.resolved)) == (2, 150)
+    assert repository.case_reads == []
+    # The revision is kept, so an idle database is not hashed again.
+    asked: list[None] = []
+    repository.field_effect_waiting_stamp = lambda: asked.append(None)
+    now[0] += 600
+    service._run_until_idle()
+    assert asked == []
+    del repository.field_effect_waiting_stamp
+
+    walks = 1
+    for stamp in ("second", "first", None, None, "first"):
+        repository.stamp = stamp
+        _checked(service, repository, now)
+        walks += 1
+        assert (repository.whole_reads, len(authority.resolved)) == (
+            2 * walks,
+            150 * walks,
+        )
+    _checked(service, repository, now)
+    assert repository.whole_reads == 2 * walks
+    causes = [
+        json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()
+    ]
+    assert causes == ["start", *["revision"] * 5]
+
+
+@pytest.mark.parametrize("at", ["revision", "stamp", "page"])
+def test_a_change_during_a_walk_is_found_at_the_next_ten_minutes(at: str) -> None:
+    """A walk is answered for what stood before its first page: whatever moves
+    from there on is not taken for what it was evaluated from (#2653)."""
+    service, repository, _, _, now = _walk_service(_decisions(3))
+    repository.stamp = "first"
+    name = {
+        "revision": "field_effect_revision",
+        "stamp": "field_effect_waiting_stamp",
+        "page": "pending_field_effect_decision_documents",
+    }[at]
+    read = getattr(repository, name)
+
+    def moved(*arguments):
+        value = read(*arguments)
+        repository.revision += 1
+        repository.stamp = "second"
+        setattr(repository, name, read)
+        return value
+
+    setattr(repository, name, moved)
+    service._run_until_idle()
+    assert repository.whole_reads == 1
+    now[0] += 600
+    service._run_until_idle()
+    # Between the two reads the stamp already has the change, and so has the
+    # walk: only a change after the stamp needs another.
+    assert repository.whole_reads == (1 if at == "revision" else 2)
+    _checked(service, repository, now)
+    assert repository.whole_reads == (1 if at == "revision" else 2)
+
+
+def test_a_check_brings_back_each_failed_decision_in_the_order_it_failed() -> None:
+    """A decision that failed is evaluated after every check, so a failure
+    that cleared is no longer named, and the one named is still the walk's last
+    (#2653). The page order is not the order of the case ids."""
+    decisions = _decisions(6)[::-1]
+    service, repository, _, authority, now = _walk_service(decisions)
+    repository.stamp = "first"
+    failing = [decisions[1], decisions[4]]
+    authority.failing[failing[0].decision_id] = FieldEffectError("evidence")
+    authority.failing[failing[1].decision_id] = FieldEffectError("target_missing")
+    service._run_until_idle()
+    assert service._last_failure == "target_missing"
+    for _ in range(2):
+        authority.resolved.clear()
+        _checked(service, repository, now)
+        assert service._last_failure == "target_missing"
+        assert authority.resolved == [value.decision_id for value in failing]
+    assert repository.whole_reads == 1
+
+    del authority.failing[failing[1].decision_id]
+    _checked(service, repository, now)
+    assert repository.whole_reads == 1
+    assert service._last_failure != "target_missing"
+
+    # A new walk starts the list over.
+    authority.failing.clear()
+    service.wake()
+    service._run_until_idle()
+    assert (repository.whole_reads, service._last_failure) == (2, None)
+    repository.case_reads.clear()
+    _checked(service, repository, now)
+    assert (repository.whole_reads, repository.case_reads) == (2, [])
+
+
+def test_a_case_that_failed_twice_is_checked_again_where_it_failed_last() -> None:
+    """One work waits with two changes and another's fails between them: the
+    failure named is the last one's, after a check as after the walk (#2653)."""
+    title, other = _decisions(2)
+    (authors,) = _decisions(1, "authors")
+    assert authors.review_case_id == title.review_case_id
+    service, repository, _, authority, now = _walk_service([title, other, authors])
+    repository.stamp = "first"
+    for decision, code in (
+        (title, "evidence"),
+        (other, "target_missing"),
+        (authors, "authority_binding"),
+    ):
+        authority.failing[decision.decision_id] = FieldEffectError(code)
+    service._run_until_idle()
+    assert service._last_failure == "authority_binding"
+    _checked(service, repository, now)
+    assert repository.whole_reads == 1
+    assert service._last_failure == "authority_binding"
+
+
+def test_a_check_brings_back_a_plan_refused_for_its_authority() -> None:
+    """The plan's own refusal is named as an evaluation's is, and is checked
+    again the same way (#2653)."""
+
+    def refused():
+        raise FieldEffectError("authority")
+
+    decisions = _decisions(3)
+    service, repository, _, authority, now = _walk_service(
+        decisions, consented={decisions[1].review_case_id}, planned=refused
+    )
+    repository.stamp = "first"
+    service._run_until_idle()
+    assert service._last_failure == "authority"
+    _checked(service, repository, now)
+    assert repository.whole_reads == 1
+    assert authority.resolved[3:] == [decisions[1].decision_id]
+    assert service._last_failure == "authority"
+
+
+@pytest.mark.parametrize("count", [100, 101])
+def test_a_check_brings_back_the_owners_cover_choices_up_to_a_page(count: int) -> None:
+    """A cover choice also stands on its picture's file, which no stamp sees,
+    so it is evaluated after every check: one read of its case each, or past a
+    page of them the whole walk (#2653)."""
+    decisions = _decisions(count, "cover")
+    service, repository, _, authority, now = _walk_service(
+        decisions, destination="cover"
+    )
+    repository.stamp = "first"
+    service._run_until_idle()
+    walked = repository.whole_reads
+    _checked(service, repository, now)
+    assert len(authority.resolved) == 2 * count
+    if count == 100:
+        assert repository.whole_reads == walked
+        assert repository.case_reads == [v.review_case_id for v in decisions]
+    else:
+        assert repository.whole_reads == 2 * walked
+        assert repository.case_reads == []
+
+
+@pytest.mark.parametrize("due", ["hold", "retry"])
+def test_what_time_alone_brings_due_starts_a_walk_though_the_stamp_holds(
+    due: str,
+) -> None:
+    """A field hold that ends and a stopped write whose wait is over are
+    found by the clock, not by the database, so neither waits on the stamp
+    (#2653)."""
+    service, repository, _, authority, now = _walk_service(_decisions(3))
+    repository.stamp = "first"
+    now[0] = 1_000
+    if due == "hold":
+        repository.suspensions[("destination", "primary", "cover")] = (
+            "unexpected_effect_behavior",
+            1_000,
+        )
+    service._run_until_idle()
+    assert len(authority.resolved) == 3
+    now[0] = 1_001 + FIELD_HOLD_FIRST_SECONDS
+    repository.retries_due = 1 if due == "retry" else 0
+    service._run_until_idle()
+    assert repository.revision == 0
+    assert service._walk_cause == "wake"
+    assert len(authority.resolved) == 6
 
 
 def test_each_completed_walk_writes_one_value_free_event(
@@ -3409,6 +3958,42 @@ def test_running_loop_takes_a_third_value_and_its_reevaluation_without_failing(
     assert effects.repository.pending_field_effect_action_plan_ids(100) == ()
 
 
+def test_pause_holds_every_ready_write_until_the_owner_resumes(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    service = ContinuousGuardedApplication(
+        effects.repository,
+        {("primary", "books"): effects.service},
+        {("primary", "books"): effects.capabilities},
+        effects.authority,
+        (("primary", "books"),),
+        effects.clock,
+        lambda *_: None,
+    )
+
+    announced: list[tuple[str, str | None]] = []
+    service.attach_updates(lambda topic, case: announced.append((topic, case)))
+    service.set_paused(True)
+
+    assert announced == [("activity", None)]
+    assert effects.repository.field_effect_paused()
+    assert effects.repository.next_field_effect_plan_id(None) is None
+    service.run_cycle()
+    assert effects.service.status(plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == "old"
+
+    announced.clear()
+    service.set_paused(False)
+
+    assert announced == [("activity", None)]
+    assert not effects.repository.field_effect_paused()
+    assert service.run_cycle()
+    assert effects.service.status(plan_id).state == "verified"
+    assert effects.target.read(operation.plan).value == operation.plan.desired_value
+
+
 def test_worker_survives_a_same_second_capability_refusal_and_retries(
     effects: _EffectEnvironment,  # noqa: F811
 ) -> None:
@@ -3489,6 +4074,103 @@ def test_running_loop_reports_a_queued_read_failure_after_the_cycle() -> None:
     application.applied.clear()
     service._run_until_idle()
     assert application.applied == []
+
+
+@pytest.mark.parametrize("method_name", ("apply", "reconcile"))
+def test_a_failed_announcement_after_a_finished_write_is_raised(method_name) -> None:
+    repository = _RecoveryRepository()
+    service = _recovery_service(repository, _RecoveryApplication(repository))
+
+    def failing_update(*_: object) -> None:
+        raise RuntimeError("flush")
+
+    service.attach_updates(failing_update)
+    plan_id = {"apply": "plan-0", "reconcile": "action-0"}[method_name]
+    with pytest.raises(RuntimeError, match="flush"):
+        getattr(service, method_name)(plan_id)
+    assert plan_id not in repository.plans + repository.actions
+
+
+def test_a_writes_status_is_read_by_its_own_plan() -> None:
+    repository = _RecoveryRepository()
+    service = _recovery_service(repository, _RecoveryApplication(repository))
+    status = cast("object", service.status("plan-7"))
+    assert status is repository.operations["plan-7"]
+
+
+def _failures_told(service: ContinuousGuardedApplication) -> Queue[str | None]:
+    """The failure Activity states each time open pages are told to read it."""
+    told: Queue[str | None] = Queue()
+    service.attach_updates(lambda *_: told.put(service._last_failure))
+    return told
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    (
+        (GuardedApplicationError("authority"), "authority"),
+        (RuntimeError("private"), "unavailable"),
+    ),
+    ids=("named", "unnamed"),
+)
+def test_a_dormant_worker_reports_a_failed_recovery_and_keeps_working(
+    error: Exception, code: str
+) -> None:
+    failures = [error]
+
+    class Application(_RecoveryApplication):
+        def apply(self, plan_id, _affected_review_case_ids=None):
+            if failures:
+                raise failures.pop()
+            return super().apply(plan_id, _affected_review_case_ids)
+
+    repository = _RecoveryRepository()
+    repository.plans, repository.actions = ["plan-0"], []
+    service = _recovery_service(repository, Application(repository))
+    told = _failures_told(service)
+    try:
+        service.start_dormant()
+        service.admit()
+        # Told until a later pass settles the write and clears the failure.
+        until_cleared = iter(lambda: told.get(timeout=5), None)
+        assert {code} == set(until_cleared)
+    finally:
+        service.begin_drain()
+
+
+def test_a_failed_pass_is_reported_and_the_next_poll_recovers_unprompted() -> None:
+    """Nothing wakes the worker after the failure: its own poll does."""
+    failures = [ValueError("private")]
+
+    class Repository(_RecoveryRepository):
+        def field_effect_readbacks_waiting(self):
+            if failures:
+                raise failures.pop()
+            return super().field_effect_readbacks_waiting()
+
+    repository = Repository()
+    repository.plans, repository.actions = [], []
+    service = _recovery_service(repository, _RecoveryApplication(repository))
+    service._polling_seconds = 0.1
+    told = _failures_told(service)
+    service.start()
+    try:
+        assert [told.get(timeout=5), told.get(timeout=5)] == ["unavailable", None]
+    finally:
+        service.begin_drain()
+
+
+@pytest.mark.parametrize("start", ("start", "start_dormant"))
+def test_the_worker_never_keeps_a_stopping_process_alive(start: str) -> None:
+    """A write that outlasts the shutdown grace is left to restart recovery,
+    so the thread sending it must not hold the process open."""
+    repository = _RecoveryRepository()
+    service = _recovery_service(repository, _RecoveryApplication(repository))
+    try:
+        getattr(service, start)()
+        assert service._thread is not None and service._thread.daemon
+    finally:
+        service.begin_drain()
 
 
 def test_fair_selection_and_instance_wide_mutation_slot() -> None:
@@ -3608,6 +4290,27 @@ def test_shutdown_timeout_retains_live_claimed_worker() -> None:
     service.begin_drain()
 
 
+def test_a_drain_past_its_deadline_waits_no_longer_for_the_worker() -> None:
+    """The caller's deadline replaces the configured grace, and one that has
+    passed leaves no wait at all."""
+    waits: list[float] = []
+
+    class BusyThread(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            assert timeout is not None
+            waits.append(timeout)
+
+        def is_alive(self) -> bool:
+            return True
+
+    repository = _RecoveryRepository()
+    service = _recovery_service(repository, _RecoveryApplication(repository))
+    service._thread = BusyThread()
+    with pytest.raises(GuardedApplicationError, match="shutdown_timeout"):
+        service.begin_drain(time.monotonic())
+    assert waits == [0.0]
+
+
 class _ConsentRepository(_Repository):
     def __init__(self, consented: tuple[str, ...], fault: str | None = None) -> None:
         super().__init__()
@@ -3676,6 +4379,88 @@ def test_destination_consent_is_reported_without_granting_anything(
     repository.asked.clear()
     assert service.destinations_consented("primary", "gamma", ("title",)) is False
     assert repository.asked == []
+
+
+def test_destination_consent_is_the_librarys_own() -> None:
+    service, _, _, _, _ = _walk_service([])
+    assert service.destinations_consented("primary", "beta", ("title",))
+    assert not service.destinations_consented("primary", "alpha", ("title",))
+
+
+def test_the_next_runtime_recovers_writes_once_the_previous_worker_ends(
+    monkeypatch,
+) -> None:
+    """A change its worker is about to send is never recovered beside it (#2633)."""
+    from mechanical_librarian.application.operation_admission import OperationAdmission
+
+    admission = OperationAdmission()
+    sending, release, recovered = (threading.Event() for _ in range(3))
+
+    def send() -> None:
+        sending.set()
+        assert release.wait(5)
+
+    def service():
+        repository = _RecoveryRepository()
+        worker = _recovery_service(repository, _RecoveryApplication(repository))
+        worker._operation_admission = admission
+        return worker
+
+    previous, following = service(), service()
+    monkeypatch.setattr(previous, "_run_until_idle", send)
+    monkeypatch.setattr(following, "_run_until_idle", lambda: None)
+    monkeypatch.setattr(following, "_recover_startup", recovered.set)
+    try:
+        previous.start()
+        assert sending.wait(5)
+        following.start_dormant()
+        previous.suspend_admission()
+        following.admit()
+        previous.close_admission()
+        assert not recovered.wait(0.3)
+        release.set()
+        assert recovered.wait(5)
+    finally:
+        release.set()
+        previous.begin_drain()
+        following.begin_drain()
+
+
+def test_a_requested_write_and_the_next_runtime_take_turns(monkeypatch) -> None:
+    """Recovery waits for a request's write too, and a late one is refused (#2633)."""
+    from mechanical_librarian.application.operation_admission import OperationAdmission
+
+    admission = OperationAdmission()
+    recovered = threading.Event()
+
+    def service():
+        repository = _RecoveryRepository()
+        worker = _recovery_service(repository, _RecoveryApplication(repository))
+        worker._operation_admission = admission
+        monkeypatch.setattr(worker, "_run_until_idle", lambda: None)
+        return worker
+
+    previous, following = service(), service()
+    monkeypatch.setattr(following, "_recover_startup", recovered.set)
+    try:
+        previous.start_dormant()
+        following.start_dormant()
+        with previous.write_turn():
+            previous.suspend_admission()
+            following.admit()
+            previous.begin_drain()
+            assert not recovered.wait(0.3)
+        assert recovered.wait(5)
+        with (
+            pytest.raises(GuardedApplicationError, match="draining"),
+            previous.write_turn(),
+        ):
+            pytest.fail("a replaced runtime wrote")
+        with following.write_turn():
+            pass
+    finally:
+        previous.begin_drain()
+        following.begin_drain()
 
 
 def test_dormant_worker_recovery_uses_background_admission(monkeypatch) -> None:

@@ -2,6 +2,15 @@
 
 Status: Accepted
 
+The fixed Node and npm version selection is superseded by
+[ADR-0076](0076-dependency-build-provenance.md).
+
+Amended by
+[ADR-0091](0091-decode-browser-responses-and-report-uncertain-writes.md)
+(accepted 2026-11-15: the HTTP module and its drift check) and
+[ADR-0106](0106-show-description-formatting.md) (accepted 2026-12-07: the rule
+that hostile metadata is rendered as text).
+
 ## Context
 
 The authenticated browser is currently a server-rendered Python shell with

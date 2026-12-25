@@ -5,6 +5,8 @@ observations by importing these out of another module's tests.
 Their names are unchanged so relocating them touches no test body.
 """
 
+from dataclasses import replace
+
 from mechanical_librarian.application.metadata_report import (
     ProviderLaneResult,
     TargetSnapshot,
@@ -34,6 +36,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderIdentityBinding,
     ProviderObservation,
     ProviderStatus,
+    RearClaimProvenance,
     TargetDestination,
     TargetFacts,
     TargetField,
@@ -426,6 +429,8 @@ def _target_work_report(
     *,
     target_authors: tuple[str, ...] | None = ("Mick Herron",),
     additional_local_claims: tuple[LocalClaim, ...] = (),
+    target_genres: tuple[str, ...] | None = None,
+    target_tags: tuple[str, ...] | None = None,
 ) -> MetadataReport:
     fields = _fields(
         "Real Tigers",
@@ -439,8 +444,14 @@ def _target_work_report(
             TargetFieldState.MISSING,
         ),
         series=TargetField(TargetDestination.SERIES, TargetFieldState.MISSING),
-        genres=TargetField(TargetDestination.GENRES, TargetFieldState.MISSING),
-        tags=TargetField(TargetDestination.TAGS, TargetFieldState.MISSING),
+        genres=TargetField(TargetDestination.GENRES, TargetFieldState.MISSING)
+        if target_genres is None
+        else TargetField(
+            TargetDestination.GENRES, TargetFieldState.VALUE, target_genres
+        ),
+        tags=TargetField(TargetDestination.TAGS, TargetFieldState.MISSING)
+        if target_tags is None
+        else TargetField(TargetDestination.TAGS, TargetFieldState.VALUE, target_tags),
     )
     local_isbns = (
         _local_isbn("0306406152", "valid_isbn_10"),
@@ -883,7 +894,6 @@ def _image_unavailable_isbn_report(
     review_choice: bool = False,
 ) -> MetadataReport:
     """Exact ebook identity with both lexical forms and unavailable image bytes."""
-    from dataclasses import replace
 
     local = LocalClaim.create(
         kind=ClaimKind.ISBN,
@@ -929,4 +939,282 @@ def _image_unavailable_isbn_report(
                 artifact=None,
             ),
         ),
+    )
+
+
+def bibliographic_report(
+    *,
+    current_title: str | None,
+    providers: tuple,
+    local_claims: tuple = (),
+):
+    """A report whose title the sources may restate, with no subtitle or
+    series in the library."""
+    return _report(
+        fields=_fields(
+            current_title,
+            subtitle=TargetField(
+                TargetDestination.SUBTITLE,
+                TargetFieldState.MISSING,
+            ),
+            series=TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.MISSING,
+            ),
+        ),
+        local_claims=local_claims,
+        providers=providers,
+    )
+
+
+def bibliographic_source(
+    name: str,
+    candidate: str,
+    *,
+    titles: tuple[str, ...],
+    edition_title: str | None = None,
+    subtitle: str | None = None,
+    series: str | None = None,
+    sequence: str | None = None,
+):
+    """One source's work titles, edition title, subtitle and series claims."""
+    claims = [
+        _claim(
+            name,
+            candidate,
+            ClaimKind.TITLE,
+            title,
+            scope=ClaimScope.WORK,
+            order=index,
+        )
+        for index, title in enumerate(titles)
+    ]
+    if edition_title is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.TITLE,
+                edition_title,
+                scope=ClaimScope.EDITION,
+                order=len(claims),
+            )
+        )
+    if subtitle is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SUBTITLE,
+                subtitle,
+                scope=ClaimScope.EDITION,
+                order=len(claims),
+                applicability="ebook",
+            )
+        )
+    if series is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SERIES,
+                series,
+                scope=ClaimScope.WORK,
+                order=len(claims),
+            )
+        )
+    if sequence is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SERIES_SEQUENCE,
+                sequence,
+                scope=ClaimScope.WORK,
+                order=len(claims),
+            )
+        )
+    return _provider(
+        name,
+        candidate,
+        tuple(claims),
+        authority=(
+            name if name in {"google_books", "hardcover", "open_library"} else None
+        ),
+    )
+
+
+FILE_STATED_ISBN = "9780306406157"
+_OTHER_FAMILY_ISBN = "9780140328721"
+
+
+def _file_isbn(
+    basis: str,
+    *,
+    value: str = FILE_STATED_ISBN,
+    label: str = "unlabelled",
+    rear: bool = False,
+) -> LocalClaim:
+    """One ISBN the file states, where it states it and how it labels it."""
+    applicability = {
+        "unlabelled": "unknown",
+        "ebook": "ebook",
+        "paperback": "print",
+        "ambiguous": "ambiguous",
+    }[label]
+    return LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed=value,
+        canonical=value,
+        excerpt=value,
+        applicability=applicability,
+        checksum="valid_isbn_13",
+        applicability_basis=label,
+        scope=ClaimScope.EDITION,
+        basis=basis,
+        rear_provenance=(
+            RearClaimProvenance("a" * 64, 1, 1, "isbn", value) if rear else None
+        ),
+    )
+
+
+def _other_book_candidate(identity: str = "edition-1") -> ProviderCandidate:
+    """A record carrying the same ISBN that names another book."""
+    candidate = _target_work_candidate("catalogue", identity, "catalogue-work")
+    return replace(
+        candidate,
+        claims=(
+            _claim(
+                "catalogue",
+                identity,
+                ClaimKind.TITLE,
+                "Different Book",
+                scope=ClaimScope.WORK,
+            ),
+            _claim(
+                "catalogue",
+                identity,
+                ClaimKind.CREATOR,
+                "Other Author",
+                scope=ClaimScope.WORK,
+                role="author",
+            ),
+            *(
+                claim
+                for claim in candidate.claims
+                if claim.kind not in {ClaimKind.TITLE, ClaimKind.CREATOR}
+            ),
+        ),
+    )
+
+
+def file_stated_isbn_report(
+    case: str,
+    *,
+    rear: bool = False,
+    print_label: str | None = None,
+    other_book: bool = False,
+    witness: bool | None = None,
+    second_family: bool = False,
+    populated: bool = False,
+    authors: tuple[str, ...] | None = ("Mick Herron",),
+    record_creators: bool = True,
+) -> MetadataReport:
+    """An ebook with an empty ISBN whose own file states one (#2253).
+
+    ``source``: the package names the ISBN as the ebook's, and a record of the
+    same book (title, author and ISBN) states it too. ``page``: the package
+    and the copyright page state it unlabelled, with no record. ``single``:
+    only the package names it as the ebook's, with no second witness.
+    ``witness`` adds (or, for ``source``, removes) the same-book record;
+    ``other_book`` adds a record of the ISBN naming another book; ``rear``
+    moves the copyright page to the back of the book; ``print_label`` adds the
+    same ISBN labelled ``paperback`` or ``ambiguous``; ``second_family`` adds
+    another ISBN the package names as the ebook's; ``populated`` gives the
+    book an ISBN already; ``authors=None`` leaves the author list empty;
+    ``record_creators=False`` drops the same-book record's creators, so it
+    cannot be compared with the work.
+    """
+    if case == "source":
+        claims = [_file_isbn("package_metadata", label="ebook")]
+    elif case == "page":
+        claims = [
+            _file_isbn("package_metadata"),
+            _file_isbn("opening_matter", rear=rear),
+        ]
+    elif case == "single":
+        claims = [_file_isbn("package_metadata", label="ebook")]
+    else:
+        raise ValueError(case)
+    if print_label is not None:
+        claims.append(_file_isbn("opening_matter", label=print_label))
+    if second_family:
+        claims.append(
+            _file_isbn("opening_matter", value=_OTHER_FAMILY_ISBN, label="ebook")
+        )
+    candidates: list[ProviderCandidate] = []
+    if case == "source" if witness is None else witness:
+        candidate = _target_work_candidate("catalogue", "edition-1", "catalogue-work")
+        if not record_creators:
+            candidate = replace(
+                candidate,
+                claims=tuple(
+                    claim
+                    for claim in candidate.claims
+                    if claim.kind is not ClaimKind.CREATOR
+                ),
+            )
+        candidates.append(candidate)
+    if other_book:
+        candidates.append(_other_book_candidate("edition-2"))
+    if case == "page":
+        # A record borrows its ISBN's applicability from the file, so beside
+        # an unlabelled file it states the ISBN as unknown.
+        candidates = [
+            replace(
+                candidate,
+                claims=tuple(
+                    _claim(
+                        "catalogue",
+                        candidate.identity,
+                        ClaimKind.ISBN,
+                        FILE_STATED_ISBN,
+                        scope=ClaimScope.EDITION,
+                        applicability="unknown",
+                    )
+                    if claim.kind is ClaimKind.ISBN
+                    else claim
+                    for claim in candidate.claims
+                ),
+            )
+            for candidate in candidates
+        ]
+    providers = (
+        (
+            ProviderObservation(
+                "catalogue", ProviderStatus.CANDIDATES, (), tuple(candidates)
+            ),
+        )
+        if candidates
+        else ()
+    )
+    return _report(
+        title="Real Tigers",
+        fields=_fields(
+            "Real Tigers",
+            authors=(
+                TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, authors)
+                if authors
+                else TargetField(TargetDestination.AUTHORS, TargetFieldState.MISSING)
+            ),
+            isbn=(
+                TargetField(
+                    TargetDestination.ISBN, TargetFieldState.VALUE, _OTHER_FAMILY_ISBN
+                )
+                if populated
+                else TargetField(TargetDestination.ISBN, TargetFieldState.MISSING)
+            ),
+        ),
+        local_claims=tuple(claims),
+        providers=providers,
     )

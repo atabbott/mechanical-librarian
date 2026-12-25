@@ -31,11 +31,12 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     bounded_attempt_elapsed,
-    bounded_retry_after,
+    retry_after_seconds,
     transient_transport_failure,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -204,6 +205,7 @@ class BoundedProviderSession:
         self._responses = responses
         self._live_at_us = -1
         self.attempt_count = 0
+        self._live_dispatches = 0
         self.retry_count = 0
         self.remaining_response_bytes = bounds.aggregate_response_bytes
         self._attempt_records: list[ProviderAttemptRecord] = []
@@ -270,6 +272,7 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None = None,
         oversize_keeps_budget: bool = False,
+        pacing_cost: int = 1,
     ) -> dict[str, Any]:
         """Return one decoded JSON object within the observation's bounds.
 
@@ -292,6 +295,7 @@ class BoundedProviderSession:
             classify=classify,
             maximum_bytes=maximum_bytes,
             oversize_keeps_budget=oversize_keeps_budget,
+            pacing_cost=pacing_cost,
             read=_json_object,
         )
 
@@ -308,13 +312,15 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None = None,
         oversize_keeps_budget: bool = False,
+        pacing_cost: int = 1,
         read: Callable[[bytes], _Read],
     ) -> _Read:
         """Return one bounded success body as `read` admits it.
 
         `read` runs inside the attempt, so a `ProviderFailure` it raises is
         recorded as that attempt's terminal outcome, exactly as a refused JSON
-        body is for `request_json`.
+        body is for `request_json`. Every sent attempt, a retry included,
+        costs `pacing_cost` on the shared pacer.
         """
         if maximum_bytes is not None and (
             type(maximum_bytes) is not int or maximum_bytes < 1
@@ -328,6 +334,7 @@ class BoundedProviderSession:
         for retry_index in range(self._bounds.attempts_per_request):
             started = self._clocks.clock()
             attempts_before_dispatch = self.attempt_count
+            live_before_dispatch = self._live_dispatches
             try:
                 value = self._request_once(
                     url,
@@ -341,6 +348,7 @@ class BoundedProviderSession:
                     classify=classify,
                     maximum_bytes=maximum_bytes,
                     oversize_keeps_budget=oversize_keeps_budget,
+                    pacing_cost=pacing_cost,
                     read=read,
                 )
             except (asyncio.CancelledError, KeyboardInterrupt):
@@ -359,7 +367,11 @@ class BoundedProviderSession:
                 # answer kept for the same request would be served in its
                 # place next time, so none is kept.
                 if self._responses is not None:
-                    self._responses.failed(digest)
+                    gone = error.status is ProviderStatus.NO_MATCH
+                    self._responses.failed(
+                        digest,
+                        epoch_microseconds(self._clocks.wall_clock()) if gone else None,
+                    )
                 retries = self._bounds.retries_per_observation
                 can_retry = (
                     error.retryable
@@ -380,7 +392,10 @@ class BoundedProviderSession:
                 if (
                     can_retry
                     and delay is not None
-                    and not self._delay_fits(delay, deadline=deadline)
+                    and (
+                        delay > IN_REQUEST_RETRY_AFTER_SECONDS
+                        or not self._delay_fits(delay, deadline=deadline)
+                    )
                 ):
                     can_retry = False
                 if not can_retry or delay is None:
@@ -390,6 +405,28 @@ class BoundedProviderSession:
                         delay=delay,
                         outcome=("exhausted" if error.retryable else "terminal"),
                     )
+                    # A source that asks to be left alone for a while is not
+                    # asked again within this request; recovery reads the hold
+                    # to schedule its next try. A 429's hold is for a rate
+                    # limit and a 503's for an unavailable source, so neither
+                    # sets the schedule of the other's failure. Only the
+                    # source's own Retry-After is held, never the backoff. A
+                    # 503's wait short enough to retry within the request is
+                    # not held, so recovery keeps its own schedule for it.
+                    kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
+                        error.category
+                    )
+                    # The newest answer of a kind replaces the earlier hold,
+                    # so one that names no such wait clears it.
+                    if self._pacer is not None and kind is not None:
+                        if error.retry_after is not None and (
+                            error.retry_after > IN_REQUEST_RETRY_AFTER_SECONDS
+                            if kind == "transient"
+                            else error.retry_after >= 1
+                        ):
+                            self._pacer.note_retry_after(error.retry_after, kind=kind)
+                        else:
+                            self._pacer.clear_retry_after(kind)
                     raise
                 try:
                     self._clocks.sleep(delay)
@@ -422,6 +459,13 @@ class BoundedProviderSession:
                 delay=None,
                 outcome="response_received",
             )
+            # A source that answered has no wait left for recovery to honour;
+            # a kept answer served without asking it changes nothing.
+            if (
+                self._pacer is not None
+                and self._live_dispatches != live_before_dispatch
+            ):
+                self._pacer.clear_retry_after()
             return value
         raise ProviderFailure(ProviderStatus.UNAVAILABLE)
 
@@ -439,6 +483,7 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None,
         oversize_keeps_budget: bool,
+        pacing_cost: int,
         read: Callable[[bytes], _Read],
     ) -> _Read:
         if self.remaining_response_bytes <= 0:
@@ -460,7 +505,7 @@ class BoundedProviderSession:
                     oversize_keeps_budget=oversize_keeps_budget,
                     read=read,
                 )
-        if self._pacer is not None and not self._pacer.wait(deadline):
+        if self._pacer is not None and not self._pacer.wait(deadline, cost=pacing_cost):
             raise self._incomplete(ProviderIncompleteCause.DEADLINE)
         remaining = self._bounds.timeout_seconds
         if deadline is not None:
@@ -485,6 +530,7 @@ class BoundedProviderSession:
                     self._live_at_us = epoch_microseconds(wall)
             self._ledger.dispatch(retry=is_retry)
             self.attempt_count += 1
+            self._live_dispatches += 1
             if is_retry:
                 self.retry_count += 1
             with self._client.stream(
@@ -557,7 +603,9 @@ class BoundedProviderSession:
                     retryable=True,
                 ) from None
             raise ProviderFailure(ProviderStatus.UNAVAILABLE) from None
-        except (OSError, ValueError):
+        except (httpx.InvalidURL, OSError, ValueError):
+            # `InvalidURL` is a redirect that names no address (#2583); httpx
+            # keeps it outside `HTTPError`.
             raise ProviderFailure(ProviderStatus.UNAVAILABLE) from None
         value = read(payload)
         if self._responses is not None:
@@ -591,6 +639,8 @@ class BoundedProviderSession:
         self.attempt_count += 1
         if is_retry:
             self.retry_count += 1
+        assert self._responses is not None
+        self._responses.served(self.attempt_count, digest)
         # A body over its bound is refused as a declared length is, before any
         # of it is charged.
         if len(payload) > min(
@@ -602,8 +652,6 @@ class BoundedProviderSession:
                 ProviderStatus.OVERSIZED, category="response_oversized"
             )
         self._consume_response_bytes(len(payload))
-        assert self._responses is not None
-        self._responses.served(self.attempt_count, digest)
         try:
             return read(payload)
         except Exception:
@@ -631,7 +679,7 @@ class BoundedProviderSession:
                 ProviderStatus.UNAVAILABLE,
                 category="http_503",
                 retryable=True,
-                retry_after=bounded_retry_after(
+                retry_after=retry_after_seconds(
                     response.headers.get("retry-after"),
                     now=now,
                 ),

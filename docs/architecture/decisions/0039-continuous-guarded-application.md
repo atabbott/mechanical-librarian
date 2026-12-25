@@ -15,13 +15,19 @@ Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
 Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
-amends preparation.
+amends preparation. Issue #2566 reads back, rather than closes, such a plan
+whose request may have reached Audiobookshelf: see item 4 of
+[Consent across policy activation](#consent-across-policy-activation).
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
 Issue #2200 amends reconciliation for a write kept across an upgrade: see
 [Read-back across an upgrade](#read-back-across-an-upgrade).
 Issue #2245 amends writes that stopped: see
 [Writes that stopped](#writes-that-stopped).
+
+[ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26) amends what
+a regeneration does to authority and waiting plans: see its [Effect on other
+decisions](0108-ledger-and-derived-state.md#effect-on-other-decisions).
 
 ## Context
 
@@ -179,6 +185,13 @@ library's write permission and the product then showed writes as calm.
    Preparation closes the same way, in the transaction that admits or retires
    a work, every plan of that work still waiting on a case other than its
    current one, since such a case can return only as a new episode (#1658).
+   A plan among these whose history reached `applying`, so that its request
+   may have reached Audiobookshelf, is not closed unread: in the same
+   transaction it moves to `reconciling` (`restart_readback`) with its read
+   pending and its authority withdrawn, and is reconciled as
+   [Read-back across an upgrade](#read-back-across-an-upgrade) says. It is
+   never sent again, and no other plan writes the field until that read
+   settles (#2566).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
 
@@ -349,3 +362,17 @@ proof that cannot be induced safely or repeatably through the service.
 The database remains pre-release exact-current under ADR-0013. No migration,
 release, deployment, tag, package publication, or production-service authority
 is created by this decision.
+
+## Amendment: there is no `verifying` state (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This corrects "Startup recovers only claimed, applying, verifying, or
+reconciling work". No plan has ever had a `verifying` state. Startup recovers
+`claimed`, `applying` and `reconciling` plans, and their persisted actions and
+cleanup obligations.
+
+A plan is in one of nine states: `planned`, `claimed`, `applying`,
+`reconciling`, `retryable`, `verified`, `stale`, `superseded` or `abandoned`.
+The record changes because the word was a mistake and adding the state would
+serve nothing. No owner decision was found on record before 2026-12-24.

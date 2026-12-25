@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from typing import IO, cast
 
+from mechanical_librarian.adapters.child_confinement import protect_spawning_process
 from mechanical_librarian.domain.audio_inspection import (
     MAX_PUBLIC_REPORT_BYTES,
     AudioInspection,
@@ -35,6 +36,10 @@ _CONTEXT_LIMIT = 65_536
 _WALL_SECONDS = 60.0
 _CHILD_MARGIN_SECONDS = 0.25
 _TERMINATION_GRACE_SECONDS = 2.0
+# The kernel short of memory, or an operator, stops a probe with one of these.
+# A crash, or the probe's own CPU ceiling, ends in another signal and is the
+# file's doing (#2573).
+_STOPPED_FROM_OUTSIDE = frozenset((-signal.SIGKILL, -signal.SIGTERM))
 # The probe document is the whole audio child's input, so its ceiling plus the
 # rest of one context has to fit in a single bounded write.
 _AUDIO_CONTEXT_LIMIT = 12_582_912
@@ -176,6 +181,7 @@ def _run_epub_opening_protocol(
     process: subprocess.Popen[bytes] | None = None
     selector = selectors.DefaultSelector()
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -406,6 +412,7 @@ def run_probe_child(
         return None, AudioInspectionOutcome.INVALID_CONFIGURATION
     process: subprocess.Popen[bytes] | None = None
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -447,6 +454,8 @@ def run_probe_child(
         )
         if run.failure is not None:
             return None, run.failure
+        if run.return_code in _STOPPED_FROM_OUTSIDE:
+            return None, AudioInspectionOutcome.CHILD_FAILURE
         if run.return_code != 0 or not run.stdout:
             return None, AudioInspectionOutcome.PROBE_FAILURE
         return run.stdout, AudioInspectionOutcome.SUCCESS
@@ -504,14 +513,20 @@ def run_audio_inspector_child(
                 for value in sidecars[: limits.sidecar_documents]
             ],
         },
+        # Unescaped, so a probe document inside its own ceiling fits this one
+        # whatever script its text is in.  A lone surrogate in a name is the
+        # one thing UTF-8 cannot carry, and it is written as the escape it
+        # would have been.
+        ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
-    ).encode("utf-8")
+    ).encode("utf-8", "backslashreplace")
     if len(context) > _AUDIO_CONTEXT_LIMIT:
         return failure(AudioInspectionOutcome.RESOURCE_LIMIT)
     control_read, control_write = os.pipe()
     process: subprocess.Popen[bytes] | None = None
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,

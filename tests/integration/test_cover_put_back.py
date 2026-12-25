@@ -208,6 +208,21 @@ def test_a_verified_switch_prepares_its_work_afresh_on_the_next_scan(
     )
 
 
+def test_a_switch_confirmed_by_a_later_read_prepares_its_work_afresh(
+    effects: _EffectEnvironment,
+) -> None:
+    """A send whose answer was lost is confirmed by reading the cover back;
+    the work is then prepared afresh as after any verified switch."""
+    rescans: list[tuple[str, str]] = []
+    application = _application(effects, rescans)
+    planned = _switch(effects, application)
+    effects.target.ambiguous_next = "desired"
+
+    assert application.apply(planned.plan.plan_id).state == "verified"
+
+    assert rescans == [("primary", "books")]
+
+
 def _refresh_requested(effects: _EffectEnvironment) -> int:
     connection = sqlite3.connect(effects.database_path)
     try:
@@ -485,7 +500,7 @@ def test_a_released_copy_waits_while_a_regeneration_restore_point_is_kept(
     backup = effects.database_path.parent / "regeneration-backup"
     backup.mkdir(mode=0o700)
     (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
-    assert effects.repository.pending_retained_cover_removals(10) == ()
+    assert effects.repository.pending_retained_cover_removals(10, effects.clock()) == ()
     assert retention.run_removals() == 0
     assert RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST) == ORIGINAL
     (backup / "epoch-0.sqlite3").unlink()
@@ -535,7 +550,10 @@ def test_a_released_copy_waits_only_while_a_kept_list_names_it(
     )
     (backup / "epoch-0.files").chmod(0o600)
     if listed:
-        assert effects.repository.pending_retained_cover_removals(10) == ()
+        assert (
+            effects.repository.pending_retained_cover_removals(10, effects.clock())
+            == ()
+        )
         assert retention.run_removals() == 0
         assert RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST) == ORIGINAL
     else:

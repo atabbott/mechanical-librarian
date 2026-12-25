@@ -33,6 +33,12 @@ describe('formatWhen (#1286)', () => {
     expect(nextChange(ago(60_000), local)).toBe(30_000)
     expect(nextChange(ago(90_000), local)).toBe(60_000)
     expect(nextChange(ago(3_590_000), local)).toBe(10_000)
+    // A time that has just arrived reads `now` for its whole first minute.
+    expect(nextChange(ago(0), local)).toBe(60_000)
+    // An hour old, it already reads as its clock time.
+    expect(nextChange(ago(3_600_000), local)).toBe(
+      new Date(2026, 9, 29).getTime() - local.getTime(),
+    )
     // A time ahead changes when it arrives; an older one at local midnight.
     expect(nextChange(ago(-120_000), local)).toBe(120_000)
     expect(nextChange(ago(7_200_000), local)).toBe(
