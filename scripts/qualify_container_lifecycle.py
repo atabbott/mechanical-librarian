@@ -789,7 +789,10 @@ def _qualify_first_run(
         if status != 200 or not isinstance(result, dict) or result.get("revision") != 3:
             raise QualificationError("first_run_step_failed")
         status, discovery = request_json(
-            opener, port, "/api/setup/libraries?expected_revision=3"
+            opener,
+            port,
+            "/api/setup/libraries?expected_revision=3",
+            headers={"Content-Type": "application/json"},
         )
         if (
             status != 200

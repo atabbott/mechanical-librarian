@@ -189,8 +189,8 @@ support bundles or reviewer input. `GET /api/v1/updates` streams invalidation,
 never state: each frame is a sequence, a topic and an optional case identity,
 and the session is re-checked throughout. Only a request naming
 `text/event-stream` starts one, so no navigation can, even over plain HTTP
-without `Sec-Fetch-Site`; Setup's library discovery refuses a navigation or
-another Origin. `after`, a non-secret position, picks exact replay or resync.
+without `Sec-Fetch-Site`; Setup's library discovery answers only its
+page's JSON request. `after`, a non-secret position, picks exact replay or resync.
 
 ### Settings API
 

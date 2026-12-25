@@ -675,14 +675,17 @@ def create_setup_app(
             authorize_read(ml_session)
             # This read asks Audiobookshelf for its libraries. The setup page
             # fetches it from itself; the Lax session cookie (#2109) would let
-            # a navigation from another site start that request too. Browsers
+            # another page on the same site start that request too. Browsers
             # send Sec-Fetch-Site only to https and loopback addresses, so the
-            # Origin and the navigation's own Accept are checked as well.
+            # setup page's own JSON Content-Type, which no other page can add
+            # without a CORS preflight, and any Origin are checked as well.
             fetch_site = request.headers.get("sec-fetch-site")
             origin = request.headers.get("origin")
+            content_type = request.headers.get("content-type", "")
             if (
                 (fetch_site is not None and fetch_site != "same-origin")
                 or (origin is not None and origin != canonical_origin)
+                or content_type.split(";", 1)[0].strip().lower() != "application/json"
                 or _prefers_document(request)
             ):
                 raise HTTPException(403, {"error": "origin"})

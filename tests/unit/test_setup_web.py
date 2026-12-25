@@ -1633,7 +1633,7 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     discovery = client.get(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
+        headers={"cookie": headers["cookie"], "content-type": "application/json"},
     )
     libraries = client.post(
         "/api/setup/libraries",
@@ -1664,7 +1664,7 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     suggestions = client.get(
         "/api/setup/libraries",
         params={"expected_revision": mounts.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
+        headers={"cookie": headers["cookie"], "content-type": "application/json"},
     )
     providers = client.post(
         "/api/setup/providers",
@@ -2667,6 +2667,13 @@ def test_sign_in_and_setup_state_the_workspace_inter_ranges_exactly() -> None:
             },
             403,
         ),
+        ({"content-type": "application/json; charset=utf-8"}, 200),
+        # Another page can load the address with no Origin and no
+        # Sec-Fetch-Site, but cannot add the setup page's own JSON
+        # Content-Type without a CORS preflight.
+        ({"content-type": "", "accept": "image/avif,image/webp,*/*"}, 403),
+        ({"content-type": "", "accept": "*/*"}, 403),
+        ({"content-type": "text/plain"}, 403),
     ],
     ids=[
         "no-header",
@@ -2678,6 +2685,10 @@ def test_sign_in_and_setup_state_the_workspace_inter_ranges_exactly() -> None:
         "other-port",
         "opaque-origin",
         "navigation",
+        "json-with-charset",
+        "image",
+        "script",
+        "plain-text",
     ],
 )
 def test_library_discovery_answers_only_the_setup_page_itself(
@@ -2706,8 +2717,13 @@ def test_library_discovery_answers_only_the_setup_page_itself(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
         headers={
-            "cookie": headers["cookie"],
-            **request_headers,
+            name: value
+            for name, value in {
+                "cookie": headers["cookie"],
+                "content-type": "application/json",
+                **request_headers,
+            }.items()
+            if value
         },
     )
     assert discovery.status_code == status, discovery.text
