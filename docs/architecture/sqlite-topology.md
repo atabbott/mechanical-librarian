@@ -90,6 +90,13 @@ hold as much again before it spills to `/tmp`. Each generation has its own
 such connection, closed when its requests drain. Every other connection keeps
 SQLite's 2 MiB default.
 
+A sort is not the only use of `/tmp`. In a large library every Covers list
+read, in any of its views, builds its list of works there and frees it when it
+ends. The space grows with the number of works and with how many of them have
+a listed switch: about 3 MiB at 10,000 works with no cover writes, 7 MiB with
+a cover write for each, and 61 MiB at 50,000 works with one for each, against
+the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
+
 The Activity reader and the shadow preview use their own settings, described
 below.
 

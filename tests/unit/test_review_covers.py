@@ -840,16 +840,33 @@ def test_one_read_builds_the_works_once(tmp_path: Path, view: CoverView) -> None
             library.repository.read_review_covers(view, 1, None)
         finally:
             connection.set_trace_callback(None)
-        # `ml` is the works' table and `verdict` the taste judge's, as the
-        # statement names them: each is walked or searched from one place.
-        reads = [
-            detail.split()[1]
-            for statement in statements
-            if "current_review_packages" in statement
+        reads = [text for text in statements if "current_review_packages" in text]
+        plan = [
+            detail
+            for statement in reads
             for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + statement)
-            if detail.startswith(("SCAN ", "SEARCH "))
         ]
-    assert (reads.count("ml"), reads.count("verdict")) == (1, 1)
+        # Each place a statement reads a table from opens it again, whatever
+        # alias it gives the table.
+        stored = {
+            root: (table, name)
+            for root, table, name in connection.execute(
+                "SELECT rootpage,tbl_name,name FROM sqlite_schema WHERE rootpage>0"
+            )
+        }
+        opened = [
+            stored.get(root, ("", ""))
+            for statement in reads
+            for _, code, _, root, *_ in connection.execute("EXPLAIN " + statement)
+            if code == "OpenRead"
+        ]
+    works = [name for table, name in opened if table == "current_review_packages"]
+    assert works == ["current_review_packages"]
+    assert opened.count(("cover_taste_verdicts",) * 2) == 1
+    # Of all the stored writes, only the covers' rows are read.
+    assert [detail for detail in plan if detail.startswith("SCAN effect")] == [
+        "SCAN effect USING INDEX field_effects_target"
+    ]
 
 
 def test_a_damaged_write_or_report_off_the_page_still_refuses_switched(
