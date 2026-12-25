@@ -165,13 +165,13 @@ from mechanical_librarian.domain.work_identity_levels import (
 if TYPE_CHECKING:
     from mechanical_librarian.domain.cover_evidence import CoverArtifact
 
-PROPOSAL_SCHEMA = "proposal-set-v8"
+PROPOSAL_SCHEMA = "proposal-set-v9"
 # What the proposals in one set were formed for. F47 owns the writes, so this
 # is what tells a decision recorded against an audiobook apart from one that
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v55"
+POLICY_VERSION = "fixed-conservative-v56"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -445,7 +445,8 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
 }
 
 _POLICY_DESTINATIONS: dict[str, frozenset[TargetDestination]] = {
-    "title_layout": frozenset({TargetDestination.TITLE, TargetDestination.SUBTITLE}),
+    # A subtitle follows Subtitle alone; a split still needs both (#2729).
+    "title_layout": frozenset({TargetDestination.TITLE}),
     "date_precision": frozenset({TargetDestination.PUBLISHED_DATE}),
     "language_rendering": frozenset({TargetDestination.LANGUAGE}),
     "contributor_names": frozenset(
@@ -1002,6 +1003,10 @@ class ProposalSet:
     # The ledger's derived epoch the set was evaluated at (ADR-0108). The
     # document names it only above 0, so ids made before it existed hold.
     derived_epoch: int = 0
+    # The result an ignored subtitle or series would have had on Ask me, kept
+    # only for the title decision (#2722, #2729). Owner surfaces read
+    # `results`, where the field is `policy_ignored` and offers nothing.
+    policy_withheld: tuple[ProposalResult, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -1036,6 +1041,24 @@ class ProposalSet:
             != len(self.bibliographic_combinations)
         ):
             raise ProposalValueError("proposal set is invalid")
+        stored = {value.destination: value for value in self.results}
+        if (
+            type(self.policy_withheld) is not tuple
+            or any(type(value) is not ProposalResult for value in self.policy_withheld)
+            or tuple(value.destination for value in self.policy_withheld)
+            != tuple(
+                value
+                for value in _WITHHELD_DESTINATIONS
+                if value in {entry.destination for entry in self.policy_withheld}
+            )
+            or len(self.policy_withheld)
+            != len({value.destination for value in self.policy_withheld})
+            or any(
+                not _policy_ignored(stored[value.destination]) or _policy_ignored(value)
+                for value in self.policy_withheld
+            )
+        ):
+            raise ProposalValueError("proposal set is invalid")
         publication_event = (
             DateEvent.WORK_FIRST_PUBLICATION
             if self.media_kind == "audiobook"
@@ -1054,7 +1077,7 @@ class ProposalSet:
             result.destination: {
                 alternative.alternative_id for alternative in result.alternatives
             }
-            for result in self.results
+            for result in self.decision_results
         }
         if any(
             selection.kind is BibliographicSelectionKind.CANDIDATE
@@ -1063,7 +1086,7 @@ class ProposalSet:
             for selection in combination.selections
         ):
             raise ProposalValueError("bibliographic combination candidate is invalid")
-        results = {value.destination: value for value in self.results}
+        results = {value.destination: value for value in self.decision_results}
         generic_subtitle_preservation = (
             results[TargetDestination.SUBTITLE].outcome is ProposalOutcome.INELIGIBLE
             and results[TargetDestination.SUBTITLE].reasons
@@ -1099,6 +1122,7 @@ class ProposalSet:
         bibliographic_combinations: tuple[BibliographicCombination, ...] = (),
         media_kind: str = "ebook",
         derived_epoch: int = 0,
+        policy_withheld: tuple[ProposalResult, ...] = (),
     ) -> Self:
         if type(derived_epoch) is not int or derived_epoch < 0:
             raise ProposalValueError("proposal set is invalid")
@@ -1117,6 +1141,7 @@ class ProposalSet:
                 combinations,
                 media_kind,
                 derived_epoch,
+                policy_withheld,
             )
         )
         return cls(
@@ -1128,7 +1153,15 @@ class ProposalSet:
             combinations,
             media_kind,
             derived_epoch=derived_epoch,
+            policy_withheld=policy_withheld,
         )
+
+    @property
+    def decision_results(self) -> tuple[ProposalResult, ...]:
+        """The results the title decision reads: an ignored subtitle or series
+        as it would be on Ask me (#2722). Never offered to the owner."""
+        withheld = {value.destination: value for value in self.policy_withheld}
+        return tuple(withheld.get(value.destination, value) for value in self.results)
 
     def _identity_data(self) -> dict[str, object]:
         return self.to_data()
@@ -1142,6 +1175,7 @@ class ProposalSet:
             self.bibliographic_combinations,
             self.media_kind,
             self.derived_epoch,
+            self.policy_withheld,
         )
 
     def to_json(self) -> str:
@@ -1217,6 +1251,17 @@ def ignored_policy_targets(
             )
         )
         and all(destinations[field] == "ignore" for field in owners)
+    )
+
+
+# An ignored subtitle or series is cut down only after the title combinations
+# are formed, so the title is decided as with that field on Ask me (#2722).
+_WITHHELD_DESTINATIONS: Final = (TargetDestination.SUBTITLE, TargetDestination.SERIES)
+
+
+def _policy_ignored(result: ProposalResult) -> bool:
+    return result.outcome is ProposalOutcome.INELIGIBLE and result.reasons == (
+        "policy_ignored",
     )
 
 
@@ -1816,7 +1861,10 @@ def evaluate_report(
     if type(report) is not MetadataReport:
         raise ProposalValueError("proposal report is invalid")
     level = level_evidence(report, work_identity_level)
-    ignored = ignored_policy_targets(policy_destinations)
+    withheld = ignored_policy_targets(policy_destinations) & frozenset(
+        _WITHHELD_DESTINATIONS
+    )
+    ignored = ignored_policy_targets(policy_destinations) - withheld
     targets = canonical_target_fields(report.target.fields)
     results: dict[TargetDestination, ProposalResult] = {}
     observed_by_destination: dict[TargetDestination, tuple[_Observed, ...]] = {}
@@ -1969,6 +2017,16 @@ def evaluate_report(
         results[destination] = _populated_value_meets_floor(
             results[destination], targets[destination]
         )
+    # Only now is an ignored subtitle or series cut down: the title above was
+    # decided as with it on Ask me, and that result is kept for the decision
+    # alone (#2722, #2729).
+    policy_withheld = tuple(
+        results[destination]
+        for destination in _WITHHELD_DESTINATIONS
+        if destination in withheld and not _policy_ignored(results[destination])
+    )
+    for destination in withheld:
+        results[destination] = _apply_policy_destination(results[destination], withheld)
     ordered = tuple(results[value] for value in TargetDestination)
     if resolved_policy_id is None:
         # The production default is a real resolved built-in profile for this
@@ -1991,6 +2049,7 @@ def evaluate_report(
             "audiobook" if report.file.format in AUDIO_FILE_FORMATS else "ebook"
         ),
         derived_epoch=derived_epoch,
+        policy_withheld=policy_withheld,
     )
 
 
@@ -7102,7 +7161,7 @@ def case_series_names(report: MetadataReport, proposal: ProposalSet) -> tuple[st
         for value in _series_observations(report)
     ] + [
         cast("tuple[TargetSeries, ...]", alternative.value.value)
-        for result in proposal.results
+        for result in proposal.decision_results
         if result.destination is TargetDestination.SERIES
         for alternative in result.alternatives
     ]
@@ -8413,10 +8472,16 @@ def _proposal_data(
     bibliographic_combinations: tuple[BibliographicCombination, ...],
     media_kind: str,
     derived_epoch: int,
+    policy_withheld: tuple[ProposalResult, ...] = (),
 ) -> dict[str, object]:
     return {
         **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
         "media_kind": media_kind,
+        **(
+            {"policy_withheld": [value.to_data() for value in policy_withheld]}
+            if policy_withheld
+            else {}
+        ),
         "policy_version": POLICY_VERSION,
         "resolved_policy_id": resolved_policy_id,
         "relationships": {
@@ -8450,6 +8515,11 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         keys.add("derived_epoch")
         if type(epoch) is not int or epoch < 1:
             raise ProposalValueError("proposal document is invalid")
+    # Withheld results are named only when there are some.
+    if type(raw) is dict and "policy_withheld" in raw:
+        keys.add("policy_withheld")
+        if not _list(raw["policy_withheld"]):
+            raise ProposalValueError("proposal document is invalid")
     root = _object(raw, keys)
     report = _object(
         root["report"],
@@ -8474,6 +8544,9 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         bibliographic_combinations=combinations,
         media_kind=root["media_kind"],
         derived_epoch=epoch,
+        policy_withheld=tuple(
+            _result_from_data(value) for value in _list(root.get("policy_withheld", []))
+        ),
     )
     if (
         root["schema_version"] != proposal_set.schema_version
