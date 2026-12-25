@@ -1562,6 +1562,10 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- A scheduled scan that comes due while the database is busy with another
+  task, such as opening the Activity page on a library with a very long
+  history right after the app starts, is tried again a moment later.
+  Before, preparation stopped for every library until a restart (#2463).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

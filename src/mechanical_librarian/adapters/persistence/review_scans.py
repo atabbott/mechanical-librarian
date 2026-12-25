@@ -53,6 +53,7 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPipelineGuardContention,
+    ReviewPipelineScanRequestContention,
     TargetConnectionCondition,
     is_first_boot_scan_id,
     pipeline_scan_id,
@@ -310,6 +311,21 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             elif isinstance(error, (MetadataReportError, ReviewPipelineError)):
                 raise
             elif isinstance(error, sqlite3.Error):
+                # Only plain SQLITE_BUSY after a proven release of the scope and
+                # its connection leaves the scans exactly as they were (#2463),
+                # so the scheduler may ask again on its next pass. Every other
+                # failure, or an unprovable release, keeps the recovery latch.
+                try:
+                    released = (
+                        not transaction.started and not self._connection.in_transaction
+                    )
+                except sqlite3.Error:
+                    released = False
+                if (
+                    released
+                    and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+                ):
+                    raise ReviewPipelineScanRequestContention() from error
                 raise MetadataReportError(
                     "review preparation persistence failed"
                 ) from error
