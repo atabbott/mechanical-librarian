@@ -1050,9 +1050,11 @@ brackets are GitHub issues.
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
   as Check key does (#2142).
-- A source that asks to wait longer than a minute is no longer asked again
-  within seconds. The request stops, and recovery waits as long as the source
-  asked, up to a day, before it tries that source again (#2432).
+- When a source answers a request by asking to wait longer than a minute,
+  that request now stops instead of retrying within seconds. Recovery waits
+  as long as the source asked, up to a day, before it tries that source again;
+  a retry already scheduled keeps its time. Other lookups still go to the
+  source at its usual pace (#2432).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

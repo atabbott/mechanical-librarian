@@ -369,7 +369,7 @@ def test_retry_after_past_its_length_bound_names_no_delay() -> None:
     assert retry_after_seconds("9" * 65, now=1_784_553_600.0) is None
 
 
-def test_retry_after_hold_keeps_the_later_deadline_and_never_blocks_a_start() -> None:
+def test_retry_after_hold_takes_the_newest_answer_and_never_blocks_a_start() -> None:
     now = [100.0]
     sleeps: list[float] = []
     pacer = ProviderRequestPacer(
@@ -377,13 +377,15 @@ def test_retry_after_hold_keeps_the_later_deadline_and_never_blocks_a_start() ->
     )
     assert pacer.retry_after_remaining("rate_limited") is None
     assert pacer.retry_after_remaining("transient") is None
+    # The source's newest answer replaces an earlier one, shorter or longer:
+    # a Retry-After belongs to the response it came with (#2432).
+    pacer.note_retry_after(86_400, kind="rate_limited")
     pacer.note_retry_after(3_600, kind="rate_limited")
-    pacer.note_retry_after(120, kind="rate_limited")
     assert pacer.retry_after_remaining("rate_limited") == 3_600
     # Each kind keeps its own hold: a 429's never answers for a 503.
     assert pacer.retry_after_remaining("transient") is None
-    pacer.note_retry_after(7_200, kind="transient")
     pacer.note_retry_after(60, kind="transient")
+    pacer.note_retry_after(7_200, kind="transient")
     assert pacer.retry_after_remaining("transient") == 7_200
     assert pacer.retry_after_remaining("rate_limited") == 3_600
     # A noted hold is read by recovery only: a request may still start.
@@ -395,6 +397,17 @@ def test_retry_after_hold_keeps_the_later_deadline_and_never_blocks_a_start() ->
     now[0] += 0.5
     assert pacer.retry_after_remaining("rate_limited") is None
     assert pacer.retry_after_remaining("transient") == 3_600
+    # Clearing one kind leaves the other; clearing all leaves none.
+    pacer.note_retry_after(600, kind="rate_limited")
+    pacer.clear_retry_after("transient")
+    assert pacer.retry_after_remaining("transient") is None
+    assert pacer.retry_after_remaining("rate_limited") == 600
+    pacer.note_retry_after(600, kind="transient")
+    pacer.clear_retry_after()
+    assert pacer.retry_after_remaining("rate_limited") is None
+    assert pacer.retry_after_remaining("transient") is None
+    with pytest.raises(ValueError):
+        pacer.clear_retry_after("burst_throttled")
     for invalid in (0, -1, 86_401, True, "60"):
         with pytest.raises(ValueError):
             pacer.note_retry_after(invalid, kind="transient")  # type: ignore[arg-type]
