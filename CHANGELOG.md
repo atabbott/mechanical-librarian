@@ -2258,10 +2258,11 @@ brackets are GitHub issues.
   own name, such as "Deutsch", "Français" or "日本語", is now read as that
   language. It is respelled as the English name, as codes such as `de` are, and
   you are no longer asked about it. An audiobook labelled in another language,
-  such as "(Gekürzte Lesung)" or "(Version abrégée)", no longer matches an
-  unabridged recording, and one labelled "(Ungekürzt)" no longer matches an
-  abridged one. A source that lists a radio play in one of these languages no
-  longer matches a recording labelled abridged or unabridged (#2784).
+  such as "(Gekürzte Lesung)" or "(Version abrégée)", no longer matches a
+  recording its source lists as unabridged, and one labelled "(Ungekürzt)" no
+  longer matches one listed as abridged. A source that lists a radio play in one
+  of these languages no longer matches a recording labelled abridged or
+  unabridged (#2784).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

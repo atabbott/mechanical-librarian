@@ -266,7 +266,6 @@ author whom an audiobook listing credits as translator is never proposed for
 removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.
 
-<<<<<<< HEAD
 ## Spelling marks amendment (#2554, #2581)
 
 - Status: accepted (2026-12-25, by the owner)
@@ -302,7 +301,7 @@ can reorder a run of text and stay refused, as does every other format
 character. A path, a description and an audio track's file name also still
 refuse the three direction marks. Because step 3 now calls more values
 agreement, the comparison policy moves from `-v6` to `-v7`.
-=======
+
 ## Edition words in other languages (#2784)
 
 - Status: accepted (2026-12-25, by the owner)
@@ -326,4 +325,3 @@ decoration. Two audiobooks with the same abridged title match as they do for
 "(Abridged)". No label is removed from a title: only the English
 " (Unabridged)" may be ignored in matching. The closing words "translation" and
 "adaptation" are not read in other languages.
->>>>>>> t2784
