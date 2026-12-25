@@ -10,6 +10,7 @@ import type { ActivityEventView } from '../api/http'
 import { formatWhen } from '../dates'
 import { withdrawQuestion, withdrewLine } from '../identifierImport'
 import { invalidateForegroundQueries, queryWorkClass, useRequiredQuery } from '../queryWork'
+import { requestKey } from '../reviewDecisionController'
 import { useReviewContext } from '../router'
 import { Button } from './Button'
 
@@ -157,7 +158,7 @@ export function IdentifierImportWithdrawal({
               type="button"
               variant="danger"
               aria-disabled={phase.kind === 'withdrawing' || undefined}
-              onClick={() => phase.kind === 'confirming' && void withdraw(crypto.randomUUID())}
+              onClick={() => phase.kind === 'confirming' && void withdraw(requestKey())}
             >
               {phase.kind === 'withdrawing' ? 'Withdrawing…' : 'Withdraw links'}
             </Button>
