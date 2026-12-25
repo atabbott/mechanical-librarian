@@ -21,6 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A new install needs only `compose.yaml`: the address, trusted proxies, TLS
+  files and media folders are `ML_` variables there, read when
+  `review-bootstrap.json` is not mounted. The file still works alone. The file
+  with a variable, or a variable with an unknown name, stops startup. An
+  install that mounts the file moves its values or keeps it, as
+  [Upgrades](docs/operations/upgrades.md) says. The release bundle is now
+  `compose.yaml`, `INSTALL.md` and the licences (#2370).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;

@@ -115,6 +115,14 @@ class ReviewBootstrapUnavailable(ConfigurationError):
     """
 
 
+class StartupVariablesRefused(ReviewBootstrapUnavailable):
+    """The container's setup variables were refused (#2370).
+
+    Its message names the variable to correct and never its value, so the
+    container prints it as its one line.
+    """
+
+
 class ConfigurationFileRequired(ConfigurationError):
     """A by-hand command that reads only a configuration file found none
     at its ``--config`` path (#2386)."""
@@ -570,6 +578,7 @@ __all__ = [
     "ConfigurationFileInvalid",
     "ConfigurationFileRequired",
     "ReviewBootstrapUnavailable",
+    "StartupVariablesRefused",
     "AUDIOBOOK_DISPATCH_ADAPTERS",
     "AUDIOBOOK_PROVIDER_ADAPTERS",
     "EBOOK_DISPATCH_ADAPTERS",

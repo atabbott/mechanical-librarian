@@ -236,7 +236,7 @@ The remaining maintainer-manual checks stay out of the gate for these reasons:
   evaluator and its public synthetic input are tested in the fast tier.
 - The fresh-install check qualifies a release candidate's image and bundle,
   so it runs once per candidate, not per pull request; the `container-lifecycle`
-  job already starts and sets up each revision's image. It needs root, a free
+  job already starts and sets up each revision's image. It needs a free
   `127.0.0.1:8080`, Docker's containerd image store and a pull of the pinned
   Audiobookshelf image. The bundle and the check's own logic are tested in the
   fast tier.

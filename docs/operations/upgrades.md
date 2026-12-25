@@ -21,8 +21,8 @@ upgrade.
    [Backups and recovery](backups-and-recovery.md). The application database
    and `/data/artifacts` are a pair; keep them together.
 5. Keep your deploy-side material: in file mode, `/data/config.json` and every
-   secret and TLS file it references; in store mode, the
-   `review-bootstrap.json` document and its TLS material.
+   secret and TLS file it references; in store mode, your `compose.yaml` with
+   its variables, or the `review-bootstrap.json` file, and its TLS material.
 
 ## Upgrading
 
@@ -405,8 +405,8 @@ the application database, so a clean rebuild repeats first-run setup.
 3. Start the container. Read the new setup claim token from
    `docker compose logs mechanical-librarian`.
 4. Complete the setup steps in
-   [First-run setup](deployment.md#first-run-setup). Your
-   `review-bootstrap.json` is reused as it is.
+   [First-run setup](deployment.md#first-run-setup). The variables in your
+   `compose.yaml`, or your `review-bootstrap.json`, are reused as they are.
 5. Grant consent in Activity before anything is written.
 
 ### Keeping earlier answers
@@ -477,6 +477,7 @@ it. One of another schema at any mode but `0600` is never moved and reads as
 | Session database (`/data/private/review-sessions.sqlite`) | Follow [Session database refused](backups-and-recovery.md#session-database-refused). |
 | Incomplete first-run setup state, or an application database an earlier build left half made when its first start was stopped | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
+| Startup variable | The log names the variable. Correct or remove it in `compose.yaml`, then run `docker compose up -d`. The rules are in [startup variables](../reference/configuration.md#startup-variables). |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
@@ -497,6 +498,18 @@ it, unless that folder is there.
   in [Upgrading](#upgrading).
 - **Open pages must be reloaded.** A page from an older bundle is refused on
   every unsafe request.
+- **An install that mounts `review-bootstrap.json` moves its values or keeps
+  the file.** The supplied `compose.yaml` sets `ML_ORIGIN` and does not mount
+  the file. Either write the file's values as
+  [variables](../reference/configuration.md#startup-variables) in
+  `compose.yaml`, giving each mount the name it has in the file, or keep the
+  file with [the override](deployment.md#the-bootstrap-file). A mount name
+  with a hyphen keeps the file. With neither done, the container does not
+  start while a library uses a mount no variable names. Your saved settings
+  stay as they were, each library's mount name included, and it starts once
+  the variables are there. The upgrade runs before this check, so the
+  database may already be updated: to go back to the earlier build instead,
+  follow [The restore point](#the-restore-point).
 
 ## The waiting page
 

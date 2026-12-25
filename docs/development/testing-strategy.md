@@ -74,6 +74,12 @@ uv run python scripts/run_test_tier.py complete \   # every test tier at one
 The two browser tiers read `ML_REACT_ASSET_DIR` with no fallback. Build the assets
 outside the checkout, because a clean tree is itself a check.
 
+The build and test tools use these `ML_` names, which the application's
+startup does not read: `ML_BROWSER_SCREENSHOT_DIR`, `ML_FRONTEND_OUT_DIR`,
+`ML_FRONTEND_PREBUILT_DIR`, `ML_GENERATED_DTO_PATH`, `ML_OPENAPI_PATH`,
+`ML_PROBE_TOKEN`, `ML_RACE_ORDERS`, `ML_RACE_SEEDS`, `ML_REACT_ASSET_DIR`,
+`ML_SCREENSHOT_DIR`, `ML_VISUAL_CAPTURE_DIR` and `ML_WRITE_WIRE_FIXTURES`.
+
 `complete` verifies the source is that exact, clean SHA, runs `fast`, verifies
 the browser payload, runs `browser`, then has the exact-artifact qualifier run
 `required-installed` and `slow` against one built wheel. It does not run
