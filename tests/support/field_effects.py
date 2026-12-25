@@ -226,15 +226,16 @@ def _plan(
     desired: object = "new",
     suffix: str = "a",
     connection: str = "primary",
+    work_id: str = "book-1",
 ) -> FieldEffectOperation:
     selected = envelope(destination, desired)
     source = decision(destination, selected, suffix)
-    _authorize(effects, source, connection=connection)
+    _authorize(effects, source, connection=connection, work_id=work_id)
     result = effects.service.plan(
         source,
         connection=connection,
         library="books",
-        work_id="book-1",
+        work_id=work_id,
         destination=destination,
         pre_value=pre,
         desired_value=selected,
