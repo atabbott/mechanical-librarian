@@ -66,8 +66,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: an undersized cover takes a copy of its own art before
     # other art (#2381).
     20: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2381),
-    # A manual revision: a tag list linked only through Find this book stays the
-    # owner's, so an earlier build's planned tag write is decided again (#2331).
+    # A manual revision: a tag list with a tag that only the book linked
+    # through Find this book supports is left to the owner, so an earlier
+    # build's planned tag write is decided again (#2331).
     21: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2331),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
