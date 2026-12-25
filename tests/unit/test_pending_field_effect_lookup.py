@@ -994,6 +994,11 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             ["SCAN effect USING INDEX field_effects_waiting"],
             "field_effects_waiting",
         ),
+        "consent counts": (
+            repository.field_effect_consent_summary,
+            ["SCAN effect USING INDEX field_effects_waiting"],
+            "field_effects_waiting",
+        ),
         "description target": (
             _quietly(lambda: repository._description_advice._target_unchanged(binding)),
             [
@@ -1009,6 +1014,8 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             traced
             for traced in _traced_selects(connection, call)
             if "FROM field_effects" in traced
+            # The consent summary's count of stopped writes is its own read.
+            and "effect.state='stale'" not in traced
         )
         statements[name] = statement
         assert _effect_steps(_plan(connection, statement, ())) == expected, name
@@ -1033,6 +1040,7 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
     for name, states in (
         ("claim", _FIELD_EFFECT_READY_STATES_SQL),
         ("waiting", _FIELD_EFFECT_WAITING_STATES_SQL),
+        ("consent counts", _FIELD_EFFECT_WAITING_STATES_SQL),
     ):
         respelled = "(" + ",".join(reversed(states[1:-1].split(","))) + ")"
         altered = statements[name].replace(states, respelled)

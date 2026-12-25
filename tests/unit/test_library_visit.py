@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import metadata_reports
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -358,6 +359,65 @@ def test_an_invalid_stored_visit_refuses_the_write_and_changes_nothing(
             "SELECT active_at FROM library_visit"
         ).fetchone() == ("soon",)
     finally:
+        repository.close()
+
+
+def test_a_visit_writes_its_own_table_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Activity keeps its counts across a visit's commit on this ground (#2517).
+
+    A write added to this transaction would make those counts stale: give it a
+    transaction of its own.
+    """
+    repository = open_repository(tmp_path / "application.sqlite3")
+    connection = repository._connection
+    reads = {
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_SELECT,
+        sqlite3.SQLITE_FUNCTION,
+        sqlite3.SQLITE_TRANSACTION,
+    }
+    written: set[tuple[int, str | None]] = set()
+
+    def authorize(action: int, one: str | None, *_: object) -> int:
+        if action not in reads:
+            written.add((action, one))
+        return sqlite3.SQLITE_OK
+
+    own = {
+        (sqlite3.SQLITE_INSERT, "library_visit"),
+        (sqlite3.SQLITE_UPDATE, "library_visit"),
+    }
+    try:
+        assert connection.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
+            "AND (tbl_name='library_visit' OR sql LIKE '%library_visit%')"
+        ).fetchone() == (0,)
+        _library(repository)
+        _finished_preparation(repository)
+        # The first mark, a use inside the gap and one that moves the boundary.
+        for now in (100, 101, 101 + VISIT_GAP_SECONDS):
+            written.clear()
+            # Set again, it is asked again about a statement already prepared.
+            connection.set_authorizer(authorize)
+            repository.record_library_visit(_P(1, 1, 1), now)
+            assert written == own
+        recorded = metadata_reports.record_library_visit
+
+        def and_more(
+            writer: sqlite3.Connection, listing: ListingPositions | None, now: int
+        ) -> bool:
+            writer.execute("UPDATE field_effect_control SET updated_at=updated_at")
+            return recorded(writer, listing, now)
+
+        monkeypatch.setattr(metadata_reports, "record_library_visit", and_more)
+        written.clear()
+        connection.set_authorizer(authorize)
+        repository.record_library_visit(None, 10_000)
+        assert written == own | {(sqlite3.SQLITE_UPDATE, "field_effect_control")}
+    finally:
+        connection.set_authorizer(None)
         repository.close()
 
 

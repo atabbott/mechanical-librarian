@@ -385,6 +385,21 @@ def reconcile_preparation_library_additions(
                 cast(str, existing[2]),
                 work_rows,
             )
+            # A kept row whose book the closed scan still holds goes on
+            # showing that book's state; only a book that left keeps the
+            # state its outcome gives it (#2569).
+            connection.execute(
+                "UPDATE review_preparation_presentation SET current_work_state=("
+                "SELECT authoritative.state FROM review_preparation_work AS authoritative "
+                "WHERE authoritative.work_id=review_preparation_presentation.work_id "
+                "AND authoritative.scan_id=review_preparation_presentation.scan_id) "
+                "WHERE row_kind='work' AND scan_id=(SELECT scan_id FROM "
+                "review_preparation_presentation WHERE row_id=?) AND cycle_id=? "
+                "AND EXISTS(SELECT 1 FROM review_preparation_work AS authoritative "
+                "WHERE authoritative.work_id=review_preparation_presentation.work_id "
+                "AND authoritative.scan_id=review_preparation_presentation.scan_id)",
+                (existing[0], existing[1]),
+            )
             if (
                 connection.execute(
                     "SELECT 1 FROM review_preparation_presentation WHERE row_kind='work' "
@@ -869,6 +884,43 @@ def _clear_preparation_recovery(
     )
 
 
+def _witness_unfinished_rows(
+    connection: sqlite3.Connection, scan_id: str, cycle_id: str
+) -> None:
+    """Witness each unfinished row a new cycle takes above its book.
+
+    A cycle that starts takes the rows of the one before it with the stage
+    each reached. A book sent back to be read again, as a change of sources
+    does, is then below its row, which in the second the cycle starts only a
+    witness explains (#2570).
+    """
+    for row_id, work_stage, work_id, stage, state in connection.execute(
+        "SELECT presentation.row_id,presentation.work_stage,authoritative.work_id,"
+        "authoritative.stage,authoritative.state "
+        "FROM review_preparation_presentation AS presentation "
+        "JOIN review_preparation_work AS authoritative "
+        "ON authoritative.work_id=presentation.work_id "
+        "AND authoritative.scan_id=presentation.scan_id "
+        "WHERE presentation.row_kind='work' AND presentation.scan_id=? "
+        "AND presentation.cycle_id=? AND presentation.work_outcome IS NULL",
+        (scan_id, cycle_id),
+    ).fetchall():
+        observed_stage = _presentation_observation(stage, state)[0]
+        if _STAGE_ORDER[work_stage] <= _STAGE_ORDER[observed_stage]:
+            continue
+        connection.execute(
+            "UPDATE review_preparation_presentation SET recovery_high_water_stage=work_stage,"
+            "recovery_high_water_outcome=NULL WHERE row_id=?",
+            (row_id,),
+        )
+        connection.execute(
+            "UPDATE review_preparation_work SET presentation_recovery_cycle_id=?,"
+            "presentation_recovery_stage=?,presentation_recovery_outcome=NULL "
+            "WHERE work_id=?",
+            (cycle_id, work_stage, work_id),
+        )
+
+
 def _reconcile_terminal_preparation_recovery(
     connection: sqlite3.Connection, scan_id: str, cycle_id: str | None
 ) -> None:
@@ -928,10 +980,26 @@ def _reconcile_terminal_preparation_recovery(
             or witness_outcome != marker_outcome
             or marker_stage != work_stage
             or marker_outcome != old_outcome
-            or authoritative_state not in {"complete", "failed", "stale"}
-            or old_outcome not in {"ready", "failed"}
-            or completion_sequence is None
         ):
+            raise MetadataReportError("review preparation persistence failed") from None
+        if authoritative_state not in {"complete", "failed", "stale"}:
+            # The scan ended before it read this requeued book again, as when
+            # its next listing failed (#2508). The row keeps what the run
+            # showed; a finished cycle reads no more books, so it needs no
+            # witness.
+            connection.execute(
+                "UPDATE review_preparation_presentation SET recovery_high_water_stage=NULL,"
+                "recovery_high_water_outcome=NULL WHERE row_id=?",
+                (row_id,),
+            )
+            connection.execute(
+                "UPDATE review_preparation_work SET presentation_recovery_cycle_id=NULL,"
+                "presentation_recovery_stage=NULL,presentation_recovery_outcome=NULL "
+                "WHERE work_id=? AND presentation_recovery_cycle_id=?",
+                (work_id, cycle_id),
+            )
+            continue
+        if old_outcome not in {"ready", "failed"} or completion_sequence is None:
             raise MetadataReportError("review preparation persistence failed") from None
         observed_stage, observed_outcome = _presentation_observation(
             authoritative_stage, authoritative_state
@@ -1008,6 +1076,7 @@ def _adopt_enrollment_states(connection: sqlite3.Connection, updated_at: int) ->
                 "cycle_state='queued',updated_at=? WHERE row_id=?",
                 (pending_cycle_id, updated_at, row_id),
             )
+            _witness_unfinished_rows(connection, scan_id, pending_cycle_id)
         elif pending_cycle_id is not None and scan_state in {
             "completed",
             "completed_with_failures",
@@ -1065,7 +1134,8 @@ def refresh_preparation_work(
     updated_at = _presentation_time(connection, updated_at)
     presentation = connection.execute(
         "SELECT work.run_id,work.work_stage,work.work_outcome,work.updated_at,work.current_work_state,work.completion_sequence,"
-        "work.recovery_high_water_stage,work.recovery_high_water_outcome,work.cycle_id,run.started_at "
+        "work.recovery_high_water_stage,work.recovery_high_water_outcome,work.cycle_id,run.started_at,"
+        "work.scan_id "
         "FROM review_preparation_presentation AS work JOIN review_preparation_presentation AS run "
         "ON run.row_id='run' JOIN review_preparation_presentation AS enrollment "
         "ON enrollment.row_kind='enrollment' AND enrollment.scan_id=work.scan_id "
@@ -1106,6 +1176,24 @@ def refresh_preparation_work(
         )
     ):
         raise MetadataReportError("review preparation persistence failed") from None
+    if (
+        not witnessed
+        and old_outcome is None
+        and _STAGE_ORDER[high_stage] > _STAGE_ORDER[new_stage]
+        and authoritative[3] == presentation[10]
+    ):
+        # An unfinished row stays above a book sent back below it, as a
+        # rediscovery after a requeued projection sends it, only while it is
+        # older than its enrollment's move. Its book's progress gives it a
+        # later time, so the row is witnessed from then on (#2599).
+        witnessed = True
+        marker_stage, marker_outcome = high_stage, outcome
+        connection.execute(
+            "UPDATE review_preparation_work SET presentation_recovery_cycle_id=?,"
+            "presentation_recovery_stage=?,presentation_recovery_outcome=? "
+            "WHERE work_id=?",
+            (presentation[8], marker_stage, marker_outcome, work_id),
+        )
     recovered = witnessed and not (
         _STAGE_ORDER[new_stage] < _STAGE_ORDER[marker_stage]
         or (marker_outcome is not None and observed_outcome != marker_outcome)
@@ -1215,7 +1303,8 @@ def _refresh_preparation_presentation(
         "SELECT presentation.row_id,presentation.work_stage,presentation.work_outcome,presentation.updated_at,presentation.completion_sequence,"
         "presentation.recovery_high_water_stage,presentation.recovery_high_water_outcome,presentation.cycle_id,"
         "work.work_id,work.stage,work.state,work.updated_at,"
-        "work.presentation_recovery_cycle_id,work.presentation_recovery_stage,work.presentation_recovery_outcome "
+        "work.presentation_recovery_cycle_id,work.presentation_recovery_stage,work.presentation_recovery_outcome,"
+        "work.scan_id=presentation.scan_id "
         "FROM review_preparation_presentation AS presentation "
         "JOIN review_preparation_work AS work ON work.work_id=presentation.work_id "
         "WHERE presentation.row_kind='work' AND presentation.run_id=? "
@@ -1245,6 +1334,7 @@ def _refresh_preparation_presentation(
             _witness_cycle,
             _witness_stage,
             _witness_outcome,
+            _same_scan,
         ) in work_rows
     )
     if new_completion_count > _SQLITE_INTEGER_MAXIMUM - 1 - completion_count:
@@ -1266,6 +1356,7 @@ def _refresh_preparation_presentation(
         witness_cycle,
         witness_stage,
         witness_outcome,
+        same_scan,
     ) in work_rows:
         current_stage, observed_outcome = _presentation_observation(
             current_stage, current_state
@@ -1282,6 +1373,21 @@ def _refresh_preparation_presentation(
             )
         ):
             raise MetadataReportError("review preparation persistence failed") from None
+        if (
+            not witnessed
+            and old_outcome is None
+            and _STAGE_ORDER[stage] > _STAGE_ORDER[current_stage]
+            and same_scan
+        ):
+            # As in `refresh_preparation_work` (#2599).
+            witnessed = True
+            marker_stage, marker_outcome = stage, outcome
+            connection.execute(
+                "UPDATE review_preparation_work SET presentation_recovery_cycle_id=?,"
+                "presentation_recovery_stage=?,presentation_recovery_outcome=? "
+                "WHERE work_id=?",
+                (cycle_id, marker_stage, marker_outcome, work_id),
+            )
         recovered = witnessed and not (
             _STAGE_ORDER[current_stage] < _STAGE_ORDER[marker_stage]
             or (marker_outcome is not None and observed_outcome != marker_outcome)
@@ -1340,7 +1446,7 @@ def _refresh_preparation_presentation(
     )
     active_count = sum(
         current_state == "running"
-        for _row_id, _old_stage, outcome, _old_updated_at, _completion_sequence, _marker_stage, _marker_outcome, _cycle_id, _work_id, _current_stage, current_state, _work_updated_at, _witness_cycle, _witness_stage, _witness_outcome in work_rows
+        for _row_id, _old_stage, outcome, _old_updated_at, _completion_sequence, _marker_stage, _marker_outcome, _cycle_id, _work_id, _current_stage, current_state, _work_updated_at, _witness_cycle, _witness_stage, _witness_outcome, _same_scan in work_rows
     )
     connection.execute(
         "UPDATE review_preparation_presentation SET total=?,read=?,searches_finished=?,"
@@ -1866,6 +1972,7 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                     row[3],
                     row[8],
                     (row[0], row[1]) in historical_cycles,
+                    row[7] in {"completed", "completed_with_failures"},
                 )
                 for row in enrollments
                 if row[1] is not None
@@ -1946,8 +2053,11 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                     # second, for a row that recorded its outcome: an
                     # unfinished row above its book in the second of the move
                     # needs the recovery witness (#2481).
+                    # A finished cycle reads no more books, so its rows
+                    # need no witness either (#2508).
                     sticky_stage = (
                         enrollment[2]
+                        or enrollment[3]
                         or work_updated_at < enrollment[1]
                         or (
                             work_updated_at == enrollment[1]
