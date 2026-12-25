@@ -1051,8 +1051,9 @@ brackets are GitHub issues.
   A chapter whose long title is shortened is kept, not dropped. Some audiobook
   files that could not be read before now are. Cover readers' answers are
   checked and bounded. A JPEG or PNG cover up to the stated limit of 4096 by
-  4096 pixels is now read, not refused as unreadable. A WebP cover that large
-  is still not read and is now reported as too large, not unreadable (#2406).
+  4096 pixels is now read, not refused as unreadable. A WebP cover is read up
+  to about 10 million pixels, such as 3100 by 3100; a larger one is still not
+  read and is now reported as too large, not unreadable (#2406).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
