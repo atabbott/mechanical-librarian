@@ -7687,6 +7687,9 @@ def test_a_band_admitted_recording_says_why_it_was_accepted() -> None:
                 page.goto(f"{origin}/library?lens=all&preview={preview}&field=title")
                 line = page.get_by_text(_BAND_TITLE_LINE, exact=True)
                 expect(line).to_have_count(1)
+                # The series name is isolated, as on Evidence, and the card
+                # still reads the whole line to a screen reader.
+                expect(line.locator("bdi")).to_have_text("Example Saga")
                 # Only the card that drops the series describes it; the
                 # current value keeps its series, so it carries no line.
                 line_id = line.get_attribute("id")
@@ -7702,6 +7705,13 @@ def test_a_band_admitted_recording_says_why_it_was_accepted() -> None:
                         "radio", name="Choose proposed value: Plain Work", exact=True
                     )
                 ).to_have_attribute("aria-describedby", re.compile(rf"\b{line_id}\b"))
+                expect(
+                    page.get_by_role(
+                        "radio", name="Choose proposed value: Plain Work", exact=True
+                    )
+                ).to_have_accessible_description(
+                    re.compile(re.escape(_BAND_TITLE_LINE))
+                )
 
                 page.goto(f"{origin}/review/{preview}?subview=evidence")
                 note = page.get_by_role("region", name="How this recording was matched")

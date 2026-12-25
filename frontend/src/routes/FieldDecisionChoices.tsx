@@ -9,6 +9,7 @@ import {
 import { descriptionAdviceStatus } from '../descriptionAdviceStatus'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useId, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
@@ -329,7 +330,7 @@ export function MetadataChoice({
   label: string
   longDescription: boolean
   // What choosing this value also does, said on the card (#1300).
-  note?: string | undefined
+  note?: ReactNode
   onChoose: () => void
   // The pin at the card's foot, where the field offers one (#1346).
   pin?: PinControl | undefined

@@ -90,9 +90,14 @@ export const seriesSetAside = (detail: CaseDetailView): SeriesSetAside | null =>
 export const titleDropsSeries = (title: string, series: string) =>
   !title.toLocaleLowerCase('en').includes(series.toLocaleLowerCase('en'))
 
-export const seriesSetAsideLine = ({ name, numbered, kept }: SeriesSetAside) => {
-  const removed = `Choosing this removes “${name}”${numbered ? ' and its number' : ''} from the title`
-  return kept
-    ? `${removed}. Series already has that name.`
-    : `${removed}, and no choice here adds that name to Series.`
-}
+/**
+ * The Title card line, as the text before and after the series name, which
+ * the card isolates in a <bdi> as Evidence does.
+ */
+export const seriesSetAsideLine = ({ numbered, kept }: SeriesSetAside) =>
+  [
+    'Choosing this removes “',
+    `”${numbered ? ' and its number' : ''} from the title${
+      kept ? '. Series already has that name.' : ', and no choice here adds that name to Series.'
+    }`,
+  ] as const

@@ -216,6 +216,8 @@ describe('the case views', () => {
       'Choosing this removes “Example Saga” from the title, and no choice here adds that name to Series.'
     expect(radio).toHaveTextContent(line)
     expect(radio).toHaveAccessibleDescription(line)
+    // The series name is isolated, as on Evidence (#1300).
+    expect(within(radio).getByText('Example Saga').tagName).toBe('BDI')
     const current = screen.getByRole('radio', { name: /^Choose current value/u })
     expect(current).not.toHaveTextContent('Choosing this removes')
   })
