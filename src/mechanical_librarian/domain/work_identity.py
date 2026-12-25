@@ -1797,6 +1797,21 @@ def series_label_segment(segment: str) -> bool:
     )
 
 
+def paren_series_position(title: str) -> tuple[str, str] | None:
+    """A title and the series name its trailing "(Saga, #1)" positions it in.
+
+    None unless the parenthetical ends in one position. A series name that holds
+    a digit is not read, because "(Saga, Books 1 - 3)" is a range (#2545).
+    """
+    paren = _PAREN.search(title)
+    if paren is None or not title[: paren.start()].strip():
+        return None
+    position = _PAREN_SERIES_POSITION.fullmatch(paren.group(1).strip())
+    if position is None or any(value.isdigit() for value in position["series"]):
+        return None
+    return title[: paren.start()], position["series"]
+
+
 def series_label_name(segment: str) -> str:
     """The series name a trailing-position label carries, by the same grammar
     `series_label_segment` reads: "Saga" from "Saga, Book IV", "Saga Vol. 2",
@@ -2130,7 +2145,8 @@ def _balanced_typographic_preserving_case(
 
 
 # A typographic apostrophe with a letter on each side: "Journey’s" (#1307).
-_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
+# The letter before may be stored decomposed, with its marks after it (#2543).
+_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])([\u0300-\u036f]*)\u2019(?=[^\W\d_])")
 
 
 def fold_lone_apostrophes(value: str) -> str:
@@ -2140,7 +2156,7 @@ def fold_lone_apostrophes(value: str) -> str:
     apostrophe, never a closing quotation mark, so it needs no partner. A mark
     anywhere else still pairs, and a lone or reversed one still disagrees.
     """
-    return _LONE_APOSTROPHE.sub("'", value)
+    return _LONE_APOSTROPHE.sub(r"\1'", value)
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:
@@ -2517,6 +2533,7 @@ __all__ = [
     "initials_folded_name",
     "narrowing_work_query",
     "replay_provider_work_identity_admission",
+    "paren_series_position",
     "series_label_segment",
     "work_dispatch_lineage_from_data",
     "work_query_ladder",

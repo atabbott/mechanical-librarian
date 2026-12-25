@@ -52,6 +52,7 @@ from mechanical_librarian.domain.work_identity import (
 from mechanical_librarian.domain.work_identity import (
     direct_work_title_election_matches,
     initials_folded_name,
+    paren_series_position,
     work_title_has_variant_marker,
 )
 
@@ -238,16 +239,29 @@ _COLLECTION_WORDS = frozenset(
         "volumes",
     }
 )
+# The collection words a series is also named with: "(Example Trilogy, #1)".
+_SERIES_NAME_WORDS = frozenset({"books", "duology", "quartet", "tetralogy", "trilogy"})
 _COLLECTION_RANGE = re.compile(
     r"[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}"
 )
 _TITLE_WORD = re.compile(r"\w+")
 
 
+def _collection_words(value: str) -> frozenset[str]:
+    return _COLLECTION_WORDS.intersection(_TITLE_WORD.findall(value.casefold()))
+
+
 def _collection_marked(title: str) -> bool:
-    return (
-        any(word in _COLLECTION_WORDS for word in _TITLE_WORD.findall(title.casefold()))
-        or _COLLECTION_RANGE.search(title) is not None
+    if _COLLECTION_RANGE.search(title) is not None:
+        return True
+    positioned = paren_series_position(title)
+    if positioned is None:
+        return bool(_collection_words(title))
+    # A title that states one position in a series is that volume, whatever
+    # the series is called (#2545).
+    volume, series = positioned
+    return bool(
+        _collection_words(volume) | (_collection_words(series) - _SERIES_NAME_WORDS)
     )
 
 

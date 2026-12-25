@@ -583,6 +583,17 @@ def test_entry_points_reject_a_level_or_flag_outside_the_closed_set() -> None:
         ("The Synthetic Saga", "The Synthetic Saga", False),
         ("The Synthetic Saga: Books 1-3", "The Synthetic Saga: Books 4-6", False),
         ("The Synthetic Saga, Book 1", "The Synthetic Saga", False),
+        # #2545: a volume that states its one position in a series named with a
+        # collection word is still that volume.
+        ("The First Voyage (Synthetic Trilogy, #1)", "The First Voyage", False),
+        ("The First Voyage (The Books of Synth, #1)", "The First Voyage", False),
+        ("The First Voyage (Synthetic Trilogy, Book 2)", "The First Voyage", False),
+        ("The First Voyage (Synthetic Trilogy)", "The First Voyage", True),
+        ("The Voyages (Synthetic Trilogy, #1-3)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy, Books 1 - 3)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy, Books 1 & 2)", "The Voyages", True),
+        ("The Voyages (Synthetic Omnibus, #1)", "The Voyages", True),
+        ("The Voyages Omnibus (Synthetic Trilogy, #1)", "The Voyages", True),
     ),
     ids=(
         "books_range",
@@ -594,6 +605,15 @@ def test_entry_points_reject_a_level_or_flag_outside_the_closed_set() -> None:
         "neither",
         "both",
         "one_book",
+        "series_named_trilogy_position",
+        "series_named_books_position",
+        "series_named_trilogy_book",
+        "series_named_trilogy_no_position",
+        "position_range",
+        "books_spaced_range",
+        "two_books",
+        "omnibus_position",
+        "omnibus_title_in_series",
     ),
 )
 def test_omnibus_against_volume_is_closed_and_directional(

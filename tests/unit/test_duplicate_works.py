@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import unicodedata
 from dataclasses import replace
 from typing import Any
 
@@ -109,6 +110,23 @@ def test_an_omnibus_beside_one_of_its_volumes_is_not_a_group() -> None:
     assert _items(ANY, _copy("a", title="Dune: The Trilogy"), _copy("b")) == []
 
 
+def test_a_volume_naming_its_series_position_joins_its_plain_title() -> None:
+    """#2545: "Trilogy" and "Books" name the series, not a collection."""
+    for decorated in ("Dune (Dune Trilogy, #1)", "Dune (The Books of Dune, #1)"):
+        assert _items(ANY, _copy("a", title=decorated), _copy("b")) == [["a", "b"]]
+
+
+def test_one_title_stored_in_two_unicode_forms_is_one_group() -> None:
+    """#2543: the apostrophe folds after a letter whose marks stand alone."""
+    composed = "Herv\u00e9\u2019s Journey"
+    titles = (composed, unicodedata.normalize("NFD", composed), "Herv\u00e9's Journey")
+    copies = tuple(
+        _copy(item, title=title) for item, title in zip("abc", titles, strict=True)
+    )
+    for level in (EXACT, ANY):
+        assert _items(level, *copies) == [["a", "b", "c"]]
+
+
 def test_an_ebook_and_its_audiobook_are_a_pair_never_a_group() -> None:
     finding = find_duplicates((_copy("e"), _audio("r")), ANY)
     assert finding.groups == ()
@@ -149,6 +167,11 @@ def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
             ({"isbn": "978-0-306-40615-7"}, {"isbn": "9780306406157"}),
             DuplicateTier.SAME_EDITION,
             id="same_isbn",
+        ),
+        pytest.param(
+            ({"isbn": "0-306-40615-2"}, {"isbn": "9780306406157"}),
+            DuplicateTier.SAME_EDITION,
+            id="same_isbn_in_ten_and_thirteen",
         ),
         pytest.param(
             ({"asin": "b00abc"}, {"asin": "B00ABC"}),
