@@ -7,6 +7,7 @@ carrying marks for names and titles alike."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,11 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.domain.proposal_set import (
     mark_stripped_letters,
     mark_stripped_member,
+    mark_stripped_title,
     script_changed_title,
 )
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
+from tests.support.decision_books import decide, generated_book
 from tests.support.evidence_led_titles import isbn_title_report, publish_title_case
 from tests.support.proposal_evidence import (
     _fields,
@@ -113,6 +116,56 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
 
 
 @pytest.mark.parametrize(
+    "current,candidate,stripped",
+    (
+        ("Die Räuber (epub)", "Die Rauber", True),
+        ("01 - Die Räuber", "Die Rauber", True),
+        ("The Café’s Door", "Cafe's Door", True),
+        ("Die Räuber", "Die Rauber", True),
+        ("Die Räuber (epub)", "Die Räuber", False),
+        ("Die Rauber (epub)", "Die Räuber", False),
+        ("An Orchard of Bells (epub)", "Orchard of Bells", False),
+        # Only whole words count: "Rauber" is not the end of "Räuberin".
+        ("Die Räuberin", "Die Rauber", False),
+    ),
+)
+def test_a_label_number_or_article_never_hides_a_dropped_mark(
+    current: str, candidate: str, stripped: bool
+) -> None:
+    assert mark_stripped_title(current, candidate) is stripped
+
+
+@pytest.mark.parametrize(
+    "current,source,reason",
+    (
+        ("Die Räuber (epub)", "Die Rauber", "candidate_strips_marks"),
+        ("01 - Die Räuber", "Die Rauber", "candidate_strips_marks"),
+        ("Чайка (epub)", "Chaika", "candidate_changes_script"),
+        ("The Café’s Door", "Cafe's Door", "candidate_strips_marks"),
+    ),
+)
+def test_a_labelled_title_keeps_its_marks_and_script_end_to_end(
+    current: str, source: str, reason: str
+) -> None:
+    book = generated_book(1, "audiobook")
+    sources = tuple(
+        replace(
+            connection,
+            records=tuple(
+                replace(record, title=source, subtitle=None)
+                for record in connection.records
+            ),
+        )
+        for connection in book.sources
+    )
+    library = tuple(
+        (name, current if name == "title" else value) for name, value in book.current
+    )
+    title = decide(replace(book, current=library, sources=sources)).fields["title"]
+    assert (title.writes, title.reason) == (False, reason)
+
+
+@pytest.mark.parametrize(
     "current,candidate,changed",
     (
         ("Чайка", "Chaika", True),
@@ -124,6 +177,9 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
         ("Die Räuber", "Die Rauber", False),
         ("Ｔｏｗｅｒ", "Tower", False),
         ("𝐓𝐨𝐰𝐞𝐫", "Tower", False),
+        ("Чайка (epub)", "Chaika", True),
+        ("Чайка [Kindle]", "The Seagull", True),
+        ("Чайка (epub)", "Чайка", False),
     ),
 )
 def test_a_title_in_none_of_the_current_scripts_changes_script(

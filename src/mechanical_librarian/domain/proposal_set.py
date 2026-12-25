@@ -1601,6 +1601,56 @@ def mark_stripped_letters(current: str, candidate: str) -> bool:
     )
 
 
+def _word_letters(text: str) -> tuple[list[tuple[str, list[str]]], set[int], set[int]]:
+    """A text's letter and digit clusters, with the indexes that begin and
+    end a word."""
+    letters: list[tuple[str, list[str]]] = []
+    starts: set[int] = set()
+    ends: set[int] = set()
+    in_word = False
+    for cluster in _mark_clusters(text):
+        if cluster[0].isalnum():
+            if not in_word:
+                starts.add(len(letters))
+            letters.append(cluster)
+            in_word = True
+        else:
+            if in_word:
+                ends.add(len(letters) - 1)
+            in_word = False
+    if in_word:
+        ends.add(len(letters) - 1)
+    return letters, starts, ends
+
+
+def _title_runs(current: str, candidate: str) -> list[list[tuple[str, list[str]]]]:
+    """The whole words of the current title that read as the candidate's
+    letters, so a label, number or article beside them is set aside."""
+    ours, starts, ends = _word_letters(current)
+    bases = [base for base, _ in _letter_clusters(candidate)]
+    size = len(bases)
+    if not size:
+        return []
+    return [
+        ours[start : start + size]
+        for start in sorted(starts)
+        if start + size - 1 in ends
+        and [base for base, _ in ours[start : start + size]] == bases
+    ]
+
+
+def mark_stripped_title(current: str, candidate: str) -> bool:
+    """Whether a candidate title drops a mark from the current title's words,
+    also when the current title carries a label, number or article beside
+    them: "Die Rauber" for "Die Räuber (epub)" or "01 - Die Räuber" (#2555)."""
+    theirs = _letter_clusters(candidate)
+    runs = _title_runs(current, candidate)
+    return bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
+
+
+_BRACKETED: Final = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+
+
 def _letter_scripts(text: str) -> frozenset[str]:
     """The scripts a text's letters are written in, by their Unicode names;
     Han, Hiragana and Katakana read as one, since Japanese mixes them."""
@@ -1622,10 +1672,18 @@ def _letter_scripts(text: str) -> frozenset[str]:
 
 def script_changed_title(current: str, candidate: str) -> bool:
     """Whether a candidate title is written in none of the current title's
-    scripts: "Chaika" for "Чайка", "The Seagull" for "Чайка" (#2555). A title
-    with no letters, such as "1984", changes no script."""
-    ours, theirs = _letter_scripts(current), _letter_scripts(candidate)
-    return bool(ours) and bool(theirs) and ours.isdisjoint(theirs)
+    scripts: "Chaika" for "Чайка" or "Чайка (epub)", "The Seagull" for "Чайка"
+    (#2555). A title with no letters, such as "1984", changes no script."""
+    theirs = _letter_scripts(candidate)
+    # A bracketed label such as "(epub)" does not lend the title its script,
+    # though a candidate that is the label's own words keeps the title's text.
+    ours = _letter_scripts(_BRACKETED.sub(" ", current)) or _letter_scripts(current)
+    return (
+        bool(ours)
+        and bool(theirs)
+        and ours.isdisjoint(theirs)
+        and not _title_runs(current, candidate)
+    )
 
 
 def _incumbent_spellings(
@@ -8491,6 +8549,7 @@ __all__ = [
     "file_stated_isbn_witness",
     "mark_stripped_letters",
     "mark_stripped_member",
+    "mark_stripped_title",
     "script_changed_title",
     "provider_candidate_represents_target_work",
     "segment_corroboration",

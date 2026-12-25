@@ -12,6 +12,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     PRAISE_OPENING,
     PRAISE_QUOTED_SHARE,
     contributor_credit_prefixed,
+    one_text_form,
     promotional_announcement,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -24,6 +25,7 @@ from mechanical_librarian.domain.proposal_set import (
     EVIDENCE_LED_TITLE_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
+    mark_stripped_title,
     script_changed_title,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
@@ -817,7 +819,7 @@ def _degraded_candidate_reason(
     # A title that drops the current title's accents, or is written in none
     # of its scripts, is never automatic either (#2555).
     if destination == "title" and type(value) is str and type(current) is str:
-        if mark_stripped_letters(current, value):
+        if mark_stripped_title(current, value):
             return "candidate_strips_marks"
         if script_changed_title(current, value):
             return "candidate_changes_script"
@@ -832,11 +834,11 @@ def _changes_title(
 ) -> bool:
     """Whether an eligible action would write a title other than the current
     one; keeping the current title already keeps its marks and script."""
-    current = _current_value(proposal)
+    current = one_text_form(_current_value(proposal))
     changing = {
         candidate["candidate_id"]
         for candidate in cast("list[dict[str, object]]", proposal["candidates"])
-        if _packet_value(candidate["value"]) != current
+        if one_text_form(_packet_value(candidate["value"])) != current
     }
     return any(
         action.recommendation == "recommend_candidate"
@@ -849,12 +851,12 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
     """Name why a changing title candidate was withheld for its marks or
     script, if one was: it abstains for the whole field rather than leave
     another candidate unopposed (#2555)."""
-    current = _current_value(proposal)
+    current = one_text_form(_current_value(proposal))
     return min(
         (
             reason
             for candidate in cast("list[dict[str, object]]", proposal["candidates"])
-            if _packet_value(candidate["value"]) != current
+            if one_text_form(_packet_value(candidate["value"])) != current
             and (reason := _degraded_candidate_reason(proposal, candidate))
             in _TITLE_RIVAL_REASONS
         ),
@@ -869,10 +871,12 @@ def _degraded_reason(proposal: dict[str, object]) -> str | None:
     never displaces the refusal that blocked the candidates that do.
     """
     candidates = cast("list[dict[str, object]]", proposal["candidates"])
-    current = _current_value(proposal)
+    # Read in one text form, so stored accents or spacing propose no change
+    # (#2670).
+    current = one_text_form(_current_value(proposal))
     reasons = [_degraded_candidate_reason(proposal, value) for value in candidates]
     if any(
-        reason is None and _packet_value(value["value"]) != current
+        reason is None and one_text_form(_packet_value(value["value"])) != current
         for reason, value in zip(reasons, candidates, strict=True)
     ):
         return None
