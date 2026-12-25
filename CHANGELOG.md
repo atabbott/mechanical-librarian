@@ -1079,6 +1079,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A change that ends in an unexpected error is always undone and lets go of
+  the database. Before, some of them could leave it held until a restart, and
+  a change reported as saved after that could be lost (#2538, #2594).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is

@@ -411,6 +411,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, sqlite3.Error):
                 raise FieldEffectError("persistence") from error
             raise FieldEffectError("authority_binding") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def grant_field_effect_consents(
@@ -512,6 +515,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def grant_field_effect_consent_matrix(
@@ -656,6 +662,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def current_field_effect_consent(
@@ -780,6 +789,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _carry_field_effect_consents_in_transaction(
         self,
@@ -1105,6 +1117,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _case_item(self, review_case_id: str) -> tuple[str, str, str]:
         """The book of a current case, as the record keys it."""
@@ -1609,6 +1624,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _record_plan_authorities(self, operation: FieldEffectOperation) -> None:
         """Record or confirm the authority and consent each member of a new
@@ -2006,6 +2024,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _current_attention_review_case_ids(
         self, connection: str, destination: str | None
@@ -2101,6 +2122,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _retry_restored_writes(
         self, connection: str, destination: str, now: int
@@ -2190,6 +2214,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
@@ -2251,6 +2278,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def retry_stopped_field_effect(
@@ -2296,6 +2326,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _stopped_write(self, plan_id: str) -> FieldEffectOperation | None:
         """The write, if it stopped on a retried failure and is still current,
@@ -2418,6 +2451,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _revoke_field_effect_authority_in_transaction(
         self,
@@ -2631,6 +2667,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def schedule_field_effect_reconciliation(
@@ -2665,6 +2704,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def complete_field_effect_reconciliation(
@@ -2712,6 +2754,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def claim_next_field_effect_action(
@@ -2757,6 +2802,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def complete_forward_reevaluation(self, action_id: str, changed_at: int) -> None:
@@ -2780,6 +2828,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def field_effect_cleanup_pending(self, plan_id: str) -> bool:
@@ -2838,6 +2889,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         except (sqlite3.Error, FieldEffectError) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def fail_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
@@ -2859,6 +2913,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def set_field_effect_paused(self, paused: bool, changed_at: int) -> None:
@@ -2875,6 +2932,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def field_effect_paused(self) -> bool:

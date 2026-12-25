@@ -5544,7 +5544,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             except sqlite3.Error as error:
                 transaction.rollback()
                 raise FieldEffectError("persistence") from error
-            except Exception:
+            except BaseException:
                 transaction.rollback()
                 raise
 
@@ -6395,7 +6395,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
         where = ["occurred_at>=?"]
@@ -6472,7 +6472,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except (FieldEffectError, MetadataReportError):
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -6838,6 +6838,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def claim_field_effect(
