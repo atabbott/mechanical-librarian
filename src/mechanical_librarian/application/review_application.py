@@ -2520,6 +2520,7 @@ class ReviewApplication:
             notice.writes_kept_for_readback,
             notice.added_destinations,
             restore_point_kept,
+            notice.reset,
         )
 
     def _preparation_running(self) -> bool:

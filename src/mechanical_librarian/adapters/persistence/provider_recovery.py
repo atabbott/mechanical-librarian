@@ -191,7 +191,9 @@ class SQLiteProviderRecoveryStore:
         except ProviderRecoveryStoreError:
             connection.close()
             raise
-        except (sqlite3.Error, OverflowError) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
+        except (sqlite3.Error, OverflowError, UnicodeError) as error:
             connection.close()
             raise ProviderRecoveryStoreError(
                 "provider recovery database is unavailable or incompatible"

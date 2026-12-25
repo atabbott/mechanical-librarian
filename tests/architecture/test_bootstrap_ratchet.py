@@ -68,8 +68,11 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring).
-    "container.py": 114,
+    # one import and one call (straight-line wiring). 121 since #2156 hands
+    # the upgrade and the waiting page to wait_for_upgrade, which gives a
+    # reset's confirmation one more attempt: one import, the store named once
+    # and two lambdas (straight-line wiring).
+    "container.py": 121,
     "container_health.py": 110,
 }
 CEILING = {
@@ -152,7 +155,17 @@ CEILING = {
     # _compose_review_generation, instead of its own copy. Then +3 since
     # #2432 passes each source's Retry-After hold to the stages and the
     # recovery activation: one import and two keywords, no decision added.
-    "composition.py": 3261,
+    # Then +17 since #2156 builds a reset's confirmation for the waiting page from
+    # the listener's owner password, stops the server through the dispatcher
+    # and returns the confirmed digest, in serve_upgrade_waiting: three
+    # imports, one constructor call, the dispatcher named once and one
+    # return. It adds three conditional expressions, which the measure does
+    # not count as decisions: the hash file in file mode or none in store
+    # mode, a reset's confirmation or the plain reason as the page, and the
+    # confirmed digest or None as the return. It also adds one closure, the
+    # lambda that stops the server through the dispatcher. Each picks or
+    # passes a value already decided elsewhere, so we count them as wiring.
+    "composition.py": 3278,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
