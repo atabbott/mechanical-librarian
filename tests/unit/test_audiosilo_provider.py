@@ -170,6 +170,31 @@ def test_the_chapter_document_becomes_one_bounded_whole_second_vector() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "chapters",
+    (
+        {"chapters": "many"},
+        {"chapters": ["one", "two"]},
+        {"chapters": [{"length_ms": "60000"}, {"length_ms": -1}]},
+        {"chapters": [{"length_ms": 60000}, {"length_ms": True}]},
+        {},
+    ),
+    ids=("not_a_list", "textual_chapter", "textual_length", "later_length", "absent"),
+)
+def test_a_malformed_chapter_document_is_no_structure_and_counts_once(
+    chapters: dict[str, object],
+) -> None:
+    _seen, handle = _recorder(chapters=_json(chapters))
+    observation = _provider(handle).observe(asin_plan()).observation
+
+    assert () == _evidence(
+        observation.candidates[0], ProviderEvidenceKind.CHAPTER_STRUCTURE
+    )
+    assert [(FailureCategory.SCHEMA_CONSTRUCTION, 1)] == [
+        (item.category, item.count) for item in observation.diagnostics
+    ]
+
+
 def test_a_stated_runtime_agrees_with_the_container_inside_the_band() -> None:
     _seen, handle = _recorder()
     candidate = _provider(handle).observe(asin_plan()).observation.candidates[0]

@@ -639,6 +639,7 @@ def _chapter_structure(
     total = 0
     for chapter in chapters:
         if type(chapter) is not dict:
+            schema_rejections(1)
             return None
         length = chapter.get("length_ms")
         if (
@@ -646,6 +647,7 @@ def _chapter_structure(
             or isinstance(length, bool)
             or not 0 <= length <= _MAX_RUNTIME_SECONDS * 1000
         ):
+            schema_rejections(1)
             return None
         total += length
         if len(durations) < MAX_PROVIDER_CHAPTER_DURATIONS:
