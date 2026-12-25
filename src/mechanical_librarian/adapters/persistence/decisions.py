@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any, cast
 
@@ -470,7 +470,8 @@ class SQLiteDecisionRepository(ConnectionScoped):
             [tuple[object, ...] | sqlite3.Row], tuple[str, int]
         ],
         previous_field_values: Callable[
-            [str, str, str], tuple[tuple[str, object], ...]
+            [str, str, str, Mapping[str, object] | None],
+            tuple[tuple[str, object], ...],
         ],
         written_field_values: Callable[[str], tuple[tuple[str, object], ...]],
         recorded_follows: Callable[[HumanDecision], tuple[str | None, bool]],
@@ -911,7 +912,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
             ):
                 raise HumanDecisionError("stale")
             case = ReviewCase.create_from_data(case_envelope["case"])
-            target = case.target
             # The book link changed since this case's report was prepared
             # (#1477 Q6, L9): every owner write binding the report waits for it.
             if not owner_link_bound(self._connection, case.review_case_id):
@@ -925,13 +925,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             )
             decision.validate_new_for(
                 case,
-                dict(
-                    self._previous_field_values(
-                        str(target["connection"]),
-                        str(target["library"]),
-                        str(target["item"]),
-                    )
-                ).get(decision.destination)
+                self._offered_previous(case, decision.destination, written)
                 if entered
                 else None,
                 offer,
@@ -1077,6 +1071,25 @@ class SQLiteDecisionRepository(ConnectionScoped):
         )
         self._record_human_decision_event(decision, copies[:3])
 
+    def _offered_previous(
+        self, case: ReviewCase, destination: str, written: Mapping[str, object]
+    ) -> object:
+        """The previous value the case's page offers for the field: only while
+        the field still reads what its latest verified write left (#1523, S6)."""
+        target = case.target
+        return dict(
+            self._previous_field_values(
+                str(target["connection"]),
+                str(target["library"]),
+                str(target["item"]),
+                {
+                    destination: written[destination]
+                    if destination in written
+                    else target_value(case, destination)
+                },
+            )
+        ).get(destination)
+
     def record_carried_decision(
         self,
         case: ReviewCase,
@@ -1107,7 +1120,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
         if row is None:
             raise MetadataReportError("human decision persistence failed")
         original = HumanDecision.from_json(row[0])
-        target = case.target
         entered = original.outcome == "owner_entered"
         written_values = (
             dict(self._written_field_values(case.review_case_id)) if entered else {}
@@ -1120,13 +1132,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             written=written,
             episode=episode,
             occurred_at=occurred_at,
-            previous=dict(
-                self._previous_field_values(
-                    str(target["connection"]),
-                    str(target["library"]),
-                    str(target["item"]),
-                )
-            ).get(original.destination)
+            previous=self._offered_previous(case, original.destination, written_values)
             if entered
             else None,
             case_written=(written_values[original.destination],)

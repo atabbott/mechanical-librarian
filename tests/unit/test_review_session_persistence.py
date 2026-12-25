@@ -527,13 +527,12 @@ def test_concurrent_http_decisions_preserve_both_immutable_revisions() -> None:
             base_payload = {
                 "destination": field["destination"],
                 "proposal_id": field["proposal_id"],
-                "selected_value": None,
                 "target_fingerprint": field["target_fingerprint"],
                 "offered_alternatives_digest": field["offer_digest"],
             }
 
-            def submit(value: tuple[str, str]) -> int:
-                outcome, key = value
+            def submit(value: tuple[str, object, str]) -> int:
+                outcome, selected_value, key = value
                 return client.post(
                     f"/api/v1/review-cases/{case_id}/decisions",
                     headers={
@@ -542,16 +541,21 @@ def test_concurrent_http_decisions_preserve_both_immutable_revisions() -> None:
                         "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
                         "Idempotency-Key": key,
                     },
-                    json={**base_payload, "outcome": outcome},
+                    json={
+                        **base_payload,
+                        "outcome": outcome,
+                        "selected_value": selected_value,
+                    },
                 ).status_code
 
+            proposed = field["proposed_values"][0]
             with ThreadPoolExecutor(max_workers=2) as executor:
                 statuses = sorted(
                     executor.map(
                         submit,
                         (
-                            ("keep_current", "concurrent-decision-0001"),
-                            ("reject", "concurrent-decision-0002"),
+                            ("keep_current", None, "concurrent-decision-0001"),
+                            ("accept", proposed, "concurrent-decision-0002"),
                         ),
                     )
                 )
@@ -562,13 +566,14 @@ def test_concurrent_http_decisions_preserve_both_immutable_revisions() -> None:
             assert repository._connection.execute(
                 "SELECT count(*) FROM human_decision_events"
             ).fetchone() == (2,)
-            historical_reject = next(
-                event
+            recorded = {
+                event["outcome"]: event["selected_value"]
                 for event in repository.get_review_case_history(case_id, 10)
                 if event.get("kind") == "human_decision_recorded"
-                and event.get("outcome") == "reject"
-            )
-            assert historical_reject["selected_value"] is None
+            }
+            # History shows a keep as the value it kept.
+            kept = {"kind": "text", "value": field["current"]["value"]}
+            assert recorded == {"keep_current": kept, "accept": proposed}
             library = client.get("/api/v1/library?lens=no_attention_needed")
             assert library.status_code == 200, library.text
             assert library.json()["counts"] == {

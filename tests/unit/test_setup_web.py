@@ -2273,6 +2273,59 @@ def _reach_sources(client: TestClient, headers: dict[str, str]) -> int:
     return revision
 
 
+@pytest.mark.parametrize(
+    ("path", "body", "code"),
+    (
+        pytest.param(
+            "/api/setup/change",
+            {"step": "reviewer"},
+            "invalid_change",
+            id="change-an-unanswered-step",
+        ),
+        pytest.param(
+            "/api/setup/providers",
+            {
+                "providers": [
+                    {"name": "source", "adapter": "inventaire", "enabled": True},
+                    {"name": "source", "adapter": "audnexus", "enabled": True},
+                ]
+            },
+            "invalid_providers",
+            id="one-source-name-twice",
+        ),
+        pytest.param(
+            "/api/setup/providers",
+            {
+                "providers": [
+                    {"name": "source", "adapter": "hardcover", "enabled": True}
+                ]
+            },
+            "missing_provider_key",
+            id="source-without-its-key",
+        ),
+    ),
+)
+def test_setup_names_what_is_wrong_with_an_answer_and_keeps_its_place(
+    path: str, body: dict[str, object], code: str
+) -> None:
+    client, state, _connection = _client()
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    revision = _reach_sources(client, headers)
+    before = state.document
+
+    response = client.post(
+        path, json={"expected_revision": revision, **body}, headers=headers
+    )
+
+    assert (response.status_code, response.json()) == (422, {"detail": {"error": code}})
+    assert state.document == before
+
+
 def test_setup_admits_the_keyless_audiobook_providers_with_no_credential() -> None:
     client, state, _connection = _client()
     login = _claim(client)

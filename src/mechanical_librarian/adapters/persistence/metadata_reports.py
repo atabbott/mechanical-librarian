@@ -984,10 +984,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effect_activity.field_effect_authority_is_current(authority)
 
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self._field_effect_activity.previous_field_values(
-            connection, library, work_id
+            connection, library, work_id, reading
         )
 
     def written_field_values(
