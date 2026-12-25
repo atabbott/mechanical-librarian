@@ -101,8 +101,10 @@ authority, so it is always available offline. A cover whose provider is under
 a recovery check can move either figure: a consideration recorded during the
 check stays manually unready until the cover is considered again.
 
-Each `evidence_only` audiobook report has exactly one reason, judged in this
-order from its lanes' runtime bands:
+Each `evidence_only` or `work_only` audiobook report has exactly one reason.
+`audiobook_outcomes` counts the `work_only` ones in `work_only_by_reason` and
+both together in `not_recording_admitted`. The reason is judged in this order
+from the report's lanes' runtime bands:
 
 1. `no_retained_recording_candidate`: no lane kept a candidate;
 2. `tight_product_refused_by_title`: every band `unstated`, but a product
@@ -149,8 +151,9 @@ cycle's work and absence rows are hidden.
 
 The mount walk counts regular files by extension without following symlinks,
 up to 1,000,000. Over the cap, or on any unreadable directory, it records
-`null` rather than partial counts. An unreadable catalogue gives `null`
-fidelity.
+`null` rather than partial counts. An unreadable catalogue gives `null` for the
+top-level `catalogue_generation` and for the catalogue items by classification
+and format; the mount and ledger figures stay.
 
 ## Persistence census
 

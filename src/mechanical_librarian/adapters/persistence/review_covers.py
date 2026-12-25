@@ -60,15 +60,23 @@ from mechanical_librarian.domain.cover_taste import (
 
 _PREVIEW_VARIANT = "preview-320x480-rgba-png-v1"
 # Each work's newest verified cover write, when it is automatic and the owner
-# has not answered it since.
+# has not answered it since, with the reason and taste profile version its
+# decision recorded, which Switched's Show filters by (#2383): the document
+# `_SWITCH_REASON_SQL` reads, found by its unique decision id.
 _SWITCH_SQL = (
     "switch AS (SELECT effect.connection_name,effect.library_name,"
     "effect.work_id,effect.plan_id,effect.updated_at AS switched_at,"
     "listing.sequence AS sequence,binding.original_digest AS original_digest,"
-    "json_extract(effect.document,'$.plan.desired_value') AS replacement "
+    "json_extract(effect.document,'$.plan.desired_value') AS replacement,"
+    "json_extract(json_extract(decision.document,'$.decision_document'),"
+    "'$.reason') AS switch_reason,"
+    "json_extract(json_extract(decision.document,'$.decision_document'),"
+    "'$.taste_version') AS switch_version "
     "FROM field_effects effect "
     "LEFT JOIN retained_cover_bindings binding ON binding.plan_id=effect.plan_id "
     "LEFT JOIN retained_cover_listings listing ON listing.plan_id=effect.plan_id "
+    "LEFT JOIN automatic_cover_selections decision "
+    "ON decision.decision_id=effect.decision_id "
     "WHERE effect.destination='cover' AND effect.state='verified' "
     "AND json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
     "AND ((listing.plan_id IS NOT NULL AND NOT EXISTS (SELECT 1 "
@@ -238,6 +246,19 @@ _CHOSEN_SQL = (
     "WHERE effect.decision_id=answered.decision_id "
     "AND effect.destination='cover' AND effect.state='verified'))"
 )
+# The work's current comparison recommends no cover: its stage found none to
+# offer, or its policy abstained, as for an audiobook whose recording is not
+# admitted. Such a cover is an open choice, matching the opened work, never
+# "Switch suggested" (#2281).
+_ABSTAINS_SQL = (
+    "EXISTS (SELECT 1 FROM current_cover_considerations pointer "
+    "JOIN cover_considerations pointed "
+    "ON pointed.consideration_id=pointer.consideration_id "
+    "WHERE pointer.review_case_id=ml.review_case_id "
+    "AND (json_extract(pointed.currentness_document,'$.cover_stage.outcome')"
+    "='empty' OR COALESCE(json_extract(json_extract(pointed.document,"
+    "'$.policy_report_document'),'$.status'),'')<>'recommended'))"
+)
 _WORKS_SQL = (
     "WITH "
     + _SWITCH_SQL
@@ -252,7 +273,8 @@ _WORKS_SQL = (
     "ml.connection_name,ml.library_name,ml.item_id,"
     + _CHOOSABLE_SQL
     + " AS choosable,switch.plan_id,switch.switched_at,switch.sequence,"
-    "switch.original_digest,switch.replacement,ml.suggestion_reason,"
+    "switch.original_digest,switch.replacement,switch.switch_reason,"
+    "switch.switch_version,ml.suggestion_reason,"
     "ml.hold_reason,ml.cover_taste,"
     # Within To decide: Strong taste suggestions, then Likely, then the rest
     # (J8, S21).
@@ -261,7 +283,9 @@ _WORKS_SQL = (
     + _DECIDING_SQL
     + " THEN CASE WHEN "
     + _COVER_OUTCOME_SQL
-    + "='unresolved_choice' THEN 'choice' ELSE 'proposal' END "
+    + "='unresolved_choice' OR "
+    + _ABSTAINS_SQL
+    + " THEN 'choice' ELSE 'proposal' END "
     # A suggestion with no decision the owner can record, such as an
     # unreadable current cover the comparison cannot act on, is not To
     # decide; it is listed where its other facts put it (S9, Q16).
@@ -369,6 +393,10 @@ _SEARCH_SQL = (
     "metadata_report_browse_authors author WHERE author.report_id=work.report_id "
     "AND author.author_key LIKE ? ESCAPE '\\'))"
 )
+# Switched's Show (#2383): one taste profile version, or one recorded reason.
+# A fill records neither, so a Show never keeps it.
+_SHOW_VERSION_SQL = "switch_version=?"
+_SHOW_REASON_SQL = "switch_reason=?"
 
 
 def _order_sql(view: CoverView, backward: bool) -> str:
@@ -383,6 +411,23 @@ def _beyond_sql(view: CoverView, backward: bool, size: int) -> str:
     """The rows strictly past a key in the direction a page reads."""
     later = "<" if (view == "switched") != backward else ">"
     return "(" + _VIEW_KEY_SQL[view] + ")" + later + "(" + ",".join("?" * size) + ")"
+
+
+# Show's options over the whole of Switched: one row for each taste profile
+# version and each recorded reason, the reason's row its newest switch in
+# Switched's order, for the medium its label names.
+_SHOW_OPTIONS_SQL = (
+    "SELECT switch_version,switch_reason,media_kind,version_rank,reason_rank "
+    "FROM (SELECT switch_version,switch_reason,"
+    "json_extract(report_document,'$.file.format') AS media_kind,"
+    "row_number() OVER (PARTITION BY switch_version ORDER BY plan_id) "
+    "AS version_rank,"
+    "row_number() OVER (PARTITION BY switch_reason ORDER BY "
+    + _order_sql("switched", False)
+    + ") AS reason_rank FROM work WHERE cover_group='auto') "
+    "WHERE (switch_version IS NOT NULL AND version_rank=1) "
+    "OR (switch_reason IS NOT NULL AND reason_rank=1)"
+)
 
 
 # The retained original's preview and size, from a report that observed it.
@@ -501,14 +546,17 @@ def read_cover_page(
     *,
     before: CoverKey | None = None,
     search: str | None = None,
+    show: int | str | None = None,
 ) -> CoverPageSnapshot:
     """Read one page of a tab, after or before a row key, and every tab's count.
 
     With ``review_case_id`` the page holds only that book, if the tab has it.
-    ``search`` keeps the works whose title or an author holds it; the tab
-    counts stay the whole tab's. The snapshot also says how many of the tab's
-    matching works come before the page and how many match in all, so the
-    page knows its number and whether a page follows (#2194).
+    ``search`` keeps the works whose title or an author holds it, and
+    Switched's ``show`` the switches made under that taste profile version
+    (an int) or recording that reason (a str); the tab counts stay the whole
+    tab's. The snapshot also says how many of the tab's matching works come
+    before the page and how many match in all, so the page knows its number
+    and whether a page follows (#2194), and a Switched page Show's options.
     """
     _, pattern = _review_search_pattern(search)
     matching = [_VIEW_FILTER_SQL[view]]
@@ -516,6 +564,9 @@ def read_cover_page(
     if search is not None:
         matching.append(_SEARCH_SQL)
         matching_parameters.extend((pattern, pattern))
+    if show is not None:
+        matching.append(_SHOW_VERSION_SQL if type(show) is int else _SHOW_REASON_SQL)
+        matching_parameters.append(show)
     # The authority is bound for attention, the suggestion and the taste
     # suggestion.
     authority = (*cover_authority, *cover_authority, *cover_authority)
@@ -637,6 +688,11 @@ def read_cover_page(
                 switch_taste,
             )
         )
+    versions, reasons = (
+        _show_options(connection, authority)
+        if view == "switched" and review_case_id is None
+        else ((), ())
+    )
     return CoverPageSnapshot(
         tuple(page),
         {
@@ -647,7 +703,30 @@ def read_cover_page(
         },
         preceding,
         matched,
+        versions,
+        reasons,
     )
+
+
+def _show_options(
+    connection: sqlite3.Connection, authority: tuple[str | None, ...]
+) -> tuple[tuple[int, ...], tuple[tuple[str, str], ...]]:
+    """Switched's taste profile versions, newest first, and its recorded
+    reasons, each with the media kind of its newest switch (#2383)."""
+    versions: list[int] = []
+    reasons: list[tuple[str, str]] = []
+    for version, reason, media_kind, version_rank, reason_rank in connection.execute(
+        _WORKS_SQL + _SHOW_OPTIONS_SQL, authority
+    ).fetchall():
+        if version_rank == 1 and version is not None:
+            if type(version) is not int or version < 1:
+                raise MetadataReportError("review covers are unavailable")
+            versions.append(version)
+        if reason_rank == 1 and reason is not None:
+            if type(reason) is not str or type(media_kind) is not str:
+                raise MetadataReportError("review covers are unavailable")
+            reasons.append((reason, media_kind))
+    return tuple(sorted(versions, reverse=True)), tuple(sorted(reasons))
 
 
 def read_calibration_rows(

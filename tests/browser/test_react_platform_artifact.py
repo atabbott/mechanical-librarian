@@ -1410,14 +1410,19 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
 
         for case_id, label, retry in (
             ("case-1", "Visual review complete", False),
+            # case-2 is an audiobook, whose covers are never reviewed
+            # visually, so no retry is offered (#2320).
             (
                 "case-2",
                 "Visual review is unavailable.",
-                True,
+                False,
             ),
+            # No reviewer was asked for this cover, so it is a manual
+            # comparison; a reviewer is connected now, so it can be retried
+            # (#2320).
             (
                 "case-3",
-                "Visual review is unavailable.",
+                "Manual cover comparison",
                 True,
             ),
         ):
@@ -1470,8 +1475,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 assert insets and all(inset == [11, 11, 0] for inset in insets), insets
                 # An open Evidence panel, the card's last part, keeps the same
                 # inset on three sides.
+                # Open, the control is named "Hide evidence for …".
                 evidence_toggle = comparison.get_by_role(
-                    "button", name=re.compile(r"^Evidence for ")
+                    "button", name=re.compile(r"^(Hide evidence|Evidence) for ")
                 ).first
                 evidence_toggle.click()
                 panel = comparison.locator(".cover-choice > .choice-evidence")
@@ -7079,9 +7085,9 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
                 return
         raise AssertionError("the keyboard never reached it")
 
-    def failing_then_held() -> Callable[[Route], None]:
-        reads: list[Route] = []
-
+    def failing_then_held(reads: list[Route]) -> Callable[[Route], None]:
+        # The first read refuses; every later one waits, so the line holds
+        # its place while the counts read again.
         def fulfill(route: Route) -> None:
             reads.append(route)
             if len(reads) == 1:
@@ -7127,12 +7133,23 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
             page = browser.new_page(
                 viewport={"width": width, "height": 844}, locale="en-US"
             )
-            _serve_run_box(page, failing_then_held())
+            # With the stream down the page polls preparation, and a polled
+            # snapshot reads Library's counts again in the background (#2328).
+            # A live stream leaves Try again's read the only one after the
+            # refusal, so nothing replaces the button while the keyboard
+            # reaches it.
+            page.add_init_script(_LIVE_UPDATE_STREAM)
+            reads: list[Route] = []
+            _serve_run_box(page, failing_then_held(reads))
             page.goto(library)
             retry = page.get_by_role("button", name="Try again")
             expect(retry).to_be_visible()
             tab_to(page, retry)
-            page.keyboard.press("Enter")
+            assert len(reads) == 1
+            # Try again focuses the line before it asks, so the press waits
+            # for its read before anything counts them.
+            with page.expect_request("**/api/v1/library/progress"):
+                page.keyboard.press("Enter")
             line = page.locator(".preparation-summary-progress")
             expect(line).to_be_focused()
             assert line.evaluate("node => node.matches(':focus-visible')")
@@ -7140,6 +7157,7 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
                 _RING_CLIPPERS, [".preparation-summary-progress", ".library-works", 6]
             )
             assert clippers == [], (width, "line", clippers)
+            assert len(reads) == 2
             page.close()
 
 

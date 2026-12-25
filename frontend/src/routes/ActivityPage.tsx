@@ -860,7 +860,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               onChange={(event) => changeQuery(event.target.value)}
             />
           </label>
-          <div className="cm-activity-filters" aria-label="Filter activity by type">
+          <div className="cm-activity-filters" role="group" aria-label="Filter activity by type">
             {typeOptions.map((item) => (
               <button
                 data-activity-focus={`type-${item.id}`}

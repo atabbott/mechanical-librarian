@@ -5,11 +5,13 @@ Audiobookshelf book libraries. Review preparation refreshes it before building
 [metadata reports](metadata-report.md), and every later stage checks its items
 against it.
 
-The `RefreshCurrentCatalogue` operation accepts only the current file-mode
-configuration, reads no provider credential and never writes to the target or
-media. Contributors can run it as the `catalogue-refresh` scenario, and read
-it with `catalogue-list` and `catalogue-get`, from the
-[contributor workbench](../development/contributor-workbench.md).
+The `RefreshCurrentCatalogue` operation reads no provider credential and never
+writes to the target or media. Preparation runs it one library at a time, in
+store mode and file mode alike. Contributors can run it as the
+`catalogue-refresh` scenario, and read it with `catalogue-list` and
+`catalogue-get`, from the
+[contributor workbench](../development/contributor-workbench.md); those three
+need a configuration file.
 
 ## Generations
 

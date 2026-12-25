@@ -19,9 +19,13 @@ file rules are in the
 
 ## Manifest
 
-Preview selects either every currently eligible EPUB or an explicit ordered
-list of connection, library, library ID and item ID. The two are mutually
-exclusive, and a preview accepts at most 10,000 entries.
+Preview selects either every currently eligible entry, EPUB or audiobook, or
+an explicit ordered list of connection, library, library ID and item ID. The
+two are mutually exclusive, and a preview accepts at most 10,000 entries.
+
+Preview refuses a selection when any selected library has an enabled provider
+other than Google Books, Hardcover, Inventaire and Open Library. A library
+that uses Audible, Audnexus, AudioSilo or iTunes Search cannot be batched.
 
 If any selected library uses an enabled `open_library` provider, preview
 accepts only an explicit selection of at most five entries. Larger and
@@ -43,8 +47,9 @@ It contains no title, author, path, credential, contact email, report body or
 execution state. Its ID is the lowercase 64-character content digest. Changing,
 replacing or corrupting the file invalidates it.
 
-The maxima allow 6 Audiobookshelf item reads and 4 Audiobookshelf cover reads
-per item, plus each enabled adapter's per-item limit:
+The maxima are the counts the manifest records; a run does not enforce them.
+They allow 6 Audiobookshelf item reads and 4 Audiobookshelf cover reads per
+item, plus each enabled adapter's per-item figure:
 
 | Adapter | Metadata requests | Remote cover requests |
 | --- | --- | --- |
@@ -53,8 +58,13 @@ per item, plus each enabled adapter's per-item limit:
 | Inventaire | 27 | 4 |
 | Google Books | 54 | 0 |
 
-The report gallery admits at most four cover sources per provider and eight in
-total.
+The Open Library and Hardcover cover figures are not the requests an item
+can take. One Open Library cover can take three requests, so an item's four
+covers can take twelve, and a Hardcover connection fetches at most eight
+covers for an item, one request each.
+
+The report gallery admits at most four covers per provider connection, eight
+for a Hardcover connection, and twelve provider covers in all.
 
 ## Running
 
@@ -73,9 +83,11 @@ make ranking, proposal, decision or write calls.
 - An interruption stops the run.
 
 Each enabled provider has one pacer for the whole run, which keeps its
-metadata request starts at least one second apart. The Open Library pacer also
-paces cover requests. Retries go through the same pacing and
-deadlines.
+metadata request starts inside the source's published limit
+([provider recovery: pacing](provider-recovery.md#retry-schedule)). The Open
+Library and Inventaire pacers also pace their cover requests, and Hardcover's
+covers wait on a separate one-second clock. Retries go through the same pacing
+and deadlines.
 
 The run ends with deterministic bounded evidence and one summary. There is no
 durable retry state, resume, queue, worker, scheduler or parallelism. To
@@ -86,7 +98,7 @@ available through the normal report reads.
 
 Preview and inspect do no report work. A run has only the authority of the
 frozen selection and the report operation: current target reads, read-only
-access to the selected EPUB, enabled provider lookups, bounded cover
+access to the selected item's files, enabled provider lookups, bounded cover
 acquisition, and local report and artifact publication.
 
 A batch cannot create review cases, make decisions, apply changes, write target
