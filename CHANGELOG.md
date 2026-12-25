@@ -1789,6 +1789,12 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- **Derived regeneration required.** Automatic no longer writes an audiobook's
+  title back and forth when two sources state it differently and one agrees
+  with the library. The title is your choice instead (#2634). A source that
+  states the current title in other letter case no longer suspends automatic
+  titles for every book: the title is kept. A title that no automatic
+  rule covers is your choice, and no longer suspends them either (#2635).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

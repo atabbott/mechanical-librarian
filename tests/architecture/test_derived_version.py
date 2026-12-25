@@ -82,6 +82,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: the audio reader keeps a chapter whose cut title ends
     # in a space, and reads some files and covers it refused before (#2406).
     29: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2406),
+    30: ("43aa58bf0bc401520bb12f14209dc5b23ea3bdd383da1bf9057be8d416bd5f3a", 2634),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
