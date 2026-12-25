@@ -260,7 +260,8 @@ def recover_stranded_preparation_work(
             (scan_id, connection_name, library_name, scan_id),
         ).rowcount
         connection.execute(
-            "UPDATE review_preparation_scans SET state='processing',updated_at="
+            "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+            "updated_at="
             + _REOPENED_AT_SQL
             + " WHERE scan_id=? AND state IN ('completed','completed_with_failures') "
             "AND EXISTS(SELECT 1 FROM review_preparation_work w "
@@ -1005,7 +1006,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).fetchone()
             if scan is not None:
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='discovering',updated_at=? "
+                    "UPDATE review_preparation_scans SET state='discovering',"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='queued'",
                     (claimed_at, scan[0]),
                 )
@@ -1187,7 +1189,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-                    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0,updated_at=? "
+                    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
@@ -1197,7 +1200,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-                    "qualification_epoch=NULL,rescan_requested=0,updated_at=? WHERE scan_id=?",
+                    "qualification_epoch=NULL,rescan_requested=0,"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
             else:
@@ -1215,7 +1219,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     self._commit_review_absences(scan_id, claimed_at)
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state=?,rescan_requested=0,"
-                    "updated_at=? WHERE scan_id=?",
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                     (state, claimed_at, scan_id),
                 )
                 # A completed scan fails only the Resume of a book whose own
@@ -1609,7 +1613,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "catalogue_generation=?,catalogue_fingerprint=?,total=?,"
                 "refresh_count=refresh_count+1,rescan_requested="
                 "CASE WHEN ? THEN 1 ELSE rescan_requested END,"
-                "updated_at=? "
+                "updated_at=MAX(?,updated_at) "
                 "WHERE scan_id=?",
                 (
                     generation,
@@ -2881,7 +2885,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "THEN NULL ELSE ? END,"
                     "refresh_count=CASE WHEN rescan_requested=1 AND ? "
                     "THEN 0 ELSE refresh_count END,"
-                    "rescan_requested=0,updated_at=? "
+                    "rescan_requested=0,updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='discovering'",
                     (
                         pending_manual_return,
@@ -2989,7 +2993,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             if state == "stale":
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET rescan_requested="
-                    "CASE WHEN refresh_count<3 THEN 1 ELSE 0 END,updated_at=? "
+                    "CASE WHEN refresh_count<3 THEN 1 ELSE 0 END,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (completed_at, action.scan_id),
                 )

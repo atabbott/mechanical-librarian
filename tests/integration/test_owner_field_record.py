@@ -488,6 +488,33 @@ def test_resume_makes_only_its_own_books_failed_work_due(
     ).fetchone() == ("queued",)
 
 
+def test_a_resume_in_the_second_its_scan_closed_moves_the_scan_past_its_close(
+    library: Library,
+) -> None:
+    """A Resume on a failed book whose scan completed in that same second
+    runs the scan again (#2198) at a time past the close. A queued scan at
+    its finished enrollment's own time is a store the next open refuses
+    (`validate_preparation_presentation`, "invalid terminal presentation
+    cycle"); one second on, that cycle is history.
+
+    Negative control: with the requeue writing `MAX(?,?,updated_at)` (the
+    scan keeps the close's second), this fails."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code='failed',"
+            "outcome=NULL,failure_count=1,failed_retry_at=3620"
+        )
+        root._connection.execute("UPDATE review_preparation_scans SET updated_at=12")
+
+    assert request_resume(root, library.case_id(), "authors", 12) is not None
+    assert root._connection.execute(
+        "SELECT state,updated_at FROM review_preparation_scans"
+    ).fetchone() == ("queued", 13)
+
+
 @pytest.mark.parametrize(
     ("failure_code", "retry_at", "asked_again"),
     (("failed", 3620, 1), ("authentication", None, 0)),
