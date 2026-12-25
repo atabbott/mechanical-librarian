@@ -1536,7 +1536,8 @@ def split_credit_suffix[T](
     name = value[:index].strip()
     suffix = " ".join(unicodedata.normalize("NFC", value[index + 3 :]).split())
     meaning = suffixes.get(suffix.casefold())
-    if not name or meaning is None:
+    # Spelling marks alone are no name (#2554).
+    if not without_spelling_marks(name).strip() or meaning is None:
         return None
     return name, meaning
 

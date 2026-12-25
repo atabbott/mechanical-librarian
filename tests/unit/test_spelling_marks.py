@@ -408,3 +408,35 @@ def test_a_title_part_of_marks_alone_is_no_component(title: str) -> None:
         ),
         "foo",
     )
+
+
+@pytest.mark.parametrize(
+    "credit", ["\u00ad - GraphicAudio", "\u200d\u2060 \u2014 Graphic Audio"]
+)
+def test_marks_before_a_producer_suffix_are_no_name(credit: str) -> None:
+    """A credit whose name before the producer suffix is marks alone is
+    compared as it stands, never by an empty name (#2554, #1880)."""
+    from mechanical_librarian.domain.metadata_report import (
+        TargetFacts,
+        target_work_identity_context,
+    )
+
+    assert (
+        work_identity.split_credit_suffix(
+            credit, work_identity.PRODUCER_CREDIT_SUFFIXES
+        )
+        is None
+    )
+    assert work_identity.comparison_author(credit) == credit
+    target = TargetFacts(
+        "primary",
+        "ebooks",
+        "item-1",
+        _fields(
+            "Dune",
+            authors=TargetField(
+                TargetDestination.AUTHORS, TargetFieldState.VALUE, (credit,)
+            ),
+        ),
+    )
+    target_work_identity_context(target)
