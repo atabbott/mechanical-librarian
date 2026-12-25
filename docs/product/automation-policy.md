@@ -40,7 +40,10 @@ chosen, and one of these settings:
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
-  `policy_ignored`, with no Attention row and no automatic decision.
+  `policy_ignored`, with no Attention row and no automatic decision. Your choice
+  there that is not yet written is still written while Audiobookshelf holds
+  the value you saw. A title, subtitle or series choice waits while another
+  of the three is asked again.
   When you set the field to Ask me or Automatic and activate the policy, a
   finished work is prepared again from the evidence already kept, so the
   field is then asked or decided.
@@ -109,7 +112,9 @@ Amendments 2 and 6).
 Each field's default option is marked (default) in
 [options and defaults by media](#options-and-defaults-by-media). Every field
 defaults to Automatic except `tags` and `asin` (Ask me) and `explicit` (Not
-supported). A library may override any field. Choosing an option with no
+supported). A library may override any field, only from a configuration
+file: the browser refuses a save that changes an override.
+Choosing an option with no
 automatic effect while the field is Automatic changes it to Ask me, and the
 Policy page says so.
 
@@ -157,7 +162,10 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; "preserve" records no change. Each
+"Fill" needs a field known to be empty; an audiobook description holding only
+a placeholder, or cut off with "…" where the new text completes it, counts as
+empty. "Preserve" records no
+change. Each
 operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
 
@@ -195,6 +203,11 @@ audiobook "none" never takes the ebook entry.
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
 | `explicit` | `adult_product` | none | explicit: fill, preserve, replace |
+
+The Policy page calls `contributor_names:preserve` "Ask me about narrators",
+`date_precision:year` "Ask me about audiobook dates" and `title_layout:preserve`
+"Ask me before splitting a title": on an audiobook each leaves that change to
+you.
 
 ## Evidence
 
