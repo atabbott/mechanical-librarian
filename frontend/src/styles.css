@@ -2617,7 +2617,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .names-role .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; }
 .names-role .cm-segmented button { flex:1 1 auto; }
 .names-list, .names-forms, .names-work-list { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
-.names-list li + li, .names-forms li + li, .names-work-list li + li { border-top:1px solid var(--line); }
+.names-list li + li, .names-forms li + li, .names-work-list > li + li { border-top:1px solid var(--line); }
 .names-list li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
 .names-list button, .names-forms button { display:grid; gap:.15rem; width:100%; min-height:2.9rem; padding:.5rem .7rem; font-size:.85rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
 .names-row-forms { display:grid; gap:.1rem; }
@@ -2632,7 +2632,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .names-form-same { justify-self:start; padding:.05rem .45rem; border-radius:999px; color:var(--notice); background:var(--notice-soft); font-size:.75rem; font-weight:650; }
 .names-works { display:grid; gap:.6rem; min-width:0; margin-top:.5rem; }
 .names-works h2 { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; font-family:Georgia,"Times New Roman",serif; font-size:1.15rem; line-height:1.25; }
-.names-work-list li { display:grid; gap:.15rem; padding:.55rem .7rem; font-size:.88rem; overflow-wrap:anywhere; }
+.names-work-list > li { display:grid; gap:.15rem; padding:.55rem .7rem; font-size:.88rem; overflow-wrap:anywhere; }
 .names-work-list a { justify-self:start; min-height:1.5rem; color:var(--accent-strong); font-weight:600; }
 .names-work-authors { display:flex; flex-wrap:wrap; margin:0; padding:0; list-style:none; color:var(--soft); font-size:.78rem; }
 .names-work-authors li { padding:0; white-space:pre-wrap; }

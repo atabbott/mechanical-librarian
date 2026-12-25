@@ -109,7 +109,7 @@ function GroupRow({ group }: { group: NameGroup }) {
       <span className="names-row-forms">
         {group.forms.slice(0, 2).map((form) => (
           <span key={form.token} className="names-row-form">
-            {form.form}
+            <bdi>{form.form}</bdi>
           </span>
         ))}{' '}
         {more > 0 ? <span className="names-row-more">{copy.more(more)}</span> : null}
@@ -195,12 +195,14 @@ function FormWorks(props: {
               return (
                 <li key={work.work_id}>
                   <Link to="/library" search={workSearch(work)}>
-                    {work.title}
+                    <bdi>{work.title}</bdi>
                   </Link>
                   {authors.length ? (
                     <ul className="names-work-authors">
                       {authors.map((author, i) => (
-                        <li key={`${author}-${String(i)}`}>{author}</li>
+                        <li key={`${author}-${String(i)}`}>
+                          <bdi>{author}</bdi>
+                        </li>
                       ))}
                     </ul>
                   ) : null}
@@ -245,7 +247,9 @@ function GroupDetail(props: {
               aria-current={form.token === chosen?.token ? 'true' : undefined}
               onClick={() => props.onForm(form.token)}
             >
-              <span className="names-form-text">{form.form}</span>{' '}
+              <span className="names-form-text">
+                <bdi>{form.form}</bdi>
+              </span>{' '}
               <span className="names-form-works">{workCount(form.works)}</span>
               {form.composition_only ? (
                 <>

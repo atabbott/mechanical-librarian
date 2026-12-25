@@ -10,7 +10,8 @@ import { UpgradeNotice } from '../components/UpgradeNotice'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { askedAgainSentence } from '../fieldReasons'
-import { destinationLabel, mediaKindLabels } from '../labels'
+import { Isolates } from '../components/Isolates'
+import { destinationLabel, isolated, mediaKindLabels } from '../labels'
 import { useReviewContext } from '../router'
 
 /** An attention row, with the cursor of the page that listed it. */
@@ -319,7 +320,13 @@ export const AttentionRail = ({
         // away from it. A read that starts at a later page can be empty while
         // earlier pages hold works, so only the first page speaks (#2224).
         <div className="attention-empty">
-          <p>{search.q ? `No works matching “${search.q}” need you.` : 'No works need you.'}</p>
+          <p>
+            {search.q ? (
+              <Isolates text={`No works matching “${isolated(search.q)}” need you.`} />
+            ) : (
+              'No works need you.'
+            )}
+          </p>
           {search.q ? (
             <button
               type="button"
