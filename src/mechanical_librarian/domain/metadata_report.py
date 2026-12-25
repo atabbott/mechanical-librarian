@@ -2176,7 +2176,6 @@ class ProviderClaim:
         date_precision: DatePrecision | None = None,
         date_lexical: str | None = None,
         date_confidence: DateLinkConfidence | None = None,
-        listed_credit: str | None = None,
     ) -> Self:
         if kind is ClaimKind.ASIN and state is FieldState.VALID and type(value) is str:
             value = value.upper()
@@ -2229,7 +2228,6 @@ class ProviderClaim:
             date_precision,
             date_lexical,
             date_confidence,
-            listed_credit=listed_credit,
         )
 
     def to_data(self) -> dict[str, object]:
@@ -5341,8 +5339,11 @@ def _provider_candidate_work_identity_claims(
     listed = listed_credit_authors(candidate) if as_listed else ()
     if listed:
         # The placeholder a listing naming no other author carries stands for
-        # no author once its translator is read as one.
-        creators = tuple(claim for claim in typed if claim.value is not None)
+        # no author once its translator is read as one; an unreadable credit
+        # stays, so the comparison still refuses it as main does.
+        creators = tuple(
+            claim for claim in typed if claim.state is not FieldState.ABSENT
+        )
         lifted = True
     variant_excluded = _provider_candidate_has_work_identity_veto(
         candidate, lifted=lifted

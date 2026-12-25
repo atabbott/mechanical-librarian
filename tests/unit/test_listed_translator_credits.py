@@ -1964,3 +1964,28 @@ def test_a_retry_successor_admits_a_listed_translation_the_same_way() -> None:
     assert ProviderStatus.CANDIDATES is again.lanes[0].status
     assert first.candidates == again.candidates
     assert first.lanes == again.lanes
+
+
+@pytest.mark.parametrize("unreadable", (123, "x" * 5000, None))
+def test_an_unreadable_author_beside_a_listed_translator_still_refuses(
+    unreadable: object,
+) -> None:
+    # Main refuses a listing whose author list holds a credit it cannot read;
+    # reading the translator as listed keeps that refusal (review at 08130ce).
+    stored = (_AUTHOR, _CREDIT)
+    product = _product()
+    product["authors"] = [
+        {"name": _AUTHOR},
+        "junk" if unreadable is None else {"name": unreadable},
+        {"name": _CREDIT},
+    ]
+    candidate = _audible_candidate(product, _claims())
+    assert not d.provider_candidate_exact_work_identity_admission(
+        candidate, _TITLE, stored, audiobook=True
+    ).admitted
+    assert not d.provider_candidate_set_exact_work_identity_admission(
+        (candidate,), _TITLE, stored, audiobook=True
+    ).admitted
+    assert not _walk_admits(stored, product, _claims())
+    # The control: the same listing without the unreadable credit admits.
+    assert _walk_admits(stored, _product(), _claims())
