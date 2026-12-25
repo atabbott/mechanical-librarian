@@ -11,6 +11,7 @@ import { RecordedTime } from '../components/RecordedTime'
 import { retryInPlace } from '../focusAfterRetry'
 import { preparationOutcomes } from '../labels'
 import type { PreparationPresentation } from '../libraryPreparation'
+import { boundedSearchName } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
 
@@ -91,23 +92,6 @@ const preparationTriggerLine = (trigger: PreparationPresentation['triggers'][num
     : preparationTriggerCopy[trigger.trigger]
 // The scope every count on this page reconciles to: one run, whose books are
 // either ready, unable to finish, or still moving.
-/**
- * The display name, bounded to what the search route and the backend accept.
- *
- * The two bounds count differently: the route's ``bounded`` (router.tsx) tests
- * ``value.length``, which is UTF-16 units, while the backend's `max_length=128`
- * counts characters. At most 128 units therefore satisfies both, and bounding
- * by characters does not -- 127 ASCII plus one astral character is 128
- * characters but 129 units, which the route drops entirely. So the slice is by
- * units, and a trailing high surrogate left behind by it is dropped rather than
- * sent as half a character.
- */
-const boundedSearchName = (name: string) => {
-  const bounded = name.slice(0, 128)
-  const last = bounded.charCodeAt(bounded.length - 1)
-  return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded
-}
-
 // A separator never starts a line (#1013).
 const preparationScope = (presentation: PreparationPresentation, recoveryRequired: boolean) => (
   <CountPhrases
