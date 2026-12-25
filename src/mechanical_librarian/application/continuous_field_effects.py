@@ -1922,12 +1922,16 @@ class ContinuousGuardedApplication:
         ``INLINE_ROWS``, and a later group carries its count only.
         """
         applicable: dict[tuple[str, str, str], int] = {}
-        for row in self._repository.pending_field_effect_decision_counts():
-            group = (str(row["library"]), str(row["destination"]), str(row["origin"]))
+        for counted in self._repository.pending_field_effect_decision_counts():
+            group = (
+                str(counted["library"]),
+                str(counted["destination"]),
+                str(counted["origin"]),
+            )
             applicable[group] = (
                 applicable.get(group, 0)
-                + int(cast(int, row["count"]))
-                - int(cast(int, row["stale_manifest"]))
+                + int(cast(int, counted["count"]))
+                - int(cast(int, counted["stale_manifest"]))
             )
         counts = {group: count for group, count in applicable.items() if count > 0}
         total = sum(counts.values())
@@ -1952,7 +1956,7 @@ class ContinuousGuardedApplication:
             chosen[group] = chosen.get(group, [])[: max(budget, 0)]
             budget -= len(chosen[group])
         documents = self._repository.field_effect_plan_documents(
-            tuple(value for ids in chosen.values() for value in ids)
+            tuple(value for group in order for value in chosen[group])
         )
         groups = []
         for group in order:
