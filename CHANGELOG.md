@@ -2195,8 +2195,9 @@ brackets are GitHub issues.
   address, a Markdown link or an invisible character, such as a zero-width
   space, that none of the source descriptions has. You can still choose such
   a rewrite in Library. A rewrite that keeps a source's link is written as
-  before. One decided this way and not yet written is asked in Attention
-  again; one already written is not touched (#2771).
+  before. Such a rewrite that an earlier version decided to write, and had
+  not yet written, is asked in Attention again. One already written is not
+  touched (#2771).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

@@ -158,14 +158,17 @@ elsewhere, or hides characters, could be written without anyone reading it.
 3. **Decision 4 narrows.** This is the one comparison with the sources. The
    product still does not judge what the text says.
 
-A rewrite that keeps a source's link can still be written. An address
-spelled out in words, such as "example dot com", is not found. Two sentences
-run together without a space, such as "end.next", read as an address and
-leave that rewrite to the owner unless a source has the same words.
+A rewrite that keeps a source's link can still be written. The check reads
+the text as stated and as it is written, after markup spelled in character
+references is read. An address spelled out in words, such as "example dot
+com", is not found. Two sentences run together without a space, such as
+"end.next", read as an address and leave that rewrite to the owner unless a
+source has the same words. So does an invisible character the adviser adds
+that the sources do not have, such as a joiner in Persian text.
 
 `tests/unit/test_description_advice.py` proves which pieces need a source and
 how they are compared: case and full-width letters aside, character
-references decoded, and an address found only whole.
+references decoded, and an address found only whole, in linear time.
 `tests/unit/test_automatic_description_adviser.py` proves that such a
 rewrite is neither admitted nor written, that the owner can choose it, and
 that one keeping a source's address is written.

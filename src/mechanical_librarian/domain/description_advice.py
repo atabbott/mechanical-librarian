@@ -172,45 +172,57 @@ def automatic_description_floor_met(text: str) -> bool:
     )
 
 
-# What in a rewrite can send its reader elsewhere: a Markdown link, a web
-# address with a scheme or `www.`, an email address, and a bare domain such
-# as `example.com`, with any path after it (#2771). Each is read from the
-# text in NFKC form, so full-width letters read as the letters they show.
+# What in a rewrite can send its reader elsewhere: a Markdown link or link
+# definition, a web address with a scheme or `www.`, an email address, an IP
+# address and a bare domain such as `example.com`, with any path after it
+# (#2771). A domain ends in ASCII letters, so sentences in scripts without
+# spaces never read as one. Each pattern starts only where the one before it
+# could not have, so a long run of letters and dots is read in linear time.
 _ADDRESSES = (
-    re.compile(r"\[[^\[\]\n]*\]\s*\([^()\n]*\)"),
-    re.compile(r"\b[a-z][a-z0-9+.\-]*://\S+", re.IGNORECASE),
-    re.compile(r"\bwww\.\S+", re.IGNORECASE),
-    re.compile(r"[\w.%+\-]+@(?:[^\W_][\w\-]*\.)+[^\W\d_]{2,}"),
+    re.compile(r"\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)"),
+    re.compile(r"^[ \t]*\[[^\[\]\n]+\]:[ \t]*\S+", re.MULTILINE),
+    re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*://\S+", re.IGNORECASE),
+    re.compile(r"(?<![^\W_])www\.\S+", re.IGNORECASE),
     re.compile(
-        r"(?<![\w@.\-])(?:[^\W_](?:[\w\-]*[^\W_])?\.)+[^\W\d_]{2,63}"
-        r"(?![\w\-@])(?:/\S*)?"
+        r"(?<![\w.%+\-])[\w.%+\-]+@(?:[^\W_][\w\-]*\.)+[a-z]{2,63}", re.IGNORECASE
+    ),
+    re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)(?::\d+)?(?:/\S*)?"),
+    re.compile(
+        r"(?<![^\W_])(?<![^\W_][.\-@_])(?:[^\W_](?:[\w\-]*[^\W_])?\.)+[a-z]{2,63}"
+        r"(?![^\W_]|@)(?::\d+)?(?:/\S*)?",
+        re.IGNORECASE,
     ),
 )
 # Punctuation that ends the sentence an address stands in, not the address.
 _ADDRESS_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
+# Full stops a browser reads as the dot between a domain's labels; NFKC has
+# already turned the full-width and half-width ones into these two.
+_LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": "."})
 
 
 def _readings(text: str) -> tuple[str, ...]:
-    """`text` as stated and with its character references decoded once, as
-    the description reader decodes them for the write."""
+    """`text` as stated and, where they differ, with its character
+    references decoded once."""
     try:
         decoded = html.unescape(text)
     except ValueError:
         return (text,)
-    return (text, decoded)
+    return (text,) if decoded == text else (text, decoded)
 
 
-def _folded(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).casefold()
+def _shown(text: str) -> str:
+    """`text` as an address in it reads: NFKC, with every full stop a
+    browser takes for a dot read as one."""
+    return unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS)
 
 
 def _addresses(text: str) -> set[str]:
     found: set[str] = set()
     for reading in _readings(text):
-        shown = unicodedata.normalize("NFKC", reading)
+        shown = _shown(reading)
         for pattern in _ADDRESSES:
             for match in pattern.finditer(shown):
-                address = match.group().casefold()
+                address = match.group().strip().casefold()
                 if not address.startswith("["):
                     address = address.rstrip(_ADDRESS_TRAIL)
                 if address:
@@ -224,7 +236,9 @@ def _sourced_address(address: str, sources: tuple[str, ...]) -> bool:
     if address.startswith("["):
         return any(address in source for source in sources)
     pattern = re.compile(
-        r"(?<![\w.\-@])" + re.escape(address) + r"(?![\w\-@]|\.[\w\-])"
+        r"(?<![^\W_])(?<![^\W_][.\-_])"
+        + re.escape(address)
+        + r"(?![^\W_]|[.\-@_][^\W_])"
     )
     return any(pattern.search(source) for source in sources)
 
@@ -240,7 +254,7 @@ def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
     and sources are read as stated and with references decoded.
     """
     readings = tuple(reading for source in sources for reading in _readings(source))
-    folded = tuple(_folded(reading) for reading in readings)
+    folded = tuple(_shown(reading).casefold() for reading in readings)
     invisible = {
         character
         for reading in _readings(text)

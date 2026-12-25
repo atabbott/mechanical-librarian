@@ -590,8 +590,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
     ) -> bool:
         """Whether Automatic may admit or write the candidate's text: the
         description floor, and no link, address or invisible character that
-        none of the source descriptions the adviser was given holds (#2771,
-        ADR-0115). The sources are read again from the binding's report
+        none of the source descriptions the adviser was given holds, in the
+        text or in the text it writes (#2771, ADR-0115). The sources are read again from the binding's report
         under the current cleanup choices, the request the candidate is
         checked against; a report that offers nothing to advise refuses.
         """
@@ -610,7 +610,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).descriptions
         except ValueError:
             return False
-        return not adds_unsourced_address(text, sources)
+        # The text as stated, and as the description reader writes it: markup
+        # spelled in character references is rendered there, and can join an
+        # address together (`evil&lt;wbr&gt;.com`). The floor has read it.
+        written = advised_description(text)
+        return written is not None and not any(
+            adds_unsourced_address(reading, sources) for reading in (text, written[0])
+        )
 
     def _description_choosable(self, case_id: str) -> bool:
         """Whether the description offers the owner a choice with its advice.

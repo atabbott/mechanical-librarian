@@ -213,6 +213,9 @@ def _linked_source_report() -> Any:
         "A qualified description. More at https://example.com/book.evil.net.",
         "A qualified de\u200bscription.",
         "A qualified description.\U000e0041\U000e0042",
+        "A qualified description. More at evil&lt;wbr&gt;.example.net.",
+        "A qualified description. More at evil&lt;!-- --&gt;.example.net.",
+        "A qualified description. Write to x&lt;wbr&gt;@evil.example.net.",
     ],
     ids=[
         "web_address",
@@ -225,6 +228,9 @@ def _linked_source_report() -> Any:
         "source_address_extended",
         "zero_width_space",
         "tag_characters",
+        "address_joined_by_encoded_markup",
+        "address_joined_by_encoded_comment",
+        "email_joined_by_encoded_markup",
     ],
 )
 def test_advice_that_adds_an_unsourced_address_is_never_written_unasked(
