@@ -18,10 +18,13 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderCandidate,
     ProviderEvidence,
     ProviderEvidenceKind,
+    _matched_audiobook_variant,
     recording_variant_conflict,
 )
 from mechanical_librarian.domain.work_identity import (
+    _states_recording_format,
     admit_provider_work_identity,
+    without_unabridged_suffix,
     work_title_has_variant_marker,
 )
 from tests.support.audiobook_reports import audio_local_claims, audiobook_candidate
@@ -86,6 +89,17 @@ def test_only_a_closing_label_states_the_edition(title: str, kind: str | None) -
         ("De Toren (Onverkort)", "Hoorspel", "recording_dramatization_conflict"),
         ("Der Turm (Gekürzte Lesung)", "Hoorspel", "recording_dramatization_conflict"),
         ("Der Turm", "Gekürzte Lesung", None),
+        # An invisible spelling mark hides no English word either (#2819).
+        ("The Tower (Abridged)\u200f", "unabridged", "recording_variant_conflict"),
+        ("The Tower (Abri\u00addged)", "unabridged", "recording_variant_conflict"),
+        ("The Tower (Abridged) \u200e", "unabridged", "recording_variant_conflict"),
+        ("The Tower (Abridged)", "Unabridged\u200e", "recording_variant_conflict"),
+        ("The Tower (Unabridged)\u200f", "Unabridged", None),
+        (
+            "The Tower (Abridged)\u200f",
+            "Dramatized\u200e",
+            "recording_dramatization_conflict",
+        ),
     ),
 )
 def test_a_label_refuses_a_recording_cut_another_way(
@@ -98,6 +112,8 @@ def test_only_an_abridged_label_marks_a_title_variant() -> None:
     assert work_title_has_variant_marker("Der Turm (Gekürzte Lesung)")
     assert not work_title_has_variant_marker("Der Turm (Ungekürzte Lesung)")
     assert not work_title_has_variant_marker("Der Turm (Hörspiel)")
+    assert work_title_has_variant_marker("The Tower (Abri\u00addged)")
+    assert work_title_has_variant_marker("The Tower: an adap\u200ctation")
 
 
 @pytest.mark.parametrize(
@@ -126,10 +142,46 @@ def test_a_label_is_never_ignored_to_match_a_title() -> None:
     assert _admitted("Der Turm (Ungekürzt)", "Der Turm (ungekürzt)")
 
 
+@pytest.mark.parametrize(
+    "title",
+    (
+        "The Tower (Unabridged)\u200f",
+        "The Tower (Un\u00adabridged)",
+        "The Tower\u200e (Unabridged)",
+        "The Tower (Unabridged) \u200e",
+    ),
+)
+def test_a_marked_unabridged_label_is_ignored_as_the_plain_one_is(title: str) -> None:
+    assert _admitted(title, "The Tower")
+    assert not _admitted(title, "The Tower of Glass")
+    assert without_unabridged_suffix(title) == "The Tower"
+
+
+def test_two_titles_with_one_abridged_label_match_whichever_holds_a_mark() -> None:
+    candidate = audiobook_candidate(audio_local_claims())
+    authors = ("Ada Example",)
+    for local, listed in (
+        ("The Tower (Abridged)\u200f", "The Tower (Abridged)"),
+        ("The Tower (Abridged)", "The To\u00adwer (Abridged)"),
+    ):
+        assert _matched_audiobook_variant(candidate, local, authors, listed, authors)
+    assert not _matched_audiobook_variant(
+        candidate, "The Tower\u200f", authors, "The Tower", authors
+    )
+
+
+def test_a_marked_label_keeps_a_decoration_from_admitting() -> None:
+    assert _states_recording_format("The Tower (Dra\u00admatised)")
+
+
 def test_a_files_performance_tag_is_read_in_other_languages() -> None:
     assert _performance_type("performancetype", "Gekürzte Lesung") == (
         "Gekürzte Lesung",
         "abridged",
     )
     assert _performance_type("performancetype", "Hörspiel") is None
+    assert _performance_type("performancetype", "Un\u00adabridged\u200e") == (
+        "Un\u00adabridged\u200e",
+        "unabridged",
+    )
     assert _performance_type("performancetype", "Taschenbuch") is None

@@ -610,9 +610,9 @@ _RECORDING_FORMAT = re.compile(
 
 
 def _states_recording_format(title: str) -> bool:
-    return _RECORDING_FORMAT.search(title) is not None or has_closing_edition_label(
-        title
-    )
+    return _RECORDING_FORMAT.search(
+        without_spelling_marks(title)
+    ) is not None or has_closing_edition_label(title)
 
 
 # A whitespace token of single letters, each followed by a full stop.
@@ -1061,6 +1061,7 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
 
 def without_unabridged_suffix(title: str) -> str | None:
     """A title without its one closing " (Unabridged)", or None without one."""
+    title = without_spelling_marks(title).rstrip()
     suffix = " (Unabridged)"
     if not title.endswith(suffix) or title.count(suffix) != 1:
         return None
@@ -1556,7 +1557,10 @@ def work_title_has_variant_marker(value: str) -> bool:
     """Return whether the closed work-title variant vocabulary excludes a value."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return _VARIANT.search(value) is not None or closing_edition_cut(value) == ABRIDGED
+    return (
+        _VARIANT.search(without_spelling_marks(value)) is not None
+        or closing_edition_cut(value) == ABRIDGED
+    )
 
 
 # The producers whose name at the end of a local credit says the recording is
