@@ -229,11 +229,7 @@ choose at every Book matching level. They take no part in an automatic choice,
 cover switch or description fill, and never supply an ISBN or ASIN, until the
 link rules pass their own qualification (#1479). A field set to Automatic
 then reads "Only the book you linked supports this value, so it is left to
-you." The shadow record notes what Automatic would have chosen. In an empty
-series, description or genre list such a record never counts as the one that
-proves the value: a value only such records prove reads the same sentence,
-even beside an agreeing record from another source
-([Filling an empty field](#filling-an-empty-field)). While a work is
+you." The shadow record notes what Automatic would have chosen. While a work is
 linked to a recording whose running time only you accepted, nothing on it is
 decided automatically, and the policy preview shows no write for it
 ([Find this book](find-this-book.md#after-a-link-changes)).
@@ -265,46 +261,34 @@ as a coverage failure. A failed or out-of-date lookup is retried under the
 [recovery rules](../operations/provider-recovery.md), and none is skipped
 silently. One lookup never blocks unrelated local evidence or another lookup.
 
-### Filling an empty field
+### Empty fields
 
-An empty series, description or genre list set to Automatic is filled only
-from a value that at least one source record proves is about this book, and
-only when no record the value comes from describes another work. A record
-that agrees but cannot be tied to this book neither proves nor blocks the
-value. A failed lookup the value depends on still makes Automatic abstain.
-A record is tied to the book by the work match, or, when it came from a
-lookup by the book's own ISBN, by the series identity rule of
-[ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md),
-which descriptions and genres now use too (#1311).
+Automatic fills an empty series, description or genre list when one source
+record giving the value proves it is about this book and none describes
+another work. The proof is the work match or, for a record from a lookup by
+the book's own ISBN, the series rule of
+[ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md).
+A record that agrees but proves nothing neither helps nor blocks. A failed
+lookup the value depends on leaves the field to you, and so does:
 
-Whatever the records prove, the field is left to you when:
+- one book's place in a series for a title naming several books ("Books 1-3")
+- a book or record named as a prologue, excerpt, sample or part
+- a record naming a translator or adapter, or calling itself a translation or
+  adaptation, even on an edition its ISBN proves
+- a record in a language other than the book's known one (an audiobook
+  description or genre list drops that record instead)
+- a single series holding an author's name
 
-- the book's title names more than one book, such as an omnibus, a box set
-  or "Books 1-3", and a source gives one book's place in a series;
-- the book or a record is a prologue, an excerpt, a sample or a part (a word
-  that starts with "Part-", such as "Part-Time", is not a part);
-- a record is a translation or an adaptation, or, except for an audiobook
-  description or genre list, its language differs from the book's known
-  language (those leave such a record out instead, as before). A translator
-  or adapter named for the work or its edition, or a statement of what it was
-  translated from, counts, even on an edition its own ISBN proves;
-- the only series offered names one of the book's authors, so it groups that
-  author's books rather than naming a series.
-
-These are read from fixed words in titles, subtitles, edition statements and
-contributor roles. A part, translation or collection that none of them names
-cannot be told apart and is not refused. A field that already holds a value
-keeps the rules in its own section.
+Fixed words in titles, subtitles, edition statements and contributor roles
+mark a part, translation or collection, and one they do not name is not
+refused.
 
 ### Why nothing was chosen
 
 When Automatic chooses nothing for a field, it records the first reason that
 applies. The reasons are missing evidence, a value for another work, an
 unproved link to this work, no evidence for this edition, an unusable current
-value, a current value no source confirms and an unreadable source. An empty
-series, description or genre list can also be refused for a failed lookup, a
-translation, a part of a book, a collection or a series named after its author
-([Filling an empty field](#filling-an-empty-field)). For ISBN
+value, a current value no source confirms and an unreadable source. For ISBN
 the order is unreadable or incomplete evidence, conflicting ISBNs, a weak link
 to the recording, an unreadable source, then no ISBN. Library and Evidence
 show this recorded reason without working it out again. Where the sources
@@ -440,10 +424,8 @@ A series source must describe this work: a complete ordered author match, an
 exact edition title, or a one-step parenthesised series name that the same
 proposal states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
-For an empty field offered one series, one such record is enough
-([Filling an empty field](#filling-an-empty-field)). A list of several series,
-or a field that already holds one, still needs every proposal from a lookup by
-the book's own ISBN to qualify (#987).
+Every proposal from a lookup by the book's own ISBN must qualify, except for
+an empty field offered one series ([Empty fields](#empty-fields)).
 
 Audiobook series Add keeps current memberships. Replacing the complete set is a
 separate option and refuses conflicting series numbers.
@@ -479,9 +461,9 @@ script disagreements stay your choice. No language is inferred.
 ## Description
 
 Ebook `safe_plain_text` fills an empty description from one source record tied
-to this exact work
-([Filling an empty field](#filling-an-empty-field)); the description adviser
-reads the same descriptions for an empty field. A local or embedded description can be inspected but never
+to this exact work, whose text the description adviser also reads
+([Empty fields](#empty-fields)). A local or embedded description can be
+inspected but never
 fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. When
@@ -507,14 +489,12 @@ description of praise is kept.
 ## Genres and tags
 
 Genres and tags copy one complete, ordered list from a source tied to this
-work, with nothing added or renamed. An automatic fill of empty genres needs a
-record that proves the list is about this book
-([Filling an empty field](#filling-an-empty-field)). Creator names that differ
-only in a fixed set of display forms count as no contradiction but do not
-prove the same work; for genres already set, no contradiction is all an
-automatic change needs. When real alternatives compete, including a different
-list from a record that proves nothing, Automatic abstains. Under
-`fill_empty`, genres already set are kept.
+work, with nothing added or renamed. Filling empty genres needs a record that
+proves the list is about this book ([Empty fields](#empty-fields)). Changing
+genres already set needs only no contradiction, and creator names that differ
+only in a fixed set of display forms count as none. They do not prove the same
+work. When real alternatives compete, Automatic abstains. Under `fill_empty`,
+genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed

@@ -907,11 +907,12 @@ brackets are GitHub issues.
   source offers. A value only one source suggests no longer asks while
   Automatic is on either (#2252).
 - **Derived regeneration required.** Automatic fills an empty series,
-  description or genre list when one source record proves it is this book and
-  no record contradicts it; an agreeing record it cannot prove no longer stops
-  it, and genres now need that proof. A collection given one book's place, a
-  sample or part, a translation or adaptation, and a series that only groups
-  one author's books are left to you (#1311).
+  description or genre list when one source record proves the value is about
+  this book and none describes another work. A record that agrees but proves
+  nothing no longer stops the fill. Empty genres now need a proving record.
+  Four cases are left to you: one book's place in a series for a title naming
+  more than one book, a sample or part of a book, a translation or adaptation,
+  and a series named after an author (#1311).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

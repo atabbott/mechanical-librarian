@@ -72,19 +72,18 @@ holdout results as historical rather than claiming another fresh holdout pass.
 ## Amendment 1 (proposed): one proven record fills an empty field (#1311)
 
 Status: proposed. It binds nothing until the owner accepts it, after the
-sample listed under Validation below.
+sample under Validation below.
 
-**Context.** The decision above makes every proposal from the book's own ISBN
-lookup qualify. An agreeing record that the comparison cannot tie to the book,
-such as a catalogue record with an inverted author name and no ISBN lane,
-therefore withholds a series that another record proves. Descriptions and
-genres had their own, different checks: a description needed a record tied by
-the strict work match, and a genre list needed only that no record named
-another work.
+The decision above requires every proposal from the book's own ISBN lookup to
+qualify. So an agreeing record the comparison cannot tie to the book, such as
+a catalogue record with an inverted author name and no ISBN lane, withholds a
+series that another record proves. Descriptions and genres had their own
+checks: a description needed a record tied by the strict work match, and a
+genre list needed only that no record named another work.
 
-**Decision.** For a series, description or genre list whose current value is
-missing, null or empty, one function (`domain/proven_record.py`) decides
-whether the records a value cites may fill it automatically:
+For a series, description or genre list whose current value is missing, null
+or empty, one function (`domain/proven_record.py`) decides whether the records
+a value cites may fill it automatically.
 
 1. At least one cited record proves the book, and no cited record contradicts
    it (`WorkIdentityContradiction.EXPLICIT`). A record that agrees but proves
@@ -95,51 +94,55 @@ whether the records a value cites may fill it automatically:
    too. Rule 2 of #1311 (#2250) widens the title and creator comparison inside
    this one predicate (`record_proves_book`) and changes nothing else here.
    A record that reached the report only through the owner's link or its
-   anchor (`owner_link_reached`, #1477) proves nothing by itself. A value
-   only such records prove cites only them, so the owner-link gate withholds
-   it with its would-admit note and offers it, as before; the adviser still
-   reads its text, since advice beside such a record is never applied
+   anchor (`owner_link_reached`, #1477) proves nothing by itself. A value only
+   such records prove cites only them, so the owner-link gate withholds it
+   with its would-admit note and offers it, as before. The adviser still
+   reads its text, because advice beside such a record is never applied
    automatically.
-3. A failed lookup the value depends on still abstains, as for series before.
-4. Whatever the records prove, it refuses, in this order: a translation or an
-   adaptation; a record in a language other than the book's known one (an
-   audiobook description or genre list keeps #1317's gate, which leaves such a
-   record out); a prologue, excerpt, sample or part; for a series, a title
-   naming several books offered one book's position, and a single series
-   whose name holds one of the book's or the record's authors. Each is read
-   from closed word lists and roles. A translator or adapter role counts at
-   any scope, and so does a translation statement, which is wider than the
-   work-identity veto (WORK-scope roles only): an English edition of a
-   translated novel that names its translator loses an empty fill, by
-   choice, since it fails closed. "Part" heading a hyphenated word ("Part-Time")
-   is not a part. A case that none of them names is not detected, and the PR
-   says so.
+3. A failed lookup the value depends on abstains, as it did for series.
+4. Whatever the records prove, these refuse, in this order:
+   - a translation or an adaptation;
+   - a record in a language other than the book's known one (an audiobook
+     description or genre list keeps #1317's gate, which leaves such a record
+     out);
+   - a prologue, excerpt, sample or part;
+   - for a series, a title naming several books that is offered one book's
+     position;
+   - for a series, a single series whose name holds one of the book's or the
+     record's authors.
 5. A list of several series keeps this ADR's every-record rule, with the
    strict proof and never a Book matching level's admission, until #987
    decides how several series are written. A field that holds a value keeps
    the rules above unchanged, and so do tags.
 
-**Relation to ADR-0092.** This is not a would-admit relaxation of the scalar
-engine's abstention gate. ADR-0092's closed relaxations lower one support
-threshold of a scalar field and are recorded beside an unchanged decision; the
-would-admit note is not used here. This amendment changes the rich-preview
-engine's eligibility directly, so it acts at once wherever a series,
-description or genre option is already qualified. That is why it needs the
-owner's acceptance and the sample before it merges, and why derived state is
-regenerated (DERIVED_VERSION, a manual revision).
+The refusals in item 4 are read from closed word lists and roles. A translator
+or adapter role counts at any scope, and so does a translation statement. That
+is wider than the work-identity veto, which reads WORK-scope roles only: an
+English edition of a translated novel that names its translator loses an empty
+fill. This is by choice, since it fails closed. "Part" heading a hyphenated
+word ("Part-Time") is not a part. A case none of the lists names is not
+detected, and the PR says so.
 
-**Consequences.** More empty fields fill where one good record exists.
-Genres need a proven record for an empty field, which they did not before;
-an unprovable record with a different genre list still makes the field
-ambiguous. A contradicting record is reported as `target_work_contradicted`
-before the missing proof. New reasons: `source_translation_or_adaptation`,
-`book_part_or_excerpt`, `series_position_in_collection`,
-`series_author_grouping`, and `provider_failure_isbn|work|asin` for
-descriptions and genres.
+This is not a would-admit relaxation of the scalar engine's abstention gate
+(ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
+scalar field and are recorded beside an unchanged decision, and the would-admit
+note is not used here. This amendment changes the rich-preview engine's
+eligibility directly, so it acts at once wherever a series, description or
+genre option is already qualified. For that reason it needs the owner's
+acceptance and the sample before it merges, and derived state is regenerated
+(DERIVED_VERSION, a manual revision).
 
-**Validation.** Synthetic tests cover each rule and refusal for ebooks and
+More empty fields fill where one good record exists. Empty genres now need a
+proven record, which they did not before, and an unprovable record with a
+different genre list still makes the field ambiguous. A contradicting record
+is reported as `target_work_contradicted` before the missing proof. The new
+reasons are `source_translation_or_adaptation`, `book_part_or_excerpt`,
+`series_position_in_collection` and `series_author_grouping`, and
+`provider_failure_isbn|work|asin` for descriptions and genres.
+
+Synthetic tests cover each rule and refusal for ebooks and
 audiobooks (`tests/unit/test_proven_record.py`). Before merge, the owner
 reviews a sample of about 40 series and 20 descriptions this rule fills, and
-the F46 audiobook qualification is run again, since its series, genre and
-description options are covered. The retained snapshots cannot be replayed
-by this build.
+the F46 audiobook qualification is run again, since it covers the series,
+genre and description options. This build cannot replay the retained
+snapshots.
