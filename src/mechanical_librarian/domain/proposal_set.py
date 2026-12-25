@@ -6870,7 +6870,7 @@ def series_name_equivalence_key(value: str) -> str:
 
 _TRAILING_SERIES_POSITION = re.compile(
     r"[\t\n\r\f\v ,:-]*(?:(?:book|volume|vol\.?|part|no\.?)[\t\n\r\f\v ]*)?#?"
-    r"[\t\n\r\f\v ]*[0-9]{1,3}(?:\.[0-9]{1,2})?[\t\n\r\f\v ]*$",
+    r"[\t\n\r\f\v ]*[0-9]{1,3}(?:\.[0-9]{1,2})?[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 

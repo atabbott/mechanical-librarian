@@ -288,6 +288,6 @@ character is left out, and the book is still read.
 
 The embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069)
 can reorder a run of text and stay refused, as does every other format
-character. A path, a description and the audio child's tag text also still
+character. A path, a description and an audio track's file name also still
 refuse the three direction marks. Because step 3 now calls more values
 agreement, the comparison policy moves from `-v6` to `-v7`.

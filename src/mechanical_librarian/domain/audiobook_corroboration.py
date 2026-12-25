@@ -32,6 +32,7 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     narrator_cast_disjoint,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.metadata_report import (
     ALTERNATIVE_ADMISSION_BASES,
     AUDIO_DISCOVERY_TITLE_BASES,
@@ -1568,7 +1569,11 @@ _SEQUENCE_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
 def _series_key(value: str) -> str:
-    folded = re.sub(r"[^\w\s]|_", " ", unicodedata.normalize("NFC", value).casefold())
+    folded = re.sub(
+        r"[^\w\s]|_",
+        " ",
+        unicodedata.normalize("NFC", without_spelling_marks(value)).casefold(),
+    )
     return " ".join(token for token in folded.split() if token not in _SERIES_NOISE)
 
 

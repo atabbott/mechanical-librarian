@@ -580,25 +580,32 @@ _RECORDING_FORMAT = re.compile(
 )
 # A whitespace token of single letters, each followed by a full stop.
 _DOTTED_INITIALS = re.compile(r"(?:[^\W\d_]\.)+")
-_BRACKET_SOURCE = re.compile(r"[\t\n\r\f\v ]*\[[^\[\]]{1,80}\][\t\n\r\f\v ]*$")
+# Each title tail below may be followed by spelling marks as well as space:
+# a right-to-left mark after a closing bracket ends many Hebrew and Arabic
+# titles (#2554, ADR-0018).
+_BRACKET_SOURCE = re.compile(
+    r"[\t\n\r\f\v ]*\[[^\[\]]{1,80}\][\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
+)
 _ELECTION_BRACKET_SOURCE = re.compile(
-    r"[\t\n\r\f\v ]*\[(?P<tag>[^\[\]]{1,80})\][\t\n\r\f\v ]*$"
+    r"[\t\n\r\f\v ]*\[(?P<tag>[^\[\]]{1,80})\][\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
 )
 _ELECTION_BRACKET_SOURCE_TAGS = frozenset({"retail"})
 _EDITION = re.compile(
     r"[\t\n\r\f\v ]*(?:[-,:][\t\n\r\f\v ]*)?"
     r"(?:\d+(?:st|nd|rd|th)[\t\n\r\f\v ]+)?"
     r"(?:(?:anniversary|revised|updated|special|collector'?s)[\t\n\r\f\v ]+)?"
-    r"(?:edition|ed\.)[\t\n\r\f\v ]*$",
+    r"(?:edition|ed\.)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
-_PAREN = re.compile(r"[\t\n\r\f\v ]*\(([^()]*)\)[\t\n\r\f\v ]*$")
+_PAREN = re.compile(
+    r"[\t\n\r\f\v ]*\(([^()]*)\)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
+)
 # The one closed series-marker vocabulary every series position grammar reads.
 _SERIES_WORD = r"(?:book|volume|vol\.?|part)"
 _SERIES_MARKER = re.compile(
     r"[\t\n\r\f\v ]*(?:[-,:][\t\n\r\f\v ]*)?"
     rf"{_SERIES_WORD}[\t\n\r\f\v ]*#?[\t\n\r\f\v ]*"
-    r"(?:\d+(?:\.\d+)?|[ivxlcdm]+)[\t\n\r\f\v ]*$",
+    r"(?:\d+(?:\.\d+)?|[ivxlcdm]+)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 _INVERTED_SERIES = re.compile(
@@ -2410,8 +2417,8 @@ _WORD_POSITION = (
     rf"|\d{{1,3}}\.?[\t\n\r\f\v ]*{_WHOLE_VOLUME_WORD}\.?)"
 )
 _OTHER_LANGUAGE_POSITION = re.compile(
-    rf"(?:^|[\s,.;:#-]){_WORD_POSITION}[\t\n\r\f\v ]*$"
-    rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v ]*$",
+    rf"(?:^|[\s,.;:#-]){_WORD_POSITION}[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
+    rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 # A bracket holding a position alone: "Band 2", "Bd. 2", "2. kötet", "第2巻".

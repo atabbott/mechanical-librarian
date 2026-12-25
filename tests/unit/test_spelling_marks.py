@@ -570,3 +570,73 @@ def test_marks_before_a_producer_suffix_are_no_name(credit: str) -> None:
         ),
     )
     target_work_identity_context(target)
+
+
+@pytest.mark.parametrize("mark", ["\u200f", "\u200e", "\u00ad", "\u200d"])
+@pytest.mark.parametrize(
+    "title", ["Title (Book 1)", "Dune (Unabridged)", "Title [Retail]", "Title, Book 2"]
+)
+def test_a_mark_after_a_title_tail_still_lets_it_be_read(mark: str, title: str) -> None:
+    """A right-to-left mark after a closing bracket is how many Hebrew and
+    Arabic titles end; the series, recording or edition tail is still read."""
+    from mechanical_librarian.domain.work_identity import (
+        direct_work_title_election_matches,
+    )
+
+    def cleaned(value: str) -> list[str]:
+        return [
+            title_key(match.clean_title)
+            for match in direct_work_title_election_matches(value, ())
+        ]
+
+    assert cleaned(title + mark) == cleaned(title)
+    assert cleaned(title) or "(" not in title
+
+
+@pytest.mark.parametrize("mark", ["\u200f", "\u00ad"])
+def test_a_marked_bracket_tail_is_not_an_explicit_contradiction(mark: str) -> None:
+    from mechanical_librarian.domain.metadata_report import (
+        ProviderCandidate,
+        WorkIdentityContradiction,
+        provider_candidate_work_identity_contradiction,
+    )
+
+    record = ProviderCandidate(
+        "record-1",
+        "work-0000000001",
+        (
+            _claim(
+                "hardcover",
+                "record-1",
+                ClaimKind.TITLE,
+                "Synthetic Title",
+                scope=ClaimScope.WORK,
+            ),
+        ),
+    )
+    for title in ("Synthetic Title (Book 1)", "Synthetic Title [Retail]"):
+        assert (
+            provider_candidate_work_identity_contradiction(
+                record, title + mark, (), fold_initials=True
+            )
+            is provider_candidate_work_identity_contradiction(
+                record, title, (), fold_initials=True
+            )
+            is WorkIdentityContradiction.UNAVAILABLE
+        ), ascii(title)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_an_audiobook_series_keys_as_the_plain_series(spelled: str, plain: str) -> None:
+    from mechanical_librarian.domain.audiobook_corroboration import _series_key
+
+    assert _series_key(spelled) == _series_key(plain)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_searched_text_folds_the_marks(spelled: str, plain: str) -> None:
+    """Library, Activity and History search share one fold."""
+    from mechanical_librarian.domain.search_fold import search_fold
+
+    assert search_fold(spelled) == search_fold(plain)
+    assert search_fold(search_fold(spelled)) == search_fold(spelled)
