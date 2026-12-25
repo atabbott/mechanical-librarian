@@ -810,7 +810,7 @@ def _open_private_cache(
                     for statement in statements:
                         connection.execute(statement)
                 connection.execute("COMMIT")
-            except sqlite3.Error:
+            except BaseException:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
