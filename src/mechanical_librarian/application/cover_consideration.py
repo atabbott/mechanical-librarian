@@ -2246,6 +2246,8 @@ class CoverConsiderationService:
         # identity reaches the owner, and any other or legacy value reads as none.
         failure = value["reviewer_failure"]
         failure_code = failure.get("code") if type(failure) is dict else None
+        if type(failure_code) is not str:
+            failure_code = None
         saved_policy_document = cast("str", value["policy_document"])
         return {
             "candidates": candidates,

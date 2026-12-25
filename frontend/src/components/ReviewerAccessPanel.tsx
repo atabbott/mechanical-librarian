@@ -26,7 +26,8 @@ import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
 import type { ReviewerPause } from '../reviewerPauses'
 import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 const services: readonly ReviewerService[] = ['anthropic', 'openai', 'openrouter']
 const labs: readonly LabEngine[] = ['anthropic', 'openai']
@@ -76,6 +77,46 @@ const joinedNames = (names: readonly string[]) =>
 
 const dollars = (price: string) => `$${Number(price).toFixed(2)}`
 
+// Check again, which goes when the pause does. An answer elsewhere can end the
+// pause while the owner is on it: `onLost` then says so, before the button
+// leaves the page and takes focus with it (#2279).
+function CheckAgain({
+  locked,
+  nameId,
+  onCheck,
+  onLost,
+  children,
+}: {
+  locked: boolean
+  nameId: string
+  onCheck: () => void
+  onLost: () => void
+  children: ReactNode
+}) {
+  const button = useRef<HTMLButtonElement>(null)
+  const lost = useRef(onLost)
+  useLayoutEffect(() => {
+    lost.current = onLost
+  })
+  useLayoutEffect(() => {
+    const shown = button.current
+    return () => {
+      if (shown && document.activeElement === shown) lost.current()
+    }
+  }, [])
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-disabled={locked || undefined}
+      aria-describedby={nameId}
+      onClick={onCheck}
+    >
+      {children}
+    </button>
+  )
+}
+
 function ServiceRow({
   access,
   service,
@@ -100,7 +141,8 @@ function ServiceRow({
   const removeTrigger = useRef<HTMLButtonElement>(null)
   const keyField = useRef<HTMLInputElement>(null)
   // Where focus goes once the row has rendered its next state: the key field
-  // after Replace key or a removal, Replace key after a save or a kept key.
+  // after Replace key or a removal, Replace key after a save, a kept key or a
+  // pause that ended by itself.
   const focusNext = useRef<'key' | 'replace' | null>(null)
   useEffect(() => {
     const target =
@@ -120,12 +162,14 @@ function ServiceRow({
     mutation.variables.service === service
   const checking = ours && mutation.isPending && mutation.variables.kind === 'key'
   const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
-  // A check refused for the reason the pause line shows says nothing more:
-  // the line already says it, and how to check again. A different reason
-  // has a different remedy, so it is said (#2279).
+  // A saved key's check refused for the reason the pause line shows says
+  // nothing more: the line already says it, and how to check again. A
+  // different reason has a different remedy, and the line is not about a
+  // replacement key, so each is said (#2279).
   const pauseShown = saved && pause !== undefined
   const refusalCode = mutation.error instanceof ApiError ? mutation.error.code : null
-  const pauseSaysIt = pauseShown && refusalCode === pause.reason
+  const savedKeyChecked = ours && mutation.variables.kind === 'key' && mutation.variables.key === ''
+  const pauseSaysIt = pauseShown && savedKeyChecked && refusalCode === pause.reason
   const id = `reviewer-${service}-key`
   const nameId = `reviewer-${service}-name`
   // An empty key checks the saved one again (Check again); a check that
@@ -252,14 +296,16 @@ function ServiceRow({
             </button>
             {/* Last: Confirm remove takes Remove's place, and with it focus. */}
             {pause ? (
-              <button
-                type="button"
-                aria-disabled={locked || undefined}
-                aria-describedby={nameId}
-                onClick={() => save('')}
+              <CheckAgain
+                locked={locked}
+                nameId={nameId}
+                onCheck={() => save('')}
+                onLost={() => {
+                  focusNext.current = 'replace'
+                }}
               >
                 {checking ? 'Checking key…' : checkAgainLabel}
-              </button>
+              </CheckAgain>
             ) : null}
           </div>
         )}

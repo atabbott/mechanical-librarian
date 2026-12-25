@@ -1406,8 +1406,9 @@ class ReviewerAccessOperations:
         return next((hold for hold in holds if hold.engine == engine), None)
 
     def _refuse_while_paused(self, engine: ReviewerEngine) -> None:
-        """A taste build or judgement waits while its service is paused; it
-        never takes the check, so it neither starts nor ends a pause."""
+        """A taste build or judgement waits while its service is paused, but
+        never takes the check. So its own refusal starts no pause: on a
+        service only taste uses, no later question would end it."""
         hold = self._hold(engine)
         if hold is not None:
             raise ReviewerAccessApplicationError(hold.reason)
