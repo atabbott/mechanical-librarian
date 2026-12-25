@@ -45,7 +45,7 @@ status line that says who accepted it and when.
 | [0032](0032-continuous-review-reconciliation.md) | accepted; amendment accepted 2026-12-24 | Reconcile reviews continuously |
 | [0033](0033-versioned-policy-draft-preview.md) | accepted | Persist immutable policy drafts before activation |
 | [0034](0034-atomic-policy-generation-cutover.md) | accepted; amendment 1 accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24 | Cut over metadata policy in one atomic generation |
-| [0035](0035-persist-non-authoritative-policy-preview-outcomes.md) | accepted | Persist non-authoritative policy Preview outcomes |
+| [0035](0035-persist-non-authoritative-policy-preview-outcomes.md) | accepted; #2722 amendment proposed | Persist non-authoritative policy Preview outcomes |
 | [0036](0036-qualified-decision-only-automatic-policy.md) | accepted | Qualify decision-only automatic policy defaults |
 | [0037](0037-origin-neutral-guarded-field-effects.md) | accepted; amended by 0085 | Use one guarded field-effect boundary for every origin |
 | [0038](0038-bounded-single-container-operations.md) | accepted; partly superseded by 0072 | Bound operational evidence inside the container |
