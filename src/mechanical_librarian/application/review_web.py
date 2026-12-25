@@ -1201,7 +1201,10 @@ class OwnerSessionService:
         except Exception as error:
             raise ReviewWebError("persistence") from error
         if permitted is not True:
-            raise ReviewWebError("throttled")
+            # As in ``login``: only the limit over every device (#2616).
+            raise ReviewWebError(
+                "throttled_all" if permitted == "overall_limit" else "throttled"
+            )
         try:
             verified = credential.verify(current_password)
         except Exception as error:
@@ -1283,6 +1286,7 @@ _OWNER_PASSWORD_CHANGE_OUTCOMES: Final = frozenset(
         "persistence",
         "runtime",
         "throttled",
+        "throttled_all",
         "unauthorized",
     }
 )
@@ -1306,7 +1310,13 @@ def _owner_password_change_event(outcome: str, sessions_ended: int | None) -> No
         "level": (
             "info"
             if (known == "changed" and ended is not None)
-            or known in {"current_password_invalid", "throttled", "unauthorized"}
+            or known
+            in {
+                "current_password_invalid",
+                "throttled",
+                "throttled_all",
+                "unauthorized",
+            }
             else "warning"
         ),
         "outcome": known,

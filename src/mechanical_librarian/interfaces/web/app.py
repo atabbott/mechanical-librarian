@@ -5199,6 +5199,7 @@ def _register_session_routes(
                 "invalid_password": 422,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
                 "unauthorized": 401,
             }.get(error.code, 500)
             raise HTTPException(status, detail={"code": error.code}) from None

@@ -2350,10 +2350,10 @@ brackets are GitHub issues.
   (#2603). A write stopped because its permission ended says so (#2606). A
   write already under way while writes are paused says it finishes (#2607). A
   cover choice that was written and checked says so (#2611). Policy says when
-  Automatic is paused or held (#2614). Sign-in, setup and the upgrade page say
-  when the limit over every device was reached (#2616). While writes are
-  paused, Activity and Library say prepared changes wait for Resume writes
-  (#2260), and with no library holding permission, Activity says writes are
+  Automatic is paused or held (#2614). Sign-in, setup, the upgrade page and
+  changing the password say when the limit over every device was reached
+  (#2616). While writes are paused, Activity and Library say prepared changes
+  wait for Resume writes (#2260), and with no library holding permission, Activity says writes are
   off. The masthead no longer asks for you over a book that is tried again by
   itself (#2803). Status no longer lists a write that could not be confirmed
   after a restart as planned work (#2608).
