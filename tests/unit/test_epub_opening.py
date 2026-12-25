@@ -5,9 +5,9 @@ import html
 import io
 import json
 import re
+import struct
 import time
 import zipfile
-from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -16,19 +16,13 @@ from hypothesis import strategies as st
 
 import mechanical_librarian.adapters.evidence_extractors.epub_opening as opening
 from mechanical_librarian.adapters.evidence_extractors.epub_opening import (
-    EpubOpeningExtractor,
     _looks_wide_encoded,
-)
-from mechanical_librarian.adapters.evidence_extractors.epub_package import (
-    EpubPackageExtractor,
 )
 from mechanical_librarian.adapters.evidence_extractors.epub_package_model import (
     EpubInspectionOutcome,
     EpubObservationApplicability,
     EpubPackageCancellation,
-    EpubPackageCapability,
     EpubPackageRequest,
-    EpubPackageSource,
     epub_file_lineage,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
@@ -40,17 +34,7 @@ from mechanical_librarian.domain.epub_opening import (
     OpeningParseMode,
     OpeningResourceDisposition,
 )
-from mechanical_librarian.domain.epub_source import FileReference
 from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
-from mechanical_librarian.domain.identifiers import (
-    AdapterId,
-    ConnectionId,
-    ExternalItemId,
-    Fingerprint,
-    LibraryId,
-    SchemaVersion,
-    TargetId,
-)
 from tests.support.author_evidence import (
     AUTHOR_STATEMENTS,
     LEGITIMATE_AUTHOR_STATEMENTS,
@@ -58,6 +42,7 @@ from tests.support.author_evidence import (
     TYPED_CREDIT_STATEMENTS,
     author_epub,
 )
+from tests.support.epub_opening import _extract, _request
 from tests.support.epub_packages import (
     MATERIALIZED_RECIPES,
     _opening_epub,
@@ -74,53 +59,6 @@ from tests.support.epub_packages import (
     opening_strict_xhtml,
     opening_title_isbn_applicability,
 )
-
-
-def _request(
-    value: bytes, limits: EpubOpeningLimits | None = None
-) -> EpubPackageRequest:
-    selected = EpubOpeningLimits() if limits is None else limits
-    source = Fingerprint(
-        "sha256", SchemaVersion("source-v1"), hashlib.sha256(value).hexdigest()
-    )
-    return EpubPackageRequest(
-        TargetId(
-            AdapterId("local-epub"),
-            ConnectionId("local"),
-            LibraryId("local"),
-            ExternalItemId("0" * 64),
-        ),
-        FileReference("local", "0.epub"),
-        EpubPackageSource(
-            len(value), lambda offset, size: value[offset : offset + size]
-        ),
-        source,
-        EpubPackageCapability.OPENING_MATTER,
-        selected.package,
-        datetime.now(timezone.utc) + timedelta(seconds=30),
-        time.monotonic() + 30.0,
-        EpubPackageCancellation("opening-test", lambda: False),
-    )
-
-
-def _extract(
-    value: bytes, limits: EpubOpeningLimits | None = None
-) -> EpubOpeningReport:
-    selected = EpubOpeningLimits() if limits is None else limits
-    request = _request(value, selected)
-    package_request = EpubPackageRequest(
-        request.target,
-        request.file,
-        request.source,
-        request.expected_source,
-        EpubPackageCapability.PACKAGE,
-        request.limits,
-        request.deadline,
-        request.monotonic_deadline,
-        request.cancellation,
-    )
-    package = EpubPackageExtractor().extract(package_request)
-    return EpubOpeningExtractor().extract(request, selected, package)
 
 
 def _single(body: bytes, *, media_type: str = "application/xhtml+xml") -> bytes:
@@ -214,6 +152,30 @@ def test_plain_chapter_heading_never_becomes_a_book_title() -> None:
     report = _extract(_single(_xhtml("<h1>Chapter One</h1><p>Story prose.</p>")))
     assert report.outcome == EpubInspectionOutcome.NO_APPLICABLE_EVIDENCE
     assert not report.claims
+
+
+def _corrupt_member_stream(value: bytes, member: str) -> bytes:
+    """Flip the first byte of a member's compressed payload to break its stream."""
+    info = zipfile.ZipFile(io.BytesIO(value)).getinfo(member)
+    name_length, extra_length = struct.unpack_from(
+        "<2H", value, info.header_offset + 26
+    )
+    payload = info.header_offset + 30 + name_length + extra_length
+    return value[:payload] + b"\x07" + value[payload + 1 :]
+
+
+def test_corrupt_content_stream_refuses_cleanly_without_internal_failure() -> None:
+    # A damaged compressed stream in a selected opening document must refuse
+    # through a documented outcome, never escape as an unclassified internal
+    # failure. The package pass already classifies the identical damage in a
+    # metadata member as an integrity failure; the opening pass must not be
+    # harsher for the same cause in a content member.
+    opening = _single(_xhtml("<h1>Chapter One</h1><p>Story prose.</p>"))
+    content = _extract(_corrupt_member_stream(opening, "EPUB/opening.xhtml"))
+    assert content.outcome != EpubInspectionOutcome.INTERNAL_FAILURE
+    assert content.outcome == EpubInspectionOutcome.NO_APPLICABLE_EVIDENCE
+    metadata = _extract(_corrupt_member_stream(opening, "EPUB/package.opf"))
+    assert metadata.outcome == EpubInspectionOutcome.INTEGRITY_FAILURE
 
 
 @pytest.mark.parametrize(

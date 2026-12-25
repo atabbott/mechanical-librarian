@@ -21,6 +21,7 @@ from mechanical_librarian.application.configuration import (
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
     ReportLimits,
+    ReviewBootstrapUnavailable,
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
 )
@@ -88,7 +89,7 @@ def load_review_bootstrap(path: Path) -> ReviewBootstrap:
         )
         return ReviewBootstrap.model_validate(source)
     except (OSError, UnicodeError, ValueError, ValidationError, RecursionError):
-        raise ConfigurationError("review bootstrap is unavailable") from None
+        raise ReviewBootstrapUnavailable("review bootstrap is unavailable") from None
 
 
 def store_runtime_configuration(

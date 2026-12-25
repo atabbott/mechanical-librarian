@@ -121,15 +121,15 @@ export function RecordingIdentityBasis({
     const fieldCount = named.length + (narrators ? 1 : 0)
     const sentences = [
       named.length
-        ? `Book-level evidence supports ${listPhrase(named.map((field) => (field === 'genres' ? 'genre' : destinationPhrase(field))))} choices.`
+        ? `The sources matched this work’s book, which supports ${listPhrase(named.map((field) => (field === 'genres' ? 'genre' : destinationPhrase(field))))} choices.`
         : narrators
           ? ''
-          : 'Book-level evidence is recorded for this work.',
+          : 'The sources matched this work’s book.',
       narrators ? 'A Hardcover audio edition supports a narrator choice.' : '',
       'The exact recording is not known.',
     ]
     return (
-      <section className="diagnostic-entry" aria-label="Book-level evidence">
+      <section className="diagnostic-entry" aria-label="Book match">
         <p>{sentences.filter(Boolean).join(' ')}</p>
         <p>
           {fieldCount === 1
@@ -137,7 +137,7 @@ export function RecordingIdentityBasis({
             : fieldCount > 1
               ? 'Your choices apply only to these fields. '
               : ''}
-          This evidence cannot set recording identifiers or make automatic changes.
+          A book match cannot set this recording’s identifiers, and Automatic does not use it.
         </p>
       </section>
     )

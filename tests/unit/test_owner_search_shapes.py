@@ -469,8 +469,18 @@ def test_audible_title_search_asks_eleven_products_at_the_chosen_marketplace() -
     assert answer.records[0].identity == "B000TEST01"
 
 
-def test_audible_asin_search_is_one_lookup_and_absence_is_no_cards() -> None:
-    provider, sent = _audible(lambda _: _json({}, status=404))
+@pytest.mark.parametrize(
+    "absent",
+    (
+        _json({}, status=404),
+        _json({"product": {"asin": ASIN, "asset_details": [], "is_vvab": False}}),
+    ),
+    ids=("not_found", "asin_only"),
+)
+def test_audible_asin_search_is_one_lookup_and_absence_is_no_cards(
+    absent: httpx.Response,
+) -> None:
+    provider, sent = _audible(lambda _: absent)
     query = OwnerSearchQuery("asin", asin=ASIN, marketplace="us")
     answer = _search(provider, query)
     (request,) = sent

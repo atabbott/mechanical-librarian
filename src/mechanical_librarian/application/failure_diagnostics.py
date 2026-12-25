@@ -667,7 +667,9 @@ def emit_derived_index_update(tables: int | None) -> None:
 # why nothing answers yet. Never a count, path, epoch or value.
 _DERIVED_REGENERATION_EVENT_FIELDS: dict[str, FieldCheck] = {
     "event": one_of("derived_regeneration"),
-    "outcome": one_of("started", "regenerated"),
+    # `refused`: the server's open refused this build's derived state, so
+    # the start regenerates it (#2462).
+    "outcome": one_of("refused", "started", "regenerated"),
 }
 
 

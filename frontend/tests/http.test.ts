@@ -995,9 +995,9 @@ describe('ReviewApiClient', () => {
     ['missing', null, 'Not set in Audiobookshelf'],
     ['null', null, 'Not set in Audiobookshelf'],
     ['empty', '', 'Not set in Audiobookshelf'],
-    ['unloaded', null, 'Couldn’t be read from Audiobookshelf'],
-    ['malformed', null, 'Couldn’t be read from Audiobookshelf'],
-    ['oversized', null, 'Couldn’t be read from Audiobookshelf'],
+    ['unloaded', null, 'Could not be read from Audiobookshelf'],
+    ['malformed', null, 'Could not be read from Audiobookshelf'],
+    ['oversized', null, 'Could not be read from Audiobookshelf'],
   ])('reads a %s current value in Audiobookshelf’s terms', async (state, value, shown) => {
     expect(
       (await readCase(closedDetail({ current: targetField({ state, value }) }))).fields[0]

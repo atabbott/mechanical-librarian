@@ -871,6 +871,12 @@ _OFFER_RULE_ATTENTION_STEPS = (
     ),
 )
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a value changed in Audiobookshelf ask its field (ADR-0085,
+    # Amendment 7).
+    (
+        " OR " + review_sql.library_edit_item_hold_sql("c", "result.destination"),
+        "",
+    ),
     *_OFFER_RULE_ATTENTION_STEPS,
     # Nor did a cover the cover check asked again keep the case's own choice
     # from settling it (#2289).
@@ -996,6 +1002,7 @@ _RECORD_ATTENTION_OBJECTS = (
     "owner_field_answers_",
     "owner_field_events_",
     "carry_outcomes_",
+    "owner_library_edits_",
 )
 
 
@@ -1224,7 +1231,8 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155) or a field's hold steps (#2188) either."""
+    request count (#2155), a field's hold steps (#2188) or the changes
+    noticed in Audiobookshelf (#2367) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1233,6 +1241,7 @@ def undo_2038_tables(
         "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
+        "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
@@ -1474,16 +1483,25 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_value_flag_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1522's name forms.
+    .replace(
+        "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+        "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+        + persistence_schema._report_name_form_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """The open-time fact comparison those producers' stores answer."""
-    (derived, stored), *unchanged = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    """The open-time fact comparison those producers' stores answer: none of
+    them had #1522's name forms, the last pair."""
+    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     return (
         (
             _without_match_state(derived, "mr.document")

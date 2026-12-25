@@ -1434,12 +1434,12 @@ def test_a_kept_scheduled_search_leaves_the_written_work_failed_for_retry(
         file=changed.file,
         local_claims=changed.local_claims,
         local_reasons=changed.local_reasons,
+        # The source that answered before could not be reached (#2357).
         providers=(
-            *changed.providers,
             ProviderObservation(
-                "open_library_primary",
+                "hardcover_primary",
                 ProviderStatus.UNAVAILABLE,
-                authority="open_library",
+                authority="hardcover",
             ),
         ),
     )

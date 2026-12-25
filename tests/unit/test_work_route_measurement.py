@@ -63,9 +63,9 @@ from tests.support.audiobook_providers import (
     work_plan,
 )
 from tests.support.audiobook_reports import recorded_dispatch
+from tests.support.carried_recordings import _candidate, _catalogue
 from tests.support.hardcover_evidence import hardcover_answer
 from tests.support.metadata_report_doubles import single_track_audio_facts
-from tests.unit.test_carried_recording_admission import _candidate, _catalogue
 
 TITLE = "Ember Tide Protocol"
 AUTHOR = "Corin Halloway"

@@ -39,6 +39,16 @@ export type DuplicatesMatch = DuplicatesView['match']
 export type DuplicateGroup = DuplicatesView['groups'][number]
 export type DuplicateMember = DuplicateGroup['members'][number]
 export type DuplicateTier = DuplicateGroup['tier']
+// Names (#1522): each library's names held under several forms, one role's
+// groups, and one form's works. A form is named in a request by its token only.
+export type NameVariantsView = ResponseSchema<'_NameVariantsResponse'>
+export type NameVariantsLibrary = NameVariantsView['libraries'][number]
+export type NameGroupsView = ResponseSchema<'_NameGroupsResponse'>
+export type NameGroup = NameGroupsView['groups'][number]
+export type NameFold = NameGroup['folds'][number]
+export type NameRole = NameGroupsView['role']
+export type NameWorksView = ResponseSchema<'_NameWorksResponse'>
+export type NameWork = NameWorksView['works'][number]
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
 // Taste profile is a Covers tab with no page of books (#1372). Picks is the
@@ -232,13 +242,19 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers (#1633) or Duplicates (#1342) view; absent is Works. */
-  view?: 'covers' | 'duplicates'
-  /** Duplicates: the open group's key, and the match level when not the default. */
+  /** Library's Covers (#1633), Duplicates (#1342) or Names (#1522) view; absent is Works. */
+  view?: 'covers' | 'duplicates' | 'names'
+  /** Duplicates: the open group's key; Names: the open group's token. */
   group?: string
   match?: DuplicatesMatch
-  /** Duplicates: the list page after the first; Works and Covers page by `cursor`. */
+  /** Duplicates: the list page after the first; Works and Covers page by `cursor`.
+   * Names pages by `cursor` and shows `page` beside it. */
   page?: number
+  /** Names: narrators when not authors, the library's name when there are
+   * several, and the chosen form's token. Never a name's text. */
+  role?: 'narrators'
+  library?: string
+  form?: string
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
@@ -1588,6 +1604,26 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<DuplicatesView>
+  /** Library → Names: each library's count of names held under several forms. */
+  getNameVariants(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<NameVariantsView>
+  /** One library's groups of author or narrator forms, a page after `cursor`. */
+  getNameGroups(
+    at: { connection: string; library: string; role: NameRole; cursor?: string | undefined },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<NameGroupsView>
+  /** The works holding the form `form` names by its token, a page after `cursor`. */
+  getNameWorks(
+    at: {
+      connection: string
+      library: string
+      role: NameRole
+      form: string
+      cursor?: string | undefined
+    },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<NameWorksView>
   /** Covers → picks: up to 25 works whose cover the owner can pick now. */
   getCoverCalibration(
     signal?: AbortSignal,
@@ -2161,6 +2197,38 @@ export class ReviewApiClient implements ReviewHttp {
   ) {
     const p = new URLSearchParams({ match })
     return await this.read(`/api/v1/library/duplicates?${p}`, signal, workClass)
+  }
+  async getNameVariants(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read('/api/v1/library/names', signal, workClass)
+  }
+  async getNameGroups(
+    at: { connection: string; library: string; role: NameRole; cursor?: string | undefined },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ connection: at.connection, library: at.library, role: at.role })
+    if (at.cursor) p.set('cursor', at.cursor)
+    return await this.read(`/api/v1/library/names/groups?${p}`, signal, workClass)
+  }
+  async getNameWorks(
+    at: {
+      connection: string
+      library: string
+      role: NameRole
+      form: string
+      cursor?: string | undefined
+    },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({
+      connection: at.connection,
+      library: at.library,
+      role: at.role,
+      form: at.form,
+    })
+    if (at.cursor) p.set('cursor', at.cursor)
+    return await this.read(`/api/v1/library/names/works?${p}`, signal, workClass)
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)
@@ -3225,7 +3293,7 @@ export const targetValueText = (
     ? displayValue(value)
     : state === 'missing' || state === 'null' || state === 'empty'
       ? EMPTY_TARGET_TEXT
-      : 'Couldn’t be read from Audiobookshelf'
+      : 'Could not be read from Audiobookshelf'
 
 // The checks the preview schema cannot state (ADR-0091): the decoder has
 // already enforced every field.
