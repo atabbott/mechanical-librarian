@@ -1991,17 +1991,20 @@ def test_parallel_workers_pass_a_passing_cohort_with_its_skips(
 def test_parallel_workers_load_the_library_path_the_tier_was_given(
     tmp_path: Path,
 ) -> None:
-    # The gate points `shipped-sqlite` at the image's library this way.
-    body = (
+    # The gate points `shipped-sqlite` at the image's library this way: ahead
+    # of the path the runner's interpreter needs to find its own library.
+    given = os.pathsep.join(
+        filter(None, (str(tmp_path), os.environ.get("LD_LIBRARY_PATH")))
+    )
+    targets = _module(
+        tmp_path,
         "import os\n"
         "def test_path() -> None:\n"
-        f"    assert os.environ['LD_LIBRARY_PATH'] == {str(tmp_path)!r}\n"
+        f"    assert os.environ['LD_LIBRARY_PATH'] == {given!r}\n",
     )
     with (
-        patch(
-            "scripts.run_test_tier.cohort_targets", return_value=_module(tmp_path, body)
-        ),
-        patch.dict(os.environ, {"LD_LIBRARY_PATH": str(tmp_path)}),
+        patch("scripts.run_test_tier.cohort_targets", return_value=targets),
+        patch.dict(os.environ, {"LD_LIBRARY_PATH": given}),
     ):
         passed, _, _ = _tier_streams(
             lambda: run_cohort_in_parallel(Path.cwd(), "shipped-sqlite", 2)
@@ -2106,6 +2109,7 @@ def test_merged_units_refuse_duplicates_omissions_and_emptiness() -> None:
         ["slow", "--record-timings"],
         ["shipped-sqlite", "--workers", "2", "--shard", "1/2"],
         ["shipped-sqlite", "--workers", "2", "--record-timings"],
+        ["shipped-sqlite", "--workers", "2", "--test-timeout-seconds", "9"],
         ["fast", "--workers", "2", "--shard", "1/4", "--record-timings"],
     ),
 )

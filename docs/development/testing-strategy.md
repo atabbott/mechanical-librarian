@@ -28,7 +28,8 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 re-run files those three own, because what they add is an execution
 environment, not tests: the installed wheel, the shipped `ffprobe`, or the
 shipped SQLite, which plans some reads differently from a newer one. Wall-clock
-budgets measure the host, not the engine, so they stay out of `shipped-sqlite`.
+budgets measure the host, not the engine, so a file joins `shipped-sqlite` for
+its plans and VM steps, never for a time limit it also holds.
 
 `scripts/run_test_tier.py` is the only way to run or list a tier. A cohort
 admits exactly the paths its patterns match. `--list` with no tier prints a
