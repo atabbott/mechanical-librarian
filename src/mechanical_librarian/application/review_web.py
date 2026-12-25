@@ -94,6 +94,7 @@ from mechanical_librarian.domain.human_decision import (
     owner_value_suggestions,
     pinned_field_fingerprint,
     preserved_description,
+    target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
@@ -429,6 +430,11 @@ class CurrentReviewCaseSnapshot:
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
+    # Fields whose value changed in Audiobookshelf since the product last
+    # left it and that no answer has replaced: Automatic decides nothing for
+    # them, and they are asked where the case offers a decision (ADR-0085,
+    # Amendment 7).
+    library_edit_destinations: tuple[str, ...] = ()
     # Each pin on the record: its destination, whether it is in force here,
     # and the pinned case's target field as JSON (ADR-0085, Amendment 2).
     pins: tuple[tuple[str, bool, str], ...] = ()
@@ -879,7 +885,11 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
     def review_case_level_offer(self, review_case_id: str) -> str | None: ...
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None: ...
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]: ...
     def written_field_values(
         self, review_case_id: str
@@ -1572,6 +1582,7 @@ def _classify_field(
             (
                 destination in snapshot.asked_again_destinations
                 or destination in snapshot.withdrawn_destinations
+                or destination in snapshot.library_edit_destinations
             )
             and bool(actions)
         )
@@ -2662,6 +2673,11 @@ class InspectCurrentReviewCase:
                     and advice["selected_advice"].get("current") is True
                 ):
                     continue
+                # A value changed in Audiobookshelf holds the field whatever
+                # Automatic would choose (ADR-0085, Amendment 7).
+                if destination in snapshot.library_edit_destinations:
+                    field["automatic_withheld_reason"] = LIBRARY_EDIT_HELD_TEXT
+                    continue
                 if outcome is not None and outcome.disposition not in {
                     "abstention",
                     "conflict",
@@ -3062,7 +3078,10 @@ class RecordHumanDecision:
     ) -> dict[str, object]:
         if binding.review_case_id != review_case_id:
             raise ReviewWebError("stale")
-        digest = HumanDecision.idempotency_digest_for(idempotency_key)
+        try:
+            digest = HumanDecision.idempotency_digest_for(idempotency_key)
+        except HumanDecisionError as error:
+            raise ReviewWebError(error.code) from error
         try:
             document = self._repository.record_authored_description_decision(
                 candidate_id, binding, digest, self._clock()
@@ -3181,6 +3200,10 @@ class RecordHumanDecision:
                 or type(raw.get("case")) is not dict
             ):
                 raise ReviewWebError("stale")
+            if outcome == "reject" and destination != "cover":
+                # Readable history on an ordinary field (ADR-0085): no page
+                # offers it, and nothing could withdraw a new one.
+                raise HumanDecisionError("unsupported")
             case = ReviewCase.create_from_data(raw["case"])
             # A case waiting for its Book matching check refuses every
             # decision, cover included, and asks for that check again (#1355,
@@ -3218,20 +3241,27 @@ class RecordHumanDecision:
                     raise HumanDecisionError("unsupported")
                 target = case.target
                 try:
+                    written_values = dict(
+                        self._repository.written_field_values(review_case_id)
+                    )
+                    if destination in written_values:
+                        written = (written_values[destination],)
+                    # What the page offers: the previous value only while the
+                    # field still reads what the latest write left (#1523, S6).
                     previous = dict(
                         self._repository.previous_field_values(
                             str(target["connection"]),
                             str(target["library"]),
                             str(target["item"]),
+                            {
+                                destination: target_value(case, destination)
+                                if written is None
+                                else written[0]
+                            },
                         )
                     ).get(destination)
-                    written_values = dict(
-                        self._repository.written_field_values(review_case_id)
-                    )
                 except Exception as error:
                     raise ReviewWebError("persistence") from error
-                if destination in written_values:
-                    written = (written_values[destination],)
             try:
                 # The field's offer as it stands now; the store reads it again
                 # inside the write (#1355, S10).
@@ -4026,6 +4056,13 @@ def _withheld_by_owner_band(
         and f"{outcome.policy_category}:{outcome.policy_option}"
         in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
     )
+
+
+# Why Automatic leaves a field whose value changed in Audiobookshelf since
+# the product last set it (ADR-0085, Amendment 7).
+LIBRARY_EDIT_HELD_TEXT = (
+    "This value was changed in Audiobookshelf, so it is left to you."
+)
 
 
 def _automatic_withheld(

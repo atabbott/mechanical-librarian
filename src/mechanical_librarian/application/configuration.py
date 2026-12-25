@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Final, Literal
 from urllib.parse import urlsplit
 
@@ -98,6 +99,29 @@ def recovery_adapters(*, audio: bool) -> frozenset[str]:
 
 class ConfigurationError(ValueError):
     """A fixed, value-free configuration failure."""
+
+
+class ConfigurationFileInvalid(ConfigurationError):
+    """A configuration file exists and cannot be read as settings.
+
+    The container prints one line for it at a start (#2379).
+    """
+
+
+class ReviewBootstrapUnavailable(ConfigurationError):
+    """Store mode's setup settings are missing or cannot be read.
+
+    The container prints one line for it at a start (#2379).
+    """
+
+
+class ConfigurationFileRequired(ConfigurationError):
+    """A by-hand command that reads only a configuration file found none
+    at its ``--config`` path (#2386)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__("configuration file is required")
+        self.path = path
 
 
 def _name(value: object, label: str) -> None:
@@ -543,6 +567,9 @@ def audiobook_marketplaces(
 
 
 __all__ = [
+    "ConfigurationFileInvalid",
+    "ConfigurationFileRequired",
+    "ReviewBootstrapUnavailable",
     "AUDIOBOOK_DISPATCH_ADAPTERS",
     "AUDIOBOOK_PROVIDER_ADAPTERS",
     "EBOOK_DISPATCH_ADAPTERS",

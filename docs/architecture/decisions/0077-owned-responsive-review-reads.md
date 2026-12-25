@@ -203,7 +203,8 @@ deferred while idle.
 
 ## Amendment: which reads stop when the caller leaves (2026-12-24)
 
-- Status: accepted (accepted by the owner on 2026-12-24)
+- Status: accepted (accepted by the owner on 2026-12-24; the three Names
+  routes were added, and accepted by a decision card, on 2026-12-25)
 
 This amends "Only Library and Attention watch transport disconnection while
 their existing authentication, application read and response validation run in
@@ -214,7 +215,7 @@ answer is 204 with no body. A read that has started finishes, as this record
 already says, except that one read again because lookups changed under it
 can still answer 204 to a caller who has left.
 
-Six routes follow it, all `GET`:
+Nine routes follow it, all `GET`:
 
 - `/api/v1/library`
 - `/api/v1/library/progress`
@@ -222,9 +223,13 @@ Six routes follow it, all `GET`:
 - `/api/v1/attention`
 - `/api/v1/covers`
 - `/api/v1/covers/calibration`
+- `/api/v1/library/names`
+- `/api/v1/library/names/groups`
+- `/api/v1/library/names/works`
 
 Library and Attention had it first (#1091). Covers (#1809), library progress
 (#1914), cover calibration (#1946) and Duplicates (#2103) joined between
-2026-11-08 and 2026-12-04. The record changes because these are the same kind
+2026-11-08 and 2026-12-04. The three Names reads (#1522) joined on 2026-12-25.
+The record changes because these are the same kind
 of read and the rule saves each of them the same wasted work. No owner
 decision was found on record before 2026-12-24.

@@ -57,6 +57,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     title_identity_key,
     title_leading_article,
     values_match,
+    without_format_characters,
 )
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
@@ -133,6 +134,7 @@ from mechanical_librarian.domain.work_identity import (
     comparison_author,
     direct_work_title_election_matches,
     initials_folded_name,
+    other_language_position,
     series_label_name,
     series_label_segment,
     work_title_election_matches,
@@ -6912,7 +6914,8 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
 
     It does when it, its enclosure-free form, an enclosure's content or any one
     part between separators and enclosures reads as a label by the closed
-    series grammar or names a case series less any trailing position, or when
+    series grammar or ends in another language's position
+    (`other_language_position`) or names a case series less any trailing position, or when
     its words hold a case series name's words as one contiguous run. `seen`
     holds one call's verdict per part, so a part repeated across many removed
     texts of a crafted title is read once.
@@ -6927,6 +6930,7 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
         if part not in seen:
             seen[part] = bool(part.strip()) and (
                 series_label_segment(part)
+                or other_language_position(part)
                 or (
                     bool(keys)
                     and _part_key(
@@ -6994,9 +6998,11 @@ def title_strip_series_label(
     for first in range(len(breaks) - 1):
         for last in range(first + 1, len(breaks)):
             run = current[breaks[first][1] : breaks[last][0]]
-            # Normalization and casefolding never shorten a run, and extending
-            # it never shortens it either, so a longer run cannot match.
-            if len(" ".join(unicodedata.normalize("NFC", run).split())) > len(wanted):
+            # The key drops format characters, so they never count here (#2515).
+            # Past that, normalization and casefolding never shorten a run, and
+            # extending it never shortens it either, so a longer run cannot match.
+            shown = unicodedata.normalize("NFC", without_format_characters(run))
+            if len(" ".join(shown.split())) > len(wanted):
                 break
             if _part_key(run, title_identity_key) == wanted:
                 removed.extend(

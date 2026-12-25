@@ -43,7 +43,8 @@ page address and never stored.
 
 - Same file: the files' contents are identical.
 - Same edition: every copy states one ISBN or one ASIN, or every copy states
-  the same publisher and year, and no two copies state different languages.
+  the same publisher and year, and no two copies state different languages. An
+  ISBN-10 and its ISBN-13 are one ISBN.
 - Same work: any other group.
 
 ## The copy to keep
@@ -88,7 +89,8 @@ Audiobookshelf, is not compared; the page counts these items.
 
 The view uses the Works layout: a list column with the Match level, a search
 and 25 works a page, beside the open work's comparison. The search keeps the
-works whose title or authors hold every word typed; it and the page are held in
+works whose title or authors hold every word typed, in either case and either
+Unicode form of its letters; it and the page are held in
 the page address. "Select this page" selects the works on the page shown.
 "Select all" with a number, such as "Select all 12", selects every work in the
 result that has a copy to keep, on every page. The line above the copy button,

@@ -13,6 +13,7 @@ import type {
 } from '../src/api/http'
 import { formatDate } from '../src/dates'
 import { decisionQuestion } from '../src/fieldDecision'
+import { detailQuery } from '../src/router'
 import { coalesceMilliseconds } from '../src/liveInvalidation'
 import {
   createHttp,
@@ -214,6 +215,58 @@ describe('owner-entered values', () => {
     await user.keyboard('{Escape}')
     expect(within(panel).getByRole('alert')).toHaveTextContent('')
     expect(within(panel).getByRole('status')).toHaveTextContent('')
+  })
+
+  it.each([
+    {
+      command: 'an entered value',
+      press: 'Record this value',
+      refusal: new ApiError(422, 'owner_value_invalid'),
+      said: /This value cannot be recorded/u,
+    },
+    {
+      command: 'a pin',
+      press: 'Pin this value',
+      refusal: new ApiError(503, 'persistence'),
+      said: /The pin was not recorded/u,
+    },
+  ])('still says $command was refused after one on another work (#2527)', async (row) => {
+    const user = userEvent.setup()
+    const field: Field = { ...contextTitle, pinControl: { pin: 'available', unpin: false } }
+    const http = {
+      ...owner(
+        () => [field],
+        () => Promise.reject(row.refusal),
+      ),
+      getCaseDetail: vi.fn(async (id: string) => ({ ...detail, id, fields: [field] })),
+    }
+    const { queryClient, router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+    )
+    await queryClient.query(detailQuery(http, 'case-2'))
+    const press = async () => {
+      if (row.press === 'Record this value') {
+        await user.click(await screen.findByRole('button', { name: 'Enter a value' }))
+        await user.type(
+          screen.getByRole('textbox', { name: 'Your value for Title' }),
+          'The Silent Orchard',
+        )
+      }
+      await user.click(await screen.findByRole('button', { name: row.press }))
+      expect(await screen.findByText(row.said)).toBeVisible()
+    }
+    const openWork = (preview: string) =>
+      act(() =>
+        router.navigate({ to: '/library', search: { lens: 'all', preview, field: 'title' } }),
+      )
+    await press()
+    await openWork('case-2')
+    await waitFor(() => expect(screen.queryByText(row.said)).toBeNull())
+    await press()
+    await openWork('case-1')
+    expect(await screen.findByText(row.said)).toBeVisible()
+    expect(http.recordDecision.mock.calls.map(([caseId]) => caseId)).toEqual(['case-1', 'case-2'])
   })
 
   it('V3 fills the input from a suggestion without recording', async () => {

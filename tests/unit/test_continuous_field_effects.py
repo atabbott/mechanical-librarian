@@ -78,6 +78,11 @@ class _Repository:
             for plan_id, library in self.ready
         }
 
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
+
     def field_effect_readback_pending(self, *_field):
         return False
 
@@ -99,7 +104,7 @@ class _Repository:
     def field_effect_revision(self):
         return (0, 0)
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return ()
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -158,7 +163,7 @@ class _RecoveryRepository(_Repository):
             for plan_id in self.plans + self.actions
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -209,7 +214,7 @@ class _StuckRecoveryRepository(_Repository):
             for plan_id in self.plans
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -425,6 +430,11 @@ class _PagedRepository:
         for key in lifted:
             del self.suspensions[key]
         return len(lifted)
+
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
 
     def revive_due_field_effect_retries(self, now, limit=100):
         # Which stopped writes are due is the repository's
@@ -3707,6 +3717,82 @@ def test_destination_consent_is_reported_without_granting_anything(
     repository.asked.clear()
     assert service.destinations_consented("primary", "gamma", ("title",)) is False
     assert repository.asked == []
+
+
+def test_the_next_runtime_recovers_writes_once_the_previous_worker_ends(
+    monkeypatch,
+) -> None:
+    """A change its worker is about to send is never recovered beside it (#2633)."""
+    from mechanical_librarian.application.operation_admission import OperationAdmission
+
+    admission = OperationAdmission()
+    sending, release, recovered = (threading.Event() for _ in range(3))
+
+    def send() -> None:
+        sending.set()
+        assert release.wait(5)
+
+    def service():
+        repository = _RecoveryRepository()
+        worker = _recovery_service(repository, _RecoveryApplication(repository))
+        worker._operation_admission = admission
+        return worker
+
+    previous, following = service(), service()
+    monkeypatch.setattr(previous, "_run_until_idle", send)
+    monkeypatch.setattr(following, "_run_until_idle", lambda: None)
+    monkeypatch.setattr(following, "_recover_startup", recovered.set)
+    try:
+        previous.start()
+        assert sending.wait(5)
+        following.start_dormant()
+        previous.suspend_admission()
+        following.admit()
+        previous.close_admission()
+        assert not recovered.wait(0.3)
+        release.set()
+        assert recovered.wait(5)
+    finally:
+        release.set()
+        previous.begin_drain()
+        following.begin_drain()
+
+
+def test_a_requested_write_and_the_next_runtime_take_turns(monkeypatch) -> None:
+    """Recovery waits for a request's write too, and a late one is refused (#2633)."""
+    from mechanical_librarian.application.operation_admission import OperationAdmission
+
+    admission = OperationAdmission()
+    recovered = threading.Event()
+
+    def service():
+        repository = _RecoveryRepository()
+        worker = _recovery_service(repository, _RecoveryApplication(repository))
+        worker._operation_admission = admission
+        monkeypatch.setattr(worker, "_run_until_idle", lambda: None)
+        return worker
+
+    previous, following = service(), service()
+    monkeypatch.setattr(following, "_recover_startup", recovered.set)
+    try:
+        previous.start_dormant()
+        following.start_dormant()
+        with previous.write_turn():
+            previous.suspend_admission()
+            following.admit()
+            previous.begin_drain()
+            assert not recovered.wait(0.3)
+        assert recovered.wait(5)
+        with (
+            pytest.raises(GuardedApplicationError, match="draining"),
+            previous.write_turn(),
+        ):
+            pytest.fail("a replaced runtime wrote")
+        with following.write_turn():
+            pass
+    finally:
+        previous.begin_drain()
+        following.begin_drain()
 
 
 def test_dormant_worker_recovery_uses_background_admission(monkeypatch) -> None:

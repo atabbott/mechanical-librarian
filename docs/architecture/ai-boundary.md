@@ -15,7 +15,7 @@ decisions and automatic decisions make no model or provider call.
 ## Where models are used
 
 The owner selects a reviewer per task in Settings → Reviewer: an OpenRouter
-model, an Anthropic or OpenAI model family, or none. Reviewer access is
+model, a model family from Anthropic or OpenAI, or none. Reviewer access is
 separate authority, and changing it makes current advice stale while keeping
 its history ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)).
 Setup is in [deployment](../operations/deployment.md#optional-reviewers). A
@@ -77,9 +77,10 @@ profile build is retried only on an explicit owner retry.
 
 ## Taste profile builder
 
-The taste profile builder (#1372) runs one build at a time with no fallback, on
-its own model, under the key its engine's tasks share
-([ADR-0095](decisions/0095-learned-cover-taste-profile.md)). It reads owner
+The taste profile builder (#1372) runs one build at a time with no fallback,
+on its own engine under that engine's shared key
+([ADR-0095](decisions/0095-learned-cover-taste-profile.md)).
+It reads owner
 cover choices already recorded and writes only its own append-only profile
 versions; only the taste judge reads a profile, so the builder cannot make an
 observation, decision or write.
@@ -133,12 +134,12 @@ observation, decision or write.
 ## Taste judge
 
 The taste judge (#1372) compares one work's covers with the active profile
-version on its own model, chosen separately as the suggestion model. It writes
-only its own append-only verdicts. A `choose` verdict is shown to the owner as
-a suggestion with its rules' texts; choosing it is the owner's ordinary
-decision, and Attention never counts it. Once switching by taste is qualified
-and the owner sets Switching to Automatic, a verdict can also become an
-automatic decision, under its own qualification identity and the gates in
+version on its own engine, chosen separately as the suggestion model. It
+writes only its own append-only verdicts. A `choose` verdict is shown to the
+owner as a suggestion with its rules' texts; choosing it is the owner's
+ordinary decision, and Attention never counts it. Once switching by taste is
+qualified and the owner sets Switching to Automatic, a verdict can also become
+an automatic decision, under its own qualification identity and the gates in
 [ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5).
 The judge itself writes nothing more, and Activity names only the profile
 version behind a switch.

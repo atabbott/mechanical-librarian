@@ -535,7 +535,8 @@ the records are never live evidence.
 
 ## Amendment: two more title productions (2026-12-24)
 
-- Status: accepted (accepted by the owner on 2026-12-24)
+- Status: accepted (accepted by the owner on 2026-12-24; the sentence on
+  #1878 was added, and accepted by a decision card, on 2026-12-25)
 
 This amends "One production is enabled: `author_prefix_then_underscores`", and
 supplies the amendment that "Enabling a further production requires". The
@@ -548,7 +549,10 @@ other transformation, and keeps the variant-marker and author checks.
   library title that ends in exactly ` (Unabridged)`, once, is compared
   without it. The rest must equal the provider's title under the closed
   comparison, with the same complete authors in any order and no author
-  repeated on either side. A provider's title is never stripped.
+  repeated on either side. Since #1878 a local translator credit that the
+  product also lists is left out of that comparison
+  ([ADR-0018](0018-closed-title-creator-comparison.md) as amended). A
+  provider's title is never stripped.
 - `provider_associated_series_suffix`, since #1045 (2026-09-13), on ebooks and
   audiobooks. It is tried only when the ordinary comparison admits nothing.
   The provider's product must state exactly one series, with a valid name and

@@ -92,7 +92,9 @@ else exits 2 before anything is opened.
 The review server is one Uvicorn listener. Until setup completes it serves
 only the setup flow. After that each request runs against one runtime
 generation; a saved Settings change prepares a new generation and swaps it in
-for the next request, or keeps the old one if preparation fails.
+for the next request, or keeps the old one if preparation fails. The new
+generation's background lanes start, and recover interrupted work, only once
+the old one's have ended.
 
 Background work runs as threads in the same process:
 
