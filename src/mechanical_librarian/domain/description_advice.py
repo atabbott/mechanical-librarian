@@ -40,8 +40,10 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
     OWNER_LINK_ONLY,
+    item_languages,
     proven_record_refusal,
     record_proves_book,
+    source_language_differs,
 )
 from mechanical_librarian.domain.validation import shows_visible_character
 
@@ -148,8 +150,11 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
     equal; the text the adviser reads is each proven record's own. A text
     only records the owner's link reached prove is read too, as on main: the
     adviser only suggests, and advice beside such a record is never applied
-    automatically (`owner_link_records`, #1477, S26).
+    automatically (`owner_link_records`, #1477, S26). An audiobook's records
+    in another language are left out first, as the preview's #1317 gate
+    leaves them out, so they neither prove nor refuse a text.
     """
+    known = frozenset() if report.audio is None else item_languages(report)
     stated: dict[str, list[tuple[ProviderObservation, ProviderCandidate, str]]] = {}
     for provider in report.providers:
         for candidate in provider.candidates:
@@ -159,6 +164,10 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
                     and claim.scope is ClaimScope.WORK
                     and claim.state is FieldState.VALID
                     and type(claim.value) is str
+                    and not (
+                        known
+                        and source_language_differs(candidate, known, taxonomy=False)
+                    )
                 ):
                     try:
                         key = canonical_text(TargetDestination.DESCRIPTION, claim.value)

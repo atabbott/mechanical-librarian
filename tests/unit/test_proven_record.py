@@ -1655,6 +1655,24 @@ def test_the_adviser_reads_a_description_one_proven_record_states() -> None:
     assert advice.descriptions == (_DESCRIPTION,)
 
 
+def test_the_adviser_reads_an_audiobook_description_past_another_language() -> None:
+    """The adviser applies #1317's gate before the rule, as the preview does.
+
+    An agreeing record in another language is left out, so the same text the
+    book's own-language proven record states is still read.
+    """
+    report = _audiobook(_audio_record("other-0", language="fr"), language="en")
+
+    advice = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
+
+    assert advice.descriptions == (_DESCRIPTION,)
+    assert _preview(report)["description_fill"][:3] == (
+        "projected",
+        None,
+        _DESCRIPTION,
+    )
+
+
 def test_the_adviser_drops_a_description_a_contradicting_record_states() -> None:
     other = _candidate(
         "other-0",
