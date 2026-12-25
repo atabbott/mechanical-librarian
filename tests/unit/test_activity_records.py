@@ -536,7 +536,9 @@ def test_an_automatic_keep_shows_the_unchanged_value_on_both_sides() -> None:
     assert event["change"] == "Kept The Farthest Shore"
     assert facts["Previous value"] == "The Farthest Shore"
     assert facts["New value"] == "The Farthest Shore"
-    assert facts["Policy option"] == "Title and subtitle: Keep the current layout"
+    assert (
+        facts["Policy option"] == "Title and subtitle: Ask me before splitting a title"
+    )
     assert "Policy setting" not in facts
 
 

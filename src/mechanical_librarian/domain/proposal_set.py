@@ -42,10 +42,12 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
+from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_outcomes import (
     language_canonical_name,
@@ -138,6 +140,7 @@ from mechanical_librarian.domain.metadata_report import (
     report_work_identity_context,
     searched_name,
     target_work_identity_context,
+    title_key,
     work_discovery_lane_payloads,
 )
 from mechanical_librarian.domain.provider_value_language import (
@@ -165,13 +168,13 @@ from mechanical_librarian.domain.work_identity_levels import (
 if TYPE_CHECKING:
     from mechanical_librarian.domain.cover_evidence import CoverArtifact
 
-PROPOSAL_SCHEMA = "proposal-set-v8"
+PROPOSAL_SCHEMA = "proposal-set-v9"
 # What the proposals in one set were formed for. F47 owns the writes, so this
 # is what tells a decision recorded against an audiobook apart from one that
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v55"
+POLICY_VERSION = "fixed-conservative-v58"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -445,7 +448,8 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
 }
 
 _POLICY_DESTINATIONS: dict[str, frozenset[TargetDestination]] = {
-    "title_layout": frozenset({TargetDestination.TITLE, TargetDestination.SUBTITLE}),
+    # A subtitle follows Subtitle alone; a split still needs both (#2729).
+    "title_layout": frozenset({TargetDestination.TITLE}),
     "date_precision": frozenset({TargetDestination.PUBLISHED_DATE}),
     "language_rendering": frozenset({TargetDestination.LANGUAGE}),
     "contributor_names": frozenset(
@@ -1002,6 +1006,10 @@ class ProposalSet:
     # The ledger's derived epoch the set was evaluated at (ADR-0108). The
     # document names it only above 0, so ids made before it existed hold.
     derived_epoch: int = 0
+    # The result an ignored subtitle or series would have had on Ask me, kept
+    # only for the title decision (#2722, #2729). Owner surfaces read
+    # `results`, where the field is `policy_ignored` and offers nothing.
+    policy_withheld: tuple[ProposalResult, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -1036,6 +1044,24 @@ class ProposalSet:
             != len(self.bibliographic_combinations)
         ):
             raise ProposalValueError("proposal set is invalid")
+        stored = {value.destination: value for value in self.results}
+        if (
+            type(self.policy_withheld) is not tuple
+            or any(type(value) is not ProposalResult for value in self.policy_withheld)
+            or tuple(value.destination for value in self.policy_withheld)
+            != tuple(
+                value
+                for value in _WITHHELD_DESTINATIONS
+                if value in {entry.destination for entry in self.policy_withheld}
+            )
+            or len(self.policy_withheld)
+            != len({value.destination for value in self.policy_withheld})
+            or any(
+                not _policy_ignored(stored[value.destination]) or _policy_ignored(value)
+                for value in self.policy_withheld
+            )
+        ):
+            raise ProposalValueError("proposal set is invalid")
         publication_event = (
             DateEvent.WORK_FIRST_PUBLICATION
             if self.media_kind == "audiobook"
@@ -1054,7 +1080,7 @@ class ProposalSet:
             result.destination: {
                 alternative.alternative_id for alternative in result.alternatives
             }
-            for result in self.results
+            for result in self.decision_results
         }
         if any(
             selection.kind is BibliographicSelectionKind.CANDIDATE
@@ -1063,7 +1089,7 @@ class ProposalSet:
             for selection in combination.selections
         ):
             raise ProposalValueError("bibliographic combination candidate is invalid")
-        results = {value.destination: value for value in self.results}
+        results = {value.destination: value for value in self.decision_results}
         generic_subtitle_preservation = (
             results[TargetDestination.SUBTITLE].outcome is ProposalOutcome.INELIGIBLE
             and results[TargetDestination.SUBTITLE].reasons
@@ -1099,6 +1125,7 @@ class ProposalSet:
         bibliographic_combinations: tuple[BibliographicCombination, ...] = (),
         media_kind: str = "ebook",
         derived_epoch: int = 0,
+        policy_withheld: tuple[ProposalResult, ...] = (),
     ) -> Self:
         if type(derived_epoch) is not int or derived_epoch < 0:
             raise ProposalValueError("proposal set is invalid")
@@ -1117,6 +1144,7 @@ class ProposalSet:
                 combinations,
                 media_kind,
                 derived_epoch,
+                policy_withheld,
             )
         )
         return cls(
@@ -1128,7 +1156,15 @@ class ProposalSet:
             combinations,
             media_kind,
             derived_epoch=derived_epoch,
+            policy_withheld=policy_withheld,
         )
+
+    @property
+    def decision_results(self) -> tuple[ProposalResult, ...]:
+        """The results the title decision reads: an ignored subtitle or series
+        as it would be on Ask me (#2722). Never offered to the owner."""
+        withheld = {value.destination: value for value in self.policy_withheld}
+        return tuple(withheld.get(value.destination, value) for value in self.results)
 
     def _identity_data(self) -> dict[str, object]:
         return self.to_data()
@@ -1142,6 +1178,7 @@ class ProposalSet:
             self.bibliographic_combinations,
             self.media_kind,
             self.derived_epoch,
+            self.policy_withheld,
         )
 
     def to_json(self) -> str:
@@ -1217,6 +1254,17 @@ def ignored_policy_targets(
             )
         )
         and all(destinations[field] == "ignore" for field in owners)
+    )
+
+
+# An ignored subtitle or series is cut down only after the title combinations
+# are formed, so the title is decided as with that field on Ask me (#2722).
+_WITHHELD_DESTINATIONS: Final = (TargetDestination.SUBTITLE, TargetDestination.SERIES)
+
+
+def _policy_ignored(result: ProposalResult) -> bool:
+    return result.outcome is ProposalOutcome.INELIGIBLE and result.reasons == (
+        "policy_ignored",
     )
 
 
@@ -1532,10 +1580,12 @@ _UNDECOMPOSED_MARKS: Final = {
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     """Each NFD base character with the combining marks that follow it.
 
-    Blank space reads as single spaces, so it never hides a dropped mark (#2670).
+    Blank space reads as single spaces, so it never hides a dropped mark (#2670),
+    and a spelling mark is not there at all, so it never splits a word.
     """
     clusters: list[tuple[str, list[str]]] = []
-    for character in unicodedata.normalize("NFD", " ".join(text.split())):
+    unmarked = " ".join(without_spelling_marks(text).split())
+    for character in unicodedata.normalize("NFD", unmarked):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
             plain = _UNDECOMPOSED_MARKS.get(lower)
@@ -1816,7 +1866,10 @@ def evaluate_report(
     if type(report) is not MetadataReport:
         raise ProposalValueError("proposal report is invalid")
     level = level_evidence(report, work_identity_level)
-    ignored = ignored_policy_targets(policy_destinations)
+    withheld = ignored_policy_targets(policy_destinations) & frozenset(
+        _WITHHELD_DESTINATIONS
+    )
+    ignored = ignored_policy_targets(policy_destinations) - withheld
     targets = canonical_target_fields(report.target.fields)
     results: dict[TargetDestination, ProposalResult] = {}
     observed_by_destination: dict[TargetDestination, tuple[_Observed, ...]] = {}
@@ -1969,6 +2022,16 @@ def evaluate_report(
         results[destination] = _populated_value_meets_floor(
             results[destination], targets[destination]
         )
+    # Only now is an ignored subtitle or series cut down: the title above was
+    # decided as with it on Ask me, and that result is kept for the decision
+    # alone (#2722, #2729).
+    policy_withheld = tuple(
+        results[destination]
+        for destination in _WITHHELD_DESTINATIONS
+        if destination in withheld and not _policy_ignored(results[destination])
+    )
+    for destination in withheld:
+        results[destination] = _apply_policy_destination(results[destination], withheld)
     ordered = tuple(results[value] for value in TargetDestination)
     if resolved_policy_id is None:
         # The production default is a real resolved built-in profile for this
@@ -1991,6 +2054,7 @@ def evaluate_report(
             "audiobook" if report.file.format in AUDIO_FILE_FORMATS else "ebook"
         ),
         derived_epoch=derived_epoch,
+        policy_withheld=policy_withheld,
     )
 
 
@@ -2223,7 +2287,7 @@ def _unoffered_references(
     if destination is not TargetDestination.AUTHORS:
         return frozenset()
     local = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(without_spelling_marks(claim.canonical).split()).casefold()
         for claim in report.local_claims
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
@@ -2253,7 +2317,8 @@ def _unoffered_references(
                 and all(type(name) is str for name in names)
                 and any(_rotated_local_author(cast(str, name), local) for name in names)
                 and all(
-                    " ".join(cast(str, name).casefold().split()) in local
+                    " ".join(without_spelling_marks(cast(str, name)).casefold().split())
+                    in local
                     or _rotated_local_author(cast(str, name), local)
                     for name in names
                 )
@@ -2263,7 +2328,7 @@ def _unoffered_references(
 
 
 def _rotated_local_author(value: str, local: set[str]) -> bool:
-    words = value.casefold().split()
+    words = without_spelling_marks(value).casefold().split()
     return (
         len(words) <= 16
         and " ".join(words) not in local
@@ -2679,7 +2744,7 @@ def subtitle_segment_evidence(
     report: MetadataReport, value: str | None = None
 ) -> tuple[SubtitleSegmentEvidence, ...]:
     """Return every colon segment of a WORK title claim, local or provider."""
-    sought = None if value is None else normalize_title(value).casefold()
+    sought = None if value is None else title_key(value)
     segments: list[SubtitleSegmentEvidence] = []
     sources: list[tuple[str, str, str | None]] = [
         (
@@ -2711,7 +2776,7 @@ def subtitle_segment_evidence(
             ):
                 continue
             component = match.preserved_component
-            if sought is not None and normalize_title(component).casefold() != sought:
+            if sought is not None and title_key(component) != sought:
                 continue
             segments.append(
                 SubtitleSegmentEvidence(
@@ -2809,7 +2874,7 @@ def _segment_corroborated_subtitle(
     it only names the corroboration guard that closed the choice.
     """
     attested = {
-        normalize_title(observed).casefold()
+        title_key(observed)
         for claim in report.local_claims
         if claim.kind is ClaimKind.SUBTITLE
         and claim.state is FieldState.VALID
@@ -2817,8 +2882,7 @@ def _segment_corroborated_subtitle(
         and observed
     }
     attested.update(
-        normalize_title(segment.value).casefold()
-        for segment in subtitle_segment_evidence(report)
+        title_key(segment.value) for segment in subtitle_segment_evidence(report)
     )
     if not attested:
         return None, None
@@ -2827,11 +2891,10 @@ def _segment_corroborated_subtitle(
         for alternative in alternatives
         if alternative.value.kind is ProposalValueKind.TEXT
         and type(alternative.value.value) is str
-        and normalize_title(alternative.value.value).casefold() in attested
+        and title_key(alternative.value.value) in attested
     )
     distinct = {
-        normalize_title(cast(str, alternative.value.value)).casefold()
-        for alternative in matching
+        title_key(cast(str, alternative.value.value)) for alternative in matching
     }
     if len(distinct) != 1:
         return None, None
@@ -2861,7 +2924,7 @@ def _segment_corroborated_subtitle(
 
 def _explicit_subtitle_references(report: MetadataReport, value: str) -> frozenset[str]:
     """Return local subtitle claims that independently attest one value."""
-    sought = normalize_title(value).casefold()
+    sought = title_key(value)
     return frozenset(
         claim.reference
         for claim in report.local_claims
@@ -2869,7 +2932,7 @@ def _explicit_subtitle_references(report: MetadataReport, value: str) -> frozens
         and claim.state is FieldState.VALID
         and type(observed := claim.canonical or claim.observed) is str
         and observed
-        and normalize_title(observed).casefold() == sought
+        and title_key(observed) == sought
     )
 
 
@@ -2918,6 +2981,19 @@ def _title_variant_identities(
         }:
             identities.setdefault(role, set()).add(creator_comparison_key(value))
     return {role: frozenset(values) for role, values in identities.items()}
+
+
+def _stated_series_names(report: MetadataReport) -> tuple[str, ...]:
+    """Every series name the library, the file and the sources state."""
+    target = canonical_target_fields(report.target.fields)[TargetDestination.SERIES]
+    values = [value.value.value for value in _series_observations(report)]
+    if target.state is TargetFieldState.VALUE:
+        values.append(cast("tuple[TargetSeries, ...]", target.value))
+    return tuple(
+        member.name
+        for value in values
+        for member in cast("tuple[TargetSeries, ...]", value)
+    )
 
 
 def _evidence_led_title_election(
@@ -3122,6 +3198,20 @@ def _evidence_led_title_election(
     )
     if not selected:
         return result
+    current = canonical_target_fields(report.target.fields)[TargetDestination.TITLE]
+    if type(current.value) is str and leaves_only_the_series(
+        current.value,
+        cast("str", selected[0].value.value),
+        _stated_series_names(report),
+    ):
+        return ProposalResult(
+            result.destination,
+            ProposalOutcome.UNRESOLVED_CHOICE,
+            result.alternatives,
+            None,
+            ("isbn_title_material_conflict",),
+            result.dependencies,
+        )
     return ProposalResult(
         TargetDestination.TITLE,
         ProposalOutcome.PROPOSE_CHANGE,
@@ -3731,18 +3821,20 @@ def _series_component_is_preserved(
 ) -> bool:
     if component is None:
         return False
+    # A component of a valid title can be marks alone, which `title_key`
+    # refuses; it then matches no series name (#2554).
+    key = " ".join(without_spelling_marks(component).split()).casefold()
     target = targets[TargetDestination.SERIES]
     if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
         if any(
-            type(value) is TargetSeries
-            and normalize_title(value.name).casefold() == component.casefold()
+            type(value) is TargetSeries and title_key(value.name) == key
             for value in target.value
         ):
             return True
     return any(
         observed.value.kind is ProposalValueKind.SERIES
         and any(
-            normalize_title(value.name).casefold() == component.casefold()
+            title_key(value.name) == key
             for value in cast("tuple[TargetSeries, ...]", observed.value.value)
         )
         for observed in _series_observations(report)
@@ -4283,7 +4375,7 @@ def _target_backed_lookup_contains(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(comparison_author(value)).casefold()
+                title_key(comparison_author(value))
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -4304,7 +4396,7 @@ def _target_backed_lookup_contains(
             and claim.basis == "target_metadata"
             and claim.state is FieldState.VALID
             and type(claim.canonical) is str
-            and normalize_title(claim.canonical).casefold() == expected_title.casefold()
+            and title_key(claim.canonical) == title_key(expected_title)
             for reference in target_title_references
         )
         if expected_title is not None
@@ -7086,7 +7178,7 @@ def series_name_equivalence_key(value: str) -> str:
 
 _TRAILING_SERIES_POSITION = re.compile(
     r"[\t\n\r\f\v ,:-]*(?:(?:book|volume|vol\.?|part|no\.?)[\t\n\r\f\v ]*)?#?"
-    r"[\t\n\r\f\v ]*[0-9]{1,3}(?:\.[0-9]{1,2})?[\t\n\r\f\v ]*$",
+    r"[\t\n\r\f\v ]*[0-9]{1,3}(?:\.[0-9]{1,2})?[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 
@@ -7096,19 +7188,13 @@ def case_series_names(report: MetadataReport, proposal: ProposalSet) -> tuple[st
     series alternatives', which is the evidence a series-restating subtitle is
     read by (#1616). A subtitle alternative never names one here, so one
     subtitle alternative cannot withhold another."""
-    target = canonical_target_fields(report.target.fields)[TargetDestination.SERIES]
-    values = [
-        cast("tuple[TargetSeries, ...]", value.value.value)
-        for value in _series_observations(report)
-    ] + [
-        cast("tuple[TargetSeries, ...]", alternative.value.value)
-        for result in proposal.results
+    return _stated_series_names(report) + tuple(
+        member.name
+        for result in proposal.decision_results
         if result.destination is TargetDestination.SERIES
         for alternative in result.alternatives
-    ]
-    if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
-        values.append(cast("tuple[TargetSeries, ...]", target.value))
-    return tuple(member.name for value in values for member in value)
+        for member in cast("tuple[TargetSeries, ...]", alternative.value.value)
+    )
 
 
 def strip_series_names(
@@ -7333,10 +7419,12 @@ _RESTATEMENT_LEADING_ARTICLE = re.compile(
 )
 _RESTATEMENT_ARTICLE_ONLY = re.compile(r"^(?:an?|the) ", re.IGNORECASE)
 _RESTATEMENT_TRAILING_NOUN = re.compile(
-    r" (?:novel|novella|novelette|story|book)$", re.IGNORECASE
+    r" (?:novel|novella|novelette|story|book)$",
+    re.IGNORECASE,
 )
 _RESTATEMENT_TRAILING_POSITION = re.compile(
-    rf"[ ,:-]{{1,3}}(?:{_SERIES_POSITION_WORD} ?)?#? ?{_SERIES_NUMBER}$", re.IGNORECASE
+    rf"[ ,:-]{{1,3}}(?:{_SERIES_POSITION_WORD} ?)?#? ?{_SERIES_NUMBER}$",
+    re.IGNORECASE,
 )
 
 
@@ -7356,7 +7444,8 @@ def subtitle_restates_series(value: object, series_names: tuple[str, ...]) -> bo
     """
     if type(value) is not str:
         return False
-    text = " ".join(value.split()).strip(" ,:;-")
+    # A spelling mark never stops a value from restating the series (#2554).
+    text = " ".join(without_spelling_marks(value).split()).strip(" ,:;-")
     if not text:
         return False
     if series_label_segment(text):
@@ -8300,7 +8389,10 @@ def _selected_bibliographic_value(
 
 def _bibliographic_tokens(value: str) -> tuple[str, ...]:
     return tuple(
-        token.casefold() for token in re.findall(r"[^\W_]+", normalize_title(value))
+        token.casefold()
+        for token in re.findall(
+            r"[^\W_]+", without_spelling_marks(normalize_title(value))
+        )
     )
 
 
@@ -8413,10 +8505,16 @@ def _proposal_data(
     bibliographic_combinations: tuple[BibliographicCombination, ...],
     media_kind: str,
     derived_epoch: int,
+    policy_withheld: tuple[ProposalResult, ...] = (),
 ) -> dict[str, object]:
     return {
         **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
         "media_kind": media_kind,
+        **(
+            {"policy_withheld": [value.to_data() for value in policy_withheld]}
+            if policy_withheld
+            else {}
+        ),
         "policy_version": POLICY_VERSION,
         "resolved_policy_id": resolved_policy_id,
         "relationships": {
@@ -8450,6 +8548,11 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         keys.add("derived_epoch")
         if type(epoch) is not int or epoch < 1:
             raise ProposalValueError("proposal document is invalid")
+    # Withheld results are named only when there are some.
+    if type(raw) is dict and "policy_withheld" in raw:
+        keys.add("policy_withheld")
+        if not _list(raw["policy_withheld"]):
+            raise ProposalValueError("proposal document is invalid")
     root = _object(raw, keys)
     report = _object(
         root["report"],
@@ -8474,6 +8577,9 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         bibliographic_combinations=combinations,
         media_kind=root["media_kind"],
         derived_epoch=epoch,
+        policy_withheld=tuple(
+            _result_from_data(value) for value in _list(root.get("policy_withheld", []))
+        ),
     )
     if (
         root["schema_version"] != proposal_set.schema_version

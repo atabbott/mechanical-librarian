@@ -975,12 +975,27 @@ def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
     ).fetchall()
 
 
+# Before #2729 a subtitle asked while either of its controls was Ask me and
+# neither was Automatic; it now follows Subtitle alone.
+_SUBTITLE_ASK_STEP = (
+    "(result.destination='subtitle' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask')",
+    "(result.destination='subtitle' AND "
+    "(json_extract(policy_resolution.document,'$.destinations.title_layout')='ask' OR "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask') AND "
+    "json_extract(policy_resolution.document,'$.destinations.title_layout')<>'automatic' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')",
+)
+assert _SUBTITLE_ASK_STEP[0] in review_sql._POLICY_ASK_ATTENTION_SQL
+
+
 def pre_2038_record_attention_sql(sql: str) -> str:
     """Attention SQL as producers before #2038 wrote it over manual holds."""
     for now, then in (
         *_RECORD_ATTENTION_STEPS,
         _DESCRIPTION_GUARD_STEP,
         *_OFFER_RULE_GUARD_STEPS,
+        _SUBTITLE_ASK_STEP,
     ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql

@@ -366,7 +366,9 @@ def _serve(page: Page, served: _Served) -> None:
             _fulfill(route, detail)
         elif path == "/api/v1/review-preparation" and request.method == "GET":
             preparation = cast("dict[str, Any]", rich_payload(request.url))
-            _fulfill(route, preparation | {"paused": served.paused})
+            # No connection check holds the work's own connection, so only the
+            # owner's pause holds its options (#2601).
+            _fulfill(route, preparation | {"paused": served.paused, "connections": []})
         elif path == "/api/v1/library/report":
             item = query["item"][0]
             title = next(

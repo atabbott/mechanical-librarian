@@ -21,6 +21,9 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
+  keys. Another service's `sk-` key is refused, with the same message as any
+  key Setup does not recognise, and is sent nowhere (#2777).
 - A new install needs only `compose.yaml`: the address, trusted proxies, TLS
   files and media folders are `ML_` variables there, read when
   `review-bootstrap.json` is not mounted. The file still works alone. The file
@@ -155,6 +158,26 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A choice you made on a field and that is not yet written is still written
+  after you set the field to Ignore, as long as Audiobookshelf still holds the
+  value you saw; it used to read as decided and never be written. A title,
+  subtitle or series choice waits while another of the three is asked again.
+  A book with nothing else to decide keeps its case while such a choice waits
+  (#2721).
+- Three Policy options are renamed for what they do on audiobooks: "Keep names
+  as written" is now "Ask me about narrators", "Year only" is "Ask me about
+  audiobook dates" and "Keep the current layout" is "Ask me before splitting a
+  title". Saved policies and books are unchanged (#2723).
+- The automation policy page now says that an audiobook description holding
+  only a placeholder, or cut off with "…" where the new text completes it,
+  counts as empty for a fill, and that
+  a library's policy override comes only from a configuration file (#2725).
+- **Derived regeneration required.** Setting Series or Subtitle to Ignore no
+  longer changes how a book's title is decided. The title is decided as it is
+  with that field on Ask me, and the ignored field is still never changed or
+  offered (#2722). A subtitle that does not come from splitting the title now
+  follows the Subtitle setting alone, whatever "Title and subtitle" is set to.
+  Splitting a title still needs both on Automatic (#2729).
 - A finished book is looked at again when you turn on a field you had set to
   Ignore. If every change its sources proposed was on ignored fields, it stayed
   out of review until its next scheduled search, up to 90 days later.
@@ -488,7 +511,7 @@ brackets are GitHub issues.
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
 
-## 0.38.0 — Owner-directed matching (in progress)
+## 0.38.0 — Owner-directed matching
 
 - **Clean rebuild required.** Find this book, in a work's header in Library,
   searches one source by title and authors, ISBN or ASIN and links the work to
@@ -521,7 +544,7 @@ brackets are GitHub issues.
   checked only after an upgrade, so it was neither written nor asked again
   (#2240, #2176).
 
-## 0.37.0 — Provider economy (in progress)
+## 0.37.0 — Provider economy
 
 - Mechanical Librarian keeps each source's answers and reuses them when it asks
   the same question again, so preparing a book again sends far fewer requests.
@@ -753,6 +776,11 @@ brackets are GitHub issues.
   title or author search and 25 works a page; All's wall of 50 covers sits
   beside it. Switched opens one switch at a time beside its list, with Show
   under the search. Previous and Next replace Show more covers (#2194).
+- Tooling: two workbench scripts check your library's correctness on a
+  random sample of works. One writes a private sheet that shows 50 works one
+  at a time, each field's value with Right, Wrong or Not sure, and times each
+  work. The other reads the labels it saves and prints each field's share
+  right with a 95% range, and the time a work took (#2778).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
@@ -1333,8 +1361,14 @@ brackets are GitHub issues.
   invisible formatting character no longer ends as "internal failure",
   "unknown" or "unreadable media", and an audiobook's companion EPUB with such
   a title is no longer skipped, so its facts now arrive and existing reports
-  are rebuilt. A soft hyphen is dropped; any other such character, as in some
-  Persian or Indic titles, leaves the title out (#2522).
+  are rebuilt. A soft hyphen is dropped; any other invisible character that is
+  not a spelling mark leaves the title out (#2522).
+- **Derived regeneration required.** A book whose title, author, narrator,
+  genre or series name holds an invisible spelling mark (a soft hyphen, a
+  Persian or Indic joiner, a Hebrew or Arabic direction mark) is now listed and
+  prepared. The name is kept as spelled, matched and searched without the mark,
+  and shown so it cannot rearrange nearby text. EPUB titles keep these marks,
+  bar the soft hyphen. Other invisible characters are refused (#2554, #2581).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say
@@ -2152,6 +2186,29 @@ brackets are GitHub issues.
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
+- Stopping or restarting the service no longer ends now and then in a
+  segmentation fault: the store closes only after the once-a-minute refresh of
+  the `/health/owner` answer has finished (#2619).
+- Activity no longer counts a library removed from Settings: its stopped
+  write no longer reads "A stopped change needs you" (#2604), and its
+  prepared changes are no longer "Awaiting permission" beside "Nothing else is
+  written until you give permission" (#2605). `regenerate-derived`'s "Writes
+  stopped for your decision" now also counts a write that used all its
+  retries (#2617). Settings no longer says "Works are being checked against
+  the new setting." for good about books of a removed library (#2647).
+- Status lines that were not true in some states are no longer shown then. A
+  linked work is told "Options will appear when preparation resumes." only
+  while its own preparation is held, not while another connection is checked
+  (#2601). The Preparation popover no longer promises that works that could
+  not finish are tried again after an hour while preparation is paused
+  (#2602). Review complete says Mechanical Librarian "started writing" each
+  field only when every listed field is written and writes may start
+  (#2609). A held field no longer asks you to choose Resume automatic
+  handling once you have (#2610). Policy says recent Preview results were not
+  decided or written only in Preview mode, and only when Automatic decided
+  none of them before Preview began (#2612). The taste profile's
+  daily-limit and unconfirmed-charge lines go once their time to try again
+  has passed (#2615).
 - The container's health check now allows a start 10 minutes before it can be
   reported unhealthy, up from 1 minute: a start checks the whole database, and
   on a large library a normal start was reported unhealthy part-way through. A
@@ -2198,6 +2255,22 @@ brackets are GitHub issues.
   beside it is not chosen for you either and you are asked to decide. When your
   sources support the current title, it is still kept automatically, even if
   one source drops its accents (#2555).
+- **Derived regeneration required.** With Title set to Automatic, a source
+  found by the file's ISBN no longer takes the volume number off a title that
+  would keep only its series' name. Until now "Stone Saga, Book 2" could become
+  "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead, also
+  for "Stone_Saga_2", "Stone Saga, Book 2 (Stone Saga)" and, when a series is
+  named, "02 - Stone Saga". A title that keeps the book's own name is still
+  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768).
+- **Derived regeneration required.** A Language field that holds a language's
+  own name, such as "Deutsch", "Français" or "日本語", is now read as that
+  language. It is respelled as the English name, as codes such as `de` are, and
+  you are no longer asked about it. An audiobook labelled in another language,
+  such as "(Gekürzte Lesung)" or "(Version abrégée)", no longer matches a
+  recording its source lists as unabridged, and one labelled "(Ungekürzt)" no
+  longer matches one listed as abridged. A source that lists a radio play in one
+  of these languages no longer matches a recording labelled abridged or
+  unabridged (#2784).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

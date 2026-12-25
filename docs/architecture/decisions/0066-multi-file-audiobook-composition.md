@@ -276,7 +276,7 @@ item's audio or ebook file shares the folder
 
 ## Amendment: running out of time is its own failure (#2597)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 Clause 7 puts the item wall clock under `multi_file_budget_exceeded`, because
 the owner's remedy is to reduce the item. That is the wrong remedy when the

@@ -1097,10 +1097,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effect_activity.field_effect_waiting_stamp()
 
     def pending_field_effect_plan_entries(
-        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+        self,
+        per_group: int | None,
+        limit: int,
+        library_order: tuple[str, ...],
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> tuple[tuple[str, str, str, str, str, str], ...]:
         return self._field_effect_activity.pending_field_effect_plan_entries(
-            per_group, limit, library_order
+            per_group, limit, library_order, configured
         )
 
     def field_effect_plan_documents(
@@ -1256,8 +1260,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_exhausted_waiting(self, now: int) -> frozenset[tuple[str, str]]:
         return self._field_effects.field_effect_exhausted_waiting(now)
 
-    def field_effect_activity_summary(self) -> dict[str, object]:
-        return self._field_effect_activity.field_effect_activity_summary()
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_activity_summary(configured)
 
     def field_effect_consent_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_consent_summary()
@@ -2469,13 +2475,17 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._decisions.require_reconciled_case(review_case_id, refused_at)
 
     @local_operation
-    def matching_check(self, work_identity_level: str) -> MatchingCheck:
+    def matching_check(
+        self,
+        work_identity_level: str,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> MatchingCheck:
         """How far current works follow ``work_identity_level`` (Policy's counts).
 
         File mode reads it here; a store reads it with its settings (#1355).
         """
         try:
-            return self._owner_settings.matching_check(work_identity_level)
+            return self._owner_settings.matching_check(work_identity_level, libraries)
         except sqlite3.Error as error:
             raise MetadataReportError("matching check is unavailable") from error
 
@@ -2880,17 +2890,41 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]:
+        return tuple(
+            (document, evaluated_at)
+            for document, evaluated_at, _ in self._shadow_sample(limit)
+        )
+
+    @local_operation
+    def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]:
+        """The recent outcomes, each with whether Automatic recorded a
+        decision for its review case in any generation, read by one statement
+        so the flags describe the listed rows (#2612)."""
+        return self._shadow_sample(limit)
+
+    def _shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]:
         if type(limit) is not int or not 1 <= limit <= 50:
             raise MetadataReportError("shadow outcome sample is unavailable")
         try:
             rows = self._connection.execute(
                 "SELECT outcome_set_id,review_case_id,report_id,proposal_set_id,"
-                "resolved_policy_id,source_decision_set_id,evaluated_at,document "
-                "FROM shadow_decision_outcomes "
+                "resolved_policy_id,source_decision_set_id,evaluated_at,document,"
+                "EXISTS (SELECT 1 FROM automatic_decisions decided "
+                "WHERE decided.review_case_id=outcome.review_case_id) "
+                "FROM shadow_decision_outcomes outcome "
                 "ORDER BY evaluated_at DESC,outcome_set_id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-            return tuple(self._validate_shadow_outcome_row(row) for row in rows)
+            sample: list[tuple[str, int, bool]] = []
+            for row in rows:
+                *outcome, decided = tuple(row)
+                if type(decided) is not int or decided not in (0, 1):
+                    raise ValueError("shadow outcome decision flag")
+                document, evaluated_at = self._validate_shadow_outcome_row(
+                    tuple(outcome)
+                )
+                sample.append((document, evaluated_at, decided == 1))
+            return tuple(sample)
         except (
             sqlite3.Error,
             MetadataPolicyError,
@@ -3144,10 +3178,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._decisions.get_review_case_history(review_case_id, limit)
 
     @local_operation
-    def preview_shadow_packet(self, review_case_id: str) -> ShadowReviewPacket:
-        """Project the exact provider-independent packet without durable state."""
+    def preview_shadow_packet(
+        self, review_case_id: str, *, include_policy_ignored: bool = False
+    ) -> ShadowReviewPacket:
+        """Project the exact provider-independent packet without durable state.
+
+        The decision preview reads it with ignored fields included, as the
+        stored decision does, so an ignored subtitle or series leaves the
+        title decided as on Ask me (#2722).
+        """
         try:
-            return self._shadow_packet(review_case_id)
+            return self._shadow_packet(
+                review_case_id, include_policy_ignored=include_policy_ignored
+            )
         except MetadataReportError:
             raise
         except (
@@ -3158,8 +3201,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             raise MetadataReportError("shadow review preview failed") from error
 
     @local_operation
-    def _shadow_packet(self, review_case_id: str) -> ShadowReviewPacket:
-        return self._shadow_packet_source(review_case_id)[1]
+    def _shadow_packet(
+        self, review_case_id: str, *, include_policy_ignored: bool = False
+    ) -> ShadowReviewPacket:
+        return self._shadow_packet_source(
+            review_case_id, include_policy_ignored=include_policy_ignored
+        )[1]
 
     @local_operation
     def _shadow_packet_source(
@@ -3800,7 +3847,9 @@ class SQLiteShadowPreviewRepository:
         self._require_current()
         return value
 
-    def preview_shadow_packet(self, review_case_id: str) -> ShadowReviewPacket:
+    def preview_shadow_packet(
+        self, review_case_id: str, *, include_policy_ignored: bool = False
+    ) -> ShadowReviewPacket:
         if self._closed:
             raise MetadataReportError("database is unavailable")
         self._require_current()
@@ -3809,7 +3858,9 @@ class SQLiteShadowPreviewRepository:
         )
         try:
             transaction.begin()
-            packet = self._reader._shadow_packet(review_case_id)
+            packet = self._reader._shadow_packet(
+                review_case_id, include_policy_ignored=include_policy_ignored
+            )
             transaction.commit()
             self._require_current()
             return packet

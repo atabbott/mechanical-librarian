@@ -452,7 +452,7 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     ) -> str: ...
     def activate_qualified_automatic(self, updated_at: int) -> str: ...
 
-    def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]: ...
+    def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
@@ -1325,7 +1325,10 @@ class PolicyNotebook:
             raise MetadataPolicyApplicationError("shadow sample is invalid")
         try:
             items: list[dict[str, object]] = []
-            for document, evaluated_at in self._repository.list_shadow_outcomes(limit):
+            none_decided = True
+            for document, evaluated_at, decided in self._repository.list_shadow_sample(
+                limit
+            ):
                 candidate = {
                     **ShadowOutcomeSet.from_json(document).to_data(),
                     "evaluated_at": evaluated_at,
@@ -1334,6 +1337,7 @@ class PolicyNotebook:
                     "authority": "none",
                     "items": [*items, candidate],
                     "next_cursor": None,
+                    "none_decided": none_decided and not decided,
                     "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
                 }
                 if (
@@ -1351,10 +1355,14 @@ class PolicyNotebook:
                         raise ValueError
                     break
                 items.append(candidate)
+                # Automatic decides from these same results, so the sample says
+                # whether any listed result's work was decided (#2612).
+                none_decided = none_decided and not decided
             return {
                 "authority": "none",
                 "items": items,
                 "next_cursor": None,
+                "none_decided": none_decided,
                 "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
             }
         except Exception as error:

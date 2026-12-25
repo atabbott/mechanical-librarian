@@ -285,8 +285,9 @@ def test_the_documented_check_set_matches_the_gate_workflow() -> None:
     assert sorted(
         path.name for path in directory.iterdir() if path.suffix in {".yml", ".yaml"}
     ) == ["public-gate.yml", "scheduled-audit.yml"]
-    # The weekly audit reruns one gate scan on `main` and gates nothing: it is
-    # started by the clock or by hand, never by a pull request or a push.
+    # The weekly audit reruns the gate's two dependency audits on `main` and
+    # gates nothing: it is started by the clock or by hand, never by a pull
+    # request or a push.
     scheduled = (directory / "scheduled-audit.yml").read_text(encoding="utf-8")
     # The whole block up to the next top-level key, blank lines included, and
     # no second or quoted `on` key beside it.

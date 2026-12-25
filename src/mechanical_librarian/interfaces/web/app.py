@@ -4030,6 +4030,9 @@ class _PreviewSampleResponse(_ClosedModel):
     authority: Literal["none"]
     items: list[_PreviewOutcomeSetResponse]
     next_cursor: None
+    # True when no listed result's work has a recorded automatic decision, so
+    # Preview may say none was decided (#2612).
+    none_decided: bool
     schema_version: PreviewOutcomeSampleSchemaVersion
 
 
