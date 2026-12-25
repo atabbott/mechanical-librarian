@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
+
 ABRIDGED: Final = "abridged"
 UNABRIDGED: Final = "unabridged"
 DRAMATIZED: Final = "dramatized"
@@ -88,12 +90,12 @@ _CLOSING_PHRASE: Final = re.compile(r"(?:\s[-–—]\s|[:,])\s*([^-–—:,]+)\Z
 
 def edition_kind(text: str) -> str | None:
     """What a phrase says of a recording or edition, or None."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
+    folded = unicodedata.normalize("NFKC", without_spelling_marks(text)).casefold()
     return _KINDS.get(" ".join(folded.split()))
 
 
 def _closing_kind(title: str) -> str | None:
-    folded = unicodedata.normalize("NFKC", title)
+    folded = unicodedata.normalize("NFKC", without_spelling_marks(title))
     for label in (_CLOSING_BRACKET, _CLOSING_PHRASE):
         found = label.search(folded)
         if found is not None and (kind := edition_kind(found.group(1))) is not None:

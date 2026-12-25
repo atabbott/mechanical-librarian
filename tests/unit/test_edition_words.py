@@ -54,6 +54,8 @@ def _recording(statement: str) -> ProviderCandidate:
         ("La Torre (Versión abreviada)", "abridged"),
         ("石の塔（抄訳）", "abridged"),
         ("Башня (сокращённая версия)", "abridged"),
+        ("Der Turm (Gekürz\u00adte Lesung)", "abridged"),
+        ("Der Turm (Gekürzte Lesung)\u200f", "abridged"),
         ("Der Turm (Ungekürzt)", "unabridged"),
         ("La Tour (Version intégrale)", "unabridged"),
         ("Gekürzte Lesung", None),

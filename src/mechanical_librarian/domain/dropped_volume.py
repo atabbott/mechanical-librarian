@@ -12,6 +12,7 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from typing import Final
 
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.work_identity import (
     NUMBER_WORDS,
     OTHER_LANGUAGE_VOLUME_WORDS,
@@ -165,9 +166,12 @@ def leaves_only_the_series(
     volume labelled so keeps its short title, because a series is often named
     for its first book: "Stormfall: Book 1 of the Stormfall Saga". When nothing
     names a series, a title that ends with the number is not reduced, because
-    nothing says the candidate is a book's own title.
+    nothing says the candidate is a book's own title. Invisible spelling marks
+    are read as absent, as in every other title comparison (ADR-0018).
     """
-    title, names = _comparable(current), tuple(series_names)
+    title = _comparable(without_spelling_marks(current))
+    candidate = without_spelling_marks(candidate)
+    names = tuple(map(without_spelling_marks, series_names))
     series = _series_name(candidate)
     named = any(named_within(series, value) for value in names)
     for after in _rests_after(title, candidate):

@@ -297,6 +297,20 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
             id="number_before_the_series",
         ),
         pytest.param(
+            "Stone Sa\u200cga, Bo\u200fok 2",
+            ("Stone Saga",),
+            None,
+            "isbn_title_material_conflict",
+            id="spelling_marks_in_the_current_title",
+        ),
+        pytest.param(
+            "Turmsaga, Band 2",
+            ("Turm\u00adsaga",),
+            "Turmsa\u200cga",
+            "isbn_title_material_conflict",
+            id="spelling_marks_in_the_source_and_the_series",
+        ),
+        pytest.param(
             "Stormfall (2)",
             ("Stormfall",),
             "Stone Saga",
