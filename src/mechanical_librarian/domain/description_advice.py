@@ -219,9 +219,19 @@ _SOURCE_ADDRESS_END = re.compile(r"""[<>"]|[^\x00-\x7f]""")
 # A scheme, which starts at its first letter: a digit, dot, dash or plus sign
 # before it is the sentence's.
 _SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[0-9+.\-]*+([a-z][a-z0-9+.\-]*)(?=://)")
-_BARE_SCHEMES = re.compile(
-    r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
+# In a source not straight after a digit, where no link finder reads one.
+_SOURCE_SCHEMES = re.compile(
+    r"(?<![a-z0-9+.\-])[0-9+.\-]*+(?<![0-9])([a-z][a-z0-9+.\-]*)(?=://)"
 )
+# A scheme that needs no slashes; a mail link counts with the mailbox it names,
+# which may have no domain.
+_BARE_SCHEMES = re.compile(
+    r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|tel|sms):"
+    r"""|(?<![a-z0-9])mailto:[^\s?<>"]*+"""
+)
+# This machine's own address or a number after slashes with no scheme, which
+# link finders read too (`//localhost/x`).
+_NO_SCHEME = re.compile(r"(?<![a-z0-9:/])//(?=localhost|[0-9])")
 _LINK_OPENINGS = ("](", "]:")
 # Four numbers that may be an IPv4 address with other text beside it.
 _IPV4 = re.compile(
@@ -520,9 +530,12 @@ def _word_addresses(
     whole, if it holds one: from its first scheme or host that a path, port,
     query or fragment follows, whichever comes first, to the word's end."""
     whole: int | None = None
-    scheme = _SCHEMES.search(word)
+    scheme = (_SOURCE_SCHEMES if as_source else _SCHEMES).search(word)
     if scheme is not None:
         whole = scheme.start(1)
+    no_scheme = _NO_SCHEME.search(word)
+    if no_scheme is not None:
+        whole = no_scheme.end() if whole is None else min(whole, no_scheme.end())
     runs = list(_RUNS.finditer(word))
     # An email address is a name that starts right after an `@`, with the
     # local part read back from the `@` over atext; the `@` before it stops
@@ -595,7 +608,10 @@ def _word_addresses(
         found.add(f"[{literal}]")
         if bracketed and word[match.end() + 1 : match.end() + 2] in _ADDRESS_TAILS:
             whole = start if whole is None else min(whole, start)
-    found.update(_BARE_SCHEMES.findall(word))
+    found.update(
+        bare.rstrip(_DESTINATION_TRAIL) if bare.startswith("mailto:") else bare
+        for bare in _BARE_SCHEMES.findall(word)
+    )
     if whole is None:
         return None
     address = word[whole:].rstrip(_DESTINATION_TRAIL)
@@ -609,7 +625,7 @@ def _source_forms(address: str) -> set[str]:
     its path; and each of the first few web addresses inside it, from its
     scheme on, as a link the source passes on."""
     forms = {address}
-    for inner in islice(_SCHEMES.finditer(address, 1), _INNER_ADDRESSES):
+    for inner in islice(_SOURCE_SCHEMES.finditer(address, 1), _INNER_ADDRESSES):
         forms.add(address[inner.start(1) :])
     path = address.find("/", address.find("://") + 3 if "://" in address else 0)
     if path != -1:
