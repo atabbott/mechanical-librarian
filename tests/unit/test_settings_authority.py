@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, get_args
 
@@ -33,6 +34,7 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsDocument,
     ProviderAdapter,
     SettingsView,
+    names_a_host,
     provider_capabilities,
     provider_label,
 )
@@ -609,6 +611,50 @@ def test_the_settings_marketplace_vocabulary_stays_one_closed_set() -> None:
     assert not set(vocabulary["keyless_provider_adapters"]) & set(
         vocabulary["required_provider_keys"]
     )
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    (
+        "http://192.168.1.10:13378",
+        "https://library.example.invalid/audiobookshelf/",
+        "http://abs_server:13378",
+        "http://[::1]:13378",
+        "http://owner:pass@library.invalid",
+        "http://library.invalid:",
+        "http://b\u00fccher.invalid?a=b#c",
+        "192.168.1.10:13378",
+        "library.local",
+        "ftp://127.0.0.1",
+        "HTTP://127.0.0.1",
+        "http:/127.0.0.1",
+        "http://",
+        "http:///path",
+        "http://:13378",
+        "http://owner@",
+        "http://127.0.0.1:port",
+        "http://127.0.0.1:1:2",
+        "http://library example",
+        "http://library.invalid/a b",
+        "http://library.invalid\n",
+        "http://library.invalid\u200b",
+    ),
+)
+def test_settings_names_a_bad_address_exactly_where_saving_refuses_it(
+    endpoint: str,
+) -> None:
+    """The page's rule for an address with no scheme or host is the domain's,
+    restated as a pattern (#2576). Saving also refuses a few rarer shapes, such
+    as an invalid IPv6 address, that the page lets through; the page must never
+    refuse one saving accepts. The port's range is beside the pattern, as the
+    page reads it."""
+    vocabulary = _settings_vocabulary()["endpoint"]
+
+    shown = re.match(vocabulary["pattern"], endpoint) is not None
+
+    assert shown is names_a_host(endpoint)
+    assert names_a_host(f"http://library.invalid:{vocabulary['maximum_port']}")
+    assert not names_a_host(f"http://library.invalid:{vocabulary['maximum_port'] + 1}")
 
 
 def test_the_settings_language_picker_offers_only_what_the_domain_accepts() -> None:
