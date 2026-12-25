@@ -133,7 +133,11 @@ export const WriteReadyNotice = () => {
           </Link>
         ) : (
           <Button variant="primary" type="button" disabled>
-            {consent.state === 'applying' ? 'Writing changes…' : 'Writes on'}
+            {consent.state === 'applying'
+              ? 'Writing changes…'
+              : pausedReady
+                ? 'Writes paused'
+                : 'Writes on'}
           </Button>
         )}
         <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>

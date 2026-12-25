@@ -6461,7 +6461,7 @@ describe('Activity while writes are paused', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: scheduled, human: 0, total: scheduled },
+          prepared: { automatic: scheduled, human: 0, total: scheduled, stale_manifest: 0 },
         },
       ],
       enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
@@ -6513,6 +6513,9 @@ describe('Activity while writes are paused', () => {
       expect(card).not.toHaveTextContent(
         'Mechanical Librarian is starting to write the prepared changes.',
       )
+      // The disabled button reads as the pill does, not as writes on.
+      expect(within(card).getByRole('button', { name: 'Writes paused' })).toBeDisabled()
+      expect(within(card).queryByRole('button', { name: 'Writes on' })).toBeNull()
     },
   )
 
@@ -6524,6 +6527,7 @@ describe('Activity while writes are paused', () => {
     expect(
       within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),
     ).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Writes on' })).toBeDisabled()
     expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes on$/u)
   })
 
@@ -6540,7 +6544,7 @@ describe('Activity while writes are paused', () => {
           {
             connection: 'primary',
             library: 'fiction',
-            prepared: { automatic: 0, human: 0, total: 0 },
+            prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
           },
         ],
         enabled_libraries: [],
@@ -6570,6 +6574,85 @@ describe('Activity while writes are paused', () => {
     expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes are off$/u)
     expect(screen.queryByRole('button', { name: 'Resume writes' })).toBeNull()
   })
+
+  // Changes scheduled before fiction's permission lapsed: no library can write
+  // them, paused or not, so giving permission is the next step (#1370).
+  const lapsedWithPlanned = (paused: boolean, consented: boolean): ActivityView =>
+    activity({
+      ...pausedWithPlanned(2),
+      paused,
+      enabled_libraries: consented
+        ? [{ connection: 'primary', library: 'fiction', prepared: null }]
+        : [],
+      capabilities: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          state: 'allowed',
+          destinations: [{ destination: 'title', state: 'allowed', consented, prepared: 2 }],
+        },
+      ],
+      lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+    })
+
+  it.each([true, false])(
+    'changes scheduled before a lapse wait for permission, not for writes (paused: %s, #1370)',
+    async (paused) => {
+      const http = createHttp()
+      vi.mocked(http.getActivity).mockResolvedValue(lapsedWithPlanned(paused, false))
+      renderRoute('/activity', http)
+      const card = await screen.findByRole('region', { name: 'Writes are off.' })
+      expect(within(card).getByRole('button', { name: 'Review write permissions' })).toBeEnabled()
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes are off$/u)
+      expect(screen.queryByText('Writes are on.')).toBeNull()
+      expect(screen.queryByText(/starting to write/u)).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Writes on' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Writes paused' })).toBeNull()
+    },
+  )
+
+  it('changes scheduled beside a library that still holds permission are written (#1370)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(lapsedWithPlanned(false, true))
+    renderRoute('/activity', http)
+    const card = await screen.findByRole('region', { name: 'Writes are on.' })
+    expect(within(card).getByRole('button', { name: 'Writes on' })).toBeDisabled()
+    expect(
+      within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),
+    ).toBeVisible()
+  })
+
+  it.each([
+    [false, 'Nothing is checked or written until you resume writes.'],
+    [true, null],
+  ])(
+    'the waiting item says it waits for resume only beside a library that writes it (lapsed: %s)',
+    async (lapsed, line) => {
+      const http = createHttp()
+      vi.mocked(http.getActivity).mockResolvedValue({
+        ...(lapsed ? lapsedWithPlanned(true, false) : pausedWithPlanned(2)),
+        current_waiting: {
+          destination: 'title',
+          library: 'fiction',
+          state: 'planned',
+          work_id: 'current-work',
+          work_label: 'Current waiting work',
+        },
+      })
+      renderRoute('/activity', http)
+      const title = await screen.findByText('Current waiting work')
+      const row = title.closest<HTMLElement>('.cm-activity-waiting')
+      if (!row) throw new Error('the waiting item renders as its row')
+      if (line) expect(within(row).getByText(line)).toBeVisible()
+      else {
+        // Resuming would write nothing here, so the row says nothing of it.
+        expect(row.querySelector('span:not(.cm-activity-pulse)')).toBeNull()
+        expect(
+          screen.queryByText('Nothing is checked or written until you resume writes.'),
+        ).toBeNull()
+      }
+    },
+  )
 
   it('a write already under way is not said to wait for resume (#2607)', async () => {
     const http = createHttp()

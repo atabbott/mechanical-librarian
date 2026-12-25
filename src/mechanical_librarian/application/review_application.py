@@ -1705,10 +1705,17 @@ class ReviewApplication:
 
     def case_detail(self, review_case_id: str) -> CaseDetailView:
         def read() -> CaseDetailView:
-            detail = self._cases.run(review_case_id)
+            labels = self._library_labels()
+            # The settings read once for the label also says whether the
+            # work's library is still configured (#2603); with no settings,
+            # no library is known to be removed.
+            detail = self._cases.run(
+                review_case_id,
+                None if self._settings is None else frozenset(labels),
+            )
             target = detail["target"]
             assert isinstance(target, dict)
-            target["library_display_name"] = self._library_labels().get(
+            target["library_display_name"] = labels.get(
                 (str(target["connection"]), str(target["library"])),
                 str(target["library"]),
             )
@@ -1831,7 +1838,8 @@ class ReviewApplication:
                         search=search,
                         limit=limit,
                         cursor=cursor,
-                        library_labels=snapshot,
+                        # With no settings, no library is known to be removed.
+                        library_labels=None if self._settings is None else snapshot,
                         now=self._clock(),
                         find_offer=None
                         if self._owner_search is None

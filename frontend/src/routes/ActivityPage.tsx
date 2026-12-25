@@ -747,6 +747,16 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Prepared changes ready to write wait for Resume writes while paused, and
   // Resume writes is offered only beside a library holding permission (#2260).
   const pausedReady = consentState === 'enabled' && data.paused && enabled.length > 0
+  // The current waiting item's one line. A write already under way finishes
+  // while paused (#2607); with no library holding permission, resuming writes
+  // would not write it, so the row says nothing of resuming.
+  const waitingLine = !data.paused
+    ? 'The current value is checked again before anything is written.'
+    : waitingEvent && ['claimed', 'applying', 'reconciling'].includes(waitingEvent.state)
+      ? 'This write is already under way and finishes while writes are paused.'
+      : enabled.length > 0
+        ? 'Nothing is checked or written until you resume writes.'
+        : null
   // A lapse is stated once: by the write card while it is offering permission,
   // otherwise by the status paragraph, even beside a library that kept its
   // permission. The paragraph is not a live region, so until Settings settles
@@ -1273,7 +1283,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                   ? 'Turning writes on…'
                   : consentState === 'applying'
                     ? 'Writing changes…'
-                    : 'Writes on'}
+                    : // The pill's words: the heading above says writes
+                      // are paused (#2260).
+                      pausedReady
+                      ? 'Writes paused'
+                      : 'Writes on'}
             </Button>
             {consentBlocked ? <p className="cm-write-consent-reason">{consentBlocked}</p> : null}
           </div>
@@ -1393,14 +1407,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <bdi>{waitingEvent.work_label}</bdi> · {destinationLabel(waitingEvent.destination)}{' '}
                 update
               </strong>
-              <span>
-                {data.paused
-                  ? // A write already under way finishes while paused (#2607).
-                    ['claimed', 'applying', 'reconciling'].includes(waitingEvent.state)
-                    ? 'This write is already under way and finishes while writes are paused.'
-                    : 'Nothing is checked or written until you resume writes.'
-                  : 'The current value is checked again before anything is written.'}
-              </span>
+              {waitingLine ? <span>{waitingLine}</span> : null}
             </div>
           </div>
         ) : null}

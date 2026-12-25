@@ -18247,11 +18247,17 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       true,
       '5 works are in Library. Writes are paused.',
       '2 prepared changes wait until you resume writes.',
+      'Writes paused',
     ],
-    [false, '5 works are in Library. Writes are on.', '2 prepared changes are ready to write.'],
+    [
+      false,
+      '5 works are in Library. Writes are on.',
+      '2 prepared changes are ready to write.',
+      'Writes on',
+    ],
   ])(
     'says prepared changes wait for Resume writes only while paused (paused: %s, #2260)',
-    async (paused, title, line) => {
+    async (paused, title, line, button) => {
       const view = activity({
         paused,
         configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
@@ -18282,7 +18288,75 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       renderRoute('/library?lens=all', http)
 
       const heading = await screen.findByRole('heading', { name: title })
-      expect(heading.closest('.cm-library-handoff')).toHaveTextContent(line)
+      const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+      if (!notice) throw new Error('the heading renders inside the notice')
+      expect(notice).toHaveTextContent(line)
+      // The disabled button says what the heading says (#2260).
+      expect(within(notice).getByRole('button', { name: button })).toBeDisabled()
+      expect(
+        within(notice).queryByRole('button', { name: paused ? 'Writes on' : 'Writes paused' }),
+      ).toBeNull()
+    },
+  )
+
+  it.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    'reads changes scheduled before a lapse as off while no library holds permission (paused: %s, held: %s, #1370)',
+    async (paused, held) => {
+      const view = activity({
+        paused,
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        enabled_libraries: held
+          ? [{ connection: 'primary', library: 'fiction', prepared: null }]
+          : [],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { consented: held, destination: 'title' as const, prepared: 2, state: 'allowed' },
+            ],
+          },
+        ],
+        lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
+
+      if (held) {
+        // A library that still holds permission writes them (control).
+        const heading = await screen.findByRole('heading', {
+          name: '5 works are in Library. Writes are on for fiction.',
+        })
+        const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+        if (!notice) throw new Error('the heading renders inside the notice')
+        expect(within(notice).getByRole('button', { name: 'Writes on' })).toBeDisabled()
+        return
+      }
+      const heading = await screen.findByRole('heading', {
+        name: '5 works are in Library. Writes are off.',
+      })
+      const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+      if (!notice) throw new Error('the heading renders inside the notice')
+      expect(within(notice).getByRole('link', { name: 'Review write permissions' })).toBeVisible()
+      expect(notice).not.toHaveTextContent('Writes are on')
+      expect(notice).not.toHaveTextContent('ready to write')
+      expect(within(notice).queryByRole('button')).toBeNull()
     },
   )
 

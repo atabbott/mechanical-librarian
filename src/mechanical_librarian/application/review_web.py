@@ -2655,8 +2655,23 @@ class InspectCurrentReviewCase:
         except Exception as error:
             raise ReviewWebError("unavailable") from error
 
-    def run(self, review_case_id: str) -> dict[str, object]:
+    def run(
+        self,
+        review_case_id: str,
+        configured: frozenset[tuple[str, str]] | None = None,
+    ) -> dict[str, object]:
+        """The case detail. `configured` is the libraries the settings name,
+        so `link_pending` gives the next step the work's Library row gives;
+        None reads every library as named."""
         detail, report, snapshot = self._read(review_case_id)
+        pending = detail["link_pending"]
+        if isinstance(pending, dict) and isinstance(pending["recovery"], str):
+            pending["recovery"] = _configured_recovery(
+                pending["recovery"],
+                report.target.connection,
+                report.target.library,
+                configured,
+            )
         if snapshot.resolved_policy_document is None:
             return detail
         try:
@@ -3408,15 +3423,19 @@ class BrowseReviewLibrary:
         search: str | None,
         limit: int,
         cursor: str | None,
-        library_labels: LibraryLabels = (),
+        library_labels: LibraryLabels | None = None,
         now: int = 0,
         find_offer: FindOffer | None = None,
     ) -> dict[str, object]:
         """One Library page. `now` is the clock the visit boundary is read at:
         a caller with no clock reads the boundary of the visit in progress.
         `find_offer` says whether Find this book is offered on a row; with
-        none, it is offered on no row (#1477).
+        none, it is offered on no row (#1477). `library_labels` is every
+        library the settings name, so a library missing from it is removed,
+        even when it is empty; None names no settings, and every library
+        reads as named.
         """
+        labels: LibraryLabels = () if library_labels is None else library_labels
         normalized = _review_search(search)
         if type(lens) is not str or lens not in _LIBRARY_LENSES:
             raise ReviewWebError("request")
@@ -3428,7 +3447,7 @@ class BrowseReviewLibrary:
                 bounded_limit + 1,
                 offset,
                 _LIBRARY_LENSES[lens],
-                library_labels,
+                labels,
                 self._validated,
                 now,
             )
@@ -3466,13 +3485,14 @@ class BrowseReviewLibrary:
                     # answer withdraws it and never fails the page (#1407).
                     _recovery_schedule_unavailable(type(error).__name__)
             # The libraries the settings name, for the next step a failed
-            # row gives; a caller that names none reads every one as named.
+            # row gives, known and empty when every library was removed; a
+            # caller that names no settings reads every one as named.
             configured = (
-                frozenset(
-                    (connection, library)
-                    for connection, library, _label in library_labels
+                None
+                if library_labels is None
+                else frozenset(
+                    (connection, library) for connection, library, _label in labels
                 )
-                or None
             )
             for index, (row, scope, match_reason) in enumerate(visible):
                 (
@@ -5506,6 +5526,26 @@ _REMOVED_LIBRARY_STEP = (
     "Its library is not in Settings → Libraries, so it is not tried again. "
     "Add the library there to retry it."
 )
+
+
+def _configured_recovery(
+    recovery: str,
+    connection: object,
+    library: object,
+    configured: frozenset[tuple[str, str]] | None,
+) -> str:
+    """The next step a failed work gives, read against the libraries the
+    settings name: a removed library's work is told to add the library back
+    (#2603). None for `configured` reads every library as named."""
+    if (
+        configured is not None
+        and recovery != _NO_LIBRARY_STEP
+        and (connection, library) not in configured
+    ):
+        return _REMOVED_LIBRARY_STEP
+    return recovery
+
+
 _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     "provider": ("A source stopped without a usable answer.", _SCAN_AGAIN),
     "configuration": (
@@ -5688,13 +5728,9 @@ def _terminal_library_item(
                 raise ValueError
             reason, recovery = guidance
             reason += _refusing_track_sentence(status, root)
-            connection = terminal.get("connection")
-            if (
-                configured is not None
-                and recovery != _NO_LIBRARY_STEP
-                and (connection, terminal["library"]) not in configured
-            ):
-                recovery = _REMOVED_LIBRARY_STEP
+            recovery = _configured_recovery(
+                recovery, terminal.get("connection"), terminal["library"], configured
+            )
             # Set by the store on a case's row whose Book matching check
             # gave up, by the rule Policy counts it with (#1355).
             check_given_up = terminal.get("check_given_up", False)
@@ -5903,7 +5939,9 @@ def _link_pending(
 ) -> dict[str, object] | None:
     """A case's `link_pending`: the link no preparation has read, null where
     it was withdrawn, and the next step its Library row gives when the latest
-    preparation could not finish, null otherwise."""
+    preparation could not finish, null otherwise. That step is read against
+    the configured libraries by `InspectCurrentReviewCase.run`, which knows
+    them."""
     if pending is None:
         return None
     target, failure = pending

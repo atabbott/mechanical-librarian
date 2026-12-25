@@ -407,7 +407,7 @@ def test_fifty_mixed_packages_and_failures_share_one_bounded_browse_window() -> 
     assert len(set(rows)) == 50
 
 
-def _failed_row_recovery(directory: Path, library_labels: LibraryLabels) -> str:
+def _failed_row_recovery(directory: Path, library_labels: LibraryLabels | None) -> str:
     """The next step the Library row of one failed "fiction" work gives."""
     from mechanical_librarian.application.catalogue import CatalogueEntry
 
@@ -471,6 +471,27 @@ def test_a_removed_librarys_failed_work_is_not_told_to_scan_that_library_again(
     assert recovery == (
         "Its library is not in Settings → Libraries, so it is not tried again. "
         "Add the library there to retry it."
+    )
+
+
+def test_every_library_removed_still_reads_the_failed_work_as_removed(
+    tmp_path: Path,
+) -> None:
+    """Settings that name no library at all are known and empty, so the row
+    is not told to scan its library again (#2603)."""
+    recovery = _failed_row_recovery(tmp_path, ())
+    assert recovery == (
+        "Its library is not in Settings → Libraries, so it is not tried again. "
+        "Add the library there to retry it."
+    )
+
+
+def test_a_caller_that_names_no_settings_keeps_the_scan_again_step(
+    tmp_path: Path,
+) -> None:
+    recovery = _failed_row_recovery(tmp_path, None)
+    assert recovery == (
+        "Check it in Settings → Metadata sources, then scan this library again."
     )
 
 

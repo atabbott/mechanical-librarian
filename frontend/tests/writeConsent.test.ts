@@ -155,6 +155,28 @@ describe('the write consent offer', () => {
     expect(readWriteConsent(view({ lapsed_consents: [...unresolved, history] })).lapsed).toBe(said)
   })
 
+  it('reads changes scheduled before a lapse as off while no library can write them (#1370)', () => {
+    const scheduled = (consented: boolean) =>
+      view({
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        capabilities: [
+          capability('fiction', [{ destination: 'title', state: 'allowed', consented }]),
+        ],
+        lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+    const lapsed = readWriteConsent(scheduled(false))
+    expect([lapsed.state, lapsed.actionable]).toEqual(['off', true])
+    // A library that still holds permission writes them: writes are on.
+    expect(readWriteConsent(scheduled(true)).state).toBe('enabled')
+  })
+
   it('reads its state from the queue rather than from the last command', () => {
     const scoped = {
       configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
@@ -326,12 +348,13 @@ describe('the Library notice and Activity state one offer', () => {
         ],
         waiting: { ...queue[state], held_for_recovery: 0, retrying: 0 },
       }
-      const { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting } = raw
+      const { backup_ready, capabilities, configured_libraries, lapsed_consents, paused, waiting } =
+        raw
       const options = { enabling, connectionUnavailable }
       // Each read as the client gives it: decoded, then mapped (#1691).
       const notice = readWriteConsent(
         responseDecoders['GET /api/v1/activity/consent-state']['200'](
-          { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting },
+          { backup_ready, capabilities, configured_libraries, lapsed_consents, paused, waiting },
           '',
         ),
         options,
