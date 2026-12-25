@@ -45,6 +45,7 @@ from mechanical_librarian.application import regenerate_derived
 from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -174,9 +175,9 @@ _RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "title")
 
 
 class _Session:
-    """An admitted database; `fail` names the step that raises `error`. A
-    run reads the store's libraries, inspects and regenerates, always with
-    the flag."""
+    """An admitted database; `fail` names the step that raises `error`, and
+    `unreleased` is what its release raises after it. A run reads the
+    store's libraries, inspects and regenerates, always with the flag."""
 
     def __init__(
         self,
@@ -188,6 +189,7 @@ class _Session:
         fail: str | None = None,
         error: BaseException | None = None,
         reset: ResetPending | None = None,
+        unreleased: BaseException | None = None,
     ) -> None:
         self.current = current
         self.free = free
@@ -196,6 +198,7 @@ class _Session:
         self.inspection = Inspection((_RESUME,), (), False, reset)
         self.fail = fail
         self.error = error
+        self.unreleased = unreleased
         self.calls: list[str] = []
 
     def _call(self, step: str) -> None:
@@ -237,6 +240,8 @@ class _Session:
 
     def close(self) -> None:
         self._call("close")
+        if self.unreleased is not None:
+            raise self.unreleased
 
 
 class _Store:
@@ -351,7 +356,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         (RegenerationRefusal(Refusal.INTEGRITY), Waiting.INTEGRITY),
         (RegenerationRefusal(Refusal.BACKUP_UNSAFE), Waiting.BACKUP_UNSAFE),
         (RegenerationRefusal(Refusal.NO_DATABASE), None),
-        (RegenerationRefusal(Refusal.LEDGER_ALTERED), None),
         (RegenerationRefusal(Refusal.BACKUP_MISMATCH), Waiting.STOPPED),
         (LedgerFromNewerBuild(), Waiting.NEWER_BUILD),
         (LedgerRebuildRequired(), None),
@@ -367,7 +371,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         "integrity",
         "backup_unsafe",
         "no_database",
-        "ledger_altered",
         "another_refusal",
         "newer_build",
         "clean_rebuild",
@@ -381,15 +384,30 @@ def test_admission_refusals_map_by_exact_type(
     error: BaseException,
     expected: Waiting | None,
 ) -> None:
-    """A missing database is created and a clean rebuild or altered ledger
-    refused by today's path; a newer build's ledger and the refusals a start
-    names wait, and any other failure is `stopped`, never today's exit."""
+    """A missing database is created and a clean rebuild refused by today's
+    path; a newer build's ledger and the refusals a start names wait, and any
+    other failure is `stopped`, never today's exit."""
     session = _Session()
     store = _Store(session, error)
     assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == []
     assert store.admitted == 1
     assert _events(capsys) == ([] if expected is None else [_waiting(expected)])
+
+
+def test_an_altered_ledger_at_admission_ends_the_start(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An altered ledger object stops the start at admission, before the
+    start would move any companion store aside (#2379)."""
+    session = _Session()
+    store = _Store(session, RegenerationRefusal(Refusal.LEDGER_ALTERED))
+    with pytest.raises(LedgerAltered) as raised:
+        _upgrade(store, grace_seconds=0)
+    assert raised.value.__suppress_context__
+    assert session.calls == []
+    assert store.admitted == 1
+    assert _events(capsys) == []
 
 
 _REGENERATE = {"plain_only": False}
@@ -488,14 +506,21 @@ def test_a_failure_after_admission_waits(
     [
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
         _Session(free=0, fail="close", error=OSError("cleanup failed")),
+        _Session(
+            plain_only=False,
+            fail="regenerate",
+            error=InsufficientSpace(1, 2, True),
+            unreleased=OSError("cleanup failed"),
+        ),
     ],
-    ids=["current_store", "no_space"],
+    ids=["current_store", "no_space", "regeneration_failed"],
 )
 def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
 ) -> None:
     """Releasing the database can fail; when the start saved nothing, it
-    shows `stopped`, which is then true, rather than going on to the server."""
+    shows `stopped`, which is then true, rather than going on to the server,
+    also after a run that failed for its own reason."""
     assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
     assert session.calls[-1] == "close"
     assert _events(capsys)[-1] == _waiting("stopped")

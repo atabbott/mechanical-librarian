@@ -111,13 +111,13 @@ _CHOOSER_LABELS = {
 # library rather than as an internal token.
 _FAILURE_REASONS = {
     "ambiguous": "The current value could not be read back clearly",
-    "authority": "A newer decision replaced the one behind this change",
-    "authority_superseded": "A newer decision replaced the one behind this change",
+    "authority": "A newer choice replaced the one behind this change",
+    "authority_superseded": "A newer choice replaced the one behind this change",
     "backup": "No backup of the current value could be made",
     "capability": "Audiobookshelf did not offer this field",
     "circuit_open": "Writing paused after repeated failures",
-    "connection": "Audiobookshelf could not be reached for this book",
-    "connection_exhausted": "Audiobookshelf could not be reached for this book, "
+    "connection": "Audiobookshelf could not be reached for this work",
+    "connection_exhausted": "Audiobookshelf could not be reached for this work, "
     "and this change "
     f"stopped after it was prepared again {CONNECTION_REPLAN_LIMIT} times",
     "consent": "Write permission was not given",
@@ -134,7 +134,7 @@ _FAILURE_REASONS = {
     "readback": "The change could not be confirmed after writing",
     "restart_readback": "The change could not be confirmed after a restart",
     "restore_unavailable": "This description has a link or formatting "
-    "Mechanical Librarian can't write. Restore it in Audiobookshelf",
+    "Mechanical Librarian cannot write. Restore it in Audiobookshelf",
     "retry_exhausted": "The change stopped after its last retry",
     "target_changed": "The current value changed after this was prepared",
     "target_failure": "Audiobookshelf refused the change",
@@ -203,7 +203,7 @@ def chooser_label(origin: str) -> str:
 # formatting Audiobookshelf can't take is never sent, so trying again cannot
 # help, while one not sent for any other reason is still retried (#2245).
 _STALE_FAILURE_REASONS = {
-    "not_sent": "Mechanical Librarian can't write this description's formatting. "
+    "not_sent": "Mechanical Librarian cannot write this description’s formatting. "
     "Choose the description again",
 }
 
@@ -214,7 +214,7 @@ _STALE_FAILURE_REASONS = {
 RETRY_WAITING = "retry_waiting"
 _RETRY_WAITING_REASONS = {
     "authority": "The policy did not allow this change on its latest try",
-    "connection_exhausted": "Audiobookshelf could not be reached for this book "
+    "connection_exhausted": "Audiobookshelf could not be reached for this work "
     "on its latest try",
     "retry_exhausted": "Audiobookshelf did not take the change on its latest try",
 }
@@ -239,7 +239,7 @@ _POLICY_FIELD_LABELS = {
     "date_precision": "Publication date and year",
     "publisher_preference": "Publisher",
     "isbn_form": "ISBN",
-    "series": "Series memberships",
+    "series": "Series",
     "genres": "Genres",
     "tags": "Tags",
     "description_fill": "Description",
@@ -254,25 +254,25 @@ _POLICY_DESTINATION_LABELS = {
     "unsupported": "Not supported",
 }
 _POLICY_OPTION_LABELS = {
-    ("title_layout", "preserve"): "Preserve current layout",
+    ("title_layout", "preserve"): "Keep the current layout",
     ("title_layout", "title_and_subtitle"): "Separate title and subtitle",
-    ("contributor_names", "preserve"): "Preserve supported form",
-    ("contributor_names", "canonical"): "Use canonical names",
-    ("language_rendering", "display_name"): "Use language display name",
+    ("contributor_names", "preserve"): "Keep names as written",
+    ("contributor_names", "canonical"): "Use the sources’ spelling",
+    ("language_rendering", "display_name"): "Write the language name",
     ("subtitle", "fill_empty"): "Fill only when empty",
     ("subtitle", "replace_descriptive"): "Replace a promotional subtitle",
     ("subtitle", "corroborated_split"): "Use a confirmed split",
     ("date_precision", "year"): "Year only",
-    ("date_precision", "full_date"): "Keep source date precision",
+    ("date_precision", "full_date"): "Full date when the source gives one",
     ("publisher_preference", "publisher"): "Prefer publisher",
     ("publisher_preference", "imprint"): "Prefer imprint",
-    ("isbn_form", "preserve_exact"): "Preserve exact ISBN",
+    ("isbn_form", "preserve_exact"): "Use the ISBN as recorded",
     ("isbn_form", "prefer_isbn13"): "Prefer ISBN-13",
-    ("series", "primary_narrative"): "Primary narrative",
-    ("series", "source_order"): "First source membership",
-    ("series", "all_qualified"): "All supported memberships",
-    ("series", "add_qualified"): "Add supported memberships",
-    ("series", "replace_qualified"): "Replace with supported memberships",
+    ("series", "primary_narrative"): "Main series",
+    ("series", "source_order"): "First series a source gives",
+    ("series", "all_qualified"): "Every series",
+    ("series", "add_qualified"): "Add series",
+    ("series", "replace_qualified"): "Replace with the sources’ series",
     ("genres", "fill_empty"): "Fill only when empty",
     ("genres", "add"): "Add missing values",
     ("genres", "replace"): "Replace with source list",
@@ -280,14 +280,17 @@ _POLICY_OPTION_LABELS = {
     ("tags", "fill_empty"): "Fill only when empty",
     ("tags", "add"): "Add missing values",
     ("tags", "replace"): "Replace with source list",
-    ("description_fill", "safe_plain_text"): "Fill empty with safe plain text",
-    ("description_fill", "google_visible_text"): "Visible Google text",
-    ("description_fill", "replace_safe_plain_text"): "Fill empty or replace safe text",
+    ("description_fill", "safe_plain_text"): "Fill empty with plain text",
+    ("description_fill", "google_visible_text"): "Google Books text",
+    (
+        "description_fill",
+        "replace_safe_plain_text",
+    ): "Fill empty or replace a placeholder",
     ("cover_order", "fixed_source_order"): "Fill from confirmed covers",
-    ("asin", "preserve_exact"): "Preserve exact ASIN",
+    ("asin", "preserve_exact"): "Use the ASIN as recorded",
     ("asin", "ebook_manifestation"): "Ebook edition ASIN",
     ("explicit", "unsupported"): "Leave flag unchanged",
-    ("explicit", "adult_product"): "Set from adult-product evidence",
+    ("explicit", "adult_product"): "Set from an adult-product source",
 }
 
 

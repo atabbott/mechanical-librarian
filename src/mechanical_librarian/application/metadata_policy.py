@@ -440,9 +440,15 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
-# outcome's own words.
+# outcome's own words. A file-stated ISBN is held until its record exists
+# (#2253).
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
-    {"automatic_unqualified", "owner_link_unqualified"}
+    {
+        "automatic_unqualified",
+        "owner_link_unqualified",
+        "file_isbn_unqualified",
+        "file_page_isbn_unqualified",
+    }
 )
 
 

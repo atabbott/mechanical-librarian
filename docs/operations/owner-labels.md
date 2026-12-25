@@ -1,9 +1,10 @@
 # Owner labels
 
-Two tools list the fields where your decision is the evidence a measurement
-needs. Each decision you make on a listed field is one label. Both are
-workbench tools, not part of the installed product. Run them from the checkout
-you built the install from.
+Two tools list the fields where your choice is the evidence a measurement
+needs. Each choice you make on a listed field is one label. A third writes a
+sample of ISBN fills for you to check. All three are workbench tools, not part
+of the installed product. Run them from the checkout you built the install
+from.
 
 ## Copy the database
 
@@ -93,8 +94,47 @@ value. Only empty fields are listed. A field you already decided is left out.
 A withdrawn decision lists it again. When you have decided them, take a new
 copy and run the work-route measurement on it.
 
+## File-stated ISBNs
+
+An empty ebook ISBN can be chosen from the ISBN the file itself states
+([automation policy](../product/automation-policy.md#identifiers)). Automatic
+writes none of these fills until you have checked a sample of them. To write
+the sample:
+
+```
+uv run python scripts/file_isbn_sample.py --database "$COPY" \
+    --output ~/ml-labels/file-isbns.tsv
+```
+
+It opens the copy read-only and writes one file. It reads the choices the
+install already stored, so take the copy from an install running this
+checkout's build. The sample is 40 works drawn at random, split evenly between
+two cases. In `source`, a source record for the same book states the ISBN the
+file states. In `page`, the file states it in both its package details and its
+copyright page. A case with fewer works than its share gives all it has. The
+command prints the seed and, for each case, how many works the library has and
+how many the sample took. It prints no title, ISBN, link or path.
+
+The file is tab-separated, with one row for each work: the case, the title,
+the authors, the ISBN, what supports it, a Library link that selects the ISBN
+field, and an empty `answer` column. In `answer`, write `ebook ISBN`,
+`print ISBN`, `other book` or `cannot tell`.
+
+The file holds your library's titles, authors and ISBNs. Only your user
+account can read it, and the tool refuses a path inside the checkout or one
+where a file already exists. Keep it on your own machine and delete it when
+you have finished. No tool reads the file back. Automatic starts writing a
+case only when a later build has that case's
+[qualification record](../product/rich-metadata-qualification.md#separate-records).
+
 ## Options
 
-Both tools print links and counts only. Add `--origin https://host:port` if
-you open Mechanical Librarian at another address than http://localhost:8080,
-and `--limit N` (1 to 500) for more than 50 links per list.
+The relaxation and work-route tools print links and counts only. Add
+`--origin https://host:port` if you open Mechanical Librarian at another
+address than http://localhost:8080, and `--limit N` (1 to 500) for more than
+50 links per list.
+
+The ISBN sample takes `--origin` too, for the links in its file. `--size N`
+(1 to 1,000) sets how many works it samples, and `--seed N` draws another
+sample. The same seed on the same copy gives the same sample; the default is
+2253.

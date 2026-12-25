@@ -8,7 +8,9 @@ made, or over the frozen fixture of this format. The real chain's steps
 owner's chosen description; and format 3 to 4, a cover's outcome) are proved
 last, over the frozen v1, v2 and v3 fixtures. Format 4 to 5 changes no row;
 the consent carry every run makes after the chain (#2184) is proved through
-a synthetic earlier format whose destination set lacks `explicit`.
+a synthetic earlier format whose destination set lacks `explicit`. Format 7
+to 8 adds the empty table of values changed in Audiobookshelf (ADR-0085,
+Amendment 7), proved over the frozen v7 fixture.
 """
 
 from __future__ import annotations
@@ -132,6 +134,54 @@ def test_steps_from_names_each_exact_predecessor_step_or_none(
     )
     steps = ledger_migrations.steps_from(version, current)
     assert (None if steps is None else tuple(s.source for s in steps)) == expected
+
+
+def test_an_earlier_formats_objects_keep_this_builds_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Worked back from this build's list, each object a step altered is
+    the earlier one in the same place, each it added is gone, and each it
+    dropped comes after the rest, so a table still comes before its
+    indexes when admission builds the earlier format."""
+    table = ("table", "works", "works", "CREATE TABLE works(id,title)")
+    index = (
+        "index",
+        "works_title",
+        "works",
+        "CREATE INDEX works_title ON works(title)",
+    )
+    added = ("table", "notes", "notes", "CREATE TABLE notes(id)")
+    trigger = (
+        "trigger",
+        "works_kept",
+        "works",
+        "CREATE TRIGGER works_kept BEFORE DELETE ON works BEGIN SELECT 1; END",
+    )
+    earlier_table = ("table", "works", "works", "CREATE TABLE works(id)")
+    earlier_index = (
+        "index",
+        "works_title",
+        "works",
+        "CREATE INDEX works_title ON works(id)",
+    )
+    dropped = ("index", "works_id", "works", "CREATE INDEX works_id ON works(id)")
+    monkeypatch.setattr(
+        ledger_migrations,
+        "LEDGER_MIGRATIONS",
+        (
+            LedgerMigration(
+                1,
+                lambda _connection: None,
+                replaced=(earlier_table, dropped, earlier_index),
+                created=frozenset(
+                    {("table", "works"), ("index", "works_title"), ("table", "notes")}
+                ),
+            ),
+        ),
+    )
+    assert ledger_migrations.ledger_objects_at(
+        1, 2, (table, index, added, trigger)
+    ) == (earlier_table, earlier_index, trigger, dropped)
 
 
 # --- Shared ------------------------------------------------------------------
@@ -277,10 +327,12 @@ def _activity(path: Path) -> dict[str, Any]:
         repository.close()
 
 
-def _query(path: Path, sql: str) -> list[tuple[Any, ...]]:
+def _query(
+    path: Path, sql: str, parameters: tuple[object, ...] = ()
+) -> list[tuple[Any, ...]]:
     connection = sqlite3.connect(path)
     try:
-        return connection.execute(sql).fetchall()
+        return connection.execute(sql, parameters).fetchall()
     finally:
         connection.close()
 
@@ -336,17 +388,17 @@ def test_the_chain_runs_in_order_after_the_drop_and_the_backup(
 
         return LedgerMigration(source, migrate)
 
-    chain(monkeypatch, step(7), step(8), current=9)
+    chain(monkeypatch, step(8), step(9), current=10)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
     assert seen == [
-        (7, 7, True, False, False),
         (8, 8, True, False, False),
-        (7, 7, True, False, True),
+        (9, 9, True, False, False),
         (8, 8, True, False, True),
+        (9, 9, True, False, True),
     ]
-    assert _format(path) == 9
-    assert _audit(path) == [(7, 9)]
+    assert _format(path) == 10
+    assert _audit(path) == [(8, 10)]
     assert opens(path)
 
 
@@ -358,11 +410,11 @@ def test_a_pending_migration_beside_exact_derived_state_is_not_nothing_to_do(
     has nothing to do."""
     path = _copy(tmp_path / "data")
     _exact(path)
-    chain(monkeypatch, identity(7), current=8)
+    chain(monkeypatch, identity(8), current=9)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == 8
-    assert _audit(path)[-1] == (7, 8)
+    assert _format(path) == 9
+    assert _audit(path)[-1] == (8, 9)
     assert _run(path)[:2] == (0, [cli.NOTHING_TO_DO])
 
 
@@ -390,7 +442,7 @@ def test_the_frozen_fixture_migrates_a_format_on_and_matches_the_expected_dump(
     expected["field_effect_consents"] = _carried_rows(
         expected["field_effect_consents"], rewritten[0], 2
     )
-    chain(monkeypatch, LedgerMigration(7, _rewrite_resolution), current=8)
+    chain(monkeypatch, LedgerMigration(8, _rewrite_resolution), current=9)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
     after = ledger_dump(path)
@@ -398,7 +450,7 @@ def test_the_frozen_fixture_migrates_a_format_on_and_matches_the_expected_dump(
         t: r for t, r in expected.items() if t not in _WRITTEN_BY_A_RUN
     }
     assert _not_byte_for_byte(path) == []
-    assert _audit(path)[-1] == (7, 8)
+    assert _audit(path)[-1] == (8, 9)
     assert opens(path)
 
 
@@ -414,7 +466,7 @@ def test_a_rewritten_resolution_carries_that_librarys_consents(
     before, rows = _activity(path), _consents(path)
     assert len(before["consented_destinations"]) == len(rows) == 4
     assert before["lapsed_consents"] == []
-    chain(monkeypatch, LedgerMigration(7, _rewrite_resolution), current=8)
+    chain(monkeypatch, LedgerMigration(8, _rewrite_resolution), current=9)
     assert _run(path)[2].kind == "regenerated"
     after = _activity(path)
     assert after["consented_destinations"] == before["consented_destinations"]
@@ -677,7 +729,7 @@ def test_a_run_that_would_lapse_a_consent_rolls_back(
             if counted(connection) == 2:
                 _unresolve(connection)
 
-        chain(monkeypatch, LedgerMigration(7, migrate), current=8)
+        chain(monkeypatch, LedgerMigration(8, migrate), current=9)
     else:
         path = _fresh(tmp_path / "data")
         repository = open_repository(path, create=False)
@@ -685,7 +737,7 @@ def test_a_run_that_would_lapse_a_consent_rolls_back(
             repository.grant_field_effect_consents("primary", ("books",), ("title",), 1)
         finally:
             repository.close()
-        chain(monkeypatch, identity(7), current=8)
+        chain(monkeypatch, identity(8), current=9)
         monkeypatch.setattr(regeneration, "MetadataPolicyProfile", _UnreadableProfile)
     before = _sha(path)
     status, lines, outcome = _run(path)
@@ -790,6 +842,35 @@ def test_an_upgrade_carries_every_consent_of_the_first_generation(
     assert opens(path)
 
 
+def test_a_bound_first_generation_carries_only_what_its_resolution_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first generation that stores its resolution resolves from it, as a
+    later one does: consents granted before a resolution with other options
+    was bound do not hold for it, and the upgrade leaves them as they were
+    rather than carry them (#2184)."""
+    path = _fresh(tmp_path / "data")
+    _grant_at_the_first_generation(path, monkeypatch, lambda identity: identity)
+    repository = open_repository(path, create=False)
+    try:
+        profile = MetadataPolicyProfile.from_data(
+            json.loads(repository.active_metadata_policy())
+        )
+        _, document = _rewritten(
+            metadata_policy.resolve_policy(profile, "books").canonical_json
+        )
+        repository.bind_initial_metadata_policy_resolution(document)
+    finally:
+        repository.close()
+    rows = _consents(path)
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert _consents(path) == rows
+    assert consent_counts(path)[-1] == (0, 0)
+    assert _activity(path)["consented_destinations"] == []
+    assert opens(path)
+
+
 def test_an_inconsistent_resolution_rewrite_is_refused_by_the_dry_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -806,7 +887,7 @@ def test_an_inconsistent_resolution_rewrite_is_refused_by_the_dry_run(
         )
 
     path = _copy(tmp_path / "data")
-    chain(monkeypatch, LedgerMigration(7, inconsistent), current=8)
+    chain(monkeypatch, LedgerMigration(8, inconsistent), current=9)
     _, lines, outcome = _refuses_unchanged(path)
     assert (outcome.kind, lines) == ("failed", [cli.FAILED])
     assert not (path.parent / "regeneration-backup").exists()
@@ -832,11 +913,11 @@ def test_an_earlier_ledger_is_checked_against_its_own_formats_objects(
     chain(
         monkeypatch,
         LedgerMigration(
-            7,
+            8,
             _drop_planted,
             replaced=(("index", "planted_v2", "human_decisions", _PLANTED),),
         ),
-        current=8,
+        current=9,
     )
     if not planted:
         _, lines, outcome = _refuses_unchanged(path)
@@ -878,11 +959,11 @@ def test_dropping_with_this_builds_ledger_list_would_lose_the_earlier_object(
     chain(
         monkeypatch,
         LedgerMigration(
-            7,
+            8,
             migrate,
             replaced=(("index", "planted_v2", "human_decisions", _PLANTED),),
         ),
-        current=8,
+        current=9,
     )
     real = regeneration._drop_derived
     monkeypatch.setattr(
@@ -914,7 +995,7 @@ def test_a_step_the_guard_refuses_on_the_copy_stops_before_the_restore_point(
                 "UPDATE owner_field_answers SET recorded_at=recorded_at+1"
             )
 
-    chain(monkeypatch, LedgerMigration(7, migrate), current=8)
+    chain(monkeypatch, LedgerMigration(8, migrate), current=9)
     _, lines, outcome = _refuses_unchanged(path)
     assert (outcome.kind, lines) == ("failed", [cli.FAILED])
     assert calls == [1]
@@ -1022,7 +1103,7 @@ def test_a_step_that_changes_what_the_chain_keeps_rolls_the_run_back(
             violation(connection)
             done.append(2)
 
-    chain(monkeypatch, LedgerMigration(7, migrate), current=8)
+    chain(monkeypatch, LedgerMigration(8, migrate), current=9)
     refused: list[str] = []
     real = regeneration.migrate_ledger
 
@@ -1072,6 +1153,48 @@ def test_the_runner_refuses_a_ledger_that_does_not_name_the_steps_source(
     assert ran == []
 
 
+def _fails_with_its_own_text(_connection: sqlite3.Connection) -> None:
+    raise ValueError("a step's own detail")
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        lambda _connection, stored: ledger_migrations.ledger_objects_at(
+            stored - 1, stored + 1, schema.build_partition().ledger_objects
+        ),
+        lambda connection, stored: ledger_migrations.migrate_ledger(
+            connection, stored - 1, stored + 1
+        ),
+        lambda connection, stored: ledger_migrations.migrate_ledger(
+            connection, stored, stored + 1
+        ),
+    ],
+    ids=["objects_of_a_format_not_reached", "a_format_not_reached", "a_step_failed"],
+)
+def test_the_chain_refuses_with_its_one_value_free_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: Callable[[sqlite3.Connection, int], object],
+) -> None:
+    """A format the chain does not reach, for its objects or its run, and a
+    step's own failure each refuse with exactly the line every other
+    refusal of the chain carries, never the step's text."""
+    path = _fresh(tmp_path / "data")
+    stored = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        LedgerMigration(stored, _fails_with_its_own_text),
+        current=stored + 1,
+    )
+    connection = sqlite3.connect(path)
+    try:
+        with pytest.raises(MetadataReportError, match=f"^{_INCOMPATIBLE}$"):
+            refused(connection, stored)
+    finally:
+        connection.close()
+
+
 def test_invalidated_authority_stays_as_history_and_is_not_current(
     owner: OwnerStore,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -1088,7 +1211,7 @@ def test_invalidated_authority_stays_as_history_and_is_not_current(
     finally:
         connection.close()
     assert any(current for _, current in before)
-    chain(monkeypatch, identity(7), current=8)
+    chain(monkeypatch, identity(8), current=9)
     assert _run(path)[2].kind == "regenerated"
     connection = sqlite3.connect(path)
     try:
@@ -1103,7 +1226,7 @@ def test_invalidated_authority_stays_as_history_and_is_not_current(
         current == 0 and json.loads(document)["current"] is False
         for _, current, document in after
     )
-    assert _audit(path)[-1] == (7, 8)
+    assert _audit(path)[-1] == (8, 9)
 
 
 # --- The dry run's scratch copy (design ruling on Q1) ---------------------------
@@ -1118,7 +1241,7 @@ def test_the_reserve_counts_the_dry_runs_scratch_copy(
     changed."""
     measured = _fresh(tmp_path / "measured")
     path = _fresh(tmp_path / "data")
-    chain(monkeypatch, identity(7), current=8)
+    chain(monkeypatch, identity(8), current=9)
     sizes: list[int] = []
     real_scratch = regeneration._scratch
 
@@ -1181,7 +1304,7 @@ def test_the_scratch_copy_is_removed_on_every_exit(
     kind: str,
 ) -> None:
     path = _copy(tmp_path / "data")
-    chain(monkeypatch, LedgerMigration(7, migrate), current=8)
+    chain(monkeypatch, LedgerMigration(8, migrate), current=9)
     entered = _scratch_entries(monkeypatch)
     before = _sha(path)
     assert _run(path)[2].kind == kind
@@ -1264,8 +1387,8 @@ def test_the_frozen_v1_fixture_migrates_to_reviewer_access_v7(tmp_path: Path) ->
     assert {t: r for t, r in after.items() if t not in kept} == {
         t: r for t, r in before.items() if t not in kept
     }
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
-    assert _audit(path)[-1] == (1, 7)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (1, 8)
     assert _not_byte_for_byte(path) == []
     assert opens(path)
 
@@ -1454,8 +1577,8 @@ def test_the_frozen_v2_fixture_migrates_to_format_3_keeping_every_description(
     ) == [(None, None)]
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
-    assert _audit(path)[-1] == (2, 7)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (2, 8)
     assert _rows(path, "SELECT * FROM owner_authored_description_questions") == []
     assert _rows(path, "SELECT * FROM owner_authored_descriptions") == authored
     assert _rows(path, "SELECT * FROM owner_field_answers ORDER BY 1,2,3,4") == record
@@ -1533,8 +1656,8 @@ def test_the_frozen_v3_fixture_migrates_to_format_4_keeping_every_carry_outcome(
         rewrite(_copy(tmp_path / "scratch", _V3), insert, cover)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
-    assert _audit(path)[-1] == (3, 7)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (3, 8)
     assert _rows(path, "SELECT * FROM carry_outcomes ORDER BY 1,2,3") == outcomes
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
@@ -1592,8 +1715,8 @@ def test_the_frozen_v4_fixture_migrates_on_keeping_every_ledger_row(
     before = ledger_dump(path)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
-    assert _audit(path)[-1] == (4, 7)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (4, 8)
     assert _rows(path, "SELECT * FROM regeneration_set_aside") == []
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
@@ -1634,8 +1757,8 @@ def test_the_frozen_v5_fixture_migrates_to_format_6_keeping_every_ledger_row(
     before = ledger_dump(path)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
-    assert _audit(path)[-1] == (5, 7)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (5, 8)
     assert _rows(path, "SELECT * FROM field_effect_hold_steps") == []
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
@@ -1662,9 +1785,49 @@ def test_the_frozen_v6_fixture_migrates_to_format_7_keeping_every_ledger_row(
     before = ledger_dump(path)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
-    assert _audit(path)[-1] == (6, 7)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (6, 8)
     assert consent_counts(path)[-1] == (0, 0)
+    after = ledger_dump(path)
+    assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
+        t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
+    }
+    assert _not_byte_for_byte(path) == []
+    assert opens(path)
+
+
+# --- The real chain: format 7 to 8, values changed in Audiobookshelf ---------
+# (ADR-0085, Amendment 7)
+
+_V7 = _fixture(7)
+
+
+def test_the_frozen_v7_fixture_migrates_to_format_8_keeping_every_ledger_row(
+    tmp_path: Path,
+) -> None:
+    """The step adds the empty table of values changed in Audiobookshelf, its
+    key index and its append-only triggers, and changes no other ledger row:
+    a store from before the change has noticed none."""
+    step = ledger_migrations.LEDGER_MIGRATIONS[6]
+    assert (step.source, step.replaced) == (7, ())
+    assert ("table", "owner_library_edits") in step.created
+    assert ("index", "field_effect_no_changes_key") in step.created
+    path = _copy(tmp_path / "data", _V7)
+    before = ledger_dump(path)
+    assert "owner_library_edits" not in {
+        name for (name,) in _query(path, "SELECT name FROM sqlite_master")
+    }
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
+    assert _audit(path)[-1] == (7, 8)
+    assert _query(path, "SELECT count(*) FROM owner_library_edits") == [(0,)]
+    # The basis lookup's index, whose plan test_library_edit_plans.py pins on
+    # a fresh store, which open requires this one to match (#2394 review).
+    assert _query(
+        path,
+        "SELECT sql FROM sqlite_master WHERE name='field_effect_no_changes_key'",
+    ) == [(ledger_migrations.V8_FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,)]
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
         t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
