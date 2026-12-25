@@ -148,10 +148,6 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
-- The cold-start report counts each automatic decision once, under the latest
-  policy that decided the field, and gives the ones earlier policies left as a
-  separate number. After a policy change it counted both. Its format is now
-  `cold-start-report-v11` (#2342).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -1052,6 +1048,10 @@ brackets are GitHub issues.
   read-only workbench script runs the cold-start report, the work-route
   measurement and the Hardcover series sample over one folder of copies,
   saving each result in a new owner-only folder (#1875).
+- Tooling: the cold-start report counts one automatic decision per field of a
+  book, the latest policy's, and gives the number earlier policies left
+  separately. Until now a policy change made it count both. Its format is now
+  `cold-start-report-v11` (#2342).
 - **Clean rebuild required.** An audiobook asks AudioSilo only when neither
   Audible nor Audnexus has already matched its recording by running time;
   otherwise Sources shows AudioSilo as **Not needed**. Open Library gets one
