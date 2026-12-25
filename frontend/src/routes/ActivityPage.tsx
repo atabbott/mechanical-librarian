@@ -44,7 +44,7 @@ import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { activityPauseCopy } from '../reviewerPauses'
-import { activityLimitCopy, dailyLimitPill } from '../reviewerLimits'
+import { activityLimitCopy, dailyLimitPill, useHoldingLimits } from '../reviewerLimits'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -750,9 +750,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const writesHeld = enabled.length > 0 || !needsConsent
   // A reviewer task at its daily limit is said after a reviewer out of credit,
   // and not while writes are off, which is the owner's to change (#2773).
-  const reviewerLimit = writesHeld
-    ? activityLimitCopy(preparation?.reviewer_limits ?? [], new Date())
-    : null
+  const holdingLimits = useHoldingLimits(preparation?.reviewer_limits ?? [])
+  const reviewerLimit = writesHeld ? activityLimitCopy(holdingLimits, new Date()) : null
   // A lapse is stated once: by the write card while it is offering permission,
   // otherwise by the status paragraph, even beside a library that kept its
   // permission. The paragraph is not a live region, so until Settings settles

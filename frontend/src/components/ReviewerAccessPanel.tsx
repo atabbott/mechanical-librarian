@@ -24,7 +24,7 @@ import {
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
 import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
 import type { ReviewerPause } from '../reviewerPauses'
-import { dailyLimitParagraph, holdingLimits, settingsLimitLine } from '../reviewerLimits'
+import { dailyLimitParagraph, settingsLimitLine, useHoldingLimits } from '../reviewerLimits'
 import type { ReviewerLimit } from '../reviewerLimits'
 import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -579,7 +579,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
   const access = useReviewerAccess(http)
   const preparation = usePreparation().data
   const pauses = preparation?.reviewer_pauses ?? []
-  const limits = holdingLimits(preparation?.reviewer_limits ?? [], new Date())
+  const limits = useHoldingLimits(preparation?.reviewer_limits ?? [])
   const { query, labs: labsQuery, accessRetryTrigger } = access
   // Until both views are read, their loading line, failure and Reload share
   // one region, which holds focus while a Try again reads. Its key keeps

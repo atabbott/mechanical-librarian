@@ -3,8 +3,11 @@
 // pill, and the task's row in Settings → Reviewer. Every string is here, so a
 // change of wording is one edit. The cover detail's line is
 // `reviewerFailureCopy.daily_limit` in labels.ts, beside the other refusals.
+import { useEffect, useState } from 'react'
+
 import type { PreparationView } from './api/http'
 import { formatClock, formatDate, formatWhen } from './dates'
+import { timerDelay } from './providerThrottling'
 
 export type ReviewerLimit = PreparationView['reviewer_limits'][number]
 export type LimitedTask = ReviewerLimit['task']
@@ -27,15 +30,26 @@ export const dailyLimitParagraph = (limit: ReviewerLimit, now: Date) => {
     : `Mechanical Librarian reached its daily limit of ${count(limit.limit)} description suggestions at ${reached}. Books are prepared without them until ${resume}. Each suggestion left out is then asked for again.`
 }
 
-// The limits that still hold. The view was read earlier, so one whose
-// questions have resumed since is over, whatever the view says.
-export const holdingLimits = (limits: readonly ReviewerLimit[], now: Date) =>
-  limits.filter((limit) => limit.resumes_at * 1000 > now.getTime())
+/** The limits that still hold. The view was read earlier, so one whose questions have resumed since is over, and a page left open drops it then. */
+export const useHoldingLimits = (limits: readonly ReviewerLimit[]) => {
+  const [resumed, setResumed] = useState(0)
+  const now = new Date().getTime()
+  const holding = limits.filter((limit) => limit.resumes_at * 1000 > now)
+  const next = Math.min(...holding.map((limit) => limit.resumes_at * 1000))
+  useEffect(() => {
+    if (!Number.isFinite(next)) return
+    const timer = window.setTimeout(
+      () => setResumed((value) => value + 1),
+      timerDelay(next, Date.now()),
+    )
+    return () => window.clearTimeout(timer)
+  }, [next, resumed])
+  return holding
+}
 
 // Activity's status condition, after a reviewer out of credit. It sends the
 // owner nowhere: the limit lifts by itself.
-export const activityLimitCopy = (read: readonly ReviewerLimit[], now: Date) => {
-  const limits = holdingLimits(read, now)
+export const activityLimitCopy = (limits: readonly ReviewerLimit[], now: Date) => {
   const [only] = limits
   if (only === undefined) return null
   if (limits.length > 1)

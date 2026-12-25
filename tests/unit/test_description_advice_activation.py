@@ -3874,9 +3874,12 @@ def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
     repository.close()
 
 
-@pytest.mark.parametrize("refused_before_attempt", [False, True])
+@pytest.mark.parametrize(
+    ("reached_later", "recorded_after_midnight", "again"),
+    [(0, None, True), (1, None, False), (0, 59, True), (0, 60, False)],
+)
 def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
-    tmp_path, refused_before_attempt
+    tmp_path, reached_later, recorded_after_midnight, again
 ):
     """Criteria 3 and 4 (#2773): at the description limit the question is
     refused unsent, the case finishes with no advice, and it is not counted
@@ -3884,8 +3887,9 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     that failed from the first refusal on is asked again once, as a retry.
 
     DP1: the limit and the attempt read one clock here, as in production.
-    Negative control: an attempt that failed before the first refusal is not
-    asked again."""
+    One refused at the very end of the day is recorded just after midnight,
+    and is asked again too. Negative controls: an attempt that failed before
+    the first refusal, or a minute into the next day, is not asked again."""
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
@@ -3948,8 +3952,14 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
             "resumes_at": (day + 1) * 86_400,
         },
     )
-    if refused_before_attempt:
-        connection.execute("UPDATE reviewer_task_requests SET reached_at=?", (now + 1,))
+    connection.execute(
+        "UPDATE reviewer_task_requests SET reached_at=?", (now + reached_later,)
+    )
+    if recorded_after_midnight is not None:
+        connection.execute(
+            "UPDATE description_advice_attempts SET updated_at=? WHERE state='failed'",
+            ((day + 1) * 86_400 + recorded_after_midnight,),
+        )
 
     def pending() -> list[tuple[str, int]]:
         return connection.execute(
@@ -3962,7 +3972,7 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     assert pending() == []
     clock[0] = (day + 1) * 86_400
     assert limited.resume_after_daily_limits() is True
-    assert pending() == ([] if refused_before_attempt else [(fresh.review_case_id, 1)])
+    assert pending() == ([(fresh.review_case_id, 1)] if again else [])
     connection.execute("DELETE FROM description_preparation_pending")
     clock[0] = (day + 2) * 86_400
     assert limited.resume_after_daily_limits() is False

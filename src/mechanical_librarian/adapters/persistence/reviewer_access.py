@@ -424,7 +424,9 @@ class ReviewerAccessStore(ConnectionScoped):
         """After the UTC midnight that ends a day the description limit
         refused requests on, ask once more each current case whose
         description failed unavailable from when it was first refused to that
-        midnight, and record the day as resumed; whether a day was."""
+        midnight, and record the day as resumed; whether a day was. An
+        attempt is recorded just after its refusal, so one refused at the end
+        of the day may carry a time in the minute after it."""
 
         def resume() -> bool:
             transaction = self._transaction("resume_limited_descriptions")
@@ -446,7 +448,7 @@ class ReviewerAccessStore(ConnectionScoped):
                             "ON a.attempt_id=p.attempt_id "
                             "WHERE a.state='failed' AND a.failure='unavailable' "
                             "AND a.updated_at>=? AND a.updated_at<?",
-                            (reached_at, (day + 1) * 86_400),
+                            (reached_at, (day + 1) * 86_400 + 60),
                         )
                     )
                     self._paused(
