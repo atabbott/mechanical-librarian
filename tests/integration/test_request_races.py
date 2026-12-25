@@ -167,9 +167,7 @@ def _state(service: RaceService, tab: Tab) -> dict[str, object]:
     assert preparation is not None and not preparation.recovery_required
     return {
         "fields": fields,
-        # A choice made as its field's write is planned leaves "retrying" one
-        # too high (#2663), so it is not compared until that is fixed.
-        "waiting": {**consent["waiting"], "retrying": None},
+        "waiting": consent["waiting"],
         "consented": [
             entry["destination"]
             for capability in consent["capabilities"]
