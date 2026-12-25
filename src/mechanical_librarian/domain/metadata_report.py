@@ -4193,24 +4193,27 @@ def _unabridged_listing_admission(
     listed_authors: tuple[str, ...],
     work_identity: str,
     variant_excluded: bool,
+    dispatch_lineage: WorkDispatchLineage | None,
 ) -> WorkIdentityAdmission:
     """An audiobook's iTunes listing read without its closing " (Unabridged)".
 
-    The rest of the title and the complete authors must match exactly. The
-    listing's title claim keeps what the store sent, and the lineage records
-    the ending as ignored (ADR-0061 clause 9, #2640).
+    The rest of the title and the complete authors must match exactly, on a
+    dispatch the local title's own ladder can emit, as every replay requires.
+    The listing's title claim keeps what the store sent, and the lineage
+    records the ending as ignored (ADR-0061 clause 9, #2640).
     """
     bare = without_unabridged_suffix(listed_title)
     if bare is None:
         return WorkIdentityAdmission(False)
-    exact = admit_provider_work_identity(
+    exact = replay_provider_work_identity_admission(
         local_title=local_title,
         local_authors=local_authors,
         provider_title=bare,
         provider_authors=listed_authors,
         provider_work_identity=work_identity,
+        dispatch_lineage=dispatch_lineage,
         variant_excluded=variant_excluded,
-        allow_reordered_authors=True,
+        audiobook=True,
     )
     if not exact.admitted or exact.transformation is not None:
         return WorkIdentityAdmission(False)
@@ -4310,7 +4313,13 @@ def _work_identity_reading(
     )
     if not admission.admitted and audiobook and _store_listings((candidate,)):
         return _unabridged_listing_admission(
-            local_title, local_authors, title, authors, work_identity, variant_excluded
+            local_title,
+            local_authors,
+            title,
+            authors,
+            work_identity,
+            variant_excluded,
+            dispatch_lineage,
         )
     if (
         admission.transformation is not None

@@ -1139,6 +1139,28 @@ def test_only_an_audiobooks_store_listings_are_several_covers_of_one_book() -> N
     assert not _admits(_listed(_UNABRIDGED, 3, identity="hardcover-edition-3"))
 
 
+def test_an_unabridged_listing_needs_a_dispatch_the_local_title_can_emit() -> None:
+    """The ignored ending is replayed like any other admission: a dispatch the
+    local title's own ladder cannot emit admits nothing (#2640)."""
+    title, authors = "Ember Tide Protocol", ("Corin Halloway",)
+    listing = _listed(_UNABRIDGED, 2)
+    asked = WorkDispatchLineage.from_query(
+        work_query_ladder(title, authors, audiobook=True)[0]
+    )
+    unsupported = WorkDispatchLineage(
+        WorkDispatchRung.SUBTITLE_STRIPPED,
+        (WorkTitleTransformationFamily.SUBTITLE_SEGMENT,),
+    )
+
+    def admitted(lineage: WorkDispatchLineage) -> bool:
+        return d.provider_candidate_work_identity_admission(
+            listing, title, authors, lineage, audiobook=True
+        ).admitted
+
+    assert admitted(asked)
+    assert not admitted(unsupported)
+
+
 def test_two_productions_in_one_set_of_listings_are_refused() -> None:
     """A lane names one production, so the adapter never keeps two."""
     accented = _listed("Émber Tide Protocol", 1)
