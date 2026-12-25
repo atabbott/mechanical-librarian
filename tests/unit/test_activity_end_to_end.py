@@ -457,12 +457,16 @@ def test_a_qualified_automatic_no_change_is_recorded_by_normal_scheduling(
 
 # Activity's rows whose source is ledger (ADR-0108), by the identifier each
 # row carries: an owner decision's event, a write plan (its row is the plan's
-# group), a no-change row and an owner's authored description.
+# group), a no-change row, an owner's authored description and an owner's cover
+# choice. A choice the question check carried has no row of its own.
 _LEDGER_ROW_IDS = (
     "SELECT event_id FROM human_decision_events "
     "UNION ALL SELECT plan_id FROM field_effects "
     "UNION ALL SELECT event_id FROM field_effect_no_changes "
-    "UNION ALL SELECT decision_id FROM owner_authored_descriptions"
+    "UNION ALL SELECT decision_id FROM owner_authored_descriptions "
+    "UNION ALL SELECT selection.selection_id FROM owner_cover_selections selection "
+    "JOIN human_decisions decision ON decision.decision_id=selection.decision_id "
+    "WHERE decision.carried_from IS NULL"
 )
 
 

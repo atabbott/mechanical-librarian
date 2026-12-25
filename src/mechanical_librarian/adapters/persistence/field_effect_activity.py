@@ -192,6 +192,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     HUMAN_DECISION_EVENT_SCHEMA,
+    OWNER_COVER_EVENT_KINDS,
     OWNER_ENTRY_DESTINATIONS,
     VALUE_OUTCOMES,
     DecisionScope,
@@ -1361,6 +1362,14 @@ _COVER_SAFEGUARD_EVENT_TYPE = (
     "WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent',"
     "'no_action') THEN 'review' ELSE 'unknown' END"
 )
+# Not a recorded choice: Automatic's and the owner's each have their own arm.
+_COVER_SAFEGUARD_UNCHOSEN = (
+    "(event.kind<>'selected' OR NOT EXISTS (SELECT 1 FROM automatic_cover_selections "
+    "selection WHERE selection.decision_id=event.decision_id)) "
+    "AND (event.kind NOT IN ('selected','kept_incumbent','no_action') OR NOT EXISTS ("
+    "SELECT 1 FROM owner_cover_selections selection "
+    "WHERE selection.decision_id=event.decision_id))"
+)
 # A valid automatic preparation that asked no reviewer, which Activity leaves
 # out (#2320); it reads the consideration's report as ``report``.
 _COVER_SAFEGUARD_UNASKED = (
@@ -1472,10 +1481,17 @@ _ACTIVITY_SINGLE_KEYS = (
               JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
               JOIN review_cases review ON review.review_case_id=event.review_case_id
          LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
-             WHERE (event.kind<>'selected' OR NOT EXISTS (
-                   SELECT 1 FROM automatic_cover_selections selection
-                    WHERE selection.decision_id=event.decision_id))
+             WHERE {_COVER_SAFEGUARD_UNCHOSEN}
                AND NOT {_COVER_SAFEGUARD_UNASKED}""",
+    ),
+    (
+        "cover_safeguard",
+        """
+            SELECT selection.selection_id, decision.occurred_at,
+                   selection.selection_id, 'review'
+              FROM owner_cover_selections selection
+              JOIN human_decisions decision ON decision.decision_id=selection.decision_id
+             WHERE decision.carried_from IS NULL""",
     ),
     (
         "policy_transition",
@@ -1784,7 +1800,8 @@ def _field_effect_no_change_arm(
 
 
 def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
-    """Every cover consideration event an automatic selection does not own.
+    """Every cover consideration event but a recorded choice: Automatic's and
+    the owner's each have their own arm.
 
     An automatic preparation that asked no reviewer (no AI model connected,
     or an audiobook's covers) has no row: no advice was asked for, so a
@@ -1805,10 +1822,30 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
               JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
               JOIN review_cases review ON review.review_case_id=event.review_case_id
          LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
-             WHERE (event.kind<>'selected' OR NOT EXISTS (
-                   SELECT 1 FROM automatic_cover_selections selection
-                    WHERE selection.decision_id=event.decision_id))
+             WHERE {_COVER_SAFEGUARD_UNCHOSEN}
                AND NOT {_COVER_SAFEGUARD_UNASKED}{scope("cover_safeguard", "event.event_id", "AND")}"""
+
+
+def _owner_cover_choice_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every cover choice the owner made, from the ledger that keeps it, so it
+    has its row whether or not a regeneration took its comparison (#2649).
+
+    Like the answer it was recorded with, a choice the question check carried
+    has no row of its own, and once its case and report are gone the row reads
+    its work and title from the decision's copies and names no connection or
+    report (ADR-0108).
+    """
+    return f"""
+            SELECT selection.selection_id, {scalar["connection"]}, 'cover',
+                   COALESCE({scalar["library"]}, decision.library_name), decision.occurred_at, 'human', report.report_id,
+                   CASE decision.outcome WHEN 'accept' THEN 'selected' WHEN 'keep_current' THEN 'kept_incumbent' WHEN 'reject' THEN 'no_action' ELSE decision.outcome END,
+                   COALESCE({scalar["work_id"]}, decision.item_id), decision.document, 'review', COALESCE({scalar["title"]}, decision.display_title), NULL, 'cover_safeguard', NULL, decision.review_case_id, NULL, decision.decision_id, NULL, NULL,
+                   CASE WHEN json_valid(decision.document) THEN 1 ELSE 0 END, decision.display_authors, 0, 0
+              FROM owner_cover_selections selection
+              JOIN human_decisions decision ON decision.decision_id=selection.decision_id
+         LEFT JOIN review_cases review ON review.review_case_id=decision.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=review.report_id
+             WHERE decision.carried_from IS NULL{scope("cover_safeguard", "selection.selection_id", "AND")}"""
 
 
 def _policy_transition_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
@@ -1902,6 +1939,7 @@ _ACTIVITY_ARMS: tuple[Callable[[_ActivityArmScope, dict[str, str]], str], ...] =
     _cover_selection_arm,
     _field_effect_no_change_arm,
     _cover_safeguard_arm,
+    _owner_cover_choice_arm,
     _policy_transition_arm,
     _owner_link_arm,
     _identifier_import_arm,
@@ -5283,10 +5321,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _project_cover_safeguard(
         self, row: _ActivityRow, dependencies: _ActivityDependencies
     ) -> dict[str, object]:
+        if row.source_document is None:
+            return self._project_owner_cover_choice(row, dependencies)
         raw = row.raw
         with _persisted_source_checks():
-            if row.source_document is None:
-                raise FieldEffectError("persistence")
             consideration = json.loads(row.source_document)
             if type(consideration) is not dict:
                 raise FieldEffectError("persistence")
@@ -5350,6 +5388,30 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 raise FieldEffectError("persistence")
         durable = _shared_activity_record(row, dependencies.authored_records)
         durable["kind"] = raw["kind"]
+        return _finished_activity_event(row, durable)
+
+    def _project_owner_cover_choice(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        """One owner cover choice, checked against the decision it records."""
+        with _persisted_source_checks():
+            decision = HumanDecision.from_json(row.document)
+            if (
+                decision.to_json() != row.document
+                or row.event_id
+                != "cover_selection_"
+                + hashlib.sha256(row.document.encode("utf-8")).hexdigest()
+                or decision.decision_id != row.source_identity
+                or decision.review_case_id != row.source_parent_id
+                or decision.occurred_at != row.occurred_at
+                or decision.destination != "cover"
+                or decision.carried_from is not None
+                or OWNER_COVER_EVENT_KINDS.get(decision.outcome) != row.state
+                or (row.origin, row.projected_type) != ("human", "review")
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable["kind"] = row.state
         return _finished_activity_event(row, durable)
 
     def _project_policy_transition(
