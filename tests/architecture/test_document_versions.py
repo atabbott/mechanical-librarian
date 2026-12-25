@@ -354,6 +354,11 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "settled-library-report-v1",
     ),
     (
+        "scripts.owner_latency_probe",
+        "OWNER_LATENCY_REPORT_SCHEMA",
+        "owner-latency-report-v1",
+    ),
+    (
         "scripts.qualify_exact_artifact",
         "EXACT_ARTIFACT_EVIDENCE_SCHEMA",
         "exact-artifact-evidence-v4",
