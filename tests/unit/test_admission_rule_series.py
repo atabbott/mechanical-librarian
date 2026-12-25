@@ -58,7 +58,9 @@ from tests.unit.test_rich_metadata_preview import _automatic_series_preview
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 OPTION = "primary_narrative"
-_W9 = "target_work_applicability_unproved"
+_W9_REASONS = frozenset(
+    {"target_work_applicability_unproved", "target_work_contradicted"}
+)
 
 
 def _item(report: MetadataReport, item: str) -> MetadataReport:
@@ -99,6 +101,26 @@ def _unrelated() -> MetadataReport:
             "catalogue", "edition-1", "hardcover", current_title="Other title"
         )
     )
+
+
+def _untitled() -> MetadataReport:
+    """A record with no title: it neither proves nor contradicts the book."""
+    provider = _series_provider("catalogue", "edition-1", "hardcover")
+    provider = replace(
+        provider,
+        candidates=tuple(
+            replace(
+                candidate,
+                claims=tuple(
+                    claim
+                    for claim in candidate.claims
+                    if claim.kind is not ClaimKind.TITLE
+                ),
+            )
+            for candidate in provider.candidates
+        ),
+    )
+    return _automatic_series_report(provider)
 
 
 def _matching() -> MetadataReport:
@@ -230,16 +252,20 @@ def _replay(database: Path) -> series.SeriesProbe:
 def test_the_series_child_flags_what_the_product_refuses(tmp_path: Path) -> None:
     reports = {
         "unrelated": _unrelated(),
+        "untitled": _untitled(),
         "matching": _matching(),
         "competing": _competing(),
     }
     database, ordinals = _build(tmp_path, reports)
     probe = _replay(database)
     # The verdict is the checkout's own preview under an automatic series policy.
-    for name in ("unrelated", "matching"):
+    for name in ("unrelated", "untitled", "matching"):
         preview = _automatic_series_preview(reports[name], OPTION)
-        assert (ordinals[name] in probe.w9) is (preview.reason == _W9)
-    assert probe.w9 == {ordinals["unrelated"]: True}
+        assert (ordinals[name] in probe.w9) is (preview.reason in _W9_REASONS)
+    # #1311: another work's record is reported as contradicting the book, and
+    # accepting the identity match never lifts that; a record that neither
+    # proves nor contradicts it projects once the match accepts.
+    assert probe.w9 == {ordinals["unrelated"]: False, ordinals["untitled"]: True}
     assert (probe.a8, probe.a9) == (frozenset(), frozenset())
     # The competing case runs the series check with no single value: replayed,
     # never reached.
@@ -247,9 +273,9 @@ def test_the_series_child_flags_what_the_product_refuses(tmp_path: Path) -> None
         "series_conflicting_membership"
     )
     assert dict(probe.counts) == {
-        "replayed": 3,
+        "replayed": 4,
         "unreplayed": 0,
-        "reached": 2,
+        "reached": 3,
         "unreached_ask": 0,
         "unreached_earlier": 0,
         "unreached_no_candidate": 1,
@@ -422,7 +448,7 @@ def test_a_valued_target_under_a_fill_option_is_preserved_not_blocked(
     # namespace (RRN1).
     valued = _valued(_unrelated(), "Unrelated umbrella", "8")
     assert _automatic_series_preview(valued, OPTION).outcome == "no_op"
-    database, ordinals = _build(tmp_path, {"valued": valued, "empty": _unrelated()})
+    database, ordinals = _build(tmp_path, {"valued": valued, "empty": _untitled()})
     probe = _replay(database)
     assert probe.w9 == {ordinals["empty"]: True}
     assert probe.counts["reached"] == 1

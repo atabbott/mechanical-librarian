@@ -21,11 +21,14 @@ The source's ``_automatic_series_abstention`` is wrapped in the
 ``rich_metadata_preview`` namespace to see its ``candidate`` argument. A field
 is reached when that call ran with a candidate; only a reached field is
 attributed, by the reason ``_project`` returns:
-``target_work_applicability_unproved`` to W9, ``series_membership_incomplete``
-to A8, and ``series_provider_evidence_required`` or
-``series_provider_failure_*`` to A9. A W9 field is actionable when the same
-call, with ``provider_candidate_represents_target_series_work`` patched to
-accept in that namespace, projects the value.
+``target_work_applicability_unproved`` (and, from #1311,
+``target_work_contradicted``, never actionable) to W9,
+``series_membership_incomplete`` to A8, and
+``series_provider_evidence_required`` or ``series_provider_failure_*`` to A9.
+A W9 field is actionable when the same call, with
+``provider_candidate_represents_target_series_work`` patched to accept in that
+namespace (and in ``proven_record``'s, where the source has it), projects the
+value. The other #1311 refusals belong to no row.
 
 The child prints only counts and ordinals. The parent validates that shape,
 never prints, logs or embeds the child's stderr, and refuses any failure with
@@ -98,15 +101,21 @@ if any(not callable(getattr(R, name, None)) for name in names):
 project, retained, abstention = R._project, R._retained_claims, R._automatic_series_abstention
 predicate, admitted = (R.provider_candidate_represents_target_series_work,
                        R.admitted_audiobook_identity)
+# From #1311 an empty field's proof runs through `proven_record`; a source
+# before it has no such module.
+try:
+    from mechanical_librarian.domain import proven_record as proven
+except ImportError:
+    proven = None
 if tuple(inspect.signature(project).parameters) != PARAMETERS:
     raise SystemExit(4)
 seen = {"ran": False, "candidate": False}
 
 
-def observed(report, result, candidate, retained_claims):
+def observed(report, result, candidate, retained_claims, *rest):
     seen["ran"] = True
     seen["candidate"] = candidate is not None
-    return abstention(report, result, candidate, retained_claims)
+    return abstention(report, result, candidate, retained_claims, *rest)
 
 
 def accept(*_arguments, **_keywords):
@@ -173,11 +182,19 @@ for ordinal, (case_id, current) in enumerate(cases):
     reason = preview.reason
     if reason == "target_work_applicability_unproved":
         R.provider_candidate_represents_target_series_work = accept
+        if proven is not None:
+            proven.provider_candidate_represents_target_series_work = accept
         try:
             patched = project(*arguments)
         finally:
             R.provider_candidate_represents_target_series_work = predicate
+            if proven is not None:
+                proven.provider_candidate_represents_target_series_work = predicate
         flagged["W9"].append([ordinal, patched.outcome == "projected"])
+    elif reason == "target_work_contradicted":
+        # #1311 names a contradicted record before an unproved one; it is
+        # the same identity match, and accepting the predicate never lifts it.
+        flagged["W9"].append([ordinal, False])
     elif reason == "series_membership_incomplete":
         flagged["A8"].append(ordinal)
     elif isinstance(reason, str) and (

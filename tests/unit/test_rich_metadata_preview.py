@@ -851,11 +851,13 @@ def test_exact_multi_isbn_work_keeps_all_automatic_work_fields() -> None:
     ("identity", "expected_outcome", "expected_reason"),
     (
         ("applicable", "projected", None),
-        ("display_variant", "projected", None),
+        # #1311: an empty genres field now needs one proven record, so an
+        # uncontradicted record that does not prove the book no longer fills it.
+        ("display_variant", "abstain", "target_work_applicability_unproved"),
         ("inverted", "projected", None),
         ("malformed_display", "abstain", "target_work_contradicted"),
         ("contradictory", "abstain", "target_work_contradicted"),
-        ("unavailable", "projected", None),
+        ("unavailable", "abstain", "target_work_applicability_unproved"),
     ),
 )
 def test_automatic_genre_rejects_only_explicit_work_contradiction(
@@ -1430,9 +1432,7 @@ def test_nonintersecting_or_conflicting_isbns_remain_manual(
     )
 
 
-def test_series_refuses_selected_unproved_sources_without_changing_other_fields() -> (
-    None
-):
+def test_series_fills_beside_an_agreeing_unproved_source() -> None:
     catalogue = _target_work_candidate("catalogue", "edition-1", "work-1")
     search = _target_work_candidate("search", "edition-2", "work-1")
     unproved = _target_work_candidate("unproved", "edition-3", "work-1")
@@ -1447,21 +1447,16 @@ def test_series_refuses_selected_unproved_sources_without_changing_other_fields(
     )
 
     unproved_references = {claim.reference for claim in unproved.claims}
+    # #1311: an agreeing record that proves nothing no longer blocks the
+    # empty series field the two proven records fill, and an empty field's
+    # fill cites only its proven records, as a description already did.
     assert all(
         fields[field].outcome == "projected"
-        for field in ("description_fill", "tags", "genres")
-    )
-    assert (fields["series"].outcome, fields["series"].reason) == (
-        "abstain",
-        "target_work_applicability_unproved",
+        for field in ("description_fill", "tags", "genres", "series")
     )
     assert all(
         not (set(fields[field].source_evidence_references) & unproved_references)
-        for field in ("description_fill", "tags")
-    )
-    assert all(
-        set(fields[field].source_evidence_references) & unproved_references
-        for field in ("genres",)
+        for field in ("description_fill", "tags", "genres", "series")
     )
 
 
@@ -1536,7 +1531,8 @@ def test_unproved_work_blocks_automatic_work_scoped_fields(
     assert tags.alternatives
     assert fields["description_fill"].outcome == "abstain"
     assert fields["description_fill"].reason == "target_work_applicability_unproved"
-    assert fields["genres"].outcome == "projected"
+    # #1311: an empty genres field now needs one proven record too.
+    assert fields["genres"].outcome == "abstain"
     assert (fields["series"].outcome, fields["series"].reason) == (
         "abstain",
         "target_work_applicability_unproved",
@@ -1834,9 +1830,11 @@ def test_tags_off_precedes_absent_or_ambiguous_candidates() -> None:
 
 
 def test_list_fill_add_replace_and_no_ops_preserve_exact_order() -> None:
-    assert ("projected", ("Fantasy", "Epic")) == (
+    # #1311: these alternatives cite no record, so an empty genres field
+    # abstains; test_proven_record covers a proven fill and its order.
+    assert ("abstain", "target_work_applicability_unproved") == (
         _list_preview("genres", "fill_empty", None).outcome,
-        _list_preview("genres", "fill_empty", None).desired_value,
+        _list_preview("genres", "fill_empty", None).reason,
     )
     filled = _list_preview("genres", "fill_empty", ("Existing",))
     assert ("no_op", ("Existing",), "target_preserved") == (
@@ -1861,14 +1859,17 @@ def test_list_fill_add_replace_and_no_ops_preserve_exact_order() -> None:
     ),
     ids=("missing", "null", "empty"),
 )
-def test_genre_fill_empty_projects_each_supported_empty_target_state(
+def test_genre_fill_empty_reads_each_supported_empty_target_state(
     state,
 ) -> None:
+    # #1311: each empty state takes the one-proven-record rule; these
+    # alternatives cite no record, so each abstains. test_proven_record's
+    # test_one_proven_record_fills_each_empty_target_state projects them.
     preview = _list_preview("genres", "fill_empty", None, state=state)
-    assert (state.value, "projected", ("Fantasy", "Epic")) == (
+    assert (state.value, "abstain", "target_work_applicability_unproved") == (
         preview.target_state,
         preview.outcome,
-        preview.desired_value,
+        preview.reason,
     )
 
 

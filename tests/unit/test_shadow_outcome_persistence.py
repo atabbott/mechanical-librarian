@@ -2548,15 +2548,6 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
         ),
         providers=(_provider("catalogue", "edition-1", genre_claims),),
     )
-    genre_empty_report = _proposal_report(
-        fields=_fields(
-            genres=TargetField(
-                TargetDestination.GENRES,
-                TargetFieldState.EMPTY,
-            )
-        ),
-        providers=(_provider("catalogue", "edition-1", genre_claims),),
-    )
     work_report = _target_work_report(
         (
             (
@@ -2588,6 +2579,23 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
         providers=work_report.providers,
     )
     description_report = work_report
+    # #1311: an empty genre list fills only from a record proven to be this
+    # book, so the fill case reads the proven target-work record.
+    genre_empty_report = MetadataReport.create(
+        target=replace(
+            work_report.target,
+            fields=tuple(
+                TargetField(TargetDestination.GENRES, TargetFieldState.EMPTY)
+                if field.destination is TargetDestination.GENRES
+                else field
+                for field in work_report.target.fields
+            ),
+        ),
+        file=work_report.file,
+        local_claims=work_report.local_claims,
+        local_reasons=work_report.local_reasons,
+        providers=work_report.providers,
+    )
     subtitle_report = _bibliographic_report(
         current_title="Book",
         providers=(
@@ -2628,7 +2636,7 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
             "fill_empty",
             genre_empty_report,
             "genres",
-            {"kind": "list", "value": ["Fantasy", "Adventure"]},
+            {"kind": "list", "value": ["Mystery"]},
         ),
         (
             "genres",

@@ -948,6 +948,13 @@ brackets are GitHub issues.
   an audiobook's existing publication date, and an empty subtitle only one
   source offers. A value only one source suggests no longer asks while
   Automatic is on either (#2252).
+- **Derived regeneration required.** Automatic fills an empty series,
+  description or genre list when one source record proves the value is about
+  this book and none describes another work. A record that agrees but proves
+  nothing no longer stops the fill. Empty genres now need a proving record.
+  Four cases are left to you: one book's place in a series for a title naming
+  more than one book, a sample or part of a book, a translation or adaptation,
+  and a series named after an author (#1311).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

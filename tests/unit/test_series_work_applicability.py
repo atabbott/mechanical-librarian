@@ -175,9 +175,16 @@ def test_only_target_applicable_series_survives_without_changing_ask(option, ide
     if applicable:
         assert preview == ask
     else:
+        # #1311: an explicitly contradicting record reports the contradiction
+        # ahead of the missing proof; the outcome is unchanged.
+        reason = (
+            "target_work_contradicted"
+            if identity == "different_author"
+            else "target_work_applicability_unproved"
+        )
         assert (preview.outcome, preview.reason, preview.desired_value) == (
             "abstain",
-            "target_work_applicability_unproved",
+            reason,
             None,
         )
         assert preview.source_candidate_id is None
@@ -369,9 +376,63 @@ def test_isbn_series_identity_formatting_does_not_admit_unrelated_work(
     field = _automatic_series_preview(report, option)
     assert (field.outcome, field.reason, field.desired_value) == (
         "abstain",
-        "target_work_applicability_unproved",
+        _UNRELATED_WORK_REASON.get(
+            _identity_key(identity_fields), "target_work_applicability_unproved"
+        ),
         None,
     )
+
+
+# #1311 names the decisive refusal for these cases; each still abstains. An
+# explicitly contradicting record reports the contradiction, and a collection
+# title offered one book's position reports that, before the missing proof.
+def _identity_key(fields):
+    return tuple(sorted(fields.items()))
+
+
+_UNRELATED_WORK_REASON = {
+    _identity_key(fields): reason
+    for fields, reason in (
+        (
+            {
+                "target_title": "Synthetic work (Reading Order)",
+                "provider_author": "Other Author",
+            },
+            "target_work_contradicted",
+        ),
+        (
+            {"provider_title": "Synthetic work and Other stories"},
+            "target_work_contradicted",
+        ),
+        ({"provider_title": "Synthetic work II"}, "target_work_contradicted"),
+        (
+            {"target_title": "Synthetic work: An anthology"},
+            "series_position_in_collection",
+        ),
+        (
+            {"target_title": "Synthetic work (Reading Order) (Reading Order)"},
+            "target_work_contradicted",
+        ),
+        ({"target_author": "Author, T."}, "target_work_contradicted"),
+        ({"target_author": "Author, Target, Jr."}, "target_work_contradicted"),
+        (
+            {
+                "target_title": "Synthetic work: The complete journey",
+                "edition_title": "Synthetic work: The complete journey",
+                "provider_author": "Other Author",
+            },
+            "target_work_contradicted",
+        ),
+        (
+            {
+                "target_title": "Synthetic work (Reading Order)",
+                "target_author": ("Author, Target", "Second Author"),
+                "provider_author": ("Target Author", "Second Author"),
+            },
+            "target_work_contradicted",
+        ),
+    )
+}
 
 
 @pytest.mark.parametrize(

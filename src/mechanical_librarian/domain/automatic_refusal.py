@@ -26,6 +26,15 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "manifestation_verification_required": "The sources do not confirm this ISBN for this edition.",
         "description_quality_floor_not_met": "No source description meets the rules for choosing one for you.",
         "candidate_language_differs": "The value comes from a source in a different language from this book.",
+        "source_translation_or_adaptation": "The value comes from a source marked as a translation or an adaptation.",
+        "book_part_or_excerpt": "This book or the source is part of a book, such as a prologue, an excerpt or a sample.",
+        "series_position_in_collection": "The title names more than one book, so one book's place in a series is left to you.",
+        "series_author_grouping": "The series offered is named after an author, so it is left to you.",
+        # The sentences of the series lookup failures, for a description or a
+        # genre list that depends on the failed lookup (#1311).
+        "provider_failure_isbn": "An ISBN lookup did not return a usable answer.",
+        "provider_failure_work": "A title and author lookup did not return a usable answer.",
+        "provider_failure_asin": "An ASIN lookup did not return a usable answer.",
         "candidate_credit_prefixed": 'The proposed value starts with a credit label such as "Narrated by", so it is never written for you.',
         "candidate_strips_marks": "The proposed value drops accents from a name you already have, so it is never written for you.",
         "candidate_promotional_title": 'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',

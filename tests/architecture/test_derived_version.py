@@ -99,6 +99,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # longer stops its report, so a report an earlier build stored can hold
     # another answer (#2636).
     34: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2636),
+    # A manual revision: one proven record fills an empty series, description
+    # or genres field, and the refusals it adds decide those fields again
+    # (#1311).
+    35: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 1311),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

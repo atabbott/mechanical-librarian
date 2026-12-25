@@ -262,6 +262,28 @@ as a coverage failure. A failed or out-of-date lookup is retried under the
 [recovery rules](../operations/provider-recovery.md), and none is skipped
 silently. One lookup never blocks unrelated local evidence or another lookup.
 
+### Empty fields
+
+Automatic fills an empty series, description or genre list when one source
+record giving the value proves it is about this book and none describes
+another work. The proof is the work match or, for a record from a lookup by
+the book's own ISBN, the series rule of
+[ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md).
+A record that agrees but proves nothing neither helps nor blocks. A failed
+lookup the value depends on leaves the field to you, and so does:
+
+- one book's place in a series for a title naming several books ("Books 1-3")
+- a book or record named as a prologue, excerpt, sample or part
+- a record naming a translator or adapter, or calling itself a translation or
+  adaptation, even on an edition its ISBN proves
+- a record in a language other than the book's known one (an audiobook
+  description or genre list drops that record instead)
+- a single series holding an author's name
+
+Fixed words in titles, subtitles, edition statements and contributor roles
+mark a part, translation or collection, and one they do not name is not
+refused.
+
 ### Why nothing was chosen
 
 When Automatic chooses nothing for a field, it records the first reason that
@@ -403,7 +425,8 @@ A series source must describe this work: a complete ordered author match, an
 exact edition title, or a one-step parenthesised series name that the same
 proposal states
 ([ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md)).
-Every proposal from a lookup by the book's own ISBN must qualify.
+Every proposal from a lookup by the book's own ISBN must qualify, except for
+an empty field offered one series ([Empty fields](#empty-fields)).
 
 Audiobook series Add keeps current memberships. Replacing the complete set is a
 separate option and refuses conflicting series numbers.
@@ -439,7 +462,9 @@ script disagreements stay your choice. No language is inferred.
 ## Description
 
 Ebook `safe_plain_text` fills an empty description from one source record tied
-to this exact work. A local or embedded description can be inspected but never
+to this exact work, whose text the description adviser also reads
+([Empty fields](#empty-fields)). A local or embedded description can be
+inspected but never
 fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. When
@@ -465,10 +490,12 @@ description of praise is kept.
 ## Genres and tags
 
 Genres and tags copy one complete, ordered list from a source tied to this
-work, with nothing added or renamed. For an automatic genre fill, creator names
-that differ only in a fixed set of display forms count as no contradiction.
-They do not prove the same work. When real alternatives compete, Automatic
-abstains. Under `fill_empty`, genres already set are kept.
+work, with nothing added or renamed. Filling empty genres needs a record that
+proves the list is about this book ([Empty fields](#empty-fields)). Changing
+genres already set needs only no contradiction, and creator names that differ
+only in a fixed set of display forms count as none. They do not prove the same
+work. When real alternatives compete, Automatic abstains. Under `fill_empty`,
+genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
