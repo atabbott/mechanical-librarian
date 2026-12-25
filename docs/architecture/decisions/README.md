@@ -49,7 +49,7 @@ status line that says who accepted it and when.
 | [0036](0036-qualified-decision-only-automatic-policy.md) | accepted | Qualify decision-only automatic policy defaults |
 | [0037](0037-origin-neutral-guarded-field-effects.md) | accepted; amended by 0085 | Use one guarded field-effect boundary for every origin |
 | [0038](0038-bounded-single-container-operations.md) | accepted; partly superseded by 0072 | Bound operational evidence inside the container |
-| [0039](0039-continuous-guarded-application.md) | accepted; amended by 0085 and 0108; #2184 amendment accepted 2026-12-14; amendment accepted 2026-12-24 | Apply guarded changes continuously without target CAS |
+| [0039](0039-continuous-guarded-application.md) | accepted; amended by 0085 and 0108; #2184 amendment accepted 2026-12-14; amendment accepted 2026-12-24; #2772 amendment accepted 2026-12-25 | Apply guarded changes continuously without target CAS |
 | [0040](0040-source-only-contributor-workbench.md) | accepted; partly superseded by 0050 | Separate the runtime launcher from the contributor workbench |
 | [0041](0041-contract-contained-reviewer-kernel.md) | accepted; partly superseded by 0045, 0050, 0062 and 0109 | Contract the contained-reviewer kernel |
 | [0042](0042-compose-authenticated-browser-operations.md) | accepted | Compose authenticated browser operations before transport |

@@ -7,7 +7,7 @@ admission carries a work's active hold to its successor case, and its
 Amendment 1 has every owner answer but a withdrawal set a hold.
 Issue #1370 amends consent across an owner's policy activation: see
 [Consent across policy activation](#consent-across-policy-activation).
-Issue #2184 amends consent across upgrades: see
+Issue #2184 amends consent across upgrades, and #2772 adds its item 5: see
 [Consent across upgrades](#consent-across-upgrades).
 Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
@@ -211,6 +211,13 @@ Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 4. Each ledger format records its destination set and envelope schema, and
    the ledger pin covers them, so a build that changes either ships a
    migration and therefore a run.
+5. A consent names one action, `apply_field`. It covers setting a field and
+   the owner clearing one ([ADR-0105](0105-going-back-after-a-write.md)). A
+   build that adds another kind of write to a destination, such as emptying
+   a field without the owner's own answer, asks the owner for consent to
+   that kind before its first write. An upgrade run never grants it, unlike
+   a destination the build adds (point 2). Writes already consented to go on
+   meanwhile. Accepted by the owner on 2026-12-25 (#2772).
 
 This replaces, for later builds, the lapse ADR-0071 describes when a
 destination is added.
