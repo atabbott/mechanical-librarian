@@ -197,11 +197,15 @@ def test_a_title_plan_in_flight_defers_only_the_subtitle_it_names() -> None:
 
 
 def _waiting(
-    connection: sqlite3.Connection, name: str, outcomes: dict[str, str]
+    connection: sqlite3.Connection,
+    name: str,
+    outcomes: dict[str, str],
+    reopened: dict[str, str] | None = None,
 ) -> str:
     """Publish a case of book `name` in `Books`, with an answer of each field
     named in `outcomes` given on an earlier case and that outcome there. The
-    answers' ids run opposite to the cases'."""
+    answers' ids run opposite to the cases'. Given `reopened`, the case is on
+    episode 1, with those outcomes there."""
     book = ("home", "Books", name)
     case = "review_case_" + name * 64
     connection.execute(
@@ -214,7 +218,11 @@ def _waiting(
         "VALUES(?,?,?,'proposals','report',?,1,'admitted')",
         (*book, case),
     )
-    for index, (destination, outcome) in enumerate(outcomes.items()):
+    if reopened is not None:
+        connection.execute("INSERT INTO review_case_episodes VALUES(?,1,1)", (case,))
+    recorded = [(0, field, outcome) for field, outcome in outcomes.items()]
+    recorded += [(1, field, outcome) for field, outcome in (reopened or {}).items()]
+    for index, destination in enumerate(dict.fromkeys(row[1] for row in recorded)):
         answer = "human_decision_" + f"{15 - int(name, 16):x}{index}" * 32
         connection.execute(
             "INSERT INTO owner_field_answers(connection_name,library_name,item_id,"
@@ -223,9 +231,13 @@ def _waiting(
             "(SELECT count(*)+1 FROM owner_field_answers),'accept','null',1,?,0,1)",
             (*book, destination, answer, "review_case_" + "0" * 64),
         )
-        connection.execute(
-            "INSERT INTO carry_outcomes VALUES(?,?,0,?,?,?,?,?,NULL,1,1)",
-            (answer, case, *book, destination, outcome),
+        connection.executemany(
+            "INSERT INTO carry_outcomes VALUES(?,?,?,?,?,?,?,?,NULL,1,1)",
+            [
+                (answer, case, episode, *book, field, outcome)
+                for episode, field, outcome in recorded
+                if field == destination
+            ],
         )
     return case
 
@@ -264,8 +276,16 @@ def test_waiting_cases_are_listed_once_each_in_case_order() -> None:
     )
     _waiting(connection, "d", {"title": "asked_again"})
     middle = _waiting(connection, "b", {"title": "resume_pending"})
+    # On a case's second episode an outcome still waits, whichever episode it
+    # was recorded on, until the answer has a final one on the second.
+    _waiting(connection, "1", {"title": "asked_again"}, {})
+    earlier = _waiting(connection, "2", {"title": "deferred"}, {})
+    _waiting(connection, "3", {"title": "deferred"}, {"title": "asked_again"})
+    present = _waiting(connection, "4", {}, {"title": "deferred"})
     for library in (None, ("home", "Books")):
         assert retry_cases(connection, library, provisional_only=True) == (
+            earlier,
+            present,
             first,
             middle,
             last,
