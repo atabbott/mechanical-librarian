@@ -21,7 +21,7 @@ from mechanical_librarian.domain.metadata_policy import (
 
 
 class _PreviewRepository:
-    def capture_policy_preview(self, libraries, limit):
+    def capture_policy_preview(self, libraries, limit, drafts=()):
         import json
 
         if hasattr(self, "metadata_policy_preview_baseline"):

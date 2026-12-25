@@ -62,15 +62,18 @@ from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.integration.test_cover_choice_carry import (
-    _attention,
     _choose,
-    _read_again,
     _without,
+)
+from tests.integration.test_cover_rules_activation import (
+    _attention,
+    _read_again,
+    _selections,
+    _service,
 )
 from tests.integration.test_cover_rules_activation import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_cover_rules_activation import _selections, _service
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
