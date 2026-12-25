@@ -37,7 +37,7 @@ once. The word says nothing else
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v5`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v6`:
 readiness, aggregate counts, bounded stage timing and typed incidents. The
 counts cover every incident, including any past the 64 listed, and
 `summary.needs_owner` follows the same rule as `/health/owner`. An

@@ -137,6 +137,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # AZW3 and MOBI ebooks are read from their own header (#751;
     # metadata-report-v91).
     46: ("b1a53dd99a5655d0d6c4a71672d7259133a385303391f76cb35750d014e522ff", 751),
+    # An audiobook in more than one file that could not be read in time has its
+    # own failure reason (#2597).
+    47: ("5f1271fa2bcb0165b3a31f2b527c54e5744410e302c553a203d3a90b92993b28", 2597),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

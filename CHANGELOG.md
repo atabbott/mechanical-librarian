@@ -1367,6 +1367,14 @@ brackets are GitHub issues.
   "The file is too complex for Mechanical Librarian to read." with the advice
   to replace the file. It now reads "Preparation stopped before the review
   was ready." and says to scan the library again (#2573).
+- **Derived regeneration required.** An audiobook in more than one file whose
+  files cannot be read within ten minutes now says "Audiobook took too long to
+  read", and asks you to check their storage and how busy the machine is. It
+  used to say the audiobook had too many files, audio or tag text (#2597).
+- [Deployment](docs/operations/deployment.md#resource-limits) now gives the
+  least machine: 1 GiB of memory and half a processor core, with 2 GiB and one
+  core recommended. It also gives the storage speed an audiobook in more than
+  one file needs (#2597).
 - An open page now shows that a book's preparation ended with its report, as
   when no source matched it, even if the read that follows the save fails.
   Before, the page showed the old state until the next Library update or

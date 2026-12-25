@@ -9856,7 +9856,7 @@
             "title": "Query"
           },
           "schema_version": {
-            "const": "review-library-v13",
+            "const": "review-library-v14",
             "title": "Schema Version",
             "type": "string"
           }
@@ -10895,6 +10895,7 @@
                   "unreadable_media",
                   "parser_refused",
                   "multi_file_budget_exceeded",
+                  "multi_file_time_exceeded",
                   "missing_required_input",
                   "malformed_retained_data",
                   "internal_failure",
@@ -13029,6 +13030,7 @@
               "unreadable_media",
               "parser_refused",
               "multi_file_budget_exceeded",
+              "multi_file_time_exceeded",
               "missing_required_input",
               "malformed_retained_data",
               "internal_failure",
