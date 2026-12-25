@@ -34,6 +34,7 @@ __all__ = [
     "ReviewPipelineClaimContention",
     "ReviewPipelineDraining",
     "ReviewSuccessorAwaitingDiscovery",
+    "ReviewSuccessorAwaitingTarget",
     "ReviewSuccessorHeld",
     "ReviewPipelineError",
     "ReviewPipelineGuardContention",
@@ -174,6 +175,17 @@ class ReviewSuccessorAwaitingDiscovery(ReviewSuccessorHeld):
 
     def __init__(self) -> None:
         super().__init__("discovering")
+
+
+class ReviewSuccessorAwaitingTarget(ReviewSuccessorHeld):
+    """A staged successor's target connection is paused (#2336).
+
+    A paused connection returns claimed work to the stage it reached, so the
+    successor waits for that connection to answer again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("paused")
 
 
 def _log_claim_contention() -> None:
@@ -776,6 +788,7 @@ class ReviewPipelineRepository(Protocol):
     def provider_retry_work_id(self, report_id: str) -> str: ...
     def provider_retry_complete(self, report_id: str) -> bool: ...
     def provider_retry_awaits_discovery(self, work_id: str) -> bool: ...
+    def provider_retry_awaits_target(self, work_id: str) -> bool: ...
     def completed_provider_retry_successor(
         self, source_report_id: str
     ) -> str | None: ...
@@ -1496,9 +1509,10 @@ class ReviewPreparationPipeline:
         unclaimed, or claim the staged work itself, since the ordinary claim
         takes it in discovery order. Neither is a failure: the work is claimed
         again here, or the other lane is waited for while it settles the work
-        (#2301). Raises ``ReviewSuccessorHeld`` when claims stop first, or
-        while the scan it joined is still being discovered, so the staged
-        work is left for a later attempt.
+        (#2301). Raises ``ReviewSuccessorHeld`` when claims stop first, while
+        the scan it joined is still being discovered, or while its target
+        connection is paused (#2336), so the staged work is left for a later
+        attempt.
         """
         if not callable(heartbeat):
             raise ReviewPipelineError("state")
@@ -1561,6 +1575,10 @@ class ReviewPreparationPipeline:
                     heartbeat()
                 if repository.provider_retry_complete(report_id):
                     return True
+                if repository.provider_retry_awaits_target(work_id):
+                    # The guard put the claim back; the next would go the same
+                    # way until the connection answers.
+                    raise ReviewSuccessorAwaitingTarget()
         except Exception as error:
             owned = self._owned()
             if owned is not None and not self._owner_requires_recovery():

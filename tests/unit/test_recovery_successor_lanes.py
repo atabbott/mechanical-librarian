@@ -30,6 +30,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineDraining,
     ReviewPreparationPipeline,
     ReviewSuccessorAwaitingDiscovery,
+    ReviewSuccessorAwaitingTarget,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -439,3 +440,41 @@ def test_successor_is_held_while_the_scan_it_joined_is_discovered(
         assert staged.package_is_successor()
     finally:
         staged.owner.close()
+
+
+@pytest.mark.parametrize("paused", ("before", "during"))
+def test_successor_is_held_while_its_target_connection_is_paused(
+    staged: _Staged, paused: str
+) -> None:
+    # The provider answered and the staged work is only waiting for the
+    # library server, so a pause is a hold, not a failed retry (#2336).
+    recovery = staged.pipeline_for(staged.successor, 30)
+    if paused == "before":
+        recovery.hold_connection("primary", "unavailable")
+    else:
+        # The pause lands after the provider stage and before the next one.
+        staged.on_providers.append(
+            lambda: recovery.hold_connection("primary", "unavailable")
+        )
+
+    with pytest.raises(ReviewSuccessorAwaitingTarget):
+        recovery.run_recovery_successor(staged.successor.report_id)
+    assert not recovery.owned_claims
+    assert staged.successor.report_id not in staged.proposals
+    assert not staged.package_is_successor()
+
+    # The connection answers again: a later attempt finishes the staged work.
+    staged.on_providers.clear()
+    repository = staged.open()
+    try:
+        condition = repository.begin_target_connection_check("primary", 31)
+        assert condition is not None
+        assert repository.finish_target_connection_check(
+            "primary", condition.epoch, None, 32
+        )
+    finally:
+        repository.close()
+    later = staged.pipeline_for(staged.successor, 33)
+    assert later.run_recovery_successor(staged.successor.report_id)
+    assert staged.proposals.count(staged.successor.report_id) == 1
+    assert staged.package_is_successor()

@@ -2605,7 +2605,7 @@ def test_actual_successor_runner_retains_one_accounted_settlement(
     store.close()
 
 
-@pytest.mark.parametrize("held", ("draining", "discovering"))
+@pytest.mark.parametrize("held", ("draining", "discovering", "paused"))
 def test_held_successor_holds_the_member_for_a_later_attempt(
     retry: _Retry,
     tmp_path: Path,
@@ -2614,7 +2614,8 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
 ) -> None:
     """A successor that cannot run yet is held, never failed (#2301).
 
-    Claims stop before it runs, or the scan it joined is still discovered.
+    Claims stop before it runs, the scan it joined is still discovered, or
+    its target connection is paused (#2336).
     """
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
@@ -2628,6 +2629,7 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineDraining,
         ReviewSuccessorAwaitingDiscovery,
+        ReviewSuccessorAwaitingTarget,
     )
 
     observation = replace(
@@ -2682,6 +2684,8 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
         def run_recovery_successor(self, *_args: object) -> bool:
             if held == "draining":
                 raise ReviewPipelineDraining()
+            if held == "paused":
+                raise ReviewSuccessorAwaitingTarget()
             raise ReviewSuccessorAwaitingDiscovery()
 
     activation = ProviderRecoveryActivation(

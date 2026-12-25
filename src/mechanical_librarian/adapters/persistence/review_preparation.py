@@ -1487,12 +1487,28 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
     @local_operation
     def provider_retry_awaits_discovery(self, work_id: str) -> bool:
         """Whether queued work waits on its scan's discovery to be claimable."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+            "AND s.state IN ('queued','discovering')",
+        )
+
+    @local_operation
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        """Whether queued work waits on its paused target connection (#2336)."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_connection_conditions c "
+            "ON c.connection_name=w.connection_name "
+            "AND c.state IN ('paused','checking')",
+        )
+
+    def _queued_retry_waits(self, work_id: str, waits_on: str) -> bool:
+        """Whether `waits_on`, one of the joins above, finds the queued work."""
         try:
             row = self._connection.execute(
-                "SELECT 1 FROM review_preparation_work w "
-                "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
-                "WHERE w.work_id=? AND w.state='queued' "
-                "AND s.state IN ('queued','discovering')",
+                f"SELECT 1 FROM review_preparation_work w {waits_on} "
+                "WHERE w.work_id=? AND w.state='queued'",
                 (work_id,),
             ).fetchone()
         except sqlite3.Error as error:
