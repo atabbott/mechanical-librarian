@@ -493,6 +493,25 @@ omnibus or cross-media conflicts stay unresolved. A spoken ISBN is audio
 evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
+An empty ebook ISBN has a second rule. It takes the ISBN the file itself
+states when a source record for the same book states it too. The same holds
+when the file states it in both its package details and copyright page. The
+ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
+The file must never label it print, hardcover or paperback, or label it
+unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
+must not state it for another format, such as an audiobook or Kindle. The rule
+takes no ISBN when the back of the book states a different ISBN, or names any
+format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
+digits not starting 978 or 979. No source record carrying it may belong to another book, or go
+unchecked because this work lacks a title or a complete author list. The rule
+never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
+does not write these
+fills until you have checked a
+[private random sample](../operations/owner-labels.md#file-stated-isbns) of
+about 40 of them and a
+[qualification record](rich-metadata-qualification.md#separate-records) is
+added. Until then the field needs you, and the page says why.
+
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
 ISBN is not publisher-verified. Evidence also lists identifiers that do not
