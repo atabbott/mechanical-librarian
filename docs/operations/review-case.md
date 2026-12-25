@@ -116,7 +116,8 @@ refused as a command, never planned, and stale on an ebook case
 Library, Attention and case detail share one closed field classification:
 
 - `needs_attention` and `manual_fallback` are the only states that join
-  Attention and that Next visits. An automatic abstention is `manual_fallback`.
+  Attention and that Next visits. An automatic abstention is `manual_fallback`,
+  unless an [offer rule](proposal-set.md#evaluation-rules) answers it.
 - `automatic_recorded` stays inspectable and editable but is not owner work.
 - `human_recorded` is a recorded owner decision or a pin in force. A pinned
   field whose library value changed is `needs_attention` until the owner pins
@@ -124,9 +125,10 @@ Library, Attention and case detail share one closed field classification:
   is not yet written leaves the field as its decision reads.
 - `unsupported` explains the missing capability without offering an empty
   value.
-- `owner_choosable` is an editable settled fill that is neither queued nor
-  counted, such as a tag or ASIN fill under Ask me, or a recording's narrators
-  outside "Authors and narrators: Ask me".
+- `owner_choosable` is an editable field that is neither queued nor counted,
+  such as a tag or ASIN fill under Ask me, a recording's narrators outside
+  "Authors and narrators: Ask me", or a choice an offer rule names, such as an
+  audiobook ASIN a source confirms beside another offered ASIN.
 
 The list and both counts always agree.
 
