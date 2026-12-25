@@ -158,8 +158,9 @@ brackets are GitHub issues.
 - When Open Library or Google Books limits requests and names a time to come
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
-  the next try came after 2 to 24 hours whatever the source asked. Google
-  Books' burst and daily limits keep their own fixed waits (#2442).
+  the next try came after 2 to 24 hours whatever the source asked. Find this
+  book now gives that time as when to search again. Google Books' burst and
+  daily limits keep their own fixed waits (#2442).
 - A field left to you now says why in five more cases, such as "No source
   value meets the rules for choosing one for you.", instead of "No value was
   chosen for you, and no more specific reason is known." A cover, and a title,
