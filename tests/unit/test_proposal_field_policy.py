@@ -1463,6 +1463,47 @@ def test_provider_subtitle_and_asin_require_exact_ebook_applicability(
     ) == result.outcome
 
 
+@pytest.mark.parametrize(
+    ("current", "outcome"),
+    (
+        ("B00-BAD", ProposalOutcome.PROPOSE_CHANGE),
+        ("B0000000AA", ProposalOutcome.UNRESOLVED_CHOICE),
+    ),
+    ids=("not_an_asin", "another_asin"),
+)
+def test_an_ebook_asin_that_is_not_one_is_offered_its_replacement(
+    current: str, outcome: ProposalOutcome
+) -> None:
+    """Only an invalid ASIN takes the empty path's evidence (#2429)."""
+    claim = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.ASIN,
+        "B012345678",
+        scope=ClaimScope.EDITION,
+        applicability="ebook",
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    asin=TargetField(
+                        TargetDestination.ASIN, TargetFieldState.VALUE, current
+                    )
+                ),
+                providers=(_provider("catalogue", "edition-1", (claim,)),),
+            )
+        ),
+        TargetDestination.ASIN,
+    )
+    assert outcome == result.outcome
+    (alternative,) = result.alternatives
+    assert ("B012345678", ProposalAssessment.REPLACES_TARGET) == (
+        alternative.value.value,
+        alternative.assessment,
+    )
+
+
 _MATCHING_DESCRIPTION = "A complete description " + "x" * 700
 _DIFFERING_DESCRIPTION = "A different description " + "y" * 700
 
@@ -2291,6 +2332,93 @@ def test_a_file_isbn_never_replaces_a_current_isbn(case):
     result = _file_stated_isbn_result(file_stated_isbn_report(case, populated=True))
 
     assert not {"file_stated_isbn", "file_page_isbn"} & set(result.reasons)
+
+
+# A current ISBN that is not a valid one: too short, a wrong check digit, and
+# thirteen digits outside 978 and 979 (#2429, #2452).
+_NOT_AN_ISBN = ("12345", "9780306406158", "1234567890128")
+
+
+@pytest.mark.parametrize("current", _NOT_AN_ISBN)
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    (("source", "file_stated_isbn"), ("page", "file_page_isbn")),
+)
+def test_a_file_isbn_replaces_a_current_isbn_that_is_not_valid(case, reason, current):
+    """The empty path's evidence offers a replacement for an invalid ISBN (#2429)."""
+    result = _file_stated_isbn_result(file_stated_isbn_report(case, current=current))
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert (reason,) == result.reasons
+    (alternative,) = result.alternatives
+    assert FILE_STATED_ISBN == alternative.value.value
+    assert ProposalAssessment.REPLACES_TARGET is alternative.assessment
+    assert alternative.alternative_id == result.selected_alternative_id
+
+
+@pytest.mark.parametrize("current", _NOT_AN_ISBN)
+def test_a_verified_isbn_replaces_a_current_isbn_that_is_not_valid(current):
+    supported = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.ISBN,
+        "9780306406157",
+        scope=ClaimScope.EDITION,
+        applicability="ebook",
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    isbn=TargetField(
+                        TargetDestination.ISBN, TargetFieldState.VALUE, current
+                    )
+                ),
+                local_claims=(_explicit_local_ebook_isbn(),),
+                providers=(_provider("catalogue", "edition-1", (supported,)),),
+                covers=(_exact_edition_cover(),),
+            )
+        ),
+        TargetDestination.ISBN,
+    )
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert ("verified_manifestation_isbn",) == result.reasons
+    (alternative,) = result.alternatives
+    assert "9780306406157" == alternative.value.value
+    assert ProposalAssessment.REPLACES_TARGET is alternative.assessment
+
+
+@pytest.mark.parametrize("current", _NOT_AN_ISBN)
+def test_a_current_isbn_that_is_not_valid_defers_without_evidence(current):
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    isbn=TargetField(
+                        TargetDestination.ISBN, TargetFieldState.VALUE, current
+                    )
+                )
+            )
+        ),
+        TargetDestination.ISBN,
+    )
+
+    assert (ProposalOutcome.DEFER, ("no_positive_preservation_evidence",), ()) == (
+        result.outcome,
+        result.reasons,
+        result.alternatives,
+    )
+
+
+def test_a_file_isbn_without_both_witnesses_still_leaves_an_invalid_isbn_to_the_owner():
+    result = _file_stated_isbn_result(
+        file_stated_isbn_report("single", current="12345")
+    )
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+    assert ("manifestation_verification_required",) == result.reasons
+    assert result.selected_alternative_id is None
 
 
 _RETAINED_DIGEST = "e" * 64

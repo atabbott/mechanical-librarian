@@ -77,6 +77,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueKind,
     case_series_names,
     level_evidence,
+    malformed_identifier,
     ordinary_provider_description_source_is_safe,
     provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
@@ -691,7 +692,9 @@ def _unprojectable_preview(
         return RichFieldPreview(
             field, option, target.state.value, current, "abstain", None, "policy_off"
         )
-    if target.state is TargetFieldState.VALUE and (
+    # A current ISBN or ASIN that is not a valid one is never kept as if it
+    # were: the empty path's evidence may replace it (#2429).
+    if target.state is TargetFieldState.VALUE and not malformed_identifier(target) and (
         (field == "subtitle" and option != "replace_descriptive")
         or (
             field == "isbn_form"
@@ -1821,7 +1824,9 @@ def _isbn(
     result: ProposalResult,
     report: MetadataReport,
 ) -> RichFieldPreview:
-    if target.state in _EMPTY and result.reasons not in _ELECTED_ISBN_REASONS:
+    if (
+        target.state in _EMPTY or malformed_identifier(target)
+    ) and result.reasons not in _ELECTED_ISBN_REASONS:
         return _abstain(
             field,
             option,

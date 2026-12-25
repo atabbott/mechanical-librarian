@@ -3030,7 +3030,14 @@ def test_every_supported_shape_plans_and_no_ops_do_not_mutate(
 )
 @pytest.mark.parametrize(
     "destination",
-    ("title", "isbn", "audiobook_title", "file_stated_isbn", "file_page_isbn"),
+    (
+        "title",
+        "isbn",
+        "audiobook_title",
+        "file_stated_isbn",
+        "file_page_isbn",
+        "malformed_isbn",
+    ),
 )
 def test_isbn_uses_persisted_guarded_effect_authority(
     effects: _EffectEnvironment,
@@ -3042,6 +3049,7 @@ def test_isbn_uses_persisted_guarded_effect_authority(
     from tests.support.proposal_evidence import _image_unavailable_isbn_report
 
     audiobook_title = destination == "audiobook_title"
+    current: str | None = None
     if audiobook_title:
         from mechanical_librarian.domain.metadata_report import (
             TargetDestination,
@@ -3084,13 +3092,15 @@ def test_isbn_uses_persisted_guarded_effect_authority(
             selected_options={"isbn_form": "prefer_isbn13"},
         )
         effects.repository.persist_shadow_outcome(case_id, 4)
-    elif destination in {"file_stated_isbn", "file_page_isbn"}:
+    elif destination in {"file_stated_isbn", "file_page_isbn", "malformed_isbn"}:
         # A file-stated ISBN is written once its own record exists, through
-        # the same guarded path and the unchanged write authority (#2253).
+        # the same guarded path and the unchanged write authority (#2253),
+        # and so is its replacement of a current ISBN that is not valid,
+        # over the stored text as the pre-value (#2429).
         from mechanical_librarian.domain import rich_metadata_qualification
         from tests.support.proposal_evidence import file_stated_isbn_report
 
-        case = "source" if destination == "file_stated_isbn" else "page"
+        case = "page" if destination == "file_page_isbn" else "source"
         monkeypatch.setattr(
             rich_metadata_qualification,
             "FILE_STATED_ISBN_QUALIFICATION_SHA256"
@@ -3098,10 +3108,17 @@ def test_isbn_uses_persisted_guarded_effect_authority(
             else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
             "7" * 64,
         )
+        if destination == "malformed_isbn":
+            monkeypatch.setattr(
+                rich_metadata_qualification,
+                "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
+                "8" * 64,
+            )
+            current = "12345"
         destination = "isbn"
         case_id, _ = publish_audiobook_preview(
             effects.repository,
-            file_stated_isbn_report(case),
+            file_stated_isbn_report(case, current=current),
             ("isbn_form",),
             selected_options={"isbn_form": "prefer_isbn13"},
         )
@@ -3119,6 +3136,8 @@ def test_isbn_uses_persisted_guarded_effect_authority(
     decision = AutomaticDecision.from_json(document)
     authority = PersistedFieldEffectAuthority(effects.repository)
     snapshot = authority.resolve(decision)
+    if current is not None:
+        assert current == snapshot.pre_value
     service = effects.persisted_service(effects.repository, effects.target, authority)
     with pytest.raises(GuardedApplicationError, match="consent"):
         service.plan(

@@ -134,6 +134,10 @@ describe('policy impact projections', () => {
         'file_page_isbn_unqualified',
         'The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.',
       ],
+      [
+        'malformed_isbn_unqualified',
+        'The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.',
+      ],
     ] as const)
       expect(
         policyCell(

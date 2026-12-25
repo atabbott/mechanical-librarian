@@ -870,9 +870,24 @@ def _described_recording(recording_runtime: str | None) -> MetadataReport:
             )
             for option, name, current, left in (
                 ("preserve_exact", "fill", None, False),
-                ("preserve_exact", "reformat", "1250077005", True),
+                # The ISBN-10 of the product's own ISBN-13.
+                ("preserve_exact", "reformat", "1250077001", True),
                 ("preserve_exact", "replace", "9780593135204", True),
                 ("prefer_isbn13", "replace", "9780593135204", False),
+                # A current ISBN that is not valid waits for its own record
+                # under either option (#2429).
+                (
+                    "preserve_exact",
+                    "invalid",
+                    "1250077005",
+                    "malformed_isbn_unqualified",
+                ),
+                (
+                    "prefer_isbn13",
+                    "invalid",
+                    "1250077005",
+                    "malformed_isbn_unqualified",
+                ),
             )
         ),
         *(
@@ -913,17 +928,23 @@ def test_the_preview_leaves_a_field_to_the_owner_where_its_stored_outcome_does(
     option: str,
     destination: str,
     report: Callable[[], MetadataReport],
-    left_to_owner: bool,
+    left_to_owner: bool | str,
 ) -> None:
-    """Automatic is offered for some changes to a recording's field, not all (#2231)."""
+    """Automatic is offered for some changes to a recording's field, not all (#2231).
+
+    A reason in place of `True` is the one the field is left to the owner with.
+    """
     draft = _draft({category: option}, {category: "automatic"})
     row, stored = _preview_and_stored(report(), draft, destination)
 
     assert row.desired_value
     assert row.desired_value != row.current_value
     if left_to_owner:
-        assert ("suggested", "automatic_unqualified") == (row.outcome, row.reason)
-        assert ("manual", "automatic_unqualified") == (
+        reason = (
+            left_to_owner if type(left_to_owner) is str else "automatic_unqualified"
+        )
+        assert ("suggested", reason) == (row.outcome, row.reason)
+        assert ("manual", reason) == (
             stored.disposition,
             stored.reason_code,
         )
@@ -973,6 +994,40 @@ def test_the_preview_leaves_a_file_stated_isbn_to_the_owner_with_its_value(
     )
     assert sentence == row.to_data()["draft"]["refusal"]
     assert ("abstention", held, None) == (
+        stored.disposition,
+        stored.reason_code,
+        stored.candidate_id,
+    )
+
+
+def test_the_preview_leaves_replacing_an_invalid_isbn_to_the_owner_with_its_value() -> (
+    None
+):
+    """A replacement for an invalid ISBN reads as the owner's, with its reason (#2429)."""
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    report = file_stated_isbn_report("source", current="12345")
+    draft = _draft({"isbn_form": "preserve_exact"}, {"isbn_form": "automatic"})
+    library = report.target.library
+    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
+    (comparison,) = preview.libraries[0].comparisons
+    row = next(field for field in comparison.fields if field.destination == "isbn")
+    _, stored = _preview_and_stored(report, draft, "isbn")
+
+    assert ("12345", "suggested", FILE_STATED_ISBN, "malformed_isbn_unqualified") == (
+        row.draft.current_value,
+        row.draft.outcome,
+        row.draft.desired_value,
+        row.draft.reason,
+    )
+    assert (
+        "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you."
+        == row.to_data()["draft"]["refusal"]
+    )
+    assert ("abstention", "malformed_isbn_unqualified", None) == (
         stored.disposition,
         stored.reason_code,
         stored.candidate_id,

@@ -9055,6 +9055,7 @@ def test_accepted_audio_record_reaches_only_its_registered_effects(tmp_path):
         ("unassociated", "source_value_insufficient_association"),
         ("conflict", "source_values_conflict"),
         ("malformed", "source_value_malformed_or_incomplete"),
+        ("ean", "source_value_malformed_or_incomplete"),
     ),
 )
 def test_source_isbn_refusal_is_durable_without_authorizing_an_effect(
@@ -10398,6 +10399,16 @@ def test_image_unavailable_isbn_persists_exact_owner_authority(
             "file_page_isbn_unqualified",
             "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
         ),
+        (
+            "malformed_isbn",
+            "malformed_isbn_unqualified",
+            "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.",
+        ),
+        (
+            "malformed_asin",
+            "automatic_unqualified",
+            "Automatic is not offered for this kind of change, so it is left to you.",
+        ),
     ],
 )
 def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
@@ -10449,14 +10460,28 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         # exists (#2253).
         report = file_stated_isbn_report(scenario.removeprefix("file_"))
         category, option, destination = "isbn_form", "preserve_exact", "isbn"
-    elif scenario == "unqualified":
+    elif scenario == "malformed_isbn":
+        # Replacing a current ISBN that is not valid waits for its own
+        # record, even where the file-stated case has one (#2429).
+        from mechanical_librarian.domain import rich_metadata_qualification
+
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "FILE_STATED_ISBN_QUALIFICATION_SHA256",
+            "7" * 64,
+        )
+        report = file_stated_isbn_report("source", current="12345")
+        category, option, destination = "isbn_form", "preserve_exact", "isbn"
+    elif scenario in {"unqualified", "malformed_asin"}:
         report = corroborated_audiobook_report()
         report = MetadataReport.create(
             target=replace(
                 report.target,
                 fields=tuple(
                     TargetField(
-                        TargetDestination.ASIN, TargetFieldState.VALUE, "B0CW1KL2QD"
+                        TargetDestination.ASIN,
+                        TargetFieldState.VALUE,
+                        "B0CW1KL2QD" if scenario == "unqualified" else "B00-BAD",
                     )
                     if field.destination is TargetDestination.ASIN
                     else field
@@ -10539,10 +10564,9 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
             value for value in outcome.outcomes if value.destination == destination
         )
         assert field.reason_code == expected_reason
-        assert field.disposition == (
-            "manual" if scenario == "unqualified" else "abstention"
-        )
-        if scenario == "unqualified":
+        asked = scenario in {"unqualified", "malformed_asin"}
+        assert field.disposition == ("manual" if asked else "abstention")
+        if asked:
             assert field.policy_destination == "ask"
             assert field.candidate_id is not None
         else:
@@ -10640,6 +10664,139 @@ def test_each_file_isbn_case_is_qualified_by_its_own_record(
                     field.candidate_id,
                 )
                 assert [] == isbn
+
+
+@pytest.mark.parametrize("current", ("12345", "1234567890128"))
+@pytest.mark.parametrize("recorded", (False, True))
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_replacing_an_invalid_ebook_isbn_is_held_until_its_own_record(
+    tmp_path, monkeypatch, case, recorded, current
+):
+    """Automatic replaces an invalid ISBN only once its record exists (#2429)."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.automatic_decisions import _automatic_decisions
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    for name in (
+        "FILE_STATED_ISBN_QUALIFICATION_SHA256",
+        "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+    ):
+        monkeypatch.setattr(rich_metadata_qualification, name, "7" * 64)
+    if recorded:
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
+            "8" * 64,
+        )
+    with closing(open_repository(tmp_path / "held.sqlite")) as repository:
+        decisions = _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            file_stated_isbn_report(case, current=current),
+            "isbn_form",
+            "preserve_exact",
+            qualified=True,
+        )
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM review_cases"
+        ).fetchone()[0]
+        document = repository.read_current_review_case(
+            case_id, None
+        ).final_outcome_document
+        assert document is not None
+        field = next(
+            value
+            for value in ShadowOutcomeSet.from_json(document).outcomes
+            if value.destination == "isbn"
+        )
+        isbn = [value for value in decisions if value.destination == "isbn"]
+        if recorded:
+            assert ("candidate", "unique_supported_candidate") == (
+                field.disposition,
+                field.reason_code,
+            )
+            (decision,) = isbn
+            authority = repository.field_effect_authority_source(decision)
+            assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
+                "decision_value"
+            ]
+        else:
+            assert ("abstention", "malformed_isbn_unqualified", None) == (
+                field.disposition,
+                field.reason_code,
+                field.candidate_id,
+            )
+            assert [] == isbn
+
+
+@pytest.mark.parametrize("recorded", (False, True))
+def test_replacing_an_invalid_audiobook_isbn_is_held_until_its_own_record(
+    tmp_path, monkeypatch, recorded
+):
+    """A recording's invalid ISBN is replaced only under its own identity and record."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import (
+        audiobook_decision_qualification as qualification,
+    )
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.audiobook_reports import publish_audiobook_preview
+
+    # Every audiobook tranche passes, so only the invalid ISBN's own record
+    # can hold the replacement.
+    monkeypatch.setattr(
+        qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        frozenset(qualification.F46_AUDIOBOOK_IDENTITIES),
+    )
+    monkeypatch.setattr(qualification, "F46_QUALIFICATION_MANIFEST_SHA256", "7" * 64)
+    if recorded:
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
+            "8" * 64,
+        )
+    report = corroborated_audiobook_report(isbn="9780306406157")
+    report = MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                TargetField(TargetDestination.ISBN, TargetFieldState.VALUE, "12345")
+                if field.destination is TargetDestination.ISBN
+                else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        audio=report.audio,
+    )
+    with closing(open_repository(tmp_path / "audio.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository,
+            report,
+            ("isbn_form",),
+            selected_options={"isbn_form": "prefer_isbn13"},
+        )
+        outcome = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+        field = next(value for value in outcome.outcomes if value.destination == "isbn")
+        if recorded:
+            assert ("candidate", "unique_supported_candidate") == (
+                field.disposition,
+                field.reason_code,
+            )
+            assert field.policy_option == "prefer_isbn13:audiobook_isbn_replace_invalid"
+        else:
+            assert "malformed_isbn_unqualified" == field.reason_code
+            assert field.disposition in {"abstention", "manual"}
 
 
 @pytest.mark.parametrize("case", ("source", "page"))

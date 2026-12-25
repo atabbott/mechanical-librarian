@@ -186,6 +186,49 @@ def test_rich_metadata_target_shapes_read_apply_and_read_back(
     assert desired == case.target.read(plan).value
 
 
+@pytest.mark.parametrize(
+    ("destination", "stored", "desired"),
+    (
+        ("isbn", "12345", "9780306406157"),
+        ("isbn", "1234567890128", "9780306406157"),
+        ("asin", "B00-BAD", "B000000001"),
+    ),
+    ids=("short_isbn", "ean", "asin"),
+)
+def test_an_identifier_that_is_not_one_is_replaced_from_its_stored_text(
+    case: _Case, destination: str, stored: str, desired: str
+) -> None:
+    """The stored text is the pre-value a replacement is planned over (#2429)."""
+    case.detail["media"]["metadata"][destination] = stored
+    plan = _plan(
+        destination,
+        stored,
+        desired,
+        target_version=field_value_version(destination, stored),
+    )
+    assert stored == case.target.read(plan).value
+    assert "accepted" == case.target.apply(plan).outcome
+    patch = next(request for request in case.requests if request.method == "PATCH")
+    assert {"metadata": {destination: desired}} == json.loads(patch.content)
+    after = case.target.read(plan)
+    assert (desired, field_value_version(destination, desired)) == (
+        after.value,
+        after.version,
+    )
+
+
+def test_a_stored_invalid_isbn_that_changed_refuses_the_patch(case: _Case) -> None:
+    case.detail["media"]["metadata"]["isbn"] = "12346"
+    plan = _plan(
+        "isbn",
+        "12345",
+        "9780306406157",
+        target_version=field_value_version("isbn", "12345"),
+    )
+    assert "conflict" == case.target.apply(plan).outcome
+    assert not any(request.method == "PATCH" for request in case.requests)
+
+
 def test_series_fill_preserves_null_sequence_through_supported_adapter(
     case: _Case,
 ) -> None:
