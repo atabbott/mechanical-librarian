@@ -41,6 +41,7 @@ DIRECTION_MARKS = frozenset("\u200e\u200f\u061c")
 # Every other format character stays refused.
 SPELLING_MARKS = frozenset("\u00ad\u200c\u200d\u2060\ufeff") | DIRECTION_MARKS
 _SPELLING_MARK_TRANSLATION = str.maketrans(dict.fromkeys(SPELLING_MARKS))
+_SPELLING_MARKS_TO_SPACES = str.maketrans(dict.fromkeys(SPELLING_MARKS, " "))
 _FORBIDDEN_CLASS = (
     "\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\ufdd0-\ufdef"
     + "".join(map(chr, sorted(_BIDI_CONTROLS)))
@@ -133,6 +134,11 @@ def validate_text(value: object, label: str, maximum: int) -> str:
 def without_spelling_marks(value: str) -> str:
     """`value` as it reads, without the invisible marks spelling uses."""
     return value.translate(_SPELLING_MARK_TRANSLATION)
+
+
+def spelling_marks_as_spaces(value: str) -> str:
+    """`value` with a space for each invisible mark, as some sources write it."""
+    return value.translate(_SPELLING_MARKS_TO_SPACES)
 
 
 def has_forbidden_codepoints(value: str) -> bool:

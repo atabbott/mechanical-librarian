@@ -12,7 +12,10 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from typing import Final
 
-from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
+from mechanical_librarian.domain.evidence_bounds import (
+    spelling_marks_as_spaces,
+    without_spelling_marks,
+)
 from mechanical_librarian.domain.work_identity import (
     NUMBER_WORDS,
     OTHER_LANGUAGE_VOLUME_WORDS,
@@ -160,18 +163,33 @@ def leaves_only_the_series(
     """Whether a shorter title takes the volume number off the current one and
     keeps no name of the book's own (#2768).
 
+    Invisible spelling marks are read as absent, as in every other title
+    comparison (ADR-0018), and also as spaces, because a source may write a
+    space where the title has a joiner. Either reading is enough to ask.
+    """
+    names = tuple(series_names)
+    readings = (without_spelling_marks, spelling_marks_as_spaces)
+    return any(
+        _leaves_only_the_series(read(current), read(candidate), map(read, names))
+        for read in readings
+    )
+
+
+def _leaves_only_the_series(
+    current: str, candidate: str, series_names: Iterable[str]
+) -> bool:
+    """`leaves_only_the_series` for one reading of the invisible marks.
+
     The current title must set a volume number beside the candidate. The
     candidate is only the series when a series the evidence names holds it, or
     when the title itself says so: "Stone Saga, Book 2 (Stone Saga)". A first
     volume labelled so keeps its short title, because a series is often named
     for its first book: "Stormfall: Book 1 of the Stormfall Saga". When nothing
     names a series, a title that ends with the number is not reduced, because
-    nothing says the candidate is a book's own title. Invisible spelling marks
-    are read as absent, as in every other title comparison (ADR-0018).
+    nothing says the candidate is a book's own title.
     """
-    title = _comparable(without_spelling_marks(current))
-    candidate = without_spelling_marks(candidate)
-    names = tuple(map(without_spelling_marks, series_names))
+    title = _comparable(current)
+    names = tuple(series_names)
     series = _series_name(candidate)
     named = any(named_within(series, value) for value in names)
     for after in _rests_after(title, candidate):

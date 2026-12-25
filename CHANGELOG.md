@@ -2252,7 +2252,9 @@ brackets are GitHub issues.
   "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead, also
   for "Stone_Saga_2", "Stone Saga, Book 2 (Stone Saga)" and, when a series is
   named, "02 - Stone Saga". A title that keeps the book's own name is still
-  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768).
+  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768). A source
+  that writes a space where your title has an invisible joiner, as in Persian,
+  is read the same way.
 - **Derived regeneration required.** A Language field that holds a language's
   own name, such as "Deutsch", "Français" or "日本語", is now read as that
   language. It is respelled as the English name, as codes such as `de` are, and
