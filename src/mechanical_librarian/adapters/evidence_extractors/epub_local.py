@@ -16,7 +16,10 @@ from mechanical_librarian.adapters.evidence_extractors.epub_package_model import
     EpubPackageRequest,
     epub_resource_identity,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
     DatePrecision,
@@ -272,6 +275,8 @@ def package_facts(
             EpubInspectionField.SUBTITLE,
         }:
             canonical = normalize_file_title(observed)
+        elif canonical is not None:
+            canonical = cast("str", trimmed_text(canonical))
         if canonical is not None and field is EpubInspectionField.DESCRIPTION:
             # Read once, as every description is (#1424).
             shown = stated_description(canonical)
@@ -843,9 +848,10 @@ def rear_facts(
                 if len(isbn) in {10, 13} and opening._isbn_valid(isbn):
                     # The back is not read for which edition a label names, so
                     # any format named on the line or the one before leaves the
-                    # ISBN ambiguous rather than unlabelled (#2253).
+                    # ISBN ambiguous rather than unlabelled (#2253). A
+                    # reproduction notice's "electronic" names none (#2525).
                     labelled = any(
-                        label.search(text)
+                        label.search(opening._without_reproduction_notice(text))
                         for label in (opening._EBOOK_LABEL, opening._PRINT_LABEL)
                         for text in (value, line_before)
                     )

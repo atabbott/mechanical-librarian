@@ -19,7 +19,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -56,7 +56,6 @@ from mechanical_librarian.application.field_effects import GuardedFieldApplicati
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import cover_page
 from mechanical_librarian.application.review_web import (
-    BrowseReviewLibrary,
     InspectCurrentReviewCase,
 )
 from mechanical_librarian.bootstrap import composition
@@ -81,7 +80,10 @@ from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration.test_cover_rules_activation import (
+    _attention,
+    _pending,
     _Prepared,
+    _read_again,
     _reprepare,
     _selections,
     _service,
@@ -93,12 +95,17 @@ from tests.integration.test_regenerate_derived_owner_state import (
     _another_build,
     _run,
 )
+from tests.support.activity_reading import activity_paths, regenerated_reading
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.cover_producers import _preview
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
-from tests.support.ledger_partition import rewrite
-from tests.support.owner_field_record import assert_record_recomputes, request_resume
+from tests.support.ledger_partition import copied_store, rewrite
+from tests.support.owner_field_record import (
+    assert_record_recomputes,
+    request_resume,
+    resume,
+)
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
@@ -224,28 +231,6 @@ def _with_new_current_cover(
     )
 
 
-def _read_again(
-    root: Path,
-    repository: SQLiteMetadataReportRepository,
-    report: MetadataReport,
-    replaces: MetadataReport | None = None,
-) -> tuple[_Prepared, Any]:
-    """Read the work again as the first scan after the run does, or as a
-    later scan over the report it `replaces`: publish its report, propose,
-    admit a new case and compare its cover."""
-    repository.publish(
-        report, lambda: True, None if replaces is None else replaces.report_id
-    )
-    proposal = current_proposal(repository, report)
-    repository.publish_proposal(proposal)
-    admitted = json.loads(repository.admit_review_case(proposal))
-    assert "review_case_id" in admitted, admitted
-    later = _Prepared(root, repository, report, admitted["review_case_id"], proposal)
-    service = _service(later)
-    _reprepare(service, later)
-    return later, service
-
-
 @contextmanager
 def _upgraded(
     tmp_path: Path,
@@ -330,22 +315,6 @@ def _outcomes(repository: SQLiteMetadataReportRepository) -> list[tuple[Any, ...
         "SELECT answer_id,review_case_id,destination,outcome,carried_decision_id "
         "FROM carry_outcomes"
     ).fetchall()
-
-
-def _pending(repository: SQLiteMetadataReportRepository) -> list[str]:
-    return [
-        json.loads(document)["decision_id"]
-        for document in repository.pending_field_effect_decision_documents(100)
-    ]
-
-
-def _attention(repository: SQLiteMetadataReportRepository) -> list[dict[str, Any]]:
-    return cast(
-        "list[dict[str, Any]]",
-        BrowseReviewLibrary(repository).attention(search=None, limit=50, cursor=None)[
-            "items"
-        ],
-    )
 
 
 def _cover_field(upgraded: _Upgraded) -> dict[str, Any]:
@@ -1421,6 +1390,59 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
 
 
+def test_a_carried_cover_starts_from_the_cover_its_case_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's first cover is written and Resume hands the cover back,
+    then the owner chooses another on the same case. When a reviewer change
+    compares the case again, the carried choice follows the first write, as
+    the choice did, so its own write replaces the cover that one left."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        first, larger = _choose(prepared, "larger_copy")
+        _write(prepared, first)
+        assert resume(repository, prepared.review_case_id, "cover", 45)
+        second, chosen = _choose(
+            prepared, at=60, key="synthetic-owner-carried-cover-0002"
+        )
+        assert second.follows == first.decision_id
+
+        review = _pipeline_configuration().review
+        assert review is not None
+        _reprepare(
+            composition._compose_cover_considerations(
+                repository,
+                prepared.root / "artifacts",
+                review,
+                _test_reviewer_access(
+                    repository, _observer_result, "synthetic/cover-reviewer-1"
+                ),
+            ),
+            prepared,
+        )
+        ((answer, _, _, outcome, carried_id),) = _outcomes(repository)
+        assert (answer, outcome) == (second.decision_id, "carried")
+        (document,) = repository._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?", (carried_id,)
+        ).fetchone()
+        carried = HumanDecision.from_json(document)
+        assert carried.follows == first.decision_id
+        written = _write(prepared, carried).plan
+        assert (written.pre_value, written.desired_value) == (
+            larger["artifact_id"],
+            chosen["artifact_id"],
+        )
+        assert_record_recomputes(repository._connection)
+
+
 def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1904,3 +1926,142 @@ def test_a_cover_compared_while_a_source_answered_owing_no_choice_is_left(
             "complete",
             "complete",
         )
+
+
+# --- Activity keeps the owner's cover choices (#2649) ---------------------------
+
+
+def _decide(prepared: _Prepared, outcome: str) -> None:
+    """The owner keeps the current cover or leaves the work's as it is."""
+    repository = prepared.repository
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(prepared.review_case_id))["case"]
+    )
+    document = repository.current_cover_consideration_document(prepared.review_case_id)
+    assert document is not None
+    proposal = next(row for row in case.proposals if row["destination"] == "cover")
+    repository.record_human_decision(
+        HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="cover",
+            actor="owner",
+            outcome=outcome,
+            selected_value=None,
+            idempotency_key="synthetic-owner-cover-activity-0001",
+            occurred_at=11,
+        ),
+        cover_consideration_id=json.loads(document)["consideration_id"],
+        cover_confirmation={
+            "expected_selection_id": None,
+            "confirm_unverified_match": False,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state", "change"),
+    [
+        ("accept", "selected", "Chose a different cover"),
+        ("keep_current", "kept_incumbent", "Kept the current cover"),
+        ("reject", "no_action", "Left the cover unchanged"),
+    ],
+)
+def test_an_owner_cover_choice_keeps_its_row_across_an_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    state: str,
+    change: str,
+) -> None:
+    """A cover chosen and written, kept or left reads the same before and
+    after the regeneration that takes its comparison, and has one row."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        if outcome == "accept":
+            decision, _ = _choose(prepared)
+            _write(prepared, decision)
+        else:
+            _decide(prepared, outcome)
+        (selection,) = _selections(prepared.repository)
+        path = copied_store(prepared.repository, tmp_path / "store")
+    assert activity_paths(path)[selection["selection_id"]]["change"] == change
+    owner, _ = regenerated_reading(path)
+    assert selection["selection_id"] in owner
+    states = [event["state"] for event in activity_paths(path).values()]
+    assert states.count(state) == 1
+
+
+def test_a_carried_cover_choice_has_one_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A choice the first comparison after the upgrade carried to its new case
+    is still the one the owner made, on the day they made it."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=True) as upgraded:
+        repository = upgraded.later.repository
+        assert (
+            len(
+                repository._connection.execute(
+                    "SELECT 1 FROM owner_cover_selections"
+                ).fetchall()
+            )
+            == 2
+        )
+        path = copied_store(repository, tmp_path / "store")
+        chosen = [
+            (row, event["occurred_at"])
+            for row, event in activity_paths(path).items()
+            if event["state"] == "selected"
+        ]
+        assert chosen == [
+            (upgraded.root_selection["selection_id"], upgraded.root.occurred_at)
+        ]
+
+
+def test_a_closed_cover_choice_shows_the_choice_and_its_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row that says a chosen cover was closed before its write names the
+    same decision as the choice; each has its own row."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        decision, _ = _choose(prepared)
+        assert prepared.repository.retire_stale_cover_decision(decision.decision_id, 12)
+        path = copied_store(prepared.repository, tmp_path / "store")
+    changes = [
+        event["change"]
+        for event in activity_paths(path).values()
+        if event["state"] in {"selected", "stale"}
+    ]
+    assert changes == ["Prepared cover closed", "Chose a different cover"]
+
+
+def test_a_cover_choice_reaches_an_activity_already_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact file Activity filled before the choice gains the choice's row,
+    as the canonical reading does."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        path = copied_store(prepared.repository, tmp_path / "store")
+        before = activity_paths(path)
+        _choose(prepared)
+        (selection,) = _selections(prepared.repository)
+        later = copied_store(prepared.repository, tmp_path / "later")
+    with (
+        closing(sqlite3.connect(later)) as source,
+        closing(sqlite3.connect(path)) as store,
+    ):
+        source.backup(store)
+    after = activity_paths(path)
+    assert selection["selection_id"] in set(after) - set(before)

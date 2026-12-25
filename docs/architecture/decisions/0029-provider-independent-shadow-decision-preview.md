@@ -5,6 +5,8 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0092](0092-keep-the-automatic-decision-abstention-gate.md)
+  (accepted 2026-11-15: defines the would-admit note; eligibility is unchanged)
 
 ## Context
 

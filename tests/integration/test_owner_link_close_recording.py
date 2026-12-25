@@ -93,6 +93,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_recording_asin,
     owner_band_recordings,
     recording_identity_decides,
+    recording_match_basis,
     recording_runtime_refused,
     recording_unmatched,
 )
@@ -507,6 +508,15 @@ def test_the_band_is_a_recording_links_alone_and_leaves_its_digest() -> None:
         OwnerLinkLookup("audiobook", OwnerLinkScope.WORK, "audible_catalog", ASIN, True)
     with pytest.raises(OwnerLinkError):
         OwnerLinkLookup("ebook", OwnerLinkScope.EDITION, None, prep.ISBN, True)
+
+
+def test_a_recording_kept_on_the_owners_band_states_no_source_agreement(
+    tmp_path: Path,
+) -> None:
+    """Only the sources' tight band is said to agree (#1300)."""
+    report = _report(tmp_path)
+    assert owner_band_recordings(report)
+    assert recording_match_basis(report) is None
 
 
 def test_a_report_says_whose_band_kept_its_link_and_replays_from_itself(
@@ -1115,7 +1125,8 @@ def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
         ) or "left to you" not in str(withheld)
 
 
-_FALLBACK = "No value was chosen for you, and no more specific reason is known."
+_KEPT = "No change is needed, so the current value stays."
+_NOT_MADE = "This change is not made for you on this book, so it is left to you."
 _RUNNING_TIME = (
     "The recording you linked has a different running time from your files, "
     "so this is left to you."
@@ -1140,9 +1151,11 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
     tight = _case(tmp_path / "t", _report(tmp_path / "q", STATED, current=_NAMED))[2]
     for destination in kept:
         assert not fields[destination]["decision_actions"]
-        assert fields[destination]["automatic_withheld_reason"] == _FALLBACK
-    for key in ("classification_reason", "automatic_withheld_reason"):
-        assert fields["title"][key] == tight["title"][key]
+        assert fields[destination]["automatic_withheld_reason"] == _KEPT
+    assert (
+        fields["title"]["classification_reason"]
+        == tight["title"]["classification_reason"]
+    )
     for destination in ("publisher", "subtitle"):
         assert fields[destination]["automatic_withheld_reason"] == _LINK_ALONE
     assert fields["series"]["automatic_withheld_reason"] == (
@@ -1213,7 +1226,7 @@ def test_a_change_automatic_is_not_offered_for_keeps_that_reason(
         "Automatic is not offered for this kind of change, so it is left to you."
     )
     # What such a field says without a link too.
-    assert fields["narrators"]["automatic_withheld_reason"] == _FALLBACK
+    assert fields["narrators"]["automatic_withheld_reason"] == _NOT_MADE
 
 
 @pytest.mark.parametrize("facts", [_SAME_VALUES, _OWN_VALUES], ids=["same", "own"])
@@ -1232,7 +1245,8 @@ def test_a_reason_the_tight_band_gives_too_is_not_the_running_time(
         assert reason != _RUNNING_TIME, destination
         if reason is not None:
             assert close[destination]["automatic_withheld_reason"] == reason
-    assert tight["title"]["automatic_withheld_reason"] == _FALLBACK
+    # Not settled with its subtitle, so the title keeps its own words (#2326).
+    assert tight["title"]["automatic_withheld_reason"] is None
 
 
 def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -> None:
@@ -1450,13 +1464,13 @@ def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
     ("seconds", "stage", "reason"),
     [
         pytest.param(CLOSE, "replace", _RUNNING_TIME, id="close-better"),
-        pytest.param(CLOSE, "keep", _FALLBACK, id="close-kept"),
-        pytest.param(CLOSE, "hold", _FALLBACK, id="close-held"),
-        pytest.param(STATED, "replace", _FALLBACK, id="tight-better"),
+        pytest.param(CLOSE, "keep", None, id="close-kept"),
+        pytest.param(CLOSE, "hold", None, id="close-held"),
+        pytest.param(STATED, "replace", None, id="tight-better"),
     ],
 )
 def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
-    tmp_path: Path, seconds: int, stage: str, reason: str
+    tmp_path: Path, seconds: int, stage: str, reason: str | None
 ) -> None:
     report = _report(tmp_path / "r", seconds, cover_observer=_Covers())
     comparison = _comparison(report)
@@ -1469,7 +1483,7 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
     )
     assert cover["automatic_withheld_reason"] == reason
     assert ("Nothing to decide. You can still" in cover["classification_reason"]) is (
-        optional and reason == _FALLBACK
+        optional and reason is None
     )
 
 
@@ -1477,11 +1491,13 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
     ("reads", "reason"),
     [
         pytest.param(lambda report: report, _RUNNING_TIME, id="close"),
-        pytest.param(_unconfirmed, _FALLBACK, id="without-the-owners-word"),
+        pytest.param(_unconfirmed, None, id="without-the-owners-word"),
     ],
 )
 def test_a_first_cover_beside_a_close_link_names_the_running_time(
-    tmp_path: Path, reads: Callable[[MetadataReport], MetadataReport], reason: str
+    tmp_path: Path,
+    reads: Callable[[MetadataReport], MetadataReport],
+    reason: str | None,
 ) -> None:
     report = reads(_own_cover_beside(tmp_path / "r", None))
     comparison = _comparison(report)

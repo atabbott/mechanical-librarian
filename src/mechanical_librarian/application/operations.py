@@ -48,8 +48,9 @@ SCOPES = ("runtime", "connection", "library", "category", "work", "field")
 # failed book that is tried again by itself is automatic recovery; refused
 # connections, write suspensions and provider recovery reach status. v4
 # (#2245): a stopped write is tried again (`write_retry`) and then waits on the
-# owner (`write_stopped`); `service_incompatibility` has no producer left.
-OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v4"
+# owner (`write_stopped`); `service_incompatibility` has no producer left. v5
+# (#2711): writes that have failed for 30 minutes are `write_failing`.
+OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v5"
 # #2208, ADR-0114: the (kind, cause) pairs of work that nothing tries again
 # until the owner acts. The kind alone cannot say it: owner_action_required
 # also carries currentness conflicts, which are ordinary review. The owner's
@@ -83,6 +84,9 @@ NEEDS_OWNER: Final = frozenset(
         ("owner_action_required", "library_too_large"),
         ("owner_action_required", "library_unavailable"),
         ("owner_action_required", "response_too_large"),
+        # The write worker's passes have failed for 30 minutes with an error
+        # it does not expect, and none completed (#2711).
+        ("owner_action_required", "write_failing"),
     }
 )
 # The anonymous owner word is refreshed this often, and a word older than
@@ -402,6 +406,16 @@ class OperationalStatus:
         self._draining = True
         self._stopped.set()
 
+    def join(self, timeout: float) -> bool:
+        """Wait up to `timeout` seconds for a refresh under way to finish
+        after the drain began; False while one is still under way."""
+        with self._word_lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
     def ready(self) -> bool:
         return self._started and not self._draining
 
@@ -605,6 +619,12 @@ def provider_recovery_incidents(
         )
     # The store reads at most 4,096 rows; any one counted is the word.
     return _aggregate(signals[:1_000])
+
+
+# Process-local, like a preparation restart: the write worker holds it (#2711).
+WRITES_FAILING_INCIDENT: Final = Incident(
+    "write-failing", "owner_action_required", "write_failing", "runtime"
+)
 
 
 def preparation_restart_incident(

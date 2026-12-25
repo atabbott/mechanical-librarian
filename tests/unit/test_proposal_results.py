@@ -30,8 +30,8 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValue,
     ProposalValueError,
     ProposalValueKind,
-    _ignored_policy_targets,
     evaluate_report,
+    ignored_policy_targets,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -53,22 +53,33 @@ from tests.support.proposal_evidence import (
             id="title_layout_ignores",
         ),
         pytest.param(
-            {"title_layout": "ask", "subtitle": "ignore"}, False, id="subtitle_ignores"
+            {"title_layout": "ask", "subtitle": "ignore"}, True, id="subtitle_ignores"
         ),
         pytest.param(
             {"title_layout": "ignore", "subtitle": "ignore"}, True, id="both_ignore"
         ),
     ),
 )
-def test_shared_title_subtitle_destination_requires_every_owner_to_ignore(
+def test_a_subtitle_is_ignored_exactly_when_subtitle_is_on_ignore(
     overrides: dict[str, str], ignored: bool
 ) -> None:
     from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 
     destinations = {**dict(MetadataPolicyProfile.builtin().destinations), **overrides}
     assert ignored == (
-        TargetDestination.SUBTITLE in _ignored_policy_targets(destinations)
+        TargetDestination.SUBTITLE in ignored_policy_targets(destinations)
     )
+
+
+def test_an_unknown_destination_option_is_refused() -> None:
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+
+    destinations = {
+        **dict(MetadataPolicyProfile.builtin().destinations),
+        "subtitle": "never",
+    }
+    with pytest.raises(ProposalValueError):
+        ignored_policy_targets(destinations)
 
 
 def test_exact_sixteen_results_are_deterministic_and_round_trip() -> None:
@@ -158,6 +169,33 @@ def test_prior_policy_document_is_rejected_and_current_replay_is_exact() -> None
 
     assert current == ProposalSet.from_json(current.to_json())
     assert current == evaluate_report(_report())
+
+
+def test_ignored_linked_destinations_retain_their_dependencies() -> None:
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+
+    destinations = {
+        **dict(MetadataPolicyProfile.builtin().destinations),
+        "title_layout": "ignore",
+        "subtitle": "ignore",
+        "series": "ignore",
+    }
+    linked = {
+        result.destination: (result.reasons, result.dependencies)
+        for result in evaluate_report(
+            _report(), policy_destinations=destinations
+        ).results
+        if result.dependencies
+    }
+    ignored = ("policy_ignored",)
+    assert linked == {
+        TargetDestination.TITLE: (
+            ignored,
+            (TargetDestination.SUBTITLE, TargetDestination.SERIES),
+        ),
+        TargetDestination.SUBTITLE: (ignored, (TargetDestination.TITLE,)),
+        TargetDestination.SERIES: (ignored, (TargetDestination.TITLE,)),
+    }
 
 
 def test_linked_destinations_retain_fixed_dependencies() -> None:

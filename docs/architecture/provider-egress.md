@@ -55,22 +55,24 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   another book refuses the whole fan-out
   ([ADR-0090](decisions/0090-hardcover-audio-edition-witness.md)). Its rows
   state each edition's image and language, which feed only the square
-  audiobook covers of the pre-filter below. An ebook ISBN or WORK lane that
-  accepts a book, when the library lists languages and the connection's
-  covers are on, sends one constant edition-covers document per page, keyed
-  by the integer book id and page offset: 100 rows a page, at most 2 pages
-  per book and 2 books per observation. Only a book the work search marks as
-  a compilation is skipped. Its rows feed cover descriptors only.
-  A row naming another book, a malformed answer, a failure or the deadline
-  stops the fan-out and records `edition_fetch_incomplete`, and a book or
-  page past the bounds records `edition_limit`
+  audiobook covers of the pre-filter below. An ebook ISBN, WORK, `link` or
+  `record` lane that accepts a book, when the library lists languages and the
+  connection's covers are on, sends one constant edition-covers document per
+  page, keyed by the integer book id and page offset: 100 rows a page, at most
+  2 pages per book and 2 books per observation. Only a book the work search
+  marks as a compilation is skipped. Its rows feed cover descriptors only. A
+  row naming another book, a malformed answer, a failure or the deadline stops
+  the fan-out and records `edition_fetch_incomplete`, and a book or page past
+  the bounds records `edition_limit`
   ([ADR-0056](decisions/0056-edition-overflow-work-witness.md)).
 - **Open Library**: fixed-origin `GET`. The contact email goes only in the
   User-Agent to its fixed origins and is stored nowhere else. Retries 5xx,
-  never 429.
+  never 429, whose `Retry-After`, up to 24 hours, sets when recovery next
+  tries the source.
 - **Google Books**: fixed-origin `GET` with an optional API key that only the
   credential-bearing controller reads, sent in a header, never the URL.
-  Retries 503 only.
+  Retries 503 only. The `Retry-After` of a rate limit other than the burst
+  and daily ones, up to 24 hours, sets when recovery next tries the source.
 - **Inventaire**: fixed-origin `GET`, no credential. Retries 5xx, and 429
   only with a `Retry-After` of at most one minute; a longer one on a 429 or
   503, up to 24 hours, ends the request and sets when recovery next tries the
@@ -85,7 +87,8 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   in `term`. It states no narrator or runtime, so it never satisfies runtime
   corroboration. An ebook walks its title-and-author ladder. An audiobook asks
   one search, the first rung of its asserted lane, for a cover only, and only
-  while iTunes' `cover_enabled` is true: no field value, backing, recording
+  while iTunes' `cover_enabled` is true. The first five listings that match
+  the book are kept (#2640), and no field value, backing, recording
   fact or recovery job comes from it (`provider_supplies_field_evidence`,
   ADR-0061 clause 9).
 
@@ -158,7 +161,8 @@ and a deadline of at most 20 seconds. Before sending, it waits once, at most
 refused as busy if the pacer does not admit it; a source whose recovery entry
 is deferring requests is refused without waiting. A 429 or quota answer is
 reported to the owner with its wait. It may arm only the pacer's in-memory
-burst hold, and it writes no [provider recovery](#provider-recovery) state.
+burst or daily-quota hold, and it writes no
+[provider recovery](#provider-recovery) state.
 
 A search neither reads nor writes the provider-answer store, writes no
 report, and keeps no request text or answer anywhere but the session's memory
@@ -182,8 +186,10 @@ action. No query, title, identity, item or URL reaches them.
 Cover acquisition is report-only and needs the connection's `cover_enabled`.
 At most four sources per named connection, eight for Hardcover, and twelve
 overall are admitted. Admission fills each connection's exact, default, work,
-related and listed covers in that order, in two passes, and records every
-extra source as truncated (`provider_limit` or `gallery_limit`). A
+related and listed covers in that order. Hardcover's fifth to eighth covers,
+then an iTunes connection's second to fourth, take only the room the others
+leave. Every extra source is recorded as truncated (`provider_limit` or
+`gallery_limit`). A
 descriptor is admitted only against a candidate the same provider observed in
 the same observation: by a provider-local work identity or, when the provider
 resolved no work, by one of that provider's own candidate editions. Two

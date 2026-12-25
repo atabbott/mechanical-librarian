@@ -1002,6 +1002,26 @@ def test_a_step_the_guard_refuses_on_the_copy_stops_before_the_restore_point(
     assert not (path.parent / "regeneration-backup").exists()
 
 
+def test_a_step_a_ledger_trigger_refuses_stops_before_the_restore_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run's copy has the ledger's triggers, so a step that updates
+    an append-only table is refused there, with no restore point taken."""
+    path = _copy(tmp_path / "data")
+    calls: list[int] = []
+    counted = _calls(calls)
+
+    def migrate(connection: sqlite3.Connection) -> None:
+        counted(connection)
+        connection.execute("UPDATE derived_regenerations SET finished_at=finished_at")
+
+    chain(monkeypatch, LedgerMigration(8, migrate), current=9)
+    _, lines, outcome = _refuses_unchanged(path)
+    assert (outcome.kind, lines) == ("failed", [cli.FAILED])
+    assert calls == [1]
+    assert not (path.parent / "regeneration-backup").exists()
+
+
 # --- What the chain keeps ------------------------------------------------------
 
 

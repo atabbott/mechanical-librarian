@@ -42,7 +42,7 @@ import {
 } from '../router'
 import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
-import { ActivityStatusCopy, ProviderRecoveryPanel } from './ActivityStatus'
+import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -422,7 +422,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabled = data.enabled_libraries
   const capability = (library: string) =>
     permission?.capabilities.find((item) => item.library === library)
-  const preparedCount = (library: ActivityLibraryView) => library.prepared?.total ?? 0
+  // What permission would write, as the review's library line says: a change
+  // an earlier version decided is never written, so it offers nothing (#1261).
+  const preparedCount = (library: ActivityLibraryView) =>
+    (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
   const consentCandidates = configured.filter((item) =>
     (capability(item.library)?.destinations ?? []).some(
       (destination) => destination.state === 'allowed' && !destination.consented,
@@ -689,6 +692,24 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     http,
     data.configured_libraries.length > 0 || data.events.length > 0 || enabled.length > 0,
   )
+  // A prepared change an earlier version decided is never written, so
+  // granting permission would not apply it: it is counted beside Waiting
+  // for permission, per library, and not inside it (#1261).
+  const earlierVersion = data.configured_libraries.flatMap((item) => {
+    const count = item.prepared?.stale_manifest ?? 0
+    return count > 0
+      ? [
+          <div key={`earlier-version-${item.library}`}>
+            <dt>
+              {data.configured_libraries.length > 1
+                ? `Not written in ${names.name(item.library)} because the rules changed`
+                : 'Not written because the rules changed'}
+            </dt>
+            <dd>{count}</dd>
+          </div>,
+        ]
+      : []
+  })
   const consent = readWriteConsent(permission ? { ...data, ...permission } : data, {
     libraryName: names.name,
     enabling,
@@ -743,10 +764,12 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     recoveryCount > 0 ||
     ownerAction > 0 ||
     throttled ||
-    data.paused
+    data.paused ||
+    data.writes_failing
   // A checking or failed connection is said by the shell's connection notice
   // directly above, so the status panel adds no heading of its own (#1765).
-  const statusCopy = showOperationalSummary && !connection
+  // That notice does not say writes are failing (#2711).
+  const statusCopy = showOperationalSummary && (!connection || data.writes_failing)
   const consentFeedback = consentOpen && mutation.variables?.path === 'activity/consent'
   // Pause, resume and revoke report beside the controls that issued them. The
   // authority and page lines both stay mounted, so a live region is never
@@ -792,31 +815,33 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           <h1>Activity</h1>
         </div>
         <StatusPill className="cm-activity-calm">
-          {connection?.state === 'checking'
-            ? 'Checking connection'
-            : connection?.state === 'paused'
-              ? 'Connection failed'
-              : recoveryCount
-                ? 'On hold'
-                : ownerAction
-                  ? 'Action needed'
-                  : throttleRemedy
+          {data.writes_failing
+            ? writesFailingPill
+            : connection?.state === 'checking'
+              ? 'Checking connection'
+              : connection?.state === 'paused'
+                ? 'Connection failed'
+                : recoveryCount
+                  ? 'On hold'
+                  : ownerAction
                     ? 'Action needed'
-                    : throttled
-                      ? 'A source is limited'
-                      : permissionNeeded
-                        ? 'Action needed'
-                        : consentState === 'enabling'
-                          ? 'Turning writes on'
-                          : consentState === 'enabled' || consentState === 'applying'
-                            ? 'Writes on'
-                            : data.paused
-                              ? 'Writes paused'
-                              : !writesHeld
-                                ? 'Writes are off'
-                                : consent.lapsed
-                                  ? 'Action needed'
-                                  : 'No action needed'}
+                    : throttleRemedy
+                      ? 'Action needed'
+                      : throttled
+                        ? 'A source is limited'
+                        : permissionNeeded
+                          ? 'Action needed'
+                          : consentState === 'enabling'
+                            ? 'Turning writes on'
+                            : consentState === 'enabled' || consentState === 'applying'
+                              ? 'Writes on'
+                              : data.paused
+                                ? 'Writes paused'
+                                : !writesHeld
+                                  ? 'Writes are off'
+                                  : consent.lapsed
+                                    ? 'Action needed'
+                                    : 'No action needed'}
         </StatusPill>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
@@ -1169,6 +1194,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <dt>Waiting for permission</dt>
                 <dd>{reasons.awaiting_permission}</dd>
               </div>
+              {earlierVersion}
               <div>
                 <dt>Ready to write</dt>
                 <dd>{reasons.scheduled}</dd>
@@ -1292,6 +1318,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           <div className="cm-activity-status-copy">
             {statusCopy ? (
               <ActivityStatusCopy
+                writesFailing={data.writes_failing}
                 recoveryCount={recoveryCount}
                 dormantRecovery={dormantRecovery}
                 ownerAction={ownerAction}
@@ -1326,6 +1353,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               <dt>Waiting for permission</dt>
               <dd>{reasons.awaiting_permission}</dd>
             </div>
+            {earlierVersion}
             <div>
               <dt>Ready to write</dt>
               <dd>{reasons.scheduled}</dd>

@@ -9,6 +9,9 @@ from typing import Any, cast
 
 import httpx
 
+from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
+    transport_error_chain,
+)
 from mechanical_librarian.domain.setup_state import SetupLibraryCandidate
 
 
@@ -127,15 +130,9 @@ class AudiobookshelfSetupProbe:
         except httpx.TimeoutException:
             raise AudiobookshelfSetupProbeError("timeout") from None
         except httpx.TransportError as error:
-            # `httpcore` re-raises without `from`, so the underlying socket or
-            # certificate error is the implicit context rather than the
-            # declared cause. The whole chain is read before choosing, and a
-            # certificate failure outranks the connection error carrying it.
-            chain: list[BaseException] = []
-            current: BaseException | None = error
-            while current is not None and all(current is not seen for seen in chain):
-                chain.append(current)
-                current = current.__cause__ or current.__context__
+            # The whole chain is read before choosing, and a certificate
+            # failure outranks the connection error carrying it.
+            chain = transport_error_chain(error)
             if any("SSL" in type(link).__name__.upper() for link in chain):
                 raise AudiobookshelfSetupProbeError("tls") from None
             if any(isinstance(link, socket.gaierror) for link in chain):

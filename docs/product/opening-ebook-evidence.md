@@ -86,12 +86,15 @@ structure. They are never used as the title or to say which work the file is.
 They never change the chosen title or your choices.
 
 A soft hyphen in a title or subtitle only marks where a word may break, so
-it is dropped and the title is recorded without it. A title or subtitle
-that holds any other invisible formatting character, such as a zero-width
-joiner, zero-width non-joiner, word joiner or byte-order mark, is left out,
-and the EPUB offers no title or subtitle from that source. The book is
-still read and its other facts are kept. A Persian or Indic title that uses
-a zero-width joiner or non-joiner is therefore not offered from the EPUB.
+it is dropped and the title is recorded without it. A zero-width joiner,
+zero-width non-joiner, word joiner or byte-order mark, or a left-to-right,
+right-to-left or Arabic letter mark, is part of how the title is spelled, as
+in many Persian, Indic, Hebrew and Arabic titles. The title is kept as
+spelled, compared as if the mark were not there, and shown so that the mark
+cannot rearrange the text around it. A title or subtitle that
+holds any other invisible formatting character, such as a zero-width space or
+a direction override, is left out, and the EPUB offers no title or subtitle
+from that source. The book is still read and its other facts are kept.
 
 Coming early does not make a chapter heading the book's title.
 The author role comes only from a whole attribution line, such as "By" or
@@ -162,18 +165,23 @@ never a publication date.
   applies to this EPUB. Other ISBNs in the package are not taken to apply
   unless other evidence shows they do.
 
-Each ISBN gets exactly one of these relationships, and the ISBN itself is not
-changed:
+For an ebook, each ISBN gets exactly one of these relationships, and the ISBN
+itself is not changed:
 
 - `accepted`: an explicit ebook ISBN, or a valid ISBN the package names as
   primary. An ISBN with no label is accepted when the package and the opening
   pages both give it, in either form, and nothing conflicts. So is a source's
   ebook ISBN that matches an ISBN accepted from the file.
 - `associated`: another ISBN that one source lists for the same work as an
-  accepted ISBN.
+  accepted ISBN, or the accepted ISBN itself from a source that does not mark
+  it as an ebook ISBN.
 - `unrelated`: an ISBN that the same source lists for a different work.
 - `invalid`: its checksum or its format check failed.
 - `unresolved`: valid, but its relationship cannot be established.
+
+On an audiobook, an ISBN from an audiobook source can instead be
+`recording_associated`. Its ASIN must equal one in the file's own tags, or its
+record must match the work's exact title and authors.
 
 Each place an ISBN appears gets its own relationship. A print, ambiguous or
 inferred one is accepted only on its own evidence, never because the same ISBN
@@ -226,7 +234,7 @@ metadata is missing and never quarantines the item.
 
 When a file's fingerprint changes, its earlier evidence is replaced. Evidence is
 reused only with the same fingerprint and the current extractor, configuration
-and selection versions (extractor `epub-opening-v8`). A citation from another
+and selection versions (extractor `epub-opening-v9`). A citation from another
 version is refused.
 
 ## Privacy

@@ -265,7 +265,12 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
     repository.align_book_matching.assert_not_called()
     compose_application.call_args.kwargs["align_book_matching"](1_700_000_000)
     repository.align_book_matching.assert_called_once_with(
-        review.work_identity.value, 1_700_000_000
+        review.work_identity.value,
+        1_700_000_000,
+        # Only the configured libraries' cases (#2657).
+        libraries=tuple(
+            (library.connection, library.name) for library in configuration.libraries
+        ),
     )
     preparation.request_library_addition.assert_not_called()
     preparation.request.assert_not_called()
@@ -605,7 +610,7 @@ def test_ordinary_server_releases_first_owner_state_for_interruption_and_resume(
             ),
         ),
         patch.object(composition, "open_repository", return_value=repository),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(repository, "close", wraps=repository.close) as close,
         patch.object(
             composition.uvicorn.Server,
@@ -806,7 +811,7 @@ def test_store_server_construction_failure_surfaces_and_closes_what_opened(
         patch.object(
             composition, "open_review_tls_identity", return_value=nullcontext(None)
         ),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(composition, "open_repository", return_value=control),
         patch.object(
             composition, "_open_review_session_store", return_value=setup_store

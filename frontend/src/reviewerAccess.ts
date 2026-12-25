@@ -77,12 +77,22 @@ export const staleCopy =
 const lostCopy =
   'No answer came back. Check whether the reviewer change was saved before trying again.'
 
-// The family a lab's key is checked on: the family named, else one a task
-// already uses on that lab, else the lab's setup family (as the server picks).
+// Every task, in the order the server looks for one that uses a lab.
+export const reviewerTasks: readonly ReviewerTask[] = [
+  'cover_observation',
+  'description_rewrite',
+  'cover_taste_build',
+  'cover_taste_judge',
+]
+
+// The family a lab's key is checked on: the family named, else the first task's
+// that uses that lab, else the lab's setup family (as the server picks).
 export const checkedFamily = (labs: ReviewerLabAccessView, action: Action): ModelFamily => {
   if (action.kind === 'family') return action.family
   const engine = action.kind === 'key' || action.kind === 'remove' ? action.service : null
-  const used = Object.values(labs.mappings).find((mapping) => mapping?.engine === engine)
+  const used = reviewerTasks
+    .map((task) => labs.mappings[task])
+    .find((mapping) => mapping?.engine === engine)
   return used?.family ?? (engine === 'anthropic' ? 'claude_sonnet' : 'gpt_luna')
 }
 

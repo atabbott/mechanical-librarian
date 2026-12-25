@@ -100,6 +100,21 @@ class PolicyContentionError(MetadataReportError):
         super().__init__(message)
 
 
+class PolicyDraftNotFoundError(MetadataReportError):
+    """No policy has the identity asked for, which is not a store fault."""
+
+
+def _storable_text(value: object) -> bool:
+    """Text the store can hold: not empty, and with no lone surrogate."""
+    if type(value) is not str or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class AutomaticSafetyRepository(Protocol):
     """The narrow durable seam the owner-only safety controls depend upon."""
 
@@ -151,10 +166,8 @@ class AutomaticSafetyControls:
     def suspend(
         self, reason: str, updated_at: int, category: str | None = None
     ) -> AutomaticSafetyState:
-        if (
-            type(reason) is not str
-            or not reason
-            or (category is not None and (type(category) is not str or not category))
+        if not _storable_text(reason) or not (
+            category is None or _storable_text(category)
         ):
             raise MetadataPolicyApplicationError("automatic safety is invalid")
         current = self.state()
@@ -390,7 +403,10 @@ class PolicyPreviewRepository(Protocol):
     """
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...],
     ) -> PolicyPreviewCapture: ...
 
 
@@ -436,7 +452,7 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     ) -> str: ...
     def activate_qualified_automatic(self, updated_at: int) -> str: ...
 
-    def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]: ...
+    def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
@@ -896,7 +912,13 @@ def preview_policy(
         raise MetadataPolicyApplicationError("policy preview is invalid")
     impacts: list[LibraryPolicyImpact] = []
     try:
-        capture = repository.capture_policy_preview(libraries, MAX_RICH_PREVIEW_CASES)
+        drafts = tuple(
+            resolve_policy(profile, library, overrides.get(library))
+            for library in libraries
+        )
+        capture = repository.capture_policy_preview(
+            libraries, MAX_RICH_PREVIEW_CASES, drafts
+        )
         active_profile = capture.active
         if (
             type(capture) is not PolicyPreviewCapture
@@ -907,9 +929,8 @@ def preview_policy(
             > MAX_RICH_PREVIEW_CASES
         ):
             raise MetadataPolicyApplicationError("policy preview is unavailable")
-        for captured in capture.libraries:
+        for captured, resolved in zip(capture.libraries, drafts, strict=True):
             library = captured.library
-            resolved = resolve_policy(profile, library, overrides.get(library))
             configured_active = resolve_policy(
                 active_profile, library, overrides.get(library)
             )
@@ -1179,7 +1200,7 @@ class PolicyNotebook:
 
     def read(self, policy_id: object) -> MetadataPolicyProfile:
         if type(policy_id) is not str or not policy_id.startswith("policy_"):
-            raise MetadataPolicyApplicationError("policy draft is unavailable")
+            raise MetadataPolicyApplicationError("policy draft is not found")
         try:
             profile = MetadataPolicyProfile.from_data(
                 json.loads(self._repository.get_metadata_policy_draft(policy_id))
@@ -1189,6 +1210,8 @@ class PolicyNotebook:
             return profile
         except MetadataPolicyApplicationError:
             raise
+        except PolicyDraftNotFoundError as error:
+            raise MetadataPolicyApplicationError("policy draft is not found") from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy draft is unavailable"
@@ -1255,6 +1278,14 @@ class PolicyNotebook:
             return self.shadow_state()
         except MetadataPolicyApplicationError:
             raise
+        except PolicyContentionError as error:
+            # Leaving Automatic reactivates the policy, which an activation
+            # still being applied refuses; nothing changed (#2715).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "shadow posture is unavailable"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "shadow posture is unavailable"
@@ -1294,7 +1325,10 @@ class PolicyNotebook:
             raise MetadataPolicyApplicationError("shadow sample is invalid")
         try:
             items: list[dict[str, object]] = []
-            for document, evaluated_at in self._repository.list_shadow_outcomes(limit):
+            none_decided = True
+            for document, evaluated_at, decided in self._repository.list_shadow_sample(
+                limit
+            ):
                 candidate = {
                     **ShadowOutcomeSet.from_json(document).to_data(),
                     "evaluated_at": evaluated_at,
@@ -1303,6 +1337,7 @@ class PolicyNotebook:
                     "authority": "none",
                     "items": [*items, candidate],
                     "next_cursor": None,
+                    "none_decided": none_decided and not decided,
                     "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
                 }
                 if (
@@ -1320,10 +1355,14 @@ class PolicyNotebook:
                         raise ValueError
                     break
                 items.append(candidate)
+                # Automatic decides from these same results, so the sample says
+                # whether any listed result's work was decided (#2612).
+                none_decided = none_decided and not decided
             return {
                 "authority": "none",
                 "items": items,
                 "next_cursor": None,
+                "none_decided": none_decided,
                 "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
             }
         except Exception as error:
@@ -1456,6 +1495,14 @@ class PolicyNotebook:
             return self._repository.acknowledge_metadata_policy_transition(
                 transition_id, acknowledged_at
             )
+        except PolicyContentionError as error:
+            # The change was replaced, never existed, or is still running, so
+            # sending the same request again cannot succeed (#2579).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "policy transition is stale"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy transition is unavailable"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -16,6 +17,9 @@ from mechanical_librarian.adapters.providers.itunes_search_metadata import (
     ITunesSearchPacer,
 )
 from mechanical_librarian.adapters.providers.visible_text import read_description
+from mechanical_librarian.application.failure_diagnostics import (
+    provider_attempt_diagnostics,
+)
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
     MetadataDiscoveryPlan,
@@ -27,9 +31,13 @@ from mechanical_librarian.application.provider_recovery_policy import (
 )
 from mechanical_librarian.domain import metadata_report as d
 from mechanical_librarian.domain.cover_evidence import (
+    CoverArtifact,
     CoverDesignation,
+    CoverProvenance,
+    CoverSource,
     CoverSourceKind,
     CoverSourceState,
+    cover_source_id,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -43,10 +51,14 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     TargetDestination,
 )
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkTitleTransformationFamily,
+    WorkTitleTransformationField,
+    WorkTitleTransformationSide,
     work_query_ladder,
 )
 from tests.support.audiobook_providers import (
@@ -56,6 +68,11 @@ from tests.support.audiobook_providers import (
     target_title_claim,
     work_plan,
 )
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    audio_local_claims,
+)
+from tests.support.ebook_ladder import series_titled_ebook_plan
 from tests.support.metadata_report_doubles import single_track_audio_facts
 
 
@@ -578,6 +595,22 @@ def test_a_byte_identical_repeated_collection_stays_a_malformed_response() -> No
         "https://mzstatic.com.example.invalid/image/thumb/a/100x100bb.jpg",
         "http://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg",
         "https://is1-ssl.mzstatic.com:8443/image/thumb/a/100x100bb.jpg",
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg#cover",
+            id="fragment",
+        ),
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image\\thumb/a/100x100bb.jpg",
+            id="backslash",
+        ),
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image/thumb/a b/100x100bb.jpg",
+            id="space",
+        ),
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image/thumb/caf\u00e9/100x100bb.jpg",
+            id="non_ascii",
+        ),
     ),
 )
 def test_an_artwork_url_outside_the_closed_host_set_is_refused_with_a_typed_state(
@@ -850,17 +883,329 @@ def test_an_empty_first_audiobook_rung_ends_the_search() -> None:
     assert ProviderStatus.NO_MATCH is observation.status
 
 
-def test_an_audiobook_overflow_sends_no_narrowing_retry() -> None:
-    results = [_work(_SUBTITLED) for _ in range(6)]
-    for index, result in enumerate(results):
-        result["collectionId"] = 1_000 + index
-    seen, handle = _pages(_page(*results), _page(_work(_SUBTITLED)))
-    observation = observe_provider(
-        "itunes", "itunes_search", _provider(handle), _audiobook_work_plan()
+def _listing(title: str, collection: int, **changes: object) -> dict[str, Any]:
+    return {**_work(title), "collectionId": collection, **changes}
+
+
+def _audiobook_covers(
+    *listings: dict[str, Any], title: str = _SUBTITLED
+) -> tuple[ProviderStatus, list[int]]:
+    """The one search's status, and its covers' listings in the order offered."""
+    seen, handle = _pages(_page(*listings))
+    result = observe_provider(
+        "itunes", "itunes_search", _provider(handle), _audiobook_work_plan(title)
+    )
+    assert 1 == len(seen)
+    descriptors = sorted(result.cover_descriptors, key=lambda value: value.order)
+    kept = [
+        int(value.provenance.edition_identity.removeprefix("itunes-collection-"))
+        for value in descriptors
+        if value.provenance is not None and value.provenance.edition_identity
+    ]
+    assert sorted(f"itunes-collection-{value}" for value in kept) == [
+        candidate.identity for candidate in result.observation.candidates
+    ]
+    return result.observation.status, kept
+
+
+def test_an_audiobook_picks_its_listings_out_of_a_long_answer() -> None:
+    """The store sends more than the six listings asked for (#2640)."""
+    others = [
+        _listing(f"Another Book {index}", 2_000 + index, artistName="Someone Else")
+        for index in range(6)
+    ]
+    same_author = _listing("Another Tide", 3_000)
+    same_title = _listing(_SUBTITLED, 3_001, artistName="Someone Else")
+
+    assert (ProviderStatus.CANDIDATES, [9_001, 1_001]) == _audiobook_covers(
+        *others[:3],
+        _listing(_SUBTITLED, 9_001),
+        same_author,
+        same_title,
+        _listing(_SUBTITLED, 1_001),
+        *others[3:],
+    )
+    assert (ProviderStatus.NO_MATCH, []) == _audiobook_covers(
+        *others, same_author, same_title
+    )
+
+
+def test_an_audiobook_keeps_the_stores_first_five_matching_listings() -> None:
+    collections = [70, 60, 50, 40, 30, 20, 10]
+
+    assert (ProviderStatus.CANDIDATES, collections[:5]) == _audiobook_covers(
+        *(_listing(_SUBTITLED, value) for value in collections)
+    )
+
+
+def test_an_ebook_answer_longer_than_asked_is_still_refused() -> None:
+    _seen, handle = _pages(
+        _page(*(_listing(_SUBTITLED, 1_000 + index) for index in range(7)))
+    )
+
+    assert (
+        ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+        is _provider(handle).observe(work_plan()).observation.status
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "listed", "kept"),
+    (
+        ("Example Tide", ["Example Tide (Unabridged)"], [0]),
+        ("Example Tide", ["Example Tide (Unabridged)", "Example Tide"], [0, 1]),
+        ("Example Tide", ["Example Tide (Unabridged) "], [0]),
+        ("Example Tide", ["Example Tide (unabridged)"], []),
+        ("Example Tide", ["Example Tide (Abridged)"], []),
+        ("Example Tide", ["Example Tide (Unabridged) (Unabridged)"], []),
+        ("Example Tide", ["Example Tide: Two (Unabridged)"], []),
+        # The item's own ending, with listings that lack it and that share it.
+        ("Example Tide (Unabridged)", ["Example Tide", "Example Tide"], [0, 1]),
+        (
+            "Example Tide (Unabridged)",
+            ["Example Tide", "Example Tide (Unabridged)"],
+            [0, 1],
+        ),
+    ),
+)
+def test_one_closing_unabridged_is_ignored_on_an_audiobook_listing(
+    title: str, listed: list[str], kept: list[int]
+) -> None:
+    listings = [_listing(value, 100 + index) for index, value in enumerate(listed)]
+
+    assert (
+        ProviderStatus.CANDIDATES if kept else ProviderStatus.NO_MATCH,
+        [100 + index for index in kept],
+    ) == _audiobook_covers(*listings, title=title)
+
+
+_UNABRIDGED = "Ember Tide Protocol (Unabridged)"
+
+
+def _audiobook_store(*listings: dict[str, Any]) -> d.ProviderObservation:
+    _seen, handle = _pages(_page(*listings))
+    return observe_provider(
+        "itunes",
+        "itunes_search",
+        _provider(handle),
+        _audiobook_work_plan("Ember Tide Protocol"),
     ).observation
 
-    assert 1 == len(seen)
-    assert ProviderStatus.CANDIDATE_LIMIT_EXCEEDED is observation.status
+
+def _store_cover(candidate: d.ProviderCandidate) -> CoverSource:
+    artifact = CoverArtifact.create(
+        f"{candidate.identity}-original".encode(),
+        f"{candidate.identity}-preview".encode(),
+        "image/jpeg",
+        600,
+        600,
+    )
+    return CoverSource(
+        cover_source_id(CoverSourceKind.ITUNES_SEARCH, f"itunes:{candidate.identity}"),
+        CoverSourceKind.ITUNES_SEARCH,
+        CoverSourceState.RETRIEVED,
+        artifact,
+        provenance=CoverProvenance(
+            "itunes",
+            CoverDesignation.RELATED_EDITION,
+            "unresolved",
+            candidate.identity,
+        ),
+    )
+
+
+def _audiobook_report(
+    store: d.ProviderObservation, *covers: CoverSource
+) -> d.MetadataReport:
+    """The admitted recording beside the store's answer and its covers."""
+    base = admitted_audiobook_report(
+        (target_title_claim("Ember Tide Protocol"), audio_local_claims()[1]),
+        additional_providers=(store,),
+    )
+    return d.MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=tuple(sorted(covers, key=lambda value: value.source_id)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("titles", "production"),
+    (
+        (("Ember Tide Protocol", "Ember Tide Protocol"), None),
+        ((_UNABRIDGED,), "provider_audiobook_unabridged"),
+        (
+            (_UNABRIDGED, "Ember Tide Protocol", _UNABRIDGED),
+            "provider_audiobook_unabridged",
+        ),
+    ),
+)
+def test_every_kept_listing_replays_as_the_store_sent_it(
+    titles: tuple[str, ...], production: str | None
+) -> None:
+    """The ending is ignored by a recorded production, never cut from the claim."""
+    store = _audiobook_store(
+        *(_listing(title, 300 - index) for index, title in enumerate(titles))
+    )
+
+    lineage = store.lanes[0].transformation_lineage
+    assert production == (None if lineage is None else lineage.production)
+    if lineage is not None:
+        assert [
+            (WorkTitleTransformationSide.PROVIDER, WorkTitleTransformationField.TITLE)
+        ] == [(value.side, value.field) for value in lineage.applications]
+    assert sorted(titles) == sorted(
+        str(claim.value)
+        for candidate in store.candidates
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.TITLE
+    )
+    covers = tuple(_store_cover(value) for value in store.candidates)
+    report = _audiobook_report(store, *covers)
+    assert report == d.MetadataReport.from_json(report.to_json())
+    proposal = evaluate_report(report)
+    offered = {
+        reference
+        for result in proposal.results
+        if result.destination is TargetDestination.COVER
+        for alternative in result.alternatives
+        for reference in alternative.evidence_references
+    }
+    assert {value.source_id for value in covers} <= offered
+    ReviewCase.create(proposal, report)
+
+
+def test_a_listing_kept_without_its_production_does_not_replay() -> None:
+    store = _audiobook_store(_listing(_UNABRIDGED, 300))
+    stripped = replace(
+        store,
+        lanes=tuple(replace(lane, transformation_lineage=None) for lane in store.lanes),
+    )
+
+    with pytest.raises(ValueError, match="lineage is inconsistent"):
+        _audiobook_report(stripped)
+
+
+@pytest.mark.parametrize("authority", (None, "audible_catalog", "open_library"))
+def test_a_stored_report_cannot_give_a_listing_to_another_source(
+    authority: str | None,
+) -> None:
+    """Another source's record would supply field values, not a cover alone."""
+    store = _audiobook_store(_listing(_UNABRIDGED, 300))
+    with pytest.raises(ValueError, match="names another source"):
+        replace(store, authority=authority)
+
+    data = json.loads(_audiobook_report(store).to_json())
+    (stored,) = (value for value in data["providers"] if value["provider"] == "itunes")
+    assert "itunes_search" == stored["authority"]
+    stored["authority"] = authority
+    with pytest.raises(ValueError, match="names another source"):
+        d.MetadataReport.from_json(json.dumps(data))
+
+
+def _listed(
+    title: str, collection: int, *, identity: str | None = None, author: str = ""
+) -> d.ProviderCandidate:
+    """One listing as the adapter reads it, under another identity if asked."""
+    listing = _listing(title, collection)
+    if author:
+        listing["artistName"] = author
+    _seen, handle = _pages(_page(listing))
+    (candidate,) = (
+        observe_provider(
+            "itunes",
+            "itunes_search",
+            _provider(handle),
+            audiobook_discovery_plan(
+                audio_target(title, (author or "Corin Halloway",)),
+                (target_title_claim(title),),
+                audio=single_track_audio_facts(),
+            ),
+        )
+    ).observation.candidates
+    return candidate if identity is None else replace(candidate, identity=identity)
+
+
+def _admits(*candidates: d.ProviderCandidate, audiobook: bool = True) -> bool:
+    title, authors = "Ember Tide Protocol", ("Corin Halloway",)
+    return d.provider_candidate_set_work_identity_admission(
+        candidates,
+        title,
+        authors,
+        WorkDispatchLineage.from_query(
+            work_query_ladder(title, authors, audiobook=audiobook)[0]
+        ),
+        audiobook=audiobook,
+    ).admitted
+
+
+def test_only_an_audiobooks_store_listings_are_several_covers_of_one_book() -> None:
+    title = "Ember Tide Protocol"
+    pair = (_listed(title, 1), _listed(_UNABRIDGED, 2))
+
+    assert _admits(*pair)
+    assert _admits(*(_listed(title, index) for index in range(1, 6)))
+    # Six matching listings are more than a lane may keep.
+    assert not _admits(*(_listed(title, index) for index in range(1, 7)))
+    # An ebook, and any other source, names each listing as its own work.
+    assert not _admits(_listed(title, 1), _listed(title, 2), audiobook=False)
+    assert not _admits(_listed(_UNABRIDGED, 2), audiobook=False)
+    other = _listed(title, 3, identity="hardcover-edition-3")
+    assert not _admits(pair[0], other)
+    assert not _admits(_listed(_UNABRIDGED, 3, identity="hardcover-edition-3"))
+
+
+def test_an_unabridged_listing_needs_a_dispatch_the_local_title_can_emit() -> None:
+    """The ignored ending is replayed like any other admission: a dispatch the
+    local title's own ladder cannot emit admits nothing (#2640)."""
+    title, authors = "Ember Tide Protocol", ("Corin Halloway",)
+    listing = _listed(_UNABRIDGED, 2)
+    asked = WorkDispatchLineage.from_query(
+        work_query_ladder(title, authors, audiobook=True)[0]
+    )
+    unsupported = WorkDispatchLineage(
+        WorkDispatchRung.SUBTITLE_STRIPPED,
+        (WorkTitleTransformationFamily.SUBTITLE_SEGMENT,),
+    )
+
+    def admitted(lineage: WorkDispatchLineage) -> bool:
+        return d.provider_candidate_work_identity_admission(
+            listing, title, authors, lineage, audiobook=True
+        ).admitted
+
+    assert admitted(asked)
+    assert not admitted(unsupported)
+
+
+def test_two_productions_in_one_set_of_listings_are_refused() -> None:
+    """A lane names one production, so the adapter never keeps two."""
+    accented = _listed("Émber Tide Protocol", 1)
+    ending = _listed(_UNABRIDGED, 2)
+
+    assert _admits(accented)
+    assert _admits(ending)
+    assert not _admits(accented, ending)
+    kept = _audiobook_store(
+        _listing(_UNABRIDGED, 2),
+        _listing("Émber Tide Protocol", 1),
+        _listing("Ember Tide Protocol", 3),
+    ).candidates
+    assert ["itunes-collection-2", "itunes-collection-3"] == [
+        value.identity for value in kept
+    ]
+
+
+def test_an_ebook_listing_keeps_its_unabridged_ending() -> None:
+    _seen, handle = _pages(_page(_listing("Example Tide (Unabridged)", 100)))
+    observation = observe_provider(
+        "itunes", "itunes_search", _provider(handle), work_plan(title="Example Tide")
+    ).observation
+
+    assert ProviderStatus.NO_MATCH is observation.status
 
 
 def test_an_admitted_audiobook_rung_states_its_cover() -> None:
@@ -967,3 +1312,64 @@ def test_an_ebook_titled_with_its_series_matches_the_store_work_without_it() -> 
     assert WorkDispatchLineage.from_query(ladder[stripped]) == lane.dispatch_lineage
     assert lane.transformation_lineage is not None
     assert "band_parenthesized_series_name" == lane.transformation_lineage.production
+
+
+@pytest.mark.parametrize("collection", (1, 9_999_999_999_999))
+def test_a_kept_collection_states_its_own_cover_source(collection: int) -> None:
+    document = payload("itunes_search")
+    document["results"] = [{**document["results"][1], "collectionId": collection}]
+    _seen, handle = _recorder(_store(document))
+    result = _provider(handle).observe(work_plan())
+
+    (candidate,) = result.observation.candidates
+    assert f"itunes-collection-{collection}" == candidate.identity
+    (descriptor,) = result.cover_descriptors
+    assert descriptor.provenance is not None
+    assert candidate.identity == descriptor.provenance.edition_identity
+    assert descriptor.source_id == cover_source_id(
+        CoverSourceKind.ITUNES_SEARCH, f"itunes:collection:{collection}"
+    )
+
+
+def test_a_title_that_is_only_decoration_is_insufficient_and_sends_nothing() -> None:
+    seen, handle = _recorder()
+    observation = (
+        _provider(handle).observe(series_titled_ebook_plan("[retail]")).observation
+    )
+
+    assert [ProviderStatus.INSUFFICIENT_INPUT] == [
+        lane.status for lane in observation.lanes
+    ]
+    assert [] == seen
+
+
+def test_a_search_past_its_deadline_sends_nothing() -> None:
+    seen, handle = _recorder()
+    observation = _provider(handle).observe(work_plan(), deadline=0.0).observation
+
+    assert ProviderStatus.INCOMPLETE is observation.status
+    assert [] == seen
+
+
+def test_a_refused_search_is_reported_as_an_authentication_failure_alone() -> None:
+    _seen, handle = _recorder(_store({"errorMessage": "no"}, 401))
+    result = _provider(handle).observe(work_plan())
+
+    assert (FailureCategory.AUTHENTICATION,) == tuple(
+        value.category
+        for value in provider_attempt_diagnostics(
+            result.evidence.attempt_records, status=result.observation.status.value
+        )
+    )
+
+
+def test_a_long_retry_after_ends_the_search_and_is_held_for_recovery() -> None:
+    pacer, _slept = _paced()
+    seen, handle = _recorder(
+        _store({"errorMessage": "slow down"}, 429, **{"retry-after": "600"})
+    )
+    observation = _provider(handle, pacer=pacer).observe(work_plan()).observation
+
+    assert ProviderStatus.RATE_LIMITED is observation.status
+    assert 1 == len(seen)
+    assert 600 == pacer.retry_after_remaining("rate_limited")

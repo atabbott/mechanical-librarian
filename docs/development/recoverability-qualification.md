@@ -36,9 +36,11 @@ cannot silently move rows between an excluded state and the matrix.
 
 Regression metrics are derived from the matrices and bounded candidate
 evidence, never supplied by the caller. The frozen baseline is held separately
-from the current counts. Title, creator, language and overall matching count
-rows; candidate precision counts candidate atoms; the explicit-negative rate
-has its own bounded denominator.
+from the current counts. Title, creator, language, identifier and overall
+matching count rows; candidate precision counts candidate atoms; the
+explicit-negative rate has its own bounded denominator. One more gate requires
+the supported fields to hold 405 rows, their total in `gold-50-v1`, so a
+`synthetic-v1` run does not pass it.
 
 ## ISBN relations
 

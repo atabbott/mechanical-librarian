@@ -439,8 +439,9 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .cm-policy-settings > [role='alert'] { grid-column:1 / -1; }
 .cm-policy-settings [role='alert'] p { color:var(--danger); font-weight:650; }
 /* Switching by taste is changed in Taste profile: its value is a link there, drawn like a closed dropdown
-   as tall as a segmented track, so its row reads like the others. */
-.cm-policy-settings a.cm-policy-settings-value { display:inline-grid; align-self:start; grid-template-columns:minmax(0,1fr) 1.125rem; align-items:center; gap:.55rem; min-height:calc(46px + .4rem); padding:.4rem .7rem .4rem .8rem; border:1px solid var(--field-line); border-radius:.65rem; color:var(--ink); background:var(--page); font-size:.78rem; font-weight:650; text-decoration:none; }
+   as tall as a segmented track, so its row reads like the others. As a grid, its cell stayed about 200px tall in Safari. */
+.cm-policy-settings .settings-field-control:has(> .cm-policy-settings-value) { display:block; }
+.cm-policy-settings a.cm-policy-settings-value { display:grid; grid-template-columns:minmax(0,1fr) 1.125rem; align-items:center; gap:.55rem; min-height:calc(46px + .4rem); padding:.4rem .7rem .4rem .8rem; border:1px solid var(--field-line); border-radius:.65rem; color:var(--ink); background:var(--page); font-size:.78rem; font-weight:650; text-decoration:none; }
 .cm-policy-settings a.cm-policy-settings-value:hover { border-color:var(--accent); background:var(--surface-strong); }
 .cm-policy-settings-value svg { width:1.125rem; fill:none; stroke:var(--soft); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
 .cm-policy-mode-control { display:grid; min-width:0; align-self:stretch; align-content:center; gap:.25rem; overflow:hidden; }
@@ -1175,7 +1176,8 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .library-cover-layout { display: grid; align-items:start; min-width: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .library-cover-pinned { display: grid; min-width: 0; grid-template-columns: minmax(190px, .78fr) minmax(0, 2.25fr); gap: 12px; }.library-cover-pinned > aside { display: grid; align-content: start; gap: 7px; padding:10px; }.library-cover-pinned > aside > strong, .library-cover-gallery header { color: var(--soft); font-size: .75rem; }.library-cover-gallery { display: grid; gap: 7px; }.library-cover-gallery header { display: flex; justify-content: space-between; gap: 12px; }.library-cover-gallery header small { font-size: .75rem; text-align: right; }.library-cover-gallery > div { display: grid; align-items:start; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .library-cover-card { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: var(--surface-strong); text-align: left; }
-.cover-choice { display: grid; min-width: 0; gap: 6px; }
+/* Not a grid: Safari kept the height its row first had when the window was widened or a phone turned, and drew the cover over what follows. */
+.cover-choice { display: flex; flex-direction: column; min-width: 0; }
 .cover-observation { display:grid; gap:6px; min-width:0; }
 .cover-observation.is-unavailable, .cover-defect-summary { display:grid; gap:3px; padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--surface); font-size:.75rem; }
 .cover-observation.is-unavailable strong { color:var(--notice); }.cover-observation.is-unavailable small { color:var(--soft); font-size:inherit; }
@@ -1184,7 +1186,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .cover-defect-summary.is-clean { border-color:var(--line-strong); color:var(--ink); }
 .cover-defect-summary ul { display:flex; flex-wrap:wrap; gap:4px; margin:2px 0 0; padding:0; list-style:none; }
 .cover-observation-details { min-width:0; color:var(--soft); font-size:.75rem; }.cover-observation-details summary { display:flex; align-items:center; width:max-content; max-width:100%; color:var(--accent-strong); font-weight:700; cursor:pointer; }.cover-observation-details > div { display:grid; gap:8px; padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--surface); }.cover-observation-details section { display:grid; gap:5px; }.cover-observation-details dl { display:grid; gap:3px; margin:0; }.cover-observation-details dl > div { display:flex; justify-content:space-between; gap:8px; }.cover-observation-details dt { color:var(--soft); }.cover-observation-details dd { margin:0; color:var(--ink); text-align:right; overflow-wrap:anywhere; }.cover-preference-notes { padding-top:7px; border-top:1px solid var(--line); }.cover-preference-notes > strong { color:var(--soft); }
-.cover-choice .choice-evidence-toggle { min-height: 44px; justify-self: start; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--accent-strong); font-size: .75rem; font-weight:700; }
+.cover-choice .choice-evidence-toggle { min-height: 44px; align-self: start; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--accent-strong); font-size: .75rem; font-weight:700; }
 .cover-choice .choice-evidence { min-width: 0; }
 .cover-choice .choice-evidence li { display:grid; grid-template-columns:1fr; }
 .cover-choice .choice-evidence li strong, .cover-choice .choice-evidence li > span { overflow-wrap:normal; }
@@ -1976,7 +1978,7 @@ dialog.first-review-guide.covers-intro { width:min(34rem,calc(100vw - 2rem)); }
    card's own. The frame carries the card's states; the choice inside it keeps
    its focus ring. The current cover's column is as tall as its card. */
 .library-cover-pinned { align-items:start; }
-.cover-choice { gap:0; align-content:start; border:1px solid var(--line); border-radius:11px; background:var(--surface-strong); }
+.cover-choice { border:1px solid var(--line); border-radius:11px; background:var(--surface-strong); }
 .cover-choice > .library-cover-card, .cover-choice > .library-cover-card:hover:not(:disabled), .cover-choice > .library-cover-card.is-selected, .cover-choice > .library-cover-card.is-selected:hover:not(:disabled) { border:0; border-radius:11px; background:transparent; box-shadow:none; }
 .cover-choice:has(> .library-cover-card.is-current) { border-style:dashed; }
 .cover-choice:has(> .library-cover-card.is-recommended), .cover-choice:has(> .library-cover-card:hover:not(:disabled)) { border-color:var(--accent); }

@@ -4240,6 +4240,132 @@ def test_an_alternative_admission_is_attributed_in_case_and_report(web) -> None:
             _ReportDetailResponse.model_validate({**report_body, **changed})
 
 
+def _band_case_body(web, report) -> dict[str, object]:
+    case = ReviewCase.create(evaluate_report(report), report)
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            _CloseRecordingRepository(case, report),
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+                session_lifetime_seconds=600,
+            ),
+            clock=lambda: web.now,
+        ),
+        base_url="https://review.test",
+    )
+    web.login()
+    response = web.client.get(f"/api/v1/review-cases/{case.review_case_id}")
+    assert response.status_code == 200
+    return cast("dict[str, object]", response.json())
+
+
+def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
+    """The case states the runtime agreement and the production (#1300)."""
+    from mechanical_librarian.application.review_web import _report_detail
+    from mechanical_librarian.interfaces.web.app import _CaseDetailResponse
+    from tests.support.band_admission import band_report
+
+    report = band_report()
+    body = _band_case_body(web, report)
+    expected = {
+        "provider": "catalogue",
+        "candidate": "audible-product-B0SYNE7P1K",
+        "source": "Audible",
+        "file_seconds": 58244,
+        "provider_seconds": 58200,
+        "band_seconds": 90,
+        "whole_minutes": False,
+        "title_match": "band_parenthesized_series_name",
+        "series_name": "Example Saga",
+        "series_numbered": False,
+        "series_kept": False,
+    }
+    assert body["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
+    assert body["recording_match_basis"] == expected
+    assert body["recording_admission_basis"] is None
+    assert body["recording_identity_basis"] is None
+    assert body["audiobook_review_scope"] == "recording"
+    # Recorded evidence keeps its own notes; the basis is the case's (#1300).
+    assert "recording_match_basis" not in _report_detail(report.to_data(), report)
+
+    _CaseDetailResponse.model_validate(body)
+    chapter = {
+        "basis": "chapter_runtime_and_structure",
+        "provider": "catalogue",
+        "candidate": "audible-product-B0SYNE7P1K",
+    }
+    for changed in (
+        {"audiobook_review_scope": "work"},
+        {"recording_identity_basis": chapter},
+        {"recording_match_basis": {**expected, "series_name": None}},
+        {"recording_match_basis": {**expected, "title_match": None}},
+        {"recording_match_basis": {**expected, "title_match": "exact"}},
+        {"recording_match_basis": {**expected, "file_seconds": 58400}},
+        {"recording_match_basis": {**expected, "band_seconds": 0}},
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_kept": True,
+            }
+        },
+        # A number goes only with a series name, and an inverted prefix
+        # always carries one (#1300).
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_numbered": True,
+            }
+        },
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+            }
+        },
+        {"recording_match_basis": {**expected, "series_numbered": None}},
+    ):
+        with pytest.raises(ValidationError):
+            _CaseDetailResponse.model_validate({**body, **changed})
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+                "series_numbered": True,
+            },
+        }
+    )
+    # A whole-minute reading may sit past the band from the stated value.
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "file_seconds": 58330,
+                "whole_minutes": True,
+            },
+        }
+    )
+
+
+def test_an_alternative_admission_states_its_running_times_too(web) -> None:
+    from tests.unit.test_recording_admission_basis import _companion_report
+
+    body = _band_case_body(web, _companion_report())
+    basis = cast("dict[str, object]", body["recording_match_basis"])
+    assert basis["candidate"] == "enrichment-B0LINKED01"
+    assert basis["title_match"] is None and basis["series_name"] is None
+
+
 @pytest.mark.parametrize(
     "searched",
     (
@@ -4984,8 +5110,9 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "competing_evidence",
             ),
         ),
-        # Negative controls: the same code with two candidates, a code that is
-        # a notice in other words, and a branch earlier in the chain.
+        # Negative controls: the same code with two candidates, a reason that
+        # does not state the subtitle notice it sits beside (so the box stays,
+        # #1818), and a branch earlier in the chain.
         (
             "description",
             "ambiguous_evidence",
@@ -4996,11 +5123,18 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
         ),
         (
             "subtitle",
-            "subtitle_segment_provider_dissent",
+            "evidence_sufficiency_manual",
             None,
-            {"current": _EMPTY, "proposed_values": _TWO},
+            {
+                "current": _EMPTY,
+                "proposed_values": _TWO,
+                "notices": ["subtitle_segment_provider_dissent"],
+            },
             False,
-            ("The sources disagree with splitting the title this way.", None),
+            (
+                "No value was chosen for you, and no more specific reason is known.",
+                None,
+            ),
         ),
         (
             "language",
@@ -5138,6 +5272,78 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 None,
             ),
         ),
+        # Each remaining reason states itself, or leaves the header out where
+        # the field says it already (#2326).
+        (
+            "title",
+            "bibliographic_combination_unresolved",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (None, None),
+        ),
+        (
+            "title",
+            "bibliographic_combination_unresolved",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            True,
+            ("Changes made for you are paused for this field.", None),
+        ),
+        (
+            "cover",
+            "unsupported_destination",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            (None, None),
+        ),
+        (
+            "narrators",
+            "unsupported_destination",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            ("No source confirms narrators for this recording.", None),
+        ),
+        (
+            "authors",
+            "no_eligible_action",
+            None,
+            {"current": _EMPTY, "proposed_values": []},
+            False,
+            ("No source value meets the rules for choosing one for you.", None),
+        ),
+        (
+            "authors",
+            "unique_supported_preservation",
+            None,
+            {"current": _EMPTY, "proposed_values": []},
+            False,
+            ("No change is needed, so the current value stays.", None),
+        ),
+        (
+            "title",
+            "ambiguous_eligible_actions",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "More than one source value meets the rules, so the choice is left to you.",
+                None,
+            ),
+        ),
+        (
+            "publisher",
+            "unique_supported_candidate",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            (
+                "This change is not made for you on this book, so it is left to you.",
+                None,
+            ),
+        ),
         # A paused field still states the condition after its prefix (#1802).
         (
             "title",
@@ -5150,6 +5356,37 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "disagree about the work or title. Choose the title yourself.",
                 "isbn_title_material_conflict",
             ),
+        ),
+        # A subtitle reason states its comparison condition, so the box drops
+        # the repeat, paused or not (#1818).
+        *(
+            (
+                "subtitle",
+                code,
+                None,
+                {"current": _EMPTY, "proposed_values": _TWO},
+                paused,
+                (
+                    (
+                        "Changes made for you are paused for this field. "
+                        if paused
+                        else ""
+                    )
+                    + reason,
+                    code,
+                ),
+            )
+            for code, reason in (
+                (
+                    "subtitle_segment_provider_dissent",
+                    "The sources disagree with splitting the title this way.",
+                ),
+                (
+                    "subtitle_segment_decorated_consensus",
+                    "The sources do not support splitting this text into a subtitle.",
+                ),
+            )
+            for paused in (False, True)
         ),
     ),
 )

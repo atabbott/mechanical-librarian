@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 
 from mechanical_librarian.adapters.providers.visible_text import stated_description
@@ -43,6 +44,7 @@ from mechanical_librarian.domain.audio_inspection import (
     association_text,
     normalize_duration_seconds,
 )
+from mechanical_librarian.domain.edition_words import edition_cut
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
@@ -630,7 +632,7 @@ def _clean(value: object) -> str | None:
         value = str(value)
     if type(value) is not str:
         return None
-    text = " ".join(value.split())
+    text = " ".join(unicodedata.normalize("NFC", value).split())
     return text or None
 
 
@@ -798,7 +800,7 @@ def _performance_type(key: str, value: object) -> tuple[str, str] | None:
         if lowered in _FALSE_VALUES:
             return text, AudioPerformanceType.UNABRIDGED.value
         return None
-    normalized = lowered.replace(" ", "_").replace("-", "_")
+    normalized = edition_cut(text) or lowered.replace(" ", "_").replace("-", "_")
     if normalized in {value.value for value in AudioPerformanceType}:
         return text, normalized
     return None

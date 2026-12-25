@@ -53,13 +53,16 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
 )
 from mechanical_librarian.domain.metadata_report import (
+    AudioFacts,
     ClaimKind,
     ClaimScope,
     FieldState,
     MetadataReport,
+    ProviderCandidate,
     ProviderClaim,
     ProviderEvidence,
     ProviderEvidenceKind,
+    ProviderObservation,
     ProviderQueryKind,
     TargetDestination,
     TargetField,
@@ -231,6 +234,80 @@ def test_recording_publication_stays_context_while_publisher_keeps_earned_author
             and value.recommendation == "recommend_candidate"
             for value in decisions.decisions
         )
+
+
+def _recording_with_publishers(names: tuple[str, ...]) -> MetadataReport:
+    """One recording two providers describe, each naming its own publisher."""
+    base = asserted_asin_report(provider_duration="58200.000")
+    providers = []
+    for provider, name in zip(("catalogue", "mirror"), names, strict=True):
+        candidate = audiobook_candidate(
+            base.local_claims, provider=provider, duration="58200.000"
+        )
+        publisher = ProviderClaim.create(
+            provider=provider,
+            candidate=candidate.identity,
+            kind=ClaimKind.PUBLISHER,
+            value=name,
+            state=FieldState.VALID,
+            scope=ClaimScope.EDITION,
+            applicability="not_applicable",
+            raw_order=6,
+        )
+        providers.append(
+            qualify_provider_observation(
+                replace(
+                    asin_lane_observation(base.local_claims),
+                    provider=provider,
+                    candidates=(
+                        replace(candidate, claims=(*candidate.claims, publisher)),
+                    ),
+                ),
+                MetadataLookup(
+                    ProviderQueryKind.ASIN,
+                    base.local_claims,
+                    work_title=base.target.current_title,
+                    work_authors=("Corin Halloway",),
+                    audio=base.audio,
+                ),
+            )
+        )
+    return MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=tuple(providers),
+        audio=base.audio,
+    )
+
+
+@pytest.mark.parametrize(
+    "names,disposition,reason",
+    (
+        (
+            ("Example Audio", "Example Audio Plc"),
+            "candidate",
+            "unique_supported_candidate",
+        ),
+        (("Example Audio", "Other Audio"), "conflict", "ambiguous_eligible_actions"),
+    ),
+    ids=("one_company_with_and_without_plc", "two_companies"),
+)
+def test_a_recordings_publisher_is_filled_only_when_its_names_differ_by_plc(
+    names, disposition, reason
+):
+    report = _recording_with_publishers(names)
+    publisher = _recording_outcomes(report, ("publisher_preference",))["publisher"]
+    assert (publisher.disposition, publisher.reason_code) == (disposition, reason)
+    (result,) = (
+        value
+        for value in evaluate_report(report).results
+        if value.destination is TargetDestination.PUBLISHER
+    )
+    offered = {value.alternative_id for value in result.alternatives}
+    assert len(offered) == 2
+    assert publisher.candidate_id in (offered if disposition == "candidate" else {None})
 
 
 def test_numeric_recording_asin_survives_actual_packet_linkage_and_reopen():
@@ -1031,20 +1108,20 @@ def test_multiple_local_asins_do_not_grant_chapter_admission() -> None:
     assert recording_identity_basis(report) is None
 
 
-@pytest.mark.parametrize("hint_provider", ("alpha", "zulu"))
-@pytest.mark.parametrize(
-    "duration, admitted", (("2000.000", False), ("1748.000", True))
-)
-def test_lookup_runtime_veto_precedes_source_selection(
-    hint_provider, duration, admitted
-):
-    from tests.support.audiobook_reports import recording_lookup_report
+def _beside_lookup(
+    support: MetadataReport,
+    hints: MetadataReport,
+    *,
+    source: ProviderObservation | None = None,
+    audio: AudioFacts | None = None,
+) -> MetadataReport:
+    """`support`'s recording beside the products another source only looked up.
 
-    support = chapter_runtime_report(provider="middle")
-    hints = recording_lookup_report(
-        provider=hint_provider, asins=("B0SYNE7P1K", "B000000002"), duration=duration
-    )
-    report = MetadataReport.create(
+    `source` and `audio` stand in for the lookup's own observation and for the
+    recording's own audio facts.
+    """
+    lookups = hints.providers if source is None else (source,)
+    return MetadataReport.create(
         target=support.target,
         file=support.file,
         local_claims=tuple(
@@ -1058,11 +1135,26 @@ def test_lookup_runtime_veto_precedes_source_selection(
         ),
         local_reasons=support.local_reasons,
         providers=tuple(
-            sorted((*support.providers, *hints.providers), key=lambda p: p.provider)
+            sorted((*support.providers, *lookups), key=lambda p: p.provider)
         ),
-        audio=support.audio,
+        audio=audio or support.audio,
     )
-    reopened = MetadataReport.from_json(report.to_json())
+
+
+@pytest.mark.parametrize("hint_provider", ("alpha", "zulu"))
+@pytest.mark.parametrize(
+    "duration, admitted", (("2000.000", False), ("1748.000", True))
+)
+def test_lookup_runtime_veto_precedes_source_selection(
+    hint_provider, duration, admitted
+):
+    from tests.support.audiobook_reports import recording_lookup_report
+
+    support = chapter_runtime_report(provider="middle")
+    hints = recording_lookup_report(
+        provider=hint_provider, asins=("B0SYNE7P1K", "B000000002"), duration=duration
+    )
+    reopened = MetadataReport.from_json(_beside_lookup(support, hints).to_json())
     assert admitted_audiobook_identity(reopened) is admitted
     assert bool(recording_identity_basis(reopened)) is admitted
     assert reopened.providers[0 if hint_provider == "alpha" else 1].candidates == ()
@@ -1089,6 +1181,202 @@ def test_lookup_runtime_veto_precedes_source_selection(
     assert narrator_references.issubset(offered_references) is admitted
     if not admitted:
         assert narrator_references.isdisjoint(offered_references)
+
+
+def _duration_claims(
+    candidate: ProviderCandidate, *durations: str
+) -> tuple[ProviderClaim, ...]:
+    """One stated running time after another, in the product's own order."""
+    return tuple(
+        ProviderClaim.create(
+            provider="alpha",
+            candidate=candidate.identity,
+            kind=ClaimKind.DURATION,
+            value=duration,
+            state=FieldState.VALID,
+            scope=ClaimScope.EDITION,
+            applicability="not_applicable",
+            raw_order=len(candidate.claims) + index,
+        )
+        for index, duration in enumerate(durations)
+    )
+
+
+@pytest.mark.parametrize(
+    ("durations", "admitted"),
+    ((("1748.000",), True), (("1748.000", "2000.000"), False)),
+    ids=("one_runtime", "two_runtimes"),
+)
+def test_every_product_of_the_recording_must_state_one_agreeing_runtime(
+    durations: tuple[str, ...], admitted: bool
+) -> None:
+    """A product naming no ASIN is passed over, and the next is still read."""
+    from tests.support.audiobook_reports import recording_lookup_report
+
+    hints = recording_lookup_report(
+        provider="alpha", asins=("B000000002", "B0SYNE7P1K"), duration="1748.000"
+    )
+    (source,) = hints.providers
+    unnamed, named = source.recording_lookup_candidates
+    changed = (
+        replace(
+            unnamed,
+            claims=tuple(c for c in unnamed.claims if c.kind is not ClaimKind.ASIN),
+        ),
+        replace(
+            named,
+            claims=(
+                *(c for c in named.claims if c.kind is not ClaimKind.DURATION),
+                *_duration_claims(named, *durations),
+            ),
+        ),
+    )
+    report = _beside_lookup(
+        chapter_runtime_report(provider="middle"),
+        hints,
+        source=replace(source, recording_lookup_candidates=changed),
+    )
+
+    assert (recording_identity_basis(report) is not None) is admitted
+
+
+@pytest.mark.parametrize(
+    ("duration", "admitted"),
+    (
+        ("1657.000", False),
+        ("1658.000", True),
+        ("1838.000", True),
+        ("1839.000", False),
+    ),
+)
+@pytest.mark.parametrize("stated", (None, "1748.000"), ids=("unstated", "stated"))
+def test_a_lookup_is_measured_from_the_runtime_the_file_has(
+    stated: str | None, duration: str, admitted: bool
+) -> None:
+    """The stated runtime, or the chapters' own end where the file states none."""
+    from mechanical_librarian.domain.audio_inspection import (
+        AudioObservation,
+        AudioObservationKind,
+    )
+    from tests.support.audiobook_reports import recording_lookup_report
+
+    support = chapter_runtime_report(provider="middle", local_duration=stated)
+    assert support.audio is not None
+    if stated is None:
+        audio = replace(
+            support.audio,
+            observations=(
+                AudioObservation(AudioObservationKind.DURATION_UNSTATED, (1,)),
+            ),
+        )
+    else:
+        # The last chapter ends within the second a chapter table may be out by.
+        last = support.audio.chapters[-1]
+        audio = replace(
+            support.audio,
+            chapters=(
+                *support.audio.chapters[:-1],
+                replace(last, end_milliseconds=last.end_milliseconds - 1000),
+            ),
+        )
+    hints = recording_lookup_report(
+        provider="alpha", asins=("B0SYNE7P1K",), duration=duration
+    )
+    report = _beside_lookup(support, hints, audio=audio)
+
+    assert (recording_identity_basis(report) is not None) is admitted
+
+
+def test_a_longer_runtime_the_chapters_account_for_is_the_same_recording() -> None:
+    """The product is longer by the one opening chapter only it has."""
+    from mechanical_librarian.domain.audio_inspection import AudioChapter
+    from mechanical_librarian.domain.metadata_report import ProviderChapterStructure
+
+    durations = (175, 30, 101, 203, 307, 409, 503, 607, 40)
+    chapters = []
+    end = 0
+    for ordinal, duration in enumerate(durations[1:], 1):
+        chapters.append(AudioChapter(ordinal, end, end + duration * 1000, None))
+        end += duration * 1000
+    runtime = sum(durations)
+    report = chapter_runtime_report(
+        provider_duration=f"{runtime}.000",
+        duration_state=FieldState.VALID,
+        local_duration=f"{end // 1000}.000",
+        chapters=tuple(chapters),
+        structure=ProviderChapterStructure(len(durations), runtime, durations),
+    )
+
+    assert recording_identity_basis(report) is not None
+
+
+@pytest.mark.parametrize("origin", ("library", "echoed_sidecar"))
+@pytest.mark.parametrize(("language", "admitted"), (("en", True), ("de", False)))
+def test_chapters_never_admit_a_product_in_another_language(
+    origin: str, language: str, admitted: bool
+) -> None:
+    """The library's language, or a sidecar's that repeats the target's (#1481)."""
+    from mechanical_librarian.domain.audio_inspection import AudioInspectionField
+    from mechanical_librarian.domain.metadata_report import (
+        AudioSidecarBinding,
+        AudioSidecarDigest,
+        AudioSidecarKind,
+    )
+
+    base = chapter_runtime_report()
+    assert base.audio is not None
+    (source,) = base.providers
+    (product,) = source.candidates
+    product = replace(
+        product,
+        claims=(
+            *product.claims,
+            ProviderClaim.create(
+                provider=source.provider,
+                candidate=product.identity,
+                kind=ClaimKind.LANGUAGE,
+                value=language,
+                state=FieldState.VALID,
+                scope=ClaimScope.EDITION,
+                applicability="not_applicable",
+                raw_order=len(product.claims),
+            ),
+        ),
+    )
+    target, audio = base.target, base.audio
+    if origin == "echoed_sidecar":
+        target = replace(
+            target,
+            fields=tuple(
+                TargetField(field.destination, TargetFieldState.VALUE, "en")
+                if field.destination is TargetDestination.LANGUAGE
+                else field
+                for field in target.fields
+            ),
+        )
+        audio = replace(
+            audio,
+            sidecars=(
+                AudioSidecarDigest(
+                    "book.opf",
+                    "c" * 64,
+                    AudioSidecarKind.OPF,
+                    AudioSidecarBinding.TRACK,
+                    echoed=(AudioInspectionField.LANGUAGE,),
+                ),
+            ),
+        )
+    report = MetadataReport.create(
+        target=target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=(replace(source, candidates=(product,)),),
+        audio=audio,
+        library_languages=("en",) if origin == "library" else (),
+    )
+
+    assert (recording_identity_basis(report) is not None) is admitted
 
 
 @pytest.mark.parametrize("basis", ("embedded_tag", "target_metadata"))
@@ -1173,6 +1461,14 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
             [_KEPT_SERIES, {"name": "Other Cycle", "sequence": "2"}],
             [_KEPT_SERIES, {"name": "Another Cycle", "sequence": "3"}],
             None,
+        ),
+        (
+            "series",
+            "series",
+            "add_qualified",
+            [{"name": "Cycle d'E\u0301te\u0301", "sequence": "2"}],
+            [{"name": "Cycle d'Été", "sequence": "2"}, _KEPT_SERIES],
+            "series:add_qualified:audiobook_series_add",
         ),
         (
             "isbn",
@@ -1264,6 +1560,7 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "tags-replace-drops-a-member",
         "genres-add-drops-a-member",
         "series-add-drops-a-member",
+        "series-add-beside-separate-accents",
         "isbn-same-book",
         "isbn-another-book",
         "explicit-boolean",
@@ -2297,6 +2594,28 @@ def _routing(outcome: ShadowFieldOutcome) -> tuple[str, str, str | None]:
     return outcome.policy_destination, outcome.disposition, outcome.policy_option
 
 
+@pytest.mark.parametrize("category", ("title_layout", "subtitle"))
+def test_a_subtitle_not_split_from_the_title_answers_to_its_own_policy(category):
+    """The title is not split for this subtitle, so it follows Subtitle
+    whichever control is Automatic (#2729)."""
+    report = synthetic_audiobook_bibliographic_report(
+        title="Synthetic Journey",
+        source_title="Synthetic Journey",
+        source_subtitle="A Voyage Beyond the Shore",
+    )
+    subtitle = _recording_outcomes(report, (category,))["subtitle"]
+    assert subtitle.policy_category == "subtitle"
+
+
+def test_an_unsupported_policy_leaves_a_rich_field_unsupported():
+    explicit = _recording_outcomes(admitted_audiobook_report(), ())["explicit"]
+    assert (explicit.policy_destination, explicit.disposition) == (
+        "unsupported",
+        "unsupported",
+    )
+    assert explicit.reason_code == "unsupported_destination"
+
+
 _SERIES_STRIP: dict[str, Any] = {
     "title": "Saltmarsh: Saltmarsh Chronicles, Book 1",
     "source_title": "Saltmarsh",
@@ -2428,6 +2747,9 @@ _SERIES_STRIP: dict[str, Any] = {
             "Saltmarsh Chronicles, Book 1",
         ),
         ("Saltmarsh_ Rising Tide", "Saltmarsh", ("Saltmarsh Chronicles",), None),
+        # The library may hold a spaced dash as no-break or doubled spaces (#2670).
+        ("Saltmarsh\u00a0-\u00a0Book 1", "Saltmarsh", (), "Book 1"),
+        ("01  -  Saltmarsh", "Saltmarsh", (), "01"),
         ("Salt_marsh: Book 1", "Salt_marsh", (), "Book 1"),
         # A format character shows nothing, so it neither hides the title it
         # sits in nor stops the comparison early (#2515).
@@ -3047,8 +3369,8 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             },
             "narrators",
             "contributor_names",
-            "The proposed value drops accents from a name you already have, so "
-            "it is never written for you.",
+            "The proposed value drops accents or other marks from the one you "
+            "already have, so it is never written for you.",
         ),
         (
             {
@@ -3058,8 +3380,8 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             },
             "narrators",
             "contributor_names",
-            "The proposed value drops accents from a name you already have, so "
-            "it is never written for you.",
+            "The proposed value drops accents or other marks from the one you "
+            "already have, so it is never written for you.",
         ),
         (
             {

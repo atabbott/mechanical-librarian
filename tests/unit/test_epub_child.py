@@ -217,16 +217,19 @@ def test_snapshot_holds_the_source_once_as_a_read_only_view(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the address-space cap is Linux's")
-def test_an_epub_far_inside_the_archive_limit_is_read_by_the_real_child(
+def test_an_epub_just_inside_the_largest_archive_limit_is_read_by_the_real_child(
     tmp_path: Path,
 ) -> None:
     book = tmp_path / "book.epub"
     book.write_bytes(opening_epub3_landmarks())
     with zipfile.ZipFile(book, "a", zipfile.ZIP_STORED) as archive:
-        for number in range(150):
-            archive.writestr(f"extra/{number:03d}.bin", bytes([number]) * 1_000_000)
+        for number in range(267):
+            archive.writestr(
+                f"extra/{number:03d}.bin", bytes([number % 256]) * 1_000_000
+            )
     limits = EpubOpeningLimits()
-    assert book.stat().st_size < limits.package.source_archive_bytes
+    assert limits.package.source_archive_bytes == 268_435_456
+    assert 267_000_000 < book.stat().st_size < limits.package.source_archive_bytes
     digest = hashlib.sha256(book.read_bytes()).hexdigest()
     with book.open("rb") as file:
         report = run_epub_inspector_child(
@@ -534,6 +537,15 @@ def test_package_facts_projects_only_recognized_valid_isbns_and_normalizes_title
         for fact in facts
         if fact.field.value == "isbn"
     ] == [("unknown", "unlabelled")]
+
+
+def test_a_stated_name_reads_the_same_however_it_is_stored() -> None:
+    """Separate accents and doubled spaces are no other author (#2670)."""
+    creators = "<dc:creator>Zoe\u0301  Ng</dc:creator></metadata>"
+    facts = _package_facts(EPUB3_PACKAGE.replace(b"</metadata>", creators.encode()))
+
+    named = [fact for fact in facts if fact.canonical_value == "Zoé Ng"]
+    assert [fact.observed_value for fact in named] == ["Zoe\u0301  Ng"]
 
 
 def test_package_facts_reject_isbn_shaped_non_isbn_scheme_values() -> None:
@@ -3691,11 +3703,20 @@ def test_back_matter_holding_the_withheld_text_marker_is_skipped(
 
 # --- Titles with invisible characters (#2439 follow-on, unit 8) ----------------
 
-_INVISIBLE_TITLES = {
+_SPELLED_TITLES = {
     "zero-width-non-joiner": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
     "zero-width-joiner": "Family \U0001f468\u200d\U0001f469\u200d\U0001f467",
-    "byte-order-mark": "\ufeffA Title",
+    "byte-order-mark": "A\ufeffTitle",
     "word-joiner": "A\u2060Title",
+    "right-to-left-mark": "\u05e1\u05e4\u05e8 2\u200f",
+    "left-to-right-mark": "Book\u200e \u05e1\u05e4\u05e8",
+    "arabic-letter-mark": "\u0643\u062a\u0627\u0628\u061c 2",
+}
+
+_INVISIBLE_TITLES = {
+    "zero-width-space": "A\u200bTitle",
+    "right-to-left-override": "A\u202eTitle",
+    "first-strong-isolate": "A\u2068Title",
 }
 
 
@@ -3737,6 +3758,37 @@ def test_an_opening_title_drops_its_soft_hyphens(tmp_path: Path) -> None:
     assert ("title", "Donaudampfschiff", FieldState.VALID) in _title_claims(claims)
 
 
+@pytest.mark.parametrize("title", _SPELLED_TITLES.values(), ids=_SPELLED_TITLES)
+@pytest.mark.parametrize(
+    "place",
+    [
+        '<dc:title id="t">{}</dc:title>',
+        '<dc:title id="s">{}</dc:title>'
+        '<meta refines="#s" property="title-type">subtitle</meta>',
+        "opening",
+    ],
+    ids=["package-title", "package-subtitle", "opening-title"],
+)
+def test_a_title_with_a_spelling_mark_is_kept_as_spelled(
+    tmp_path: Path, place: str, title: str
+) -> None:
+    """A joiner, word joiner or byte order mark is part of how the title is
+    spelled, so the EPUB offers the title as spelled, as a library or source
+    title is kept (#2554). It used to be left out."""
+    value = (
+        _book(body=_TITLE_PAGE.format(title))
+        if place == "opening"
+        else _book(place.format(title))
+    )
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert title in [
+        canonical
+        for _kind, canonical, state in _title_claims(claims)
+        if state is FieldState.VALID
+    ]
+
+
 @pytest.mark.parametrize("title", _INVISIBLE_TITLES.values(), ids=_INVISIBLE_TITLES)
 @pytest.mark.parametrize(
     "place",
@@ -3751,8 +3803,9 @@ def test_an_opening_title_drops_its_soft_hyphens(tmp_path: Path) -> None:
 def test_a_title_with_another_invisible_character_is_left_out(
     tmp_path: Path, place: str, title: str
 ) -> None:
-    """Any other invisible formatting character can change how the title
-    reads, so no title is offered from it. The book still reads, and its
+    """Any other invisible formatting character, such as a zero-width space
+    or a direction override, can change how the title reads, so no title is
+    offered from it. The book still reads, and its
     other facts are kept."""
     value = (
         _book(body=_TITLE_PAGE.format(title))
@@ -3777,7 +3830,7 @@ def test_a_left_out_title_does_not_make_the_title_ambiguous() -> None:
     second title beside the one that is kept."""
     value = _book(
         body='<section epub:type="titlepage"><h1 epub:type="fulltitle">A Title'
-        '</h1><h1 epub:type="fulltitle">A\u2060Title</h1></section>'
+        '</h1><h1 epub:type="fulltitle">A\u200bTitle</h1></section>'
     )
     request = _request(value)
     package_request = EpubPackageRequest(

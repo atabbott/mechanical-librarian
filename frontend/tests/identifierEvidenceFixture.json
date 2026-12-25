@@ -1,6 +1,19 @@
 {
   "detail": {
     "recording_admission_basis": null,
+    "recording_match_basis": {
+      "provider": "audnexus",
+      "candidate": "audnexus-book-B000000001",
+      "source": "Audnexus",
+      "file_seconds": 58200,
+      "provider_seconds": 58200,
+      "band_seconds": 90,
+      "whole_minutes": false,
+      "title_match": null,
+      "series_name": null,
+      "series_numbered": false,
+      "series_kept": false
+    },
     "recording_identity_basis": null,
     "audiobook_review_scope": "recording",
     "comparison_notices": [],
@@ -140,7 +153,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "f1dacd4a3833a998c64903a5b37220aff9a82ab02b2d602e713d10fa9650852f",
+        "offer_digest": "5dc70ec0a5c2173d78d3f698c12870e69bb9ba9031f4124823f96435a497f36f",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -254,7 +267,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "6188d0de43062b71ee26d1942ac54ff20420a865a7da36c9914f8316c8111d4d",
+        "offer_digest": "da096ae768f8325abcbd33b4e2f2ea3e5d8dff498d03580ef9aa5e191f6c19b1",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -365,7 +378,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "21ab9f1862e63954fafd469fd5f9b12e2989d8d302e32af5da7370599bae61de",
+        "offer_digest": "1416490b56cd4bed4e3e7710e2af9a30d2a8c463f62a839bb4123b4ed31263e9",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -433,7 +446,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "21ab9f1862e63954fafd469fd5f9b12e2989d8d302e32af5da7370599bae61de",
+        "offer_digest": "1416490b56cd4bed4e3e7710e2af9a30d2a8c463f62a839bb4123b4ed31263e9",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -545,7 +558,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "a9c4a682955384f829a0bb42ed3aaf441e9b573a0dd0a7b168d0bafdf0e8d137",
+        "offer_digest": "e5a77a5158d7f59fbb1df87478dd8c8a51b444e5f1f26bd9f9c327f5330118c0",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -613,7 +626,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "21ab9f1862e63954fafd469fd5f9b12e2989d8d302e32af5da7370599bae61de",
+        "offer_digest": "1416490b56cd4bed4e3e7710e2af9a30d2a8c463f62a839bb4123b4ed31263e9",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -681,7 +694,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "4d796a219ae17ed4c29be90e0b9270cb2c0e8fddb2371777fd2112a8d725880d",
+        "offer_digest": "483efac90af609a6330504cfe82cded79501d182bc376bf02a0669f5230ef9e4",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -749,7 +762,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "7b6a005e96710987c5b549655c6ff2d4ad390909a3c91bedb82a0ef965519d67",
+        "offer_digest": "82d2ff742c6985556985dfe5e5b7f4077620fd4dddc4894bb58f25960837f72a",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -817,7 +830,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "8c7eddaf975e4a2e0e893c2d6899de9517beb4b36b68aa292855f5dc7d839e57",
+        "offer_digest": "67160e771fd7b886bcc2fcbcc0faacc89bfde37a4c25ad0c9808d91e893e8387",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -885,7 +898,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "097db6b5485c2ac2b524fc41fac6ee0c478d670a87418f74169f4381ed5176b9",
+        "offer_digest": "a6008a995a0e317af970d3f37894c96a546946ba642297ada31a0e5028a58c32",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -953,7 +966,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "89fff4654bbd315b78c4401eefeb143abce05bc8a94b5f4933434610786a346b",
+        "offer_digest": "e82cefa5c4b6af0c783a720de373bc6211fca339bf11902c3cebf481865057a2",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -1021,7 +1034,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "ac5619c5af62767e468ab29cbebd42a3bc621a75d09c80e9866359a717022f31",
+        "offer_digest": "829f12b12038306b839433556714c22dd5430c3ff9dae9cc9d0041c54bec0869",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -1089,7 +1102,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "aa4369391b57dee69e1072d550b85715d13cacfef58571103cf2af2a31f1d568",
+        "offer_digest": "07bd707ecd1236c3858829ceb0931400be067cd278f8bc0575e16ab155049f56",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -1157,7 +1170,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "24cb34990b22c352ece455101d7ab477714ba16811add1ce6fdf0a2955c14467",
+        "offer_digest": "44fadc630ecdcee62565316d968f28e716559c8d1869ef6290903d5fd570233e",
         "pin": null,
         "pin_control": {
           "pin": "available",
@@ -1225,7 +1238,7 @@
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "description_advice": null,
-        "offer_digest": "539a81330f44f3a7ad47107b29c4cb2caa6ba97567f2a79192e69eaa23daae7f",
+        "offer_digest": "601f94a64b5a2d14a42a6ab7a96b04dabec6f319701671fb67ce277e9f28c094",
         "pin": null,
         "pin_control": null
       }
@@ -1233,7 +1246,7 @@
     "link_pending": null,
     "media_health": [],
     "review_case_id": "review_case_78061c2eb515acce026b378e3535f2adfb3f206eeb6f0f871457584d5fedcaa0",
-    "schema_version": "review-case-detail-v20",
+    "schema_version": "review-case-detail-v21",
     "sidecars_set_aside": [],
     "target": {
       "authors": ["Example Author"],

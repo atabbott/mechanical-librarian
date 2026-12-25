@@ -60,6 +60,10 @@ from mechanical_librarian.domain.cover_evidence import (
     publication_ready,
 )
 from mechanical_librarian.domain.cover_rules import CoverMeasures
+from mechanical_librarian.domain.edition_words import (
+    closing_edition_cut,
+    edition_kind,
+)
 from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
     DatePrecision,
@@ -74,6 +78,8 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_incumbent_description,
     validate_projection_text,
     validate_role_projection,
+    validate_source_description,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -93,6 +99,7 @@ from mechanical_librarian.domain.work_identity import (
     CORROBORATED_TITLE_APPLICATION,
     CORROBORATED_TITLE_PRODUCTION,
     PRODUCER_CREDIT_SUFFIXES,
+    PROVIDER_UNABRIDGED_APPLICATION,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
@@ -110,6 +117,7 @@ from mechanical_librarian.domain.work_identity import (
     narrowing_work_query,
     replay_provider_work_identity_admission,
     split_credit_suffix,
+    without_unabridged_suffix,
     work_dispatch_lineage_from_data,
     work_query_ladder,
     work_title_has_variant_marker,
@@ -127,9 +135,11 @@ if TYPE_CHECKING:
 # current (#2218). v88: an owner link says whether the owner saw both running
 # times when they chose it (`runtime_confirmed`, #2220). v89: a translator a
 # source lists inside its authors is a translator claim keeping the credit as
-# listed (`listed_credit`), no longer an author (#1878).
-REPORT_SCHEMA = "metadata-report-v89"
-COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
+# listed (`listed_credit`), no longer an author (#1878). v90: an audiobook's
+# iTunes lane keeps every listing that matches, where v89 refused a page of
+# several, so a set v89 kept as refused no longer replays (#2640).
+REPORT_SCHEMA = "metadata-report-v90"
+COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152
@@ -1236,12 +1246,22 @@ def normalize_title(value: str) -> str:
     if type(value) is not str:
         raise ReportValueError("title is invalid")
     normalized = " ".join(unicodedata.normalize("NFC", value).split())
-    _text(normalized, "title", 512)
+    # The marks spelling uses are kept as written; every other control or
+    # format character, and a value of nothing but marks, is refused (#2554).
+    _text(without_spelling_marks(normalized).strip(), "title", 512)
+    if len(normalized) > 512:
+        raise ReportValueError("title is invalid")
     try:
         validate_projection_text(normalized, "title", 512)
     except EvidenceValueError as error:
         raise ReportValueError("title is not public-safe") from error
     return normalized
+
+
+def title_key(value: str) -> str:
+    """The form two titles or names are compared in: `normalize_title`'s,
+    case-folded, without the marks spelling uses (#2554, ADR-0018)."""
+    return " ".join(without_spelling_marks(normalize_title(value)).split()).casefold()
 
 
 SOFT_HYPHEN = "\u00ad"
@@ -1251,9 +1271,10 @@ def normalize_file_title(value: str) -> str | None:
     """The title or subtitle a book file states, or ``None`` when it states
     none this product can keep (#2522).
 
-    A soft hyphen only marks where a word may break, so it is dropped. Any
-    other invisible formatting character can change how the title reads, so
-    a title holding one is left out, as is one too long to keep.
+    A soft hyphen only marks where a word may break, so it is dropped. The
+    other spelling marks are kept as spelled, as in a library or source
+    title (#2554). A title holding any other invisible formatting character
+    is left out, as is one too long to keep.
     """
     try:
         return normalize_title(value.replace(SOFT_HYPHEN, ""))
@@ -2121,13 +2142,14 @@ class ProviderClaim:
         if self.state is FieldState.VALID:
             if self.value is None:
                 raise ReportValueError("valid provider claim has no value")
-            _projection_text(
-                self.value,
-                "provider claim value",
-                MAX_DESCRIPTION_CHARACTERS
-                if self.kind is ClaimKind.DESCRIPTION
-                else MAX_SCALAR_CHARACTERS,
-            )
+            if self.kind is ClaimKind.DESCRIPTION:
+                _description_text(
+                    self.value, "provider claim value", MAX_DESCRIPTION_CHARACTERS
+                )
+            else:
+                _projection_text(
+                    self.value, "provider claim value", MAX_SCALAR_CHARACTERS
+                )
         elif self.value is not None:
             raise ReportValueError("nonvalid provider claim has a value")
         if (
@@ -2408,9 +2430,14 @@ class ProviderEvidence:
             )
         ):
             raise ReportValueError("provider rich evidence source ordinal is invalid")
-        _projection_text(
-            self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
-        )
+        if self.kind is ProviderEvidenceKind.EDITION_DESCRIPTION:
+            _description_text(
+                self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
+            )
+        else:
+            _projection_text(
+                self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
+            )
         if self.kind is ProviderEvidenceKind.TAXONOMY:
             _projection_text(
                 self.taxonomy_type, "provider taxonomy type", MAX_SCALAR_CHARACTERS
@@ -2634,9 +2661,7 @@ class EditionEnrichmentOverflow:
             raise ReportValueError("edition overflow identity bindings are invalid")
         references = tuple(author.reference for author in self.authors)
         identities = tuple(binding.identity for binding in self.identity_bindings)
-        names = tuple(
-            normalize_title(author.value or "").casefold() for author in self.authors
-        )
+        names = tuple(title_key(author.value or "") for author in self.authors)
         if (
             len(set(references)) != len(references)
             or len(set(identities)) != len(identities)
@@ -3505,6 +3530,12 @@ class ProviderObservation:
             or any(type(value) is not ProviderCandidate for value in self.candidates)
         ):
             raise ReportValueError("provider candidates are invalid")
+        # The iTunes work rules read a listing by its identity, and only this
+        # authority's listings are kept out of an audiobook's fields (#2640).
+        if self.authority != "itunes_search" and any(
+            value.identity.startswith("itunes-collection-") for value in self.candidates
+        ):
+            raise ReportValueError("provider candidate names another source")
         identities = tuple(value.identity for value in self.candidates)
         if identities != tuple(sorted(set(identities))):
             raise ReportValueError(
@@ -4026,16 +4057,21 @@ def recording_variant_conflict(
         for e in candidate.evidence
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
+    # A statement in another language counts as the English one (#2784).
+    formats = [edition_kind(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
-    local_variant = re.search(
-        r"\((abridged|unabridged|full cast)\)$", local_title, re.I
+    stated = re.search(r"\((abridged|unabridged|full cast)\)$", local_title, re.I)
+    local_variant = (
+        closing_edition_cut(local_title)
+        if stated is None
+        else stated.group(1).casefold()
     )
     if len(known_formats) > 1 or (
-        local_variant
+        local_variant in {"abridged", "unabridged", "full cast"}
         and known_formats
-        and local_variant.group(1).casefold() not in known_formats
+        and local_variant not in known_formats
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a
@@ -4051,7 +4087,7 @@ def recording_variant_conflict(
         and statements & {"unabridged", "abridged"}
         or (
             performances & {"unabridged", "abridged"}
-            or re.search(r"\((abridged|unabridged)\)$", local_title, re.I)
+            or local_variant in {"unabridged", "abridged"}
         )
         and statements & _DRAMATISED_EDITION_STATEMENTS
     ):
@@ -4070,7 +4106,10 @@ def _matched_audiobook_variant(
 ) -> bool:
     return (
         normalize_title(local_title) == normalize_title(title)
-        and re.search(r"\(abridged\)$", local_title, re.I) is not None
+        and (
+            re.search(r"\(abridged\)$", local_title, re.I) is not None
+            or closing_edition_cut(local_title) == "abridged"
+        )
         and len(local_authors) == len(authors)
         and sorted(creator_comparison_key(value) for value in local_authors)
         == sorted(creator_comparison_key(value) for value in authors)
@@ -4169,6 +4208,42 @@ def listed_reading_admission(
     )
 
 
+def _unabridged_listing_admission(
+    local_title: str,
+    local_authors: tuple[str, ...],
+    listed_title: str,
+    listed_authors: tuple[str, ...],
+    work_identity: str,
+    variant_excluded: bool,
+    dispatch_lineage: WorkDispatchLineage | None,
+) -> WorkIdentityAdmission:
+    """An audiobook's iTunes listing read without its closing " (Unabridged)".
+
+    The rest of the title and the complete authors must match exactly, on a
+    dispatch the local title's own ladder can emit, as every replay requires.
+    The listing's title claim keeps what the store sent, and the lineage
+    records the ending as ignored (ADR-0061 clause 9, #2640).
+    """
+    bare = without_unabridged_suffix(listed_title)
+    if bare is None:
+        return WorkIdentityAdmission(False)
+    exact = replay_provider_work_identity_admission(
+        local_title=local_title,
+        local_authors=local_authors,
+        provider_title=bare,
+        provider_authors=listed_authors,
+        provider_work_identity=work_identity,
+        dispatch_lineage=dispatch_lineage,
+        variant_excluded=variant_excluded,
+        audiobook=True,
+    )
+    if not exact.admitted or exact.transformation is not None:
+        return WorkIdentityAdmission(False)
+    return WorkIdentityAdmission(
+        True, WorkTitleTransformationLineage((PROVIDER_UNABRIDGED_APPLICATION,))
+    )
+
+
 def _work_identity_reading(
     candidate: ProviderCandidate,
     local_title: str,
@@ -4258,6 +4333,16 @@ def _work_identity_reading(
         runtime_tight=runtime_tight,
         leading_number=leading_number,
     )
+    if not admission.admitted and audiobook and _store_listings((candidate,)):
+        return _unabridged_listing_admission(
+            local_title,
+            local_authors,
+            title,
+            authors,
+            work_identity,
+            variant_excluded,
+            dispatch_lineage,
+        )
     if (
         admission.transformation is not None
         and admission.transformation.production in BAND_TITLE_PRODUCTIONS
@@ -4355,7 +4440,7 @@ def target_work_identity_context(
     if (
         not normalized_title
         or any(not value for value in normalized_authors)
-        or len({value.casefold() for value in normalized_authors})
+        or len({title_key(value) for value in normalized_authors})
         != len(normalized_authors)
     ):
         return None
@@ -4529,7 +4614,7 @@ def work_discovery_lane_payloads(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(comparison_author(cast("str", value))).casefold()
+                title_key(comparison_author(cast("str", value)))
                 for value in authors.value
             }
         )
@@ -4839,7 +4924,7 @@ def epub_creators_payload(
         or not normalized_title
         or not 1 <= len(authors) <= MAX_EPUB_CREATOR_AUTHORS
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     return WorkLanePayload(
@@ -4883,7 +4968,7 @@ def companion_work_payload(
     if (
         not title
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     return WorkLanePayload(
@@ -5056,15 +5141,12 @@ def provider_candidate_work_identity_contradiction(
         or type(target_authors) is not tuple
         or not target_authors
         or any(type(value) is not str or not value for value in target_authors)
-        or len({normalize_title(value).casefold() for value in target_authors})
-        != len(target_authors)
+        or len({title_key(value) for value in target_authors}) != len(target_authors)
         or work_title_has_variant_marker(target_title)
     ):
         return WorkIdentityContradiction.UNAVAILABLE
     title, authors, work_identity, variant_excluded = claims
-    if variant_excluded or len(
-        {normalize_title(value).casefold() for value in authors}
-    ) != len(authors):
+    if variant_excluded or len({title_key(value) for value in authors}) != len(authors):
         return WorkIdentityContradiction.UNAVAILABLE
     # A nested author list is compared against itself: only the title, the
     # provider work identity and the variant checks can still contradict.
@@ -5089,11 +5171,12 @@ def provider_candidate_work_identity_contradiction(
             else WorkIdentityContradiction.NOT_CONTRADICTED
         )
     target_queries = {
-        query.title.casefold()
+        without_spelling_marks(query.title).casefold()
         for query in work_query_ladder(target_title, compared_authors)
     }
     candidate_queries = {
-        query.title.casefold() for query in work_query_ladder(title, authors)
+        without_spelling_marks(query.title).casefold()
+        for query in work_query_ladder(title, authors)
     }
     return (
         WorkIdentityContradiction.UNAVAILABLE
@@ -5324,8 +5407,7 @@ def _linked_edition_work_identity_claims(
         or len(titles) != 1
         or titles[0].state is not FieldState.VALID
         or titles[0].value is None
-        or normalize_title(titles[0].value).casefold()
-        != normalize_title(local_title).casefold()
+        or title_key(titles[0].value) != title_key(local_title)
         or any(
             c.state not in {FieldState.VALID, FieldState.ABSENT, FieldState.UNSUPPORTED}
             for c in creators
@@ -5334,8 +5416,7 @@ def _linked_edition_work_identity_claims(
             c.state is FieldState.VALID
             and (
                 c.value is None
-                or normalize_title(c.value).casefold()
-                not in {normalize_title(a).casefold() for a in work[1]}
+                or title_key(c.value) not in {title_key(a) for a in work[1]}
             )
             for c in creators
         )
@@ -5938,6 +6019,15 @@ def provider_candidate_set_exact_work_identity_admission(
     )
 
 
+def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
+    """Whether every candidate is an iTunes listing, which names no work."""
+    return all(
+        candidate.work_identity == "unresolved"
+        and re.fullmatch(r"itunes-collection-[0-9]{1,13}", candidate.identity)
+        for candidate in candidates
+    )
+
+
 def _provider_candidate_set_work_identity_admission(
     candidates: tuple[ProviderCandidate, ...],
     admit_candidate: Callable[[ProviderCandidate], WorkIdentityAdmission],
@@ -5949,6 +6039,11 @@ def _provider_candidate_set_work_identity_admission(
 
     A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
+
+    An audiobook's iTunes listings supply covers alone, and the store names no
+    work, so several matching listings are several covers of the one book, not
+    several works (ADR-0061 clause 9, #2640). Their lineage names the one
+    production that any of them needed.
     """
     if type(candidates) is not tuple or any(
         type(candidate) is not ProviderCandidate for candidate in candidates
@@ -5997,6 +6092,14 @@ def _provider_candidate_set_work_identity_admission(
         for values in qualified.values()
         for _candidate, transformation in values
     }
+    if audiobook and qualified and _store_listings(candidates):
+        kept = tuple(value for values in qualified.values() for value, _ in values)
+        productions = lineages - {None}
+        if len(kept) > MAX_CANDIDATES or len(productions) > 1:
+            return ProviderWorkIdentitySetAdmission(False)
+        return ProviderWorkIdentitySetAdmission(
+            True, kept, transformation=next(iter(productions), None)
+        )
     if len(qualified) != 1 or len(lineages) != 1:
         return ProviderWorkIdentitySetAdmission(False)
     work_identity, values = next(iter(qualified.items()))
@@ -6134,7 +6237,7 @@ def _target_backed_work_lookup(
         # rather than TargetSeries values.
         and len(
             {
-                normalize_title(comparison_author(value)).casefold()
+                title_key(comparison_author(value))
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -6233,7 +6336,7 @@ def owner_link_anchor_values(
     creators: list[str] = []
     for value in claims[1]:
         name = normalize_title(value)
-        if name and name.casefold() not in {other.casefold() for other in creators}:
+        if name and title_key(name) not in {title_key(other) for other in creators}:
             creators.append(name)
     if not title or not creators:
         return None
@@ -6299,12 +6402,14 @@ class OwnerLinkFacts:
                     or normalize_title(value) != value
                     for value in creators
                 )
-                or len({value.casefold() for value in creators}) != len(creators)
+                or len({title_key(value) for value in creators}) != len(creators)
             ):
                 raise ReportValueError("owner link anchor is invalid")
-            _text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
+            _projection_text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
             for value in creators:
-                _text(value, "owner link anchor creator", MAX_SCALAR_CHARACTERS)
+                _projection_text(
+                    value, "owner link anchor creator", MAX_SCALAR_CHARACTERS
+                )
 
     @property
     def lookup(self) -> OwnerLinkLookup:
@@ -8815,7 +8920,7 @@ def _manifestation_publication_consistent(candidate: ProviderCandidate) -> bool:
     if any(
         evidence.kind is ProviderEvidenceKind.PHYSICAL_FORMAT
         and evidence.scope is ClaimScope.EDITION
-        and normalize_title(evidence.value).casefold() in _PRINT_FORMAT_CONTRADICTIONS
+        and title_key(evidence.value) in _PRINT_FORMAT_CONTRADICTIONS
         for evidence in candidate.evidence
     ):
         return False
@@ -9328,6 +9433,8 @@ class CreatorFold(StrEnum):
 
 
 def _comparison_text(value: str, *, skip: CreatorFold | None = None) -> str:
+    # ADR-0018 step 3 also removes the marks spelling uses (#2554).
+    value = without_spelling_marks(value)
     normalized = (
         value
         if skip is CreatorFold.COMPOSITION
@@ -9471,7 +9578,7 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
             return instant.astimezone(timezone.utc).isoformat()
         return normalized
     if kind is ClaimKind.DESCRIPTION:
-        _projection_text(value, "comparison description", MAX_DESCRIPTION_CHARACTERS)
+        _description_text(value, "comparison description", MAX_DESCRIPTION_CHARACTERS)
         return " ".join(unicodedata.normalize("NFC", value).split()).casefold()
     if kind in {ClaimKind.DURATION, ClaimKind.PERFORMANCE_TYPE}:
         # Both already arrive in exactly one canonical spelling -- a
@@ -9479,7 +9586,7 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
         # title normaliser, which is written for prose, must not touch them.
         _projection_text(value, "comparison audio value", MAX_SCALAR_CHARACTERS)
         return value
-    return normalize_title(value).casefold()
+    return title_key(value)
 
 
 def report_content_address(identity_data: dict[str, object]) -> str:
@@ -10507,6 +10614,14 @@ def _text(value: object, label: str, maximum: int) -> None:
 def _projection_text(value: object, label: str, maximum: int) -> None:
     try:
         validate_projection_text(value, label, maximum)
+    except EvidenceValueError as error:
+        raise ReportValueError(f"{label} is invalid") from error
+
+
+def _description_text(value: object, label: str, maximum: int) -> None:
+    """Admit a source's plain-text description with its line breaks (#2637)."""
+    try:
+        validate_source_description(value, label, maximum)
     except EvidenceValueError as error:
         raise ReportValueError(f"{label} is invalid") from error
 

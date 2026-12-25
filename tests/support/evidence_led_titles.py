@@ -27,6 +27,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -105,6 +106,7 @@ def isbn_title_report(
     variant_conflict: bool = False,
     subtitle: str | None = None,
     local_variant: str | None = None,
+    local_role: str | None = None,
     additional_variant: str | None = None,
     local_authors: tuple[str, ...] = ("Ada Author",),
     opening_authors: tuple[str, ...] = (),
@@ -114,6 +116,7 @@ def isbn_title_report(
     provider_languages: tuple[str | None, ...] = (),
     local_language: str | None = None,
     title_state: FieldState = FieldState.VALID,
+    target_series: tuple[TargetSeries, ...] = (),
     lane_statuses: Mapping[tuple[str, int], ProviderStatus] | None = None,
 ) -> MetadataReport:
     local = [
@@ -154,15 +157,16 @@ def isbn_title_report(
             )
         )
     if local_variant is not None:
-        assert role in {"translator", "adapter", "abridger"}
+        variant_role = local_role or role
+        assert variant_role in {"translator", "adapter", "abridger"}
         local.append(
             LocalClaim.create(
                 kind=ClaimKind.CREATOR,
                 observed=local_variant,
                 canonical=local_variant,
-                excerpt=f"{role}: {local_variant}",
+                excerpt=f"{variant_role}: {local_variant}",
                 scope=ClaimScope.WORK,
-                role=role,
+                role=variant_role,
                 basis="opening_matter",
                 applicability="not_applicable",
                 checksum="not_applicable",
@@ -209,6 +213,15 @@ def isbn_title_report(
             TargetDestination.AUTHORS,
             TargetFieldState.VALUE if target_authors else TargetFieldState.EMPTY,
             target_authors if target_authors else None,
+        ),
+        **(
+            {
+                "series": TargetField(
+                    TargetDestination.SERIES, TargetFieldState.VALUE, target_series
+                )
+            }
+            if target_series
+            else {}
         ),
     )
     if empty_target_title:

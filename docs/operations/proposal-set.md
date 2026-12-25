@@ -40,7 +40,11 @@ Each result has one outcome:
 
 The active metadata profile is replayed from its persisted per-library
 resolution. Ask leaves results for owner review. Ignore turns the category
-into a non-actionable `policy_ignored` result before combinations are formed.
+into a non-actionable `policy_ignored` result. For subtitle and series this
+happens after the title combinations are formed, so the title is decided as
+it is on Ask me. The result each would have had on Ask me is kept in
+`policy_withheld` for that decision only. It is never offered to the owner or
+sent to the reviewer.
 Automatic applies only where the active policy and safety posture qualify, and
 creates no plan or write. The ID is derived from the canonical bytes, not
 stored in the document.
@@ -216,17 +220,22 @@ AI.
 
 Titles that differ only by a dropped leading `The`, `A` or `An` form one
 alternative, which states a form with the article. When only the current title
-has the article, the bare form preserves it. Two different articles are two
-titles, and a bare form beside both joins neither. Apostrophes and other
-spelling stay as they are when alternatives are formed. Every election below
-compares titles the same way.
+has the article, the bare form preserves it, or, where the current title also
+carries a label such as `(epub)` or a series position, the alternative states
+the current title's words without the label. Two different articles are two
+titles, and a bare form beside both joins neither, except that it still
+preserves a current title that is itself the form with an article. Titles
+and author names that differ only by a straight or curly apostrophe are the
+same, and the library's form is kept. Other spelling stays as it is when
+alternatives are formed. Every election below compares titles the same way.
 
 A title may be elected by any of these, each with its own reason:
 
 - **ISBN and creator** (`isbn_creator_supported_title`): a provider title from
   a successful ISBN lane plus positive creator identity. One provider is
   enough, and same-work print and ebook ISBNs may coexist. Competing work,
-  author, title or variant evidence withholds it
+  author, title or variant evidence withholds it. So does a title that takes a
+  volume number off the current one and leaves only the series' name
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A
@@ -345,7 +354,9 @@ admitted observation agrees, so a local year with two agreeing provider days
 supports only the year; conflicting years give no candidate. A timestamp with
 `Z` or an exact signed `HH:MM` offset supports its stated calendar day without
 conversion. Naive timestamps and offsets with seconds do not vote. No missing
-component is invented.
+component is invented. Where the library's date agrees with every admitted
+observation and is more exact than the candidate, the alternative states the
+library's date, without any time of day, and preserves it.
 
 A candidate whose year differs from the target's current `publishedYear` is
 `unresolved_choice` (`date_year_conflict`). A candidate is not a

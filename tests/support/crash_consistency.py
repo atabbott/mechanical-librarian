@@ -11,9 +11,6 @@ it, and lets the owner finish. The service must
 - send no write to the library twice, and
 - end with the same library, and every answer and write in Activity.
 
-A power cut can undo the last commit (#2587), so what rests on a commit whose
-journal's removal it lost is not held against it.
-
 Run it widely with `python -m tests.support.crash_consistency --help`. The
 recording and each failing case's data directory are kept, and `--replay`
 crashes a kept recording at one case again.
@@ -121,25 +118,14 @@ class Outcome:
     activity: list[Row]
     repeated: frozenset[Row]
 
-    def check(self, found: Outcome, unrecorded: frozenset[tuple[str, str]]) -> None:
-        """Compare another ending of the same run; `Broken` when it differs.
-
-        `unrecorded` names the writes a power cut left no record of, by item
-        and field.
-        """
+    def check(self, found: Outcome) -> None:
+        """Compare another ending of the same run; `Broken` when it differs."""
 
         if found.library != self.library:
             raise Broken("library_differs", _difference(self.library, found.library))
-        expected_rows, found_rows = (
-            [row for row in rows if row[:2] not in unrecorded]
-            for rows in (self.activity, found.activity)
-        )
-        if found_rows != expected_rows:
-            raise Broken("activity_differs", _difference(expected_rows, found_rows))
-        missing = {
-            row for row in self.repeated - found.repeated if row[:2] not in unrecorded
-        }
-        if missing:
+        if found.activity != self.activity:
+            raise Broken("activity_differs", _difference(self.activity, found.activity))
+        if missing := self.repeated - found.repeated:
             raise Broken("activity_lost", str(sorted(missing)))
 
 
@@ -256,7 +242,7 @@ class Bench:
             outcome = self._outcome(owner)
             _check_sent_once([*sent, *self.library.landed])
             if expected is not None:
-                expected.check(outcome, frozenset())
+                expected.check(outcome)
             if service.stop() != 0:
                 raise Broken("stop_failed", service.tail())
         finally:
@@ -327,58 +313,37 @@ class Bench:
 
     # ------------------------------------------------------------- crashes
 
-    def crash(
-        self, recording: Recording, case: Case
-    ) -> tuple[Owner, frozenset[tuple[str, str]]]:
-        """Leave the directory and the library as `case` would.
-
-        Also returns the item and field of each write that reached the library
-        while a power cut undid the commit before it (#2587).
-        """
+    def crash(self, recording: Recording, case: Case) -> Owner:
+        """Leave the directory and the library as `case` would."""
 
         data = self.root / "data"
         shutil.rmtree(data, ignore_errors=True)
         volume = copy.deepcopy(recording.before)
-        writes: list[tuple[int, LibraryWrite]] = []
+        writes: list[LibraryWrite] = []
         asked, acknowledged = dict(recording.asked), dict(recording.acknowledged)
-        answered: dict[str, tuple[int, int]] = {}
         for entry in recording.timeline[: case.moment]:
             if isinstance(entry, Change):
                 volume.apply(entry)
             elif entry.write is not None:
-                writes.append((volume.applied, entry.write))
+                writes.append(entry.write)
             elif entry.asked is not None:
                 asked[entry.asked] = entry.time
             elif entry.acknowledged is not None:
-                answered[entry.acknowledged] = volume.applied, entry.time
+                acknowledged[entry.acknowledged] = entry.time
         if case.crash == KILLED:
             volume.write_killed(data)
-            undone = volume.applied + 1
         else:
             rng = random.Random(case.seed)
-            lost = volume.write_power_cut(data, PowerCut(case.crash), rng)
-            commits = [number for number, change in lost if is_commit(change)]
-            undone = min(commits, default=volume.applied + 1)
-        for step, (applied, moment) in answered.items():
-            if applied < undone:
-                acknowledged[step] = moment
-        unrecorded = frozenset(
-            (write.item_id, write.field)
-            for applied, write in writes
-            if applied >= undone
-        )
-        for item, name in unrecorded:
-            # Its answer landed with no record of that, so it can be asked again.
-            acknowledged.pop("cover" if name == "cover" else f"{name}:{item}", None)
-        self.reset_library(recording.library, [write for _, write in writes])
+            volume.write_power_cut(data, PowerCut(case.crash), rng)
+        self.reset_library(recording.library, writes)
         owner = Owner(self.service(), self.library, self.build)
         owner.asked, owner.acknowledged = asked, acknowledged
-        return owner, unrecorded
+        return owner
 
     def check(self, recording: Recording, case: Case) -> None:
         """Crash, restart, finish the run, and compare; `Broken` on a failure."""
 
-        owner, unrecorded = self.crash(recording, case)
+        owner = self.crash(recording, case)
         service = owner.service
         service.start()
         try:
@@ -386,7 +351,7 @@ class Bench:
             getattr(owner, recording.run)()
             outcome = self._outcome(owner)
             _check_sent_once([*recording.sent, *self.library.landed])
-            recording.outcome.check(outcome, unrecorded)
+            recording.outcome.check(outcome)
             if service.stop() != 0:
                 raise Broken("stop_failed", service.tail())
         finally:
@@ -408,7 +373,7 @@ def later_changes(made: Bench) -> Recording:
 
     new = made.library.items.pop("li_sherlock")
     settled = made.record("first_run")
-    owner, _ = made.crash(settled, Case(len(settled.timeline), KILLED, 0))
+    owner = made.crash(settled, Case(len(settled.timeline), KILLED, 0))
     made.library.items["li_sherlock"] = new
     made.library.rename("li_pride", "My Pride and Prejudice")
     return made.record("later_changes", owner)
@@ -424,7 +389,7 @@ def after_kill(made: Bench) -> Recording:
     (written, *_) = earlier.moments(
         lambda entry: isinstance(entry, Event) and bool(entry.write)
     )
-    owner, _ = made.crash(earlier, Case((begun + written) // 2, KILLED, 0))
+    owner = made.crash(earlier, Case((begun + written) // 2, KILLED, 0))
     return made.record("first_run", owner, earlier.outcome)
 
 
@@ -435,7 +400,7 @@ def after_upgrade(made: Bench) -> Recording:
     writes = earlier.moments(
         lambda entry: isinstance(entry, Event) and bool(entry.write)
     )
-    owner, _ = made.crash(earlier, Case(writes[len(writes) // 2], KILLED, 0))
+    owner = made.crash(earlier, Case(writes[len(writes) // 2], KILLED, 0))
     database = made.root / "data" / "application.sqlite3"
     with contextlib.closing(sqlite3.connect(database)) as connection, connection:
         # Another build's derived tables: the start copies the store to a
@@ -536,34 +501,12 @@ def is_event(entry: Change | Event) -> bool:
     return isinstance(entry, Event)
 
 
-def _open_defect(recording: Recording) -> set[int]:
-    """The moments of open defects, which would hide every other failure.
-
-    A first start cut short before its stores are complete never starts again
-    (#2552), and neither does a crash while Start preparation is saved (#2565).
-    """
-
-    steps = {
-        entry.asked or f"{entry.acknowledged} done": number + 1
-        for number, entry in enumerate(recording.timeline)
-        if isinstance(entry, Event) and entry.write is None
-    }
-    if "password" not in steps:
-        return set()
-    return {
-        *range(steps["password"]),
-        *range(steps["kick_off"], steps["kick_off done"]),
-    }
-
-
 def random_cases(recording: Recording, rng: random.Random) -> Iterator[Case]:
     """Moments of every kind, for ever, each kind as often as the others.
 
     A run spends most of its changes on a few large transactions, so moments
     drawn evenly would seldom meet the small ones between them.
     """
-
-    refused = _open_defect(recording)
 
     points = [
         recording.moments(is_event),
@@ -574,8 +517,6 @@ def random_cases(recording: Recording, rng: random.Random) -> Iterator[Case]:
     while True:
         moment = rng.choice(rng.choice(points)) + rng.choice((0, 0, -1, -2, 1))
         moment = min(max(moment, 0), len(recording.timeline))
-        if moment in refused:
-            continue
         yield Case(moment, rng.choice(CRASHES), rng.randrange(2**32))
 
 

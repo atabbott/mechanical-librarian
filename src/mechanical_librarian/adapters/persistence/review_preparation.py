@@ -52,10 +52,11 @@ aggregate moves, as long as its delegating stub stays on the repository.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -361,6 +362,7 @@ def request_matching_check(
     *,
     updated_at: int,
     review_case_id: str | None = None,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> None:
     """Check current cover comparisons against Book matching (#1355).
 
@@ -382,7 +384,13 @@ def request_matching_check(
     fields were reconciled at another level waits for this check, which
     reconciles it (#1355, amendment 5). ``review_case_id`` checks only that
     case: a refused decision asks for its own case's check again, ahead of
-    nothing (amendment 4).
+    nothing (amendment 4). ``libraries``, the (connection, library) pairs
+    Settings lists, leaves the works of any other library alone: checking a
+    removed library's works reopens its closed scan, which stays open until
+    preparation recovers in the generation that save starts, and the
+    library's addition, if it is added back before then, conflicts with it
+    (#2657). A library added back is checked when it is enrolled: when the
+    save that adds it takes effect, or at Resume while preparation is paused.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
@@ -391,7 +399,8 @@ def request_matching_check(
     rows = connection.execute(
         "SELECT DISTINCT w.work_id,w.scan_id,w.stage,w.state,"
         "w.review_case_id=c.review_case_id AND w.proposal_set_id=c.proposal_set_id "
-        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id "
+        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id,"
+        "w.connection_name,w.library_name "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
         # A library added back while preparation is paused is enrolled at
@@ -408,7 +417,20 @@ def request_matching_check(
     ).fetchall()
     projections: list[tuple[str, str]] = []
     retried_scans: set[str] = set()
-    for work_id, scan_id, stage, state, same_case, case_id, proposal, report in rows:
+    if libraries is not None:
+        listed = frozenset(libraries)
+        rows = [row for row in rows if (row[8], row[9]) in listed]
+    for (
+        work_id,
+        scan_id,
+        stage,
+        state,
+        same_case,
+        case_id,
+        proposal,
+        report,
+        *_,
+    ) in rows:
         if same_case and (
             (stage, state) == ("complete", "complete")
             or (stage == "projection" and state in {"failed", "stale"})
@@ -724,7 +746,9 @@ def matching_check_given_up(
 
 
 def matching_check_counts(
-    connection: sqlite3.Connection, work_identity_level: str
+    connection: sqlite3.Connection,
+    work_identity_level: str,
+    libraries: Iterable[tuple[str, str]] | None = None,
 ) -> tuple[int, int, int]:
     """Current works, works being checked, and works whose check gave up.
 
@@ -738,15 +762,36 @@ def matching_check_counts(
     item's current report or the current report for its item's file, because
     the next scan replaces it, is not counted as either: only that scan, not
     a save, can bring it up to date.
+
+    With `libraries`, only those (connection, library) pairs count: a removed
+    library's cases stay in the store, and no scan of it will check them
+    (#2647).
     """
+    configured = (
+        None
+        if libraries is None
+        else json.dumps(
+            sorted([list(pair) for pair in libraries]), separators=(",", ":")
+        )
+    )
+
+    def in_configured(lineage: str) -> str:
+        return (
+            "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+            f"WHERE json_extract(configured.value,'$[0]')={lineage}connection_name "
+            f"AND json_extract(configured.value,'$[1]')={lineage}library_name))"
+        )
+
     current = connection.execute(
         "SELECT count(*) FROM current_review_case_lineages "
-        "WHERE review_case_id IS NOT NULL"
+        "WHERE review_case_id IS NOT NULL " + in_configured(""),
+        (configured, configured),
     ).fetchone()[0]
     unchecked, checking = connection.execute(
         "SELECT count(*),coalesce(sum(w.state IN ('queued','delayed','running')),0) "
-        + _MATCHING_UNCHECKED_SQL,
-        (work_identity_level, work_identity_level),
+        + _MATCHING_UNCHECKED_SQL
+        + in_configured("c."),
+        (work_identity_level, work_identity_level, configured, configured),
     ).fetchone()
     return int(current), int(checking), int(unchecked) - int(checking)
 
@@ -2601,8 +2646,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         Every prepared work is marked to be searched again at its next slot
         (ADR-0102); `recording_unmatched` is an audiobook report that admitted
         no recording, whose work is searched again weekly unless its slot comes
-        first (#1451). A scheduled search that changes nothing keeps the
-        case: see `_keep_after_research`.
+        first (#1451). A scheduled search that changes nothing, and any reading
+        in which a source could not answer (#2713), keeps the case: see
+        `_keep_after_research`.
         """
         if (
             not self._connection.in_transaction
@@ -2799,8 +2845,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if row is None:
             return
         transition_id, item_report_id, work_state, work_report_id = row
-        # A scheduled search that kept the previous report leaves the work on
-        # it, not on the report just published: the item is not rebound.
+        # A reading that kept the previous report leaves the work on it, not
+        # on the report just published: the item is not rebound.
         rebound = (
             report_id != item_report_id
             and work_report_id == report_id
@@ -2853,9 +2899,12 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         evidence_only: bool,
         recording_unmatched: bool,
     ) -> bool:
-        """Keep what a scheduled search did not change (#1451, ADR-0102).
+        """Keep what a scheduled search did not change (#1451, ADR-0102), and
+        what any reading of the same file read while a source was down.
 
-        Only a claim that holds a fired mark is considered, and only while the
+        A claim that holds a fired mark is a scheduled search; any other claim
+        keeps only when a source could not answer (#2713), and every other rule
+        below is the scheduled search's alone. Either is considered only while the
         item's current package and case lineage agree on a report of this file
         that the publication just replaced. Everything stays, and the new report
         is history only, when the search proposes what the package's proposal
@@ -2874,9 +2923,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             "WHERE work_id=? AND stage='extraction' AND state='running' AND attempt=?",
             (action.action_id, action.attempt),
         ).fetchone()
-        # Only a mark that has fired makes this a scheduled search.
-        if marked is None or marked[0] is None or marked[0] > completed_at:
+        if marked is None:
             return False
+        # Only a mark that has fired makes this a scheduled search. Any other
+        # reading of the same file keeps only when a source could not answer.
+        scheduled = marked[0] is not None and marked[0] <= completed_at
         package = self._connection.execute(
             "SELECT p.proposal_set_id,p.report_id,p.review_case_id,p.outcome,"
             "l.proposal_set_id,l.report_id,l.review_case_id,l.outcome "
@@ -2915,18 +2966,26 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if read != kept:
             return False
         failed = _newly_failed(new_report, kept_report)
-        slot_search = _slot_passed(action.action_id, marked[0], completed_at)
+        if not scheduled:
+            if not failed:
+                return False
+            slot_search = False
+        else:
+            slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies
         # nothing never takes a case away (ADR-0102).
-        case_kept = review_case_id is not None and (
-            evidence_only or (recording_unmatched and not slot_search)
+        case_kept = (
+            scheduled
+            and review_case_id is not None
+            and (evidence_only or (recording_unmatched and not slot_search))
         )
         if not (
             failed
             or case_kept
             or (
-                not evidence_only
+                scheduled
+                and not evidence_only
                 and proposal_set_id is not None
                 and self._proposes_the_same(new_report, kept_report_id, proposal_set_id)
             )

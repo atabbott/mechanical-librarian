@@ -1720,9 +1720,13 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
     counted: list[str] = []
     original = owner_settings.matching_check_counts
 
-    def counting(connection: sqlite3.Connection, level: str) -> tuple[int, int, int]:
+    def counting(
+        connection: sqlite3.Connection,
+        level: str,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> tuple[int, int, int]:
         counted.append(level)
-        return original(connection, level)
+        return original(connection, level, libraries)
 
     monkeypatch.setattr(owner_settings, "matching_check_counts", counting)
     fixture = OwnerResponsivenessFixture(tmp_path, 6, mixed=True)
@@ -1731,6 +1735,9 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
         file_settings = application._settings
         assert file_settings is not None
         document = file_settings.read().document
+        # The file's Settings view counts through the same method.
+        assert counted == ["identifier"]
+        counted.clear()
         connection = fixture.repository._connection
         connection.execute(
             "INSERT INTO owner_settings(singleton,revision,document) VALUES(1,1,?)",

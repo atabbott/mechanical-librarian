@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
+import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
@@ -96,14 +97,6 @@ _NOT_SERVED = {
     "PUT /api/v1/reviewer-access/anthropic",
     "PUT /api/v1/reviewer-access/openai",
     "PUT /api/v1/reviewer-access/openrouter",
-}
-# Server errors for what is the request's own fault, each with its issue. Take
-# the line out with the fix.
-_KNOWN = {
-    # #2579
-    "POST /api/v1/metadata-policy/transitions/{transition_id}/acknowledge": 503,
-    "POST /api/v1/review-cases/{review_case_id}/fields/{destination}"
-    "/return-to-automatic": 503,
 }
 
 # Values no field expects; each is put in one place of a request at a time.
@@ -527,7 +520,7 @@ def _faults(workspace: _Workspace, operation: str) -> Iterator[str]:
     requests = _Requests(operation, workspace.identities())
     content = requests.published.get("requestBody", {}).get("content", {})
     schema = next(iter(content.values()))["schema"] if content else None
-    excused = 503 if operation in _NOT_SERVED else _KNOWN.get(operation)
+    excused = 503 if operation in _NOT_SERVED else None
     for _ in range(_REQUESTS):
         body = None
         if schema is not None:
@@ -562,7 +555,7 @@ def _faults(workspace: _Workspace, operation: str) -> Iterator[str]:
 
 
 def test_no_bad_request_is_a_server_error_or_half_saved(tmp_path: Path) -> None:
-    assert set(_OPERATIONS) >= _NOT_SENT | _NOT_SERVED | set(_KNOWN)
+    assert set(_OPERATIONS) >= _NOT_SENT | _NOT_SERVED
     with _workspace(tmp_path) as workspace:
         faults = [
             fault
@@ -570,3 +563,139 @@ def test_no_bad_request_is_a_server_error_or_half_saved(tmp_path: Path) -> None:
             for fault in _faults(workspace, operation)
         ]
     assert faults == []
+
+
+def _gone(kind: str) -> str:
+    return f"{kind}_{'0' * 64}"
+
+
+def test_a_request_its_state_refuses_is_not_answered_as_a_fault(
+    tmp_path: Path,
+) -> None:
+    """Each names something gone, malformed or not ready, so sending it again
+    cannot succeed: 404, 409 or 422, not the 503 of a fault (#2579)."""
+    with _workspace(tmp_path) as workspace:
+        state = workspace.get("metadata-policy/state")
+        case = f"review-cases/{workspace.case.review_case_id}/fields"
+        library = str(workspace.case.target["library"])
+        grant = [{"library": library, "destinations": ["title"]}]
+        activation = {
+            "policy_id": _gone("policy"),
+            "expected_active_policy_id": state["policy_id"],
+            "expected_active_generation": 1,
+        }
+        suspension = {"reason": "synthetic", "category": "\ud800"}
+        transition = _gone("policy_transition")
+        sent: tuple[tuple[str, object, int, str], ...] = (
+            (
+                f"metadata-policy/transitions/{transition}/acknowledge",
+                None,
+                409,
+                "policy_transition_is_stale",
+            ),
+            ("metadata-policy/activate", activation, 404, "policy_draft_is_not_found"),
+            ("metadata-policy/automatic-safety/suspend", suspension, 422, "request"),
+            (f"{case}/publisher/return-to-automatic", None, 409, "manual_hold"),
+        )
+        for path, body, status, code in sent:
+            before = workspace.version()
+            answer = workspace.client.post(
+                f"/api/v1/{path}",
+                headers={**workspace.headers, "content-type": "application/json"},
+                content=None if body is None else json.dumps(body).encode(),
+            )
+            assert (answer.status_code, answer.json()["error"]["code"]) == (
+                status,
+                code,
+            ), path
+            assert workspace.version() == before, path
+
+        # Every decision in this store is written, so nothing is prepared.
+        repository = workspace.repository
+        repository.field_effect_backup_ready = lambda **_named: True  # type: ignore[method-assign]
+        repository.pending_field_effect_decision_counts = lambda: ()  # type: ignore[method-assign]
+        before = workspace.version()
+        answer = workspace.client.post(
+            "/api/v1/activity/consent",
+            headers=workspace.headers,
+            json={"grants": grant},
+        )
+        assert (answer.status_code, answer.json()["error"]["code"]) == (
+            409,
+            "not_ready",
+        ), answer.text
+        assert workspace.version() == before
+
+
+def _at(operation: str) -> tuple[str, str]:
+    """An operation's method and its path with a name in each place."""
+    method, path = operation.split(" ", 1)
+    return method, re.sub(r"\{[a-z_]+\}", "x", path)
+
+
+@pytest.mark.parametrize("body", (b'{"a": "\xff"}', b"1" * 1_900 * 3))
+def test_a_body_that_cannot_be_read_answers_in_the_published_form(
+    tmp_path: Path, body: bytes
+) -> None:
+    """Neither text that is not UTF-8 nor a number too long to read is JSON, and
+    each is refused as every other request is (#2580)."""
+    with _workspace(tmp_path) as workspace:
+        read = 0
+        for operation, published in sorted(_OPERATIONS.items()):
+            content = published.get("requestBody", {}).get("content", {})
+            if "application/json" not in content or operation in _NOT_SENT:
+                continue
+            method, path = _at(operation)
+            answer = workspace.client.request(
+                method,
+                path,
+                headers={**workspace.headers, "content-type": "application/json"},
+                content=body,
+            )
+            if answer.status_code == 413:
+                continue  # Over this operation's own bound.
+            assert (answer.status_code, answer.json()) == (
+                400,
+                {"error": {"code": "request"}, "schema_version": "review-error-v1"},
+            ), operation
+            assert "400" in published["responses"], operation
+            read += 1
+        assert read
+
+
+def test_every_answer_of_the_trust_boundary_is_published(tmp_path: Path) -> None:
+    """The boundary answers before a route does, so each operation publishes
+    what it can say there (#2580)."""
+    missing = []
+    with _workspace(tmp_path) as workspace:
+        stranger = {**workspace.headers, "origin": "https://other.test"}
+        for operation, published in sorted(_OPERATIONS.items()):
+            method, path = _at(operation)
+            asked: list[tuple[int, dict[str, str], bytes | None]] = [
+                (400, {**workspace.headers, "host": "other.test"}, None)
+            ]
+            if method != "GET":
+                asked += [
+                    (403, stranger, None),
+                    (413, workspace.headers, b" " * 2_000_000),
+                ]
+            for status, headers, content in asked:
+                answer = workspace.client.request(
+                    method, path, headers=headers, content=content
+                )
+                assert answer.status_code == status, (operation, answer.text)
+                assert set(answer.json()) == {"error", "schema_version"}, operation
+                if str(status) not in published["responses"]:
+                    missing.append(f"{operation} {status}")
+        workspace.client.cookies.clear()
+        for operation, published in sorted(_OPERATIONS.items()):
+            if operation == "POST /api/v1/session/login":
+                continue  # The one that needs no session.
+            method, path = _at(operation)
+            answer = workspace.client.request(method, path, headers=workspace.headers)
+            # Some routes read their arguments before their session.
+            status = answer.status_code
+            assert status in {401, 422}, (operation, answer.text)
+            if str(status) not in published["responses"]:
+                missing.append(f"{operation} {status}")
+    assert missing == []
