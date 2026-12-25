@@ -38,7 +38,10 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_bounds,
     provider_client_lifetime,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryLane,
     MetadataDiscoveryPlan,
@@ -742,7 +745,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 AudioSiloPacer = ProviderRequestPacer

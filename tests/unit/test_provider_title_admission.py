@@ -18,20 +18,19 @@ from mechanical_librarian.adapters.providers import (
 )
 from mechanical_librarian.domain.metadata_report import ClaimKind, FieldState
 
-
-@pytest.mark.parametrize(
-    "field",
-    [
-        google_books_metadata._field,
-        open_library_metadata._field,
-        hardcover_metadata._field,
-        inventaire_metadata._field,
-        audnexus_metadata._field,
-        audible_catalog_metadata._field,
-        audiosilo_metadata._field,
-        itunes_search_metadata._field,
-    ],
+ADAPTER_FIELDS = (
+    google_books_metadata._field,
+    open_library_metadata._field,
+    hardcover_metadata._field,
+    inventaire_metadata._field,
+    audnexus_metadata._field,
+    audible_catalog_metadata._field,
+    audiosilo_metadata._field,
+    itunes_search_metadata._field,
 )
+
+
+@pytest.mark.parametrize("field", ADAPTER_FIELDS)
 @pytest.mark.parametrize("kind", [ClaimKind.TITLE, ClaimKind.SUBTITLE])
 @pytest.mark.parametrize(
     "value,state",
@@ -39,7 +38,7 @@ from mechanical_librarian.domain.metadata_report import ClaimKind, FieldState
         (None, FieldState.ABSENT),
         (123, FieldState.MALFORMED),
         ("", FieldState.MALFORMED),
-        (" title ", FieldState.MALFORMED),
+        ("title \x1f", FieldState.MALFORMED),
         ("Example\u200b Book", FieldState.MALFORMED),
         ("\u200b", FieldState.MALFORMED),
         ("Example\u2060Book", FieldState.MALFORMED),
@@ -61,3 +60,20 @@ def test_provider_title_ingress_precedence(
 ) -> None:
     # Private ingress is the contract: every adapter's claim builder calls it.
     assert field(kind, value) == (state, value if state is FieldState.VALID else None)
+
+
+@pytest.mark.parametrize("field", ADAPTER_FIELDS)
+@pytest.mark.parametrize(
+    "kind",
+    [ClaimKind.TITLE, ClaimKind.CREATOR, ClaimKind.PUBLISHER, ClaimKind.DESCRIPTION],
+)
+def test_blank_space_around_a_stated_value_is_not_part_of_it(
+    field: Callable[[ClaimKind, object], tuple[FieldState, str | None]],
+    kind: ClaimKind,
+) -> None:
+    """A stray space or line end at a source loses nothing (#2637)."""
+    for stated in (" Lucy Ng ", "Lucy Ng\r\n", "\u00a0Lucy Ng\t"):
+        assert field(kind, stated) == (FieldState.VALID, "Lucy Ng")
+    assert field(kind, "Lucy  Ng ") == (FieldState.VALID, "Lucy  Ng")
+    assert field(kind, "  ") == (FieldState.MALFORMED, None)
+    assert field(kind, "Lucy Ng\x1f") == (FieldState.MALFORMED, None)

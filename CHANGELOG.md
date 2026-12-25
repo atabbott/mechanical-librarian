@@ -1714,6 +1714,11 @@ brackets are GitHub issues.
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
+- A library title stored with separate accent characters, or with a doubled
+  space, no longer stops that book's report when a source answers with
+  several recordings of it (#2636). A stray space or line end around a value
+  from a source no longer discards the value, so it can support or dispute
+  what is written (#2637).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

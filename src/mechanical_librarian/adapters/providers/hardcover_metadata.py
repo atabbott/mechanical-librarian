@@ -37,7 +37,10 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.failure_diagnostics import (
     provider_attempt_diagnostics,
 )
@@ -3497,7 +3500,9 @@ def _field(
         ):
             # The guard above admits only exact `Decimal` and `int` values.
             return FieldState.VALID, _position(cast("Decimal | int", value))
-        text = validate_projection_text(value, "provider claim value", maximum)
+        text = validate_projection_text(
+            trimmed_text(value), "provider claim value", maximum
+        )
         if kind is ClaimKind.ISBN:
             text = _isbn(text, len(text.replace("-", "").replace(" ", "")))
         if kind is ClaimKind.ASIN:
@@ -3687,6 +3692,7 @@ def _identifier(value: object) -> int:
 
 
 def _text(value: object, maximum: int) -> str:
+    value = trimmed_text(value)
     if (
         type(value) is not str
         or not value

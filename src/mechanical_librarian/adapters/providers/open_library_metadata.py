@@ -32,7 +32,10 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
@@ -1997,7 +2000,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(value, "provider claim value", maximum)
+        text = validate_projection_text(
+            trimmed_text(value), "provider claim value", maximum
+        )
         if kind is ClaimKind.PUBLICATION_DATE:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
@@ -2819,7 +2824,9 @@ def _author_identity(key: str) -> str:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 __all__ = [

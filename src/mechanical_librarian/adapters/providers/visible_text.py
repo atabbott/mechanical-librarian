@@ -539,6 +539,21 @@ def stated_description(value: object) -> object:
     return UNPROJECTABLE_DESCRIPTION if rendered else projected
 
 
+# The blank space a source may leave at either end of a value. Any other
+# control or space character stays, for the caller's validation to refuse.
+_EDGE_SPACE = " \t\r\n\u00a0\u3000"
+
+
+def trimmed_text(value: object) -> object:
+    """Read one stated value without the blank space around it (#2637).
+
+    A stray space at a source says nothing about the book, so it neither
+    loses the value nor hides that the value disagrees with another source.
+    Anything but text, and every character inside it, is returned as stated.
+    """
+    return value.strip(_EDGE_SPACE) if type(value) is str else value
+
+
 __all__ = [
     "DESCRIPTION_OVERSIZED",
     "HTML_VISIBLE_TEXT_VERSION",
@@ -550,5 +565,6 @@ __all__ = [
     "read_description",
     "shown_description",
     "stated_description",
+    "trimmed_text",
     "visible_description",
 ]

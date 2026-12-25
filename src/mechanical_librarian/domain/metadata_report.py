@@ -1321,6 +1321,15 @@ class TargetFacts:
         return validate_observed_title(title.value)
 
     @property
+    def work_title(self) -> str:
+        """The current title in the form searches and title claims use (#2636).
+
+        One Unicode form and single spaces; empty when there is no title.
+        """
+        title = self.current_title
+        return "" if title is None else normalize_title(title)
+
+    @property
     def fingerprint(self) -> str:
         data = {
             "connection": self.connection,
@@ -5989,10 +5998,11 @@ def _identity_refused_set_admitted(
     )
     return provider_candidate_set_exact_work_identity_admission(
         provider.identity_refused_candidates,
-        target.current_title or "",
+        target.work_title,
         (
             tuple(
-                comparison_author(value) for value in cast("tuple[str, ...]", authors)
+                normalize_title(comparison_author(value))
+                for value in cast("tuple[str, ...]", authors)
             )
             if type(authors) is tuple and all(type(value) is str for value in authors)
             else ()
@@ -6513,7 +6523,7 @@ class MetadataReport:
         authors_value = title_values.get(TargetDestination.AUTHORS)
         authors = (
             tuple(
-                comparison_author(value)
+                normalize_title(comparison_author(value))
                 for value in authors_value
                 if type(value) is str
             )
@@ -6552,7 +6562,7 @@ class MetadataReport:
                     companion_isbn_books(
                         kept,
                         provider.audio_editions,
-                        self.target.current_title,
+                        self.target.work_title or None,
                         authors,
                     )
                     != kept
@@ -6736,7 +6746,7 @@ class MetadataReport:
         """
         if self.owner_link is not None and self.owner_link.anchor is not None:
             return self.owner_link.anchor
-        target_title = self.target.current_title
+        target_title = self.target.work_title
         target_authors_value = next(
             (
                 target_field.value
@@ -6748,14 +6758,14 @@ class MetadataReport:
         )
         target_authors = (
             tuple(
-                comparison_author(value)
+                normalize_title(comparison_author(value))
                 for value in cast("tuple[str, ...]", target_authors_value)
             )
             if type(target_authors_value) is tuple
             and all(type(value) is str for value in target_authors_value)
             else ()
         )
-        return target_title or "", target_authors
+        return target_title, target_authors
 
     def _planned_work_lanes(
         self, target_authors: tuple[str, ...]
@@ -7007,7 +7017,7 @@ class MetadataReport:
                 for claim in self.local_claims
                 if claim.kind is ClaimKind.TITLE
                 and claim.basis == "target_metadata"
-                and claim.canonical == self.target.current_title
+                and claim.canonical == self.target.work_title
             }
             if (
                 not set(lane.input_references).issubset(work_inputs)

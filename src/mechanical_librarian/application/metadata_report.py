@@ -5652,12 +5652,9 @@ class GenerateMetadataReport:
             # original failure while releasing the already-open repository.
             _release_repository(repository, error)
             raise
-        recording_title = (
-            TargetFacts(
-                self._connection.name, self._library.name, item, initial.fields
-            ).current_title
-            or ""
-        )
+        recording_title = TargetFacts(
+            self._connection.name, self._library.name, item, initial.fields
+        ).work_title
         phase = self._observe_owner_link(
             repository, link, base_plan, cover_aggregate_deadline, item, initial
         )
@@ -5809,8 +5806,7 @@ class GenerateMetadataReport:
             descriptors,
             work_title=TargetFacts(
                 self._connection.name, self._library.name, item, initial.fields
-            ).current_title
-            or "",
+            ).work_title,
         )
 
     def _main_bindings(self, phase: OwnerLinkPhase) -> tuple[ProviderBinding, ...]:

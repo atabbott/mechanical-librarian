@@ -524,6 +524,7 @@ live.
   never strip diacritics.
 - A provider title or subtitle with a control or format character (such as
   U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
+  Blank space around a value is dropped first.
   Safe Unicode is kept exactly.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
