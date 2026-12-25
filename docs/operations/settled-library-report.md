@@ -61,7 +61,18 @@ whose field the library refused, for permission or because it has no such
 field, is `writes_refused_by_library`: the scheduler asks the library again
 by itself, about every ten minutes, and writes once it allows the field,
 so the install is not quiet until the owner grants it on the library or
-takes the consent back.
+takes the consent back. A stopped write held because the library refused
+its field, or the subtitle it carries, is `writes_held_by_library_refusal`
+for the same reason: on each idle walk, at most every ten minutes and also
+while writes are paused, the scheduler asks the library about each refused
+field through one of its stopped writes, and an answer that allows the
+field lifts the refusal, so the write is tried again after its wait (#2454).
+While its connection is lost, such a write is not counted here but under
+`writes_held`: the scheduler probes one waiting item on that connection
+and asks the library about that item's field, so the write may go again if
+it, or another write of its field, is the probe and the answer allows the
+field. Once the connection answers again, the scheduler asks about the
+refused field by itself.
 
 Under `waiting_for_owner`: a pending decision without consent
 (`writes_awaiting_permission`), a write held by paused writes
@@ -70,21 +81,9 @@ only the owner's Turn on Automatic restores (`writes_automatic_off`), a
 ready or stopped automatic write held by Automatic's safety pause or a
 safety suspension of its field's lane, which only the owner's Resume
 automatic decisions or Recover lifts (`writes_automatic_safety`); a ready
-one waits unclaimed while other writes go out (#2338), a stopped write held because the library
-refused its field, for permission or because it has no such field
-(`writes_held_by_library_refusal`), and one that stopped for the owner
-(`writes_stopped`). Nothing asks the library about a stopped write's field
-again by itself: only a decision on that field does, or the owner's
-permission view while the library has such a decision pending, so once
-the owner grants the field on the library it waits for one of those
-(issue #2454 tracks the case where nothing asks again). While its
-connection is lost, such a write is not counted here but under
-`writes_held`: the scheduler probes one waiting item on that connection
-and asks the library about that item's field, so the write may go again if
-it, or another write of its field, is the probe and the answer allows the
-field. Once a probe clears the connection without allowing the field, the
-write waits for the owner. While writes are
-paused, the automatic-off, safety and refusal holds count under
+one waits unclaimed while other writes go out (#2338), and one that stopped
+for the owner (`writes_stopped`). While writes are paused, the
+automatic-off and safety holds count under
 `writes_paused`. A report-only
 install, one with no consent given, plans no write: its decisions wait for
 permission, so it can be quiet but not settled. A value the owner changed
@@ -216,7 +215,11 @@ recovery store records no work for them.
   recorded as no change at the scheduler's next pass instead of being written;
   the report counts it like any other pending decision. A refused field is
   read from the refusal the scheduler last recorded; the library may allow it
-  by now. A retained cover's removal that a kept restore point withholds,
+  by now. The scheduler also asks about a refused field through a stopped
+  write that has used its rounds or that Automatic's safety holds; an
+  allowing answer lifts the refusal, but that write still waits for the
+  owner, so it is counted under `writes_stopped` or
+  `writes_automatic_safety`. A retained cover's removal that a kept restore point withholds,
   because its list names the original or a held copy has no readable list,
   is counted by its attempts like any other, though it waits for that
   restore point: the server deletes the restore point by itself 30 days

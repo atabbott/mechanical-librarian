@@ -515,18 +515,18 @@ _AUTOMATIC_READY_HELD_SQL = _guarded(
 _REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
 # A stopped write held by the library's refusal of its field, or of the
 # subtitle it carries, as `_STOPPED_WRITE_BLOCKED_SQL` pairs them, while its
-# connection answers. Only a decision on that field asks the library again
-# (`_schedule_capability_ready`), or the owner's permission view while the
-# library has one pending (`_collect_capability_readiness`). With no such
-# decision nothing asks again (#2454), so it waits for the owner. While its
-# connection is lost (the suspension `_observe_waiting_connections` alone
-# probes, `_exhausted_writes_due`), a probe of a waiting item asks about that
-# item's field, and `allowed` clears both suspensions: the write may go
-# again, so it stays `held`.
+# connection has no suspension: the population the scheduler asks about by
+# itself (`next_refused_field_effect_writes`, #2454). On each idle walk, at
+# most every ten minutes and whether or not writes are paused, it asks the
+# library about each such field through one of its stopped writes, and
+# `allowed` lifts the refusal (`_ask_refused_fields`), so the write is
+# machine work. While its connection is lost the scheduler leaves the field
+# to the connection's probe (`_observe_waiting_connections`), which asks
+# about the probed item's field and clears both suspensions on `allowed`:
+# the write may go again, so it stays `held`.
 _CONNECTION_LOST_SQL = (
     "EXISTS (SELECT 1 FROM field_effect_suspensions lost "
-    "WHERE lost.scope='connection' AND lost.connection_name=effect.connection_name "
-    "AND lost.destination='' AND lost.reason='connection_unavailable')"
+    "WHERE lost.scope='connection' AND lost.connection_name=effect.connection_name)"
 )
 _LIBRARY_REFUSED_SQL = (
     "EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
@@ -938,18 +938,20 @@ def _write_queue(
 
     A decision with consent is planned even while writes are paused, and one
     whose field the library refused is asked about again by itself; a ready,
-    deferred or held write waits for Resume while they are. An automatic
-    write outside Automatic waits for Turn on Automatic, and a ready or
-    stopped one Automatic's safety holds for Resume automatic decisions or
-    Recover: only the owner gives either. A stopped write held by the
-    library's refusal of its field is asked about again only through a
-    pending decision on that field, counted as `writes_refused_by_library`,
-    or through the owner's permission view while one is pending; with
-    neither it waits for the owner (#2454). While its connection is lost it
-    is held instead: the connection's probe asks about the probed item's
-    field, so the write may go again if it, or another write of its field,
-    is the probe; once a probe clears the connection without allowing its
-    field, it waits for the owner. A deferred write waits for its work's
+    deferred or held write waits for Resume while they are. A stopped write
+    held by the library's refusal of its field is asked about again by
+    itself too (#2454): on each idle walk, at most every ten minutes and
+    also while writes are paused, the scheduler asks the library about each
+    refused field through one of its stopped writes, and an allowing answer
+    lifts the refusal, so it is `writes_held_by_library_refusal` beside
+    `writes_refused_by_library`. While its connection is lost it is held
+    instead: the connection's probe asks about the probed item's field, so
+    the write may go again if it, or another write of its field, is the
+    probe; once the connection answers again the scheduler asks about its
+    field by itself. An automatic write outside Automatic waits for Turn on
+    Automatic, and a ready or stopped one Automatic's safety holds for
+    Resume automatic decisions or Recover: only the owner gives either. A
+    deferred write waits for its work's
     next reading, its work's new reading to be admitted (#2325), its check,
     its field's hold or another write of its field; a held one for its lost
     connection
@@ -964,13 +966,14 @@ def _write_queue(
     for _, _, kind, count in configured("write_decisions"):
         decisions[cast("str", kind)] += cast("int", count)
     paused = cast("list[tuple[object, ...]]", settled["writes_paused"])
-    # What paused writes hold back: nothing is claimed or revived.
+    # What paused writes hold back: nothing is claimed or revived. A refused
+    # field is still asked about (`_ask_refused_fields` does not read the
+    # pause), so a write its refusal holds stays machine work.
     on_pause = (
         (
             "ready",
             "deferred",
             "held",
-            "library_refused",
             "automatic_off",
             "safety_held",
         )
@@ -986,6 +989,7 @@ def _write_queue(
         {
             "writes_pending": decisions["pending"],
             "writes_refused_by_library": decisions["refused"],
+            "writes_held_by_library_refusal": plans["library_refused"],
             "writes_ready": 0 if on_pause else plans["ready"],
             "writes_interrupted": plans["interrupted"],
             "writes_retrying": plans["retrying"],
@@ -1003,9 +1007,6 @@ def _write_queue(
             "writes_paused": sum(plans[kind] for kind in on_pause),
             "writes_automatic_off": 0 if on_pause else plans["automatic_off"],
             "writes_automatic_safety": 0 if on_pause else plans["safety_held"],
-            "writes_held_by_library_refusal": (
-                0 if on_pause else plans["library_refused"]
-            ),
             "writes_stopped": sum(
                 cast("int", row[2]) for row in configured("writes_stopped")
             ),

@@ -1857,9 +1857,25 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             )
 
             def check() -> None:
-                # Nothing revives it; what would ask the library again is
-                # `test_a_stopped_write_the_library_refused_waits_for_the_owner`.
                 assert repository.revive_due_field_effect_retries(due + 10**7) == 0
+                # The scheduler's own refused-field walk takes it (#2454), also
+                # while writes are paused, and an allowing answer lifts the
+                # refusal; the write then goes unless writes are paused.
+                work_id = repository.get_field_effect(plan_id).plan.work_id
+                assert repository.next_refused_field_effect_writes(
+                    (("primary", "ebooks"),), {}
+                ) == (("primary", "ebooks", work_id, "title", plan_id),)
+                observer = _CountingObserver()
+                observer.category = "allowed"
+                _write_scheduler(store, observer)._run_until_idle()
+                assert observer.asked == 1
+                assert (
+                    repository.field_effect_capability_suspension("primary", "title")
+                    is None
+                )
+                assert repository.revive_due_field_effect_retries(due + 10**7) == (
+                    0 if name == "held-by-refusal-paused" else 1
+                )
 
     elif name == "stopped":
         store.target.seed(
@@ -1947,13 +1963,13 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         ("deferred", "undetermined.writes_deferred", False, False),
         ("reading-replaced", "undetermined.writes_deferred", False, False),
         ("held", "undetermined.writes_held", False, False),
+        ("held-by-refusal", "will_run.writes_held_by_library_refusal", False, False),
         (
-            "held-by-refusal",
-            "waiting_for_owner.writes_held_by_library_refusal",
-            True,
+            "held-by-refusal-paused",
+            "will_run.writes_held_by_library_refusal",
+            False,
             False,
         ),
-        ("held-by-refusal-paused", "waiting_for_owner.writes_paused", True, False),
         (
             "waiting_for_target",
             "undetermined.writes_waiting_for_target",
@@ -2201,17 +2217,18 @@ def test_the_owner_holds_are_the_product_s_own_terms() -> None:
     assert pairing in _STOPPED_WRITE_BLOCKED_SQL
 
 
-def test_a_stopped_write_the_library_refused_waits_for_the_owner(
+def test_a_stopped_write_the_library_refused_is_asked_about_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A stopped write held by the library's refusal of its field, with no
-    pending decision on that field, is never asked about again: the running
-    scheduler, over days of cycles, asks the library nothing even once it
-    would allow the field, and the stopped write stays where it is. So the
-    install is quiet, waiting for the owner.
+    pending decision on that field, is asked about again by the scheduler
+    itself (#2454): its idle walk asks the library about the refused field
+    through the stopped write, an allowing answer lifts the refusal, and the
+    write goes once its wait has passed. So it is machine work, and the
+    install is not quiet.
 
-    Negative control: the class before review 6 counts it as
-    `undetermined.writes_held`, which reads the install as not quiet."""
+    Negative control: the class of review 6 counts it as an owner wait,
+    which reads the install as quiet."""
     store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
@@ -2233,13 +2250,33 @@ def test_a_stopped_write_the_library_refused_waits_for_the_owner(
         assembled = _assemble(database, recovery)
 
         flags = cast("dict[str, object]", assembled["quiescence"])
-        assert _write_queue(assembled) == {
+        assert _write_queue(assembled) == {"will_run.writes_held_by_library_refusal": 1}
+        assert (flags["quiescent"], flags["settled"]) == (False, False)
+
+        # Negative control: the class of review 6, as an owner wait.
+        def owner_wait(
+            configured: Callable[[str], list[tuple[object, ...]]],
+            settled_reads: dict[str, object],
+        ) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+            will_run, waiting, undetermined = write_queue(configured, settled_reads)
+            waiting["writes_held_by_library_refusal"] = will_run.pop(
+                "writes_held_by_library_refusal"
+            )
+            return will_run, waiting, undetermined
+
+        write_queue = settled._write_queue
+        with monkeypatch.context() as patched:
+            patched.setattr(settled, "_write_queue", owner_wait)
+            before = _assemble(database, recovery)
+        flags = cast("dict[str, object]", before["quiescence"])
+        assert _write_queue(before) == {
             "waiting_for_owner.writes_held_by_library_refusal": 1
         }
-        assert (flags["quiescent"], flags["settled"]) == (True, False)
-        # The library now allows the field; the running scheduler, whose
-        # passes revive stopped writes and probe waiting connections, and the
-        # service it applies through, never ask.
+        assert flags["quiescent"] is True
+
+        # The running scheduler asks the library by itself; once it allows
+        # the field the refusal is lifted and the write goes.
+        sent = len(store.patches)
         observer = _CountingObserver()
         observer.category = "allowed"
         store.service._capabilities = observer
@@ -2247,28 +2284,11 @@ def test_a_stopped_write_the_library_refused_waits_for_the_owner(
         for _ in range(30):
             scheduler._run_until_idle()
             store.ticks += 10**4
-        assert observer.asked == 0
-        assert (
-            repository.field_effect_capability_suspension("primary", "title")
-            == "insufficient_permission"
-        )
-        assert repository.get_field_effect(plan_id).state == "stale"
-        assert _write_queue(_assemble(database, recovery)) == {
-            "waiting_for_owner.writes_held_by_library_refusal": 1
-        }
-
-        # Negative control: without the refusal's own class it is `held`.
-        refusal = "WHEN " + settled._LIBRARY_REFUSED_SQL + " THEN 'library_refused' "
-        assert refusal in settled._WRITE_PLANS_SQL
-        monkeypatch.setattr(
-            settled,
-            "_WRITE_PLANS_SQL",
-            settled._WRITE_PLANS_SQL.replace(refusal, ""),
-        )
-        before = _assemble(database, recovery)
-        flags = cast("dict[str, object]", before["quiescence"])
-        assert _write_queue(before) == {"undetermined.writes_held": 1}
-        assert flags["quiescent"] is False
+        assert observer.asked >= 1
+        assert repository.field_effect_capability_suspension("primary", "title") is None
+        assert _plan_failures(database) == [("verified", None)]
+        assert store.patches[sent:] == [plan_id]
+        assert _write_queue(_assemble(database, recovery)) == {}
     finally:
         store.close()
 
@@ -2297,9 +2317,11 @@ def test_a_refused_write_on_a_lost_connection_is_asked_about_again(
     the probe asks the library about its field. So it is held, not an owner
     wait: the running scheduler asks the library, an answer that allows the
     field clears the refusal with the lost connection, and the write goes.
+    The refused-field walk leaves it to that probe while the connection is
+    lost (#2454).
 
-    Negative control: the class of review 6 reads it as a refusal waiting
-    for the owner, which calls the install quiet."""
+    Negative control: without the lost connection's term it reads as a
+    write the refused-field walk asks about, which that walk does not."""
     store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
@@ -2336,9 +2358,14 @@ def test_a_refused_write_on_a_lost_connection_is_asked_about_again(
         flags = cast("dict[str, object]", assembled["quiescence"])
         assert _write_queue(assembled) == {"undetermined.writes_held": 1}
         assert flags["quiescent"] is False
+        assert flags["undetermined_reason"] == "write_readiness_needs_live_state"
+        assert (
+            repository.next_refused_field_effect_writes((("primary", "ebooks"),), {})
+            == ()
+        )
 
         # Negative control: without the lost connection's term the refusal
-        # reads as an owner wait.
+        # reads as the refused-field walk's work.
         lost = " AND NOT " + settled._CONNECTION_LOST_SQL
         assert lost in settled._WRITE_PLANS_SQL
         with monkeypatch.context() as patched:
@@ -2349,10 +2376,8 @@ def test_a_refused_write_on_a_lost_connection_is_asked_about_again(
             )
             before = _assemble(database, recovery)
         flags = cast("dict[str, object]", before["quiescence"])
-        assert _write_queue(before) == {
-            "waiting_for_owner.writes_held_by_library_refusal": 1
-        }
-        assert flags["quiescent"] is True
+        assert _write_queue(before) == {"will_run.writes_held_by_library_refusal": 1}
+        assert flags["undetermined_reason"] is None
 
         # The library now allows the field and the connection answers: the
         # running scheduler asks, and the write goes.
