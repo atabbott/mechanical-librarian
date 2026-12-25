@@ -58,8 +58,9 @@ explicit, tags and cover. Each keeps one state (`value`, `missing`, `null`,
 all feed the target fingerprint and the final currentness check.
 
 - A safe value over its bound is `oversized`; unsafe, private-path,
-  credential-shaped or invalid input is `malformed`. Text whose only defect is
-  C1 control characters is refused with its own reason but shown as
+  credential-shaped or invalid input is `malformed`. Bounded, safe ISBN or
+  ASIN text that is not a valid one is kept as `value`. Text whose only defect
+  is C1 control characters is refused with its own reason but shown as
   `malformed`.
 - An unsafe title rejects the whole response before a report exists. Any other
   unusable title keeps its state and the report continues.

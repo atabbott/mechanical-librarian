@@ -195,12 +195,16 @@ AI.
   print, another format such as an audiobook as ambiguous), when the back of
   the book states another ISBN (an ISBN there with a format named on its line
   or the line before reads as ambiguous), when the ISBN is a placeholder
-  (a repeated digit, the counting sequence, or no 978 or 979 prefix), or when
+  (a repeated digit or the counting sequence), or when
   a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
   lacks a title or a complete author list. A record reached only through the
-  owner's link can stop the election but is never a witness. A populated
-  ISBN, an audiobook and an ASIN are left alone. Automatic holds both reasons
+  owner's link can stop the election but is never a witness. A valid
+  populated ISBN, an audiobook and an ASIN are left alone. A current ISBN or
+  ASIN whose stored text is not a valid one is decided as an empty field is,
+  so a valid alternative is proposed in its place. Automatic holds that ISBN
+  replacement until its qualification record exists, and is never offered the
+  ASIN replacement. Automatic holds both reasons
   until each has its
   [qualification record](../product/rich-metadata-qualification.md#separate-records)
   ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).

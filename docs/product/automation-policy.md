@@ -480,8 +480,13 @@ replacement is a separate option and never uses genres as tags.
 
 ## Identifiers
 
-Valid typed identifiers may be added, and malformed current values replaced,
-under ordinary field evidence. A valid current identifier is replaced only when
+Valid typed identifiers may be added under ordinary field evidence. A current
+ISBN or ASIN that is not a valid one takes the same evidence, and a valid one
+stated that way is offered as a replacement for you to choose. Automatic makes
+no ISBN replacement until its
+[qualification record](rich-metadata-qualification.md#separate-records) exists,
+and is never offered an ASIN replacement. A valid current identifier is
+replaced only when
 a file or content identifier and an independent source agree on the same
 canonical replacement.
 
@@ -501,12 +506,12 @@ The file must never label it print, hardcover or paperback, or label it
 unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
 must not state it for another format, such as an audiobook or Kindle. The rule
 takes no ISBN when the back of the book states a different ISBN, or names any
-format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
-digits not starting 978 or 979. No source record carrying it may belong to another book, or go
-unchecked because this work lacks a title or a complete author list. The rule
-never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
-does not write these
-fills until you have checked a
+format on an ISBN's line or the line before it. It never takes a placeholder:
+a repeated digit or 123456789X. No source record carrying it may belong to
+another book, or go unchecked because this work lacks a title or a complete
+author list. The rule replaces a current ISBN only when that ISBN is not a
+valid one. It never covers an audiobook or an ASIN. Automatic does not write
+these fills until you have checked a
 [private random sample](../operations/owner-labels.md#file-stated-isbns) of
 about 40 of them and a
 [qualification record](rich-metadata-qualification.md#separate-records) is
