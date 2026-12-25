@@ -74,17 +74,19 @@ export const useAutomaticHandling = (
       : automaticResult === 'success' && !automaticCompletedForSelected
         ? null
         : automaticResult
+  const answeredReads = (caseId: string) =>
+    queryClient.getQueryState(detailQuery(http, caseId).queryKey)?.dataUpdateCount ?? 0
   const returnAutomatic = useMutation({
-    mutationFn: ({ destination }: { destination: string; key: string }) =>
-      http.returnToAutomatic(selectedReviewCaseId, destination),
+    // The case stays with its request: the owner may open another before the
+    // answer arrives (#2527).
+    mutationFn: ({ caseId, destination }: { caseId: string; destination: string; key: string }) =>
+      http.returnToAutomatic(caseId, destination),
     retry: false,
     onSuccess: (_value, request) => {
       setAutomaticResults((current) => ({ ...current, [request.key]: 'success' }))
       // A later reread of the case takes over from this answer, so checks
       // that then finish with failures can be requested again.
-      const answered =
-        queryClient.getQueryState(detailQuery(http, selectedReviewCaseId).queryKey)
-          ?.dataUpdateCount ?? 0
+      const answered = answeredReads(request.caseId)
       setAutomaticReloadBaselines((current) => ({ ...current, [request.key]: answered }))
     },
     onError: (error, request) => {
@@ -101,12 +103,10 @@ export const useAutomaticHandling = (
       // Not awaited, so the panel's controls are enabled again (and Keep
       // manual handling can take focus) while the case reloads.
       if (uncertain) {
-        const answered =
-          queryClient.getQueryState(detailQuery(http, selectedReviewCaseId).queryKey)
-            ?.dataUpdateCount ?? 0
+        const answered = answeredReads(request.caseId)
         setAutomaticReloadBaselines((current) => ({ ...current, [request.key]: answered }))
         void invalidateForegroundQueries(queryClient, {
-          queryKey: ['review-case', selectedReviewCaseId],
+          queryKey: ['review-case', request.caseId],
           exact: true,
         })
       }

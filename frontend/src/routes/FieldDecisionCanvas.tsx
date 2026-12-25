@@ -602,6 +602,7 @@ export function FieldDecisionCanvas({
             </div>
             {selectedAdvice ? (
               <DescriptionAdvicePreparation
+                key={selectedReviewCaseId}
                 advice={selectedAdvice}
                 reviewCaseId={selectedReviewCaseId}
                 disabled={controller.recording || controller.reloadRequired || controller.checking}
@@ -656,7 +657,11 @@ export function FieldDecisionCanvas({
         />
       ) : null}
       {selected.manualHold ? (
-        <AutomaticHandlingPanel handling={automaticHandling} selected={selected} />
+        <AutomaticHandlingPanel
+          handling={automaticHandling}
+          reviewCaseId={selectedReviewCaseId}
+          selected={selected}
+        />
       ) : selected.resumeFailed ? (
         <ResumeFailedLine />
       ) : null}

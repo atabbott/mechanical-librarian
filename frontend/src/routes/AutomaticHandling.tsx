@@ -16,9 +16,11 @@ export const ResumeFailedLine = () => <p role="status">{resumeFailedOutsideOffer
 
 export const AutomaticHandlingPanel = ({
   handling,
+  reviewCaseId,
   selected,
 }: {
   handling: ReturnType<typeof useAutomaticHandling>
+  reviewCaseId: string
   selected: ReviewField
 }) => {
   const {
@@ -93,6 +95,7 @@ export const AutomaticHandlingPanel = ({
               onClick={() => {
                 if (!selectedAutomaticKey) return
                 returnAutomatic.mutate({
+                  caseId: reviewCaseId,
                   destination: selected.destination,
                   key: selectedAutomaticKey,
                 })

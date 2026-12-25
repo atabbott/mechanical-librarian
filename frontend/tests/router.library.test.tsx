@@ -40,7 +40,7 @@ import type {
   ReviewerLabAccessView,
   TargetDestination,
 } from '../src/api/http'
-import { createApplicationRouter, normalizeLibrarySearch } from '../src/router'
+import { detailQuery, createApplicationRouter, normalizeLibrarySearch } from '../src/router'
 import {
   activity,
   consentOf,
@@ -15046,6 +15046,33 @@ it('keeps a requested description advice retry focused and ignores another press
   expect(retry).toHaveFocus()
   await user.click(retry)
   expect(http.retryDescriptionAdvice).toHaveBeenCalledOnce()
+})
+
+it('says nothing about another work’s requested description advice (#2527)', async () => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async (id: string) => ({ ...authored, id }))
+  http.retryDescriptionAdvice = vi.fn(async () => undefined)
+  const { queryClient, router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=description',
+    http,
+  )
+  // Read already, so the canvas stays on screen when the work changes.
+  await queryClient.query(detailQuery(http, 'case-2'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Retry description advice' }))
+  expect(await screen.findByText('New advice requested.')).toBeVisible()
+  await act(() =>
+    router.navigate({
+      to: '/library',
+      search: { lens: 'all', preview: 'case-2', field: 'description' },
+    }),
+  )
+  await waitFor(() => expect(screen.queryByText('New advice requested.')).toBeNull())
+  const retry = await screen.findByRole('button', { name: 'Retry description advice' })
+  expect(retry).not.toHaveAttribute('aria-disabled')
+  await user.click(retry)
+  expect(http.retryDescriptionAdvice).toHaveBeenLastCalledWith('case-2')
 })
 
 it('keeps description advice retry natively disabled while a decision records', async () => {
