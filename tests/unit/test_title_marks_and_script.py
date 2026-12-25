@@ -127,6 +127,13 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
         ("An Orchard of Bells (epub)", "Orchard of Bells", False),
         # Only whole words count: "Rauber" is not the end of "Räuberin".
         ("Die Räuberin", "Die Rauber", False),
+        # Words the candidate adds never hide a dropped mark either.
+        ("Die Räuber", "Die Rauber: Ein Schauspiel", True),
+        ("Die Räuber", "Die Rauber (Roman)", True),
+        ("Les Misérables", "Les Miserables, Tome 1", True),
+        ("Die Räuber (epub)", "Die Rauber: Ein Schauspiel", True),
+        ("Die Räuber", "Die Räuber: Ein Schauspiel", False),
+        ("Die Räuber", "Räuber und Rauber", False),
     ),
 )
 def test_a_label_number_or_article_never_hides_a_dropped_mark(

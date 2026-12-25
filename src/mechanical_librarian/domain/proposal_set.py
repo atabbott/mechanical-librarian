@@ -1661,13 +1661,40 @@ def _letter_runs(current: str, candidate: str) -> list[list[tuple[str, list[str]
     ]
 
 
+def _words(text: str) -> list[list[tuple[str, list[str]]]]:
+    letters, starts, ends = _word_letters(text)
+    return [
+        letters[start : end + 1]
+        for start, end in zip(sorted(starts), sorted(ends), strict=True)
+    ]
+
+
+def _word_loses_marks(current: str, candidate: str) -> bool:
+    """Whether a word of the current title that carries a mark appears in the
+    candidate only without it, so words the candidate adds around it cannot
+    hide the loss: "Die Rauber: Ein Schauspiel" for "Die Räuber"."""
+    theirs = _words(candidate)
+    for word in _words(current):
+        if not any(marks for _, marks in word):
+            continue
+        bases = [base for base, _ in word]
+        same = [other for other in theirs if [base for base, _ in other] == bases]
+        if same and not any(_clusters_keep_marks(word, other) for other in same):
+            return True
+    return False
+
+
 def mark_stripped_title(current: str, candidate: str) -> bool:
     """Whether a candidate title drops a mark from the current title's words,
     also when the current title carries a label, number or article beside
-    them: "Die Rauber" for "Die Räuber (epub)" or "01 - Die Räuber" (#2555)."""
+    them, or the candidate adds words to them: "Die Rauber" for "Die Räuber
+    (epub)" or "01 - Die Räuber", "Die Rauber (Roman)" for "Die Räuber"
+    (#2555)."""
     theirs = _letter_clusters(candidate)
     runs = _letter_runs(current, candidate)
-    return bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
+    return (
+        bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
+    ) or _word_loses_marks(current, candidate)
 
 
 _BRACKETED: Final = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
