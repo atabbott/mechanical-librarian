@@ -1335,28 +1335,254 @@ _REQUESTED_ACTIVITY_PREDICATE = (
 )
 
 
-def _activity_keys(predicate: str) -> str:
-    """Rank the whole union as ``_activity_projection`` does, keeping only keys.
+_DOCUMENT_READABLE = (
+    "typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) "
+    "BETWEEN 2 AND 2097152 AND json_valid(event.document)"
+)
+# A write event's type, by its kind and its document's failure and origin.
+_FIELD_EFFECT_EVENT_TYPE = (
+    "CASE WHEN event.kind IN ('retryable','stale','superseded','abandoned') "
+    f"OR CASE WHEN {_DOCUMENT_READABLE} THEN json_extract(event.document, '$.failure') "
+    "END IS NOT NULL THEN 'safety' "
+    f"WHEN CASE WHEN {_DOCUMENT_READABLE} THEN json_extract(event.document, '$.origin') "
+    "END='human' THEN 'review' "
+    f"WHEN CASE WHEN {_DOCUMENT_READABLE} THEN json_extract(event.document, '$.origin') "
+    "END='automatic_policy' THEN 'metadata' ELSE 'unknown' END"
+)
+# A cover consideration event's type, by its kind.
+_COVER_SAFEGUARD_EVENT_TYPE = (
+    "CASE WHEN event.kind IN ('stale','superseded') THEN 'safety' "
+    "WHEN event.kind='automatic_prepared' THEN 'metadata' "
+    "WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent',"
+    "'no_action') THEN 'review' ELSE 'unknown' END"
+)
+# A valid automatic preparation that asked no reviewer, which Activity leaves
+# out (#2320); it reads the consideration's report as ``report``.
+_COVER_SAFEGUARD_UNASKED = (
+    "CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' "
+    "AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 "
+    "AND json_valid(event.document) AND typeof(consideration.document)='text' "
+    "AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 "
+    "AND json_valid(consideration.document) AND report.report_id=review.report_id "
+    "AND report.document_digest="
+    "json_extract(consideration.document,'$.report_document_digest') "
+    "THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' "
+    "AND json_extract(consideration.document, '$.reviewer_engine') IS NULL "
+    "ELSE 0 END"
+)
 
-    Every sort and window over the whole history carries these few short
-    columns. A wide row here would spill the documents of the whole history
-    into the container's small temp space (#2249); the wide rows are read
-    afterwards, for the keys a page or a search batch selects.
+
+def _read_with(read: str, value: str) -> str:
+    """``value``, once ``read`` has been evaluated: a read that fails fails it."""
+    return f"CASE WHEN ({read}) IS NULL THEN {value} ELSE {value} END"
+
+
+# The rows `_activity_keys` selects, as the arms of `_ACTIVITY_ARMS` and
+# `_isbn_refusal_arm` would rank them, read as (event id, time, event type)
+# and, where a partition can hold more than one row, a tiebreak. Each arm
+# keeps its source table, the inner joins and conditions that decide which
+# rows it has, and the expressions of these columns; a left join only adds
+# columns these keys do not read. The identity of a kind ranked as a single
+# row is its table's primary key or a unique column, and every inner join
+# reaches a primary key or unique column, so each such row is alone in its
+# partition. A write plan's partition is its plan and ranks its last event
+# first: (plan, sequence) is unique, so its latest event is exactly the row
+# of the plan's highest sequence. The whole union reads every row's columns,
+# so a document it cannot read refuses the ledger wherever its row falls; an
+# arm whose columns read such a document evaluates the same reads in its
+# time, which every key reads, and in its type where a type predicate could
+# be tested first, and so refuses the same rows.
+# A report document is read at each path the arms read: SQLite reads a BLOB
+# document as JSONB and walks only the path it is asked for.
+_REPORT_READ = "+".join(
+    f"(json_extract(report.document,'$.target.{path}') IS NULL)"
+    for path in ("connection", "library", "item", "fields[0].value")
+)
+_ATTEMPT_READ = (
+    _REPORT_READ + "+(json_object("
+    "'attempt_id',attempt.attempt_id,'engine',attempt.engine,'model',attempt.model,"
+    "'state',attempt.state,'failure',attempt.failure,'updated_at',attempt.updated_at)"
+    " IS NULL)"
+)
+_SAFEGUARD_READ = "json_extract(consideration.document, '$.reviewer_status')"
+_LINK_READ = (
+    "json_object('action',link.action,'scope',COALESCE(link.scope,prior.scope),"
+    "'provider',COALESCE(link.provider,prior.provider),'title',"
+    "COALESCE(link.display_title,prior.display_title),'source',"
+    "COALESCE(prior.source,link.source),'identity',"
+    "COALESCE(link.record_identity,prior.record_identity))"
+)
+_IMPORT_READ = (
+    "json_object('kind',event.kind,'import_id',event.import_id,'rows',held.row_count,"
+    "'linked',held.will_link,'affected',event.affected)"
+)
+_DESCRIPTION_READ = (
+    _REPORT_READ + "+(json_extract(decision.document,'$.origin') IS NULL)"
+)
+_ACTIVITY_SINGLE_KEYS = (
+    (
+        "field_effect",
+        f"""
+            SELECT event.plan_id AS change_id, event.occurred_at AS occurred_at,
+                   event.event_id AS event_id,
+                   {_FIELD_EFFECT_EVENT_TYPE} AS event_type
+              FROM field_effects effect
+              JOIN field_effect_events event ON event.plan_id=effect.plan_id
+               AND event.sequence=(SELECT max(latest.sequence) FROM field_effect_events latest
+                                    WHERE latest.plan_id=effect.plan_id)""",
+    ),
+    (
+        "human_decision",
+        """
+            SELECT event.event_id, event.occurred_at, event.event_id, 'review'
+              FROM human_decision_events event
+              JOIN human_decisions decision ON decision.decision_id=event.decision_id
+             WHERE event.kind<>'human_decision_carried'""",
+    ),
+    (
+        "description_preparation",
+        f"""
+            SELECT attempt.attempt_id,
+                   {_read_with(_ATTEMPT_READ, "attempt.updated_at")},
+                   attempt.attempt_id, {_read_with(_ATTEMPT_READ, "'metadata'")}
+              FROM description_advice_attempts attempt
+              JOIN review_cases review ON review.review_case_id=json_extract(attempt.binding_document,'$.review_case_id')
+              JOIN metadata_reports report ON report.report_id=review.report_id""",
+    ),
+    (
+        "field_effect_no_change",
+        """
+            SELECT no_change.event_id, no_change.occurred_at, no_change.event_id,
+                   CASE no_change.origin WHEN 'human' THEN 'review' ELSE 'metadata' END
+              FROM field_effect_no_changes no_change""",
+    ),
+    (
+        "cover_safeguard",
+        f"""
+            SELECT event.event_id,
+                   {_read_with(_SAFEGUARD_READ, "event.occurred_at")},
+                   event.event_id,
+                   {_read_with(_SAFEGUARD_READ, _COVER_SAFEGUARD_EVENT_TYPE)}
+              FROM cover_consideration_events event
+              JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
+              JOIN review_cases review ON review.review_case_id=event.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
+             WHERE (event.kind<>'selected' OR NOT EXISTS (
+                   SELECT 1 FROM automatic_cover_selections selection
+                    WHERE selection.decision_id=event.decision_id))
+               AND NOT {_COVER_SAFEGUARD_UNASKED}""",
+    ),
+    (
+        "policy_transition",
+        """
+            SELECT transition.transition_id, transition.updated_at,
+                   transition.transition_id, 'policy'
+              FROM metadata_policy_transitions transition""",
+    ),
+    (
+        "owner_link",
+        f"""
+            SELECT link.link_row_id, {_read_with(_LINK_READ, "link.occurred_at")},
+                   link.link_row_id, {_read_with(_LINK_READ, "'review'")}
+              FROM owner_links link
+         LEFT JOIN owner_links prior ON link.action='withdraw'
+               AND prior.connection_name=link.connection_name AND prior.library_name=link.library_name
+               AND prior.item_id=link.item_id AND prior.sequence=link.sequence-1
+             WHERE link.import_id IS NULL""",
+    ),
+    (
+        "identifier_import",
+        f"""
+            SELECT event.event_id, {_read_with(_IMPORT_READ, "event.occurred_at")},
+                   event.event_id, {_read_with(_IMPORT_READ, "'review'")}
+              FROM identifier_import_events event
+              JOIN identifier_imports held ON held.import_id=event.import_id""",
+    ),
+)
+# Kinds whose partition can hold more than one row stay ranked, by the
+# whole-union order: one automatic decision id in both decision ledgers, a
+# description id in both description tables, and an ISBN outcome set's
+# fields and its BLOB twin (#1218).
+_ACTIVITY_RANKED_KEYS = (
+    (
+        # The union joins an automatic choice's report but reads none of it:
+        # its report scalars are NULL in the key statement, so neither half
+        # reads one here.
+        "automatic_decision",
+        f"""
+            SELECT decision.decision_id AS event_id, decision.occurred_at AS occurred_at,
+                   'metadata' AS event_type, 1 AS source_tiebreak
+              FROM automatic_decisions decision
+              JOIN review_cases review ON review.review_case_id=decision.review_case_id
+              JOIN metadata_reports report ON report.report_id=review.report_id
+            UNION ALL
+            SELECT selection.decision_id,
+                   {_read_with("json_extract(selection.document,'$.decision_document')", "selection.occurred_at")},
+                   'metadata', 0
+              FROM automatic_cover_selections selection
+              JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id
+              JOIN review_cases review ON review.review_case_id=consideration.review_case_id""",
+    ),
+    (
+        "description_decision",
+        f"""
+            SELECT decision.decision_id AS event_id,
+                   {_read_with(_DESCRIPTION_READ, "json_extract(decision.document,'$.occurred_at')")} AS occurred_at,
+                   CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END AS event_type,
+                   0 AS source_tiebreak
+              FROM owner_authored_descriptions decision
+         LEFT JOIN review_cases review ON review.review_case_id=decision.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=review.report_id
+             WHERE NOT EXISTS (SELECT 1 FROM owner_authored_description_questions question
+                    WHERE question.decision_id=decision.decision_id AND question.carried_from IS NOT NULL)
+            UNION ALL
+            SELECT decision.decision_id,
+                   {_read_with(_DESCRIPTION_READ, "json_extract(decision.document,'$.occurred_at')")},
+                   CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END, 0
+              FROM automatic_description_decisions decision
+              JOIN description_advice_candidates candidate ON candidate.candidate_id=decision.candidate_id
+              JOIN review_cases review ON review.review_case_id=decision.review_case_id
+              JOIN metadata_reports report ON report.report_id=review.report_id""",
+    ),
+    (
+        "isbn_refusal",
+        """
+            SELECT outcome.outcome_set_id || ':isbn' AS event_id, outcome.evaluated_at AS occurred_at,
+                   'metadata' AS event_type, outcome.outcome_set_id AS source_tiebreak
+              FROM shadow_decision_outcomes outcome
+              JOIN metadata_reports report ON report.report_id=outcome.report_id
+              JOIN json_each(CASE WHEN json_valid(outcome.document) THEN outcome.document ELSE '{}' END, '$.outcomes') field
+             WHERE json_extract(field.value, '$.destination')='isbn'
+               AND json_extract(field.value, '$.reason_code') IN (
+                   'source_value_absent','source_unavailable','source_value_malformed_or_incomplete',
+                   'source_values_conflict','source_value_insufficient_association')""",
+    ),
+)
+
+
+def _activity_keys(predicate: str) -> str:
+    """Select the keys the whole union ranks as ``_activity_projection`` does.
+
+    The union is never ranked whole: each kind is read on its own, from the
+    few columns its keys need, and only a kind whose partition can hold
+    several rows is ranked. A wide row here would spill the documents of the
+    whole history into the container's small temp space (#2249); the wide
+    rows are read afterwards, for the keys a page or a search batch selects.
     """
+    keys = [f"SELECT '{kind}',* FROM ({arm})" for kind, arm in _ACTIVITY_SINGLE_KEYS]
+    keys += [
+        f"SELECT '{kind}',event_id,occurred_at,event_id,event_type FROM ("
+        "SELECT *,row_number() OVER (PARTITION BY event_id ORDER BY occurred_at "
+        f"DESC,event_id DESC,source_tiebreak) AS activity_rank FROM ({arm})) "
+        "WHERE activity_rank=1"
+        for kind, arm in _ACTIVITY_RANKED_KEYS
+    ]
     return (
-        "WITH raw_activity_events("
-        + _ACTIVITY_LEDGER_COLUMNS
-        + ",source_tiebreak) AS ("
-        + _activity_events()
-        + "), ranked_activity_events AS (SELECT source_kind,"
-        + _ACTIVITY_GROUP_IDENTITY
-        + " AS change_id,occurred_at,event_id,event_type,"
-        "row_number() OVER (PARTITION BY source_kind,"
-        + _ACTIVITY_GROUP_IDENTITY
-        + _ACTIVITY_RANK_ORDER
-        + ") AS activity_rank FROM raw_activity_events), "
-        "activity_keys AS (SELECT source_kind,change_id,occurred_at,event_id "
-        "FROM ranked_activity_events WHERE activity_rank=1 AND " + predicate + ") "
+        "WITH activity_key_rows(source_kind,change_id,occurred_at,event_id,"
+        "event_type) AS ("
+        + "\n            UNION ALL ".join(keys)
+        + "), activity_keys AS (SELECT source_kind,change_id,occurred_at,event_id "
+        "FROM activity_key_rows WHERE " + predicate + ") "
     )
 
 
@@ -1417,12 +1643,7 @@ def _field_effect_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
                    effect.library_name, event.occurred_at,
                    COALESCE(CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END, 'unknown'),
                    COALESCE(human_review.report_id,automatic_review.report_id,cover_review.report_id,description_review.report_id), event.kind, effect.work_id, event.document,
-                   CASE WHEN event.kind IN ('retryable','stale','superseded','abandoned')
-                             OR CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.failure') END IS NOT NULL
-                        THEN 'safety'
-                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='human' THEN 'review'
-                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='automatic_policy' THEN 'metadata'
-                        ELSE 'unknown' END,
+                   {_FIELD_EFFECT_EVENT_TYPE},
                    COALESCE({scalar["title"]}, effect.display_title), NULL, 'field_effect', NULL, event.plan_id, event.sequence, effect.decision_id, NULL, NULL,
                    CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN 1 ELSE 0 END, effect.display_authors, 0, 0
               FROM field_effect_events event
@@ -1572,7 +1793,7 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
                    event.occurred_at, CASE event.kind WHEN 'automatic_prepared' THEN 'automatic_pipeline' WHEN 'owner_retry_prepared' THEN 'owner_retry' WHEN 'selected' THEN 'human' WHEN 'kept_incumbent' THEN 'human' WHEN 'no_action' THEN 'human' ELSE 'unknown' END, review.report_id,
                    CASE WHEN event.kind IN ('automatic_prepared','owner_retry_prepared') THEN json_extract(consideration.document, '$.reviewer_status') ELSE event.kind END, {scalar["work_id"]},
                    event.document,
-                   CASE WHEN event.kind IN ('stale','superseded') THEN 'safety' WHEN event.kind='automatic_prepared' THEN 'metadata' WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent','no_action') THEN 'review' ELSE 'unknown' END,
+                   {_COVER_SAFEGUARD_EVENT_TYPE},
                    {scalar["title"]}, NULL, 'cover_safeguard', CASE WHEN json_extract(consideration.document, '$.reviewer_status') IN ('completed','unavailable','failed') THEN json_object('reviewer_status', json_extract(consideration.document, '$.reviewer_status')) ELSE '{{}}' END, event.review_case_id, NULL, event.consideration_id, NULL, NULL,
                    CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest') THEN 1 ELSE 0 END, NULL, 0, 0
               FROM cover_consideration_events event
@@ -1582,9 +1803,7 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
              WHERE (event.kind<>'selected' OR NOT EXISTS (
                    SELECT 1 FROM automatic_cover_selections selection
                     WHERE selection.decision_id=event.decision_id))
-               AND NOT CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest')
-                            THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' AND json_extract(consideration.document, '$.reviewer_engine') IS NULL
-                            ELSE 0 END{scope("cover_safeguard", "event.event_id", "AND")}"""
+               AND NOT {_COVER_SAFEGUARD_UNASKED}{scope("cover_safeguard", "event.event_id", "AND")}"""
 
 
 def _policy_transition_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
@@ -2866,9 +3085,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     @local_operation
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
-        return self._previous_field_values(connection, library, work_id)
+        return self._previous_field_values(connection, library, work_id, reading)
 
     def _previous_field_values(
         self,
@@ -5325,7 +5548,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             except sqlite3.Error as error:
                 transaction.rollback()
                 raise FieldEffectError("persistence") from error
-            except Exception:
+            except BaseException:
                 transaction.rollback()
                 raise
 
@@ -6176,7 +6399,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
         where = ["occurred_at>=?"]
@@ -6253,7 +6476,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except (FieldEffectError, MetadataReportError):
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -6266,37 +6489,37 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> tuple[list[tuple[Any, ...]], int, int, int, int | None]:
         """Select one non-search page with its total and oldest included time.
 
-        One pass over the numbered keys finds the count, the oldest time and
+        One window over the ordered keys finds the count, the oldest time and
         the page's identities. An out-of-range page is a rare second pass:
         only the total says which page is the last.
         """
 
         def select(page: int) -> tuple[list[tuple[Any, ...]], int, int | None]:
-            keys: dict[int, tuple[Any, ...]] = {}
-            total, oldest_included = 0, None
-            for (
-                position,
-                occurred_at,
-                source_kind,
-                change_id,
-            ) in self._connection.execute(
+            # Every selected row carries the count and the last key's time,
+            # the oldest included; a page past the end selects no row, so it
+            # reads them from the first.
+            statement = (
                 _activity_keys(predicate)
-                + ", positions AS (SELECT occurred_at,source_kind,change_id,"
-                "row_number() OVER ("
+                + "SELECT count(*) OVER whole,last_value(CASE WHEN "
+                "typeof(occurred_at)='integer' THEN occurred_at END) OVER whole,"
+                "source_kind,change_id FROM activity_keys WINDOW whole AS ("
+                + _ACTIVITY_KEY_ORDER.strip()
+                + " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
                 + _ACTIVITY_KEY_ORDER
-                + ")-1 AS position FROM activity_keys) SELECT position,"
-                "CASE WHEN typeof(occurred_at)='integer' THEN occurred_at END,"
-                "source_kind,CASE WHEN position/?=? THEN change_id END "
-                "FROM positions",
-                (*parameters, page_size, page - 1),
-            ):
-                if position >= total:
-                    total, oldest_included = position + 1, occurred_at
-                if position // page_size == page - 1:
-                    keys[position] = (source_kind, change_id)
+                + " LIMIT ? OFFSET ?"
+            )
+            rows = self._connection.execute(
+                statement, (*parameters, page_size, (page - 1) * page_size)
+            ).fetchall()
+            keys = [(row[2], row[3]) for row in rows]
+            if not rows and page > 1:
+                rows = self._connection.execute(
+                    statement, (*parameters, 1, 0)
+                ).fetchall()
+            total, oldest_included = (rows[0][0], rows[0][1]) if rows else (0, None)
             if total and type(oldest_included) is not int:
                 raise FieldEffectError("persistence")
-            return [keys[position] for position in sorted(keys)], total, oldest_included
+            return keys, total, oldest_included
 
         keys, total, oldest_included = select(page)
         page_count = max(1, (total + page_size - 1) // page_size)
@@ -6619,6 +6842,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def claim_field_effect(

@@ -2860,8 +2860,8 @@ describe('Covers → Taste profile (#1372)', () => {
     if (!versions) throw new Error('the Versions section is required')
     const rows = within(versions).getAllByRole('listitem')
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringMatching(/^Version 2 \(in use\) Built .+ from 31 decisions$/u),
-      expect.stringMatching(/^Version 1 Built .+ from 25 decisions$/u),
+      expect.stringMatching(/^Version 2 \(in use\) Built .+ from 31 choices$/u),
+      expect.stringMatching(/^Version 1 Built .+ from 25 choices$/u),
     ])
   })
 })
@@ -2942,7 +2942,7 @@ describe('Covers → Taste profile edits (#1372 PR 2)', () => {
     ).toEqual([
       expect.stringMatching(/^Version 3 \(in use\) Edited \S.+$/u),
       expect.stringMatching(/^Version 2 Edited \S.+$/u),
-      expect.stringMatching(/^Version 1 Built .+ from 31 decisions$/u),
+      expect.stringMatching(/^Version 1 Built .+ from 31 choices$/u),
     ])
     expect(screen.getByText('Built').nextElementSibling?.textContent).toMatch(/\S/u)
   })
@@ -5074,7 +5074,7 @@ describe('Switching by taste (#1372 part 5)', () => {
     renderRoute(tasteRoute, switchingHttp({}, settingsWith({}, 'file')))
     const group = await switchingGroup()
     expect(
-      await within(group).findByText('These settings are managed by deployment configuration.'),
+      await within(group).findByText('These settings are set in /data/config.json.'),
     ).toBeVisible()
     expect(within(group).getByRole('radio', { name: 'Suggest only' })).toBeDisabled()
     expect(within(group).getByRole('radio', { name: 'Automatic' })).toBeDisabled()

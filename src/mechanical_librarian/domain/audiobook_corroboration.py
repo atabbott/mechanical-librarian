@@ -60,6 +60,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFacts,
     TargetFieldState,
+    _provider_candidate_has_work_identity_veto,
     alternative_lane_identity,
     candidate_admission_basis,
     candidate_asins,
@@ -71,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
     duration_milliseconds,
     echoed_target_values,
     field_evidence_providers,
+    listed_translation_local_authors,
     local_identifier_asins,
     owner_link_lanes,
     plan_alternative_discovery_title,
@@ -81,6 +83,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
+    closed_author_multiset_equal,
     comparison_author,
     work_title_extends,
     work_title_related,
@@ -1673,10 +1676,15 @@ def _corroborated_distance(
     library_languages: tuple[str, ...],
     echoed_languages: tuple[str, ...] = (),
 ) -> int | None:
-    """The tight-band distance of one product the rule admits, or ``None``."""
+    """The tight-band distance of one product the rule admits, or ``None``.
+
+    A translator the source listed among the authors is read as one more
+    author here, as before #1878, and nothing else reads it: the rule admits
+    exactly the product it admitted before.
+    """
     local = local_claim_runtime_seconds(local_claims)
     stated = candidate_runtime_seconds(candidate)
-    claims = provider_candidate_identity_title_claims(candidate)
+    claims = provider_candidate_identity_title_claims(candidate, as_listed=True)
     if (
         local is None
         or not stated
@@ -1753,6 +1761,10 @@ def corroborated_recording_candidate(
     each must state a narrator and share narrators with every other, or none
     is admitted; of those that do, the closest runtime wins, then the
     identity.
+
+    A translator a source listed among a product's authors does not veto it
+    (#1878). The rule reads that translator as one more author, as it did
+    before, so it admits exactly what it admitted before.
     """
     if (
         type(candidates) is not tuple
@@ -1844,6 +1856,67 @@ def band_first_candidate(
     ):
         return None
     return tight[0]
+
+
+def listed_translation_admissible(
+    candidate: ProviderCandidate,
+    local_title: str,
+    local_authors: tuple[str, ...],
+    local_claims: tuple[LocalClaim, ...],
+    narrators: tuple[str, ...] = (),
+    library_languages: tuple[str, ...] = (),
+    echoed_languages: tuple[str, ...] = (),
+) -> bool:
+    """Whether a translator the source listed may stand beside the work (#1878).
+
+    The one predicate that lifts the translation veto (ADR-0018 as amended):
+    only for a translator Audible or Audnexus listed inside a product's
+    authors, and only when every one of these holds. The product lists at
+    least one such translator and carries no other veto; at least one valid
+    author remains, every work creator is an author, and the remaining
+    authors are exactly the complete local set under the closed relation;
+    its stated runtime is inside the tight band; it has no recording
+    conflict, so where both sides state a language they agree; and both
+    sides state narrators that are not disjoint. `narrators` are the target's
+    own, read beside the recording's narrator credits. A local credit naming
+    a translator the product lists, with a translator suffix, is left out of
+    the local set (`listed_translation_local_authors`).
+    """
+    if type(candidate) is not ProviderCandidate:
+        raise CorroborationValueError("corroboration input is invalid")
+    local_authors = listed_translation_local_authors(candidate, local_authors)
+    creators = tuple(
+        claim
+        for claim in candidate.claims
+        if claim.scope is ClaimScope.WORK and claim.kind is ClaimKind.CREATOR
+    )
+    local = local_claim_runtime_seconds(local_claims)
+    return (
+        any(claim.listed_credit is not None for claim in candidate.claims)
+        and not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        and bool(creators)
+        and all(
+            claim.role == "author"
+            and claim.state is FieldState.VALID
+            and claim.value is not None
+            for claim in creators
+        )
+        and bool(local_authors)
+        and closed_author_multiset_equal(
+            local_authors, tuple(cast("str", claim.value) for claim in creators)
+        )
+        and local is not None
+        and stated_runtime_agreement(local, candidate).outcome
+        is CorroborationOutcome.CORROBORATED
+        and recording_variant_conflict(
+            candidate, local_claims, local_title, library_languages, echoed_languages
+        )
+        is None
+        and _narrator_signal(
+            (*narrators, *_recording_narrators(local_claims)), candidate
+        )
+        is _Signal.AGREE
+    )
 
 
 def carried_asin_claim(local_claims: tuple[LocalClaim, ...]) -> LocalClaim | None:

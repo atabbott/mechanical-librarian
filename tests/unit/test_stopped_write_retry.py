@@ -14,6 +14,8 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -503,7 +505,7 @@ def test_a_stopped_formatting_write_says_to_choose_the_description_again(
     effects: _EffectEnvironment,
 ) -> None:
     assert failure_reason("not_sent", "stale") == (
-        "Mechanical Librarian can't write this description's formatting. "
+        "Mechanical Librarian cannot write this description’s formatting. "
         "Choose the description again"
     )
     # A write that was not sent and is tried again keeps its own reason.
@@ -814,7 +816,7 @@ def _what_happened(row: dict[str, object]) -> str:
         ("retry_exhausted", "Audiobookshelf did not take the change on its latest try"),
         (
             "connection_exhausted",
-            "Audiobookshelf could not be reached for this book on its latest try",
+            "Audiobookshelf could not be reached for this work on its latest try",
         ),
         ("authority", "The policy did not allow this change on its latest try"),
         ("backup", "No backup of the current value could be made"),
@@ -1235,3 +1237,134 @@ def test_an_exhausted_write_held_while_its_connection_is_up_is_no_probe(
         lane._run_until_idle()
     assert "connection" not in walks
     assert effects.service.status(plan_id).state == "stale"
+
+
+def _probe_reads(
+    effects: _EffectEnvironment, read: Callable[[], object]
+) -> tuple[object, int, int]:
+    """What `read` answers, how often it scanned the stored writes for a lost
+    connection's probe, and how often it asked whether a connection is lost."""
+    connection = effects.repository._connection
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    try:
+        answer = read()
+    finally:
+        connection.set_trace_callback(None)
+    return (
+        answer,
+        sum(
+            "FROM field_effects effect WHERE (" in sql
+            and "='connection_exhausted'" in sql
+            for sql in statements
+        ),
+        sum(
+            sql.startswith("SELECT 1 FROM field_effect_suspensions lost ")
+            for sql in statements
+        ),
+    )
+
+
+def test_no_stored_write_is_read_for_a_probe_while_no_connection_is_lost(
+    effects: _EffectEnvironment,
+) -> None:
+    """With nothing lost no write can be a probe, and a write waiting for its
+    connection is still named (#2467)."""
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    now = effects.clock()
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
+    assert _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "books", None, now
+        ),
+    ) == ((plan_id, "book-1", "title"), 0, 1)
+    # A suspension that is not a lost connection makes no write a probe either.
+    for scope, reason in (
+        ("connection", "insufficient_permission"),
+        ("destination", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection="primary",
+            destination="title",
+            reason=reason,
+            changed_at=now,
+        )
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
+
+
+def test_another_lost_connection_reads_no_stored_write_for_this_one(
+    effects: _EffectEnvironment,
+) -> None:
+    operation = _plan(effects, suffix="2")
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    now = effects.clock()
+    effects.repository.suspend_field_effect_capability(
+        scope="connection",
+        connection="secondary",
+        destination="title",
+        reason="connection_unavailable",
+        changed_at=now,
+    )
+    assert (
+        effects.repository.field_effect_capability_suspension("secondary", "")
+        == "connection_unavailable"
+    )
+    assert _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "books", None, now
+        ),
+    ) == ((plan_id, "book-1", "title"), 0, 1)
+
+
+def test_a_lost_connections_exhausted_write_is_still_named_as_its_probe(
+    effects: _EffectEnvironment,
+) -> None:
+    _, _, operation, lane = _automatic_tags_lane(effects)
+    plan = operation.plan
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    effects.capabilities.connection_reached = True
+    for _ in range(8):
+        lane._run_until_idle()
+    stopped = effects.service.status(plan.plan_id)
+    assert stopped.failure == "connection_exhausted"
+    now = stopped.updated_at + field_hold_seconds(1) + 1
+    waiting, scans, _ = _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    )
+    assert (waiting, scans) == (frozenset({("primary", "ebooks")}), 1)
+    named, scans, _ = _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "ebooks", None, now
+        ),
+    )
+    assert (named, scans) == ((plan.plan_id, "item-1", "tags"), 1)
+
+
+def test_a_stored_write_cannot_hold_a_malformed_document(
+    effects: _EffectEnvironment,
+) -> None:
+    """So skipping the read of every stored write hides no damaged one: the
+    index `field_effects_companion_decision` reads each document as it is
+    stored, and a start refuses a database without that index."""
+    operation = _plan(effects, suffix="3")
+    with pytest.raises(sqlite3.OperationalError, match="malformed JSON"):
+        effects.repository._connection.execute(
+            "UPDATE field_effects SET document='{{' WHERE plan_id=?",
+            (operation.plan.plan_id,),
+        )

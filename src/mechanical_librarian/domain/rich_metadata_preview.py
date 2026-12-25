@@ -63,6 +63,8 @@ from mechanical_librarian.domain.metadata_report import (
     report_work_identity_context,
 )
 from mechanical_librarian.domain.proposal_set import (
+    FILE_PAGE_ISBN_REASON,
+    FILE_STATED_ISBN_REASON,
     RECORDING_ASSOCIATED_ISBN_REASON,
     VERIFIED_MANIFESTATION_ISBN_REASON,
     BibliographicSelectionKind,
@@ -972,13 +974,27 @@ def _candidate(result: ProposalResult) -> ProposalAlternative | None:
     return None
 
 
+# The reasons an ISBN election names: a verified manifestation, a recording's
+# associated ISBN, or one the file states with a second witness (#2253). Each
+# projects the same way; Automatic holds the file-stated ones until their
+# records exist.
+_ELECTED_ISBN_REASONS = frozenset(
+    {
+        (VERIFIED_MANIFESTATION_ISBN_REASON,),
+        (RECORDING_ASSOCIATED_ISBN_REASON,),
+        (FILE_STATED_ISBN_REASON,),
+        (FILE_PAGE_ISBN_REASON,),
+    }
+)
+
+
 def _selected_verified_manifestation_isbn_candidate(
     result: ProposalResult,
 ) -> ProposalAlternative | None:
     """Return the explicitly elected ISBN while retaining competing offers."""
     if (
         result.outcome is not ProposalOutcome.PROPOSE_CHANGE
-        or result.reasons not in {(VERIFIED_MANIFESTATION_ISBN_REASON,), (RECORDING_ASSOCIATED_ISBN_REASON,)}
+        or result.reasons not in _ELECTED_ISBN_REASONS
         or result.selected_alternative_id is None
     ):
         return None
@@ -1805,10 +1821,7 @@ def _isbn(
     result: ProposalResult,
     report: MetadataReport,
 ) -> RichFieldPreview:
-    if target.state in _EMPTY and result.reasons not in {
-        (VERIFIED_MANIFESTATION_ISBN_REASON,),
-        (RECORDING_ASSOCIATED_ISBN_REASON,),
-    }:
+    if target.state in _EMPTY and result.reasons not in _ELECTED_ISBN_REASONS:
         return _abstain(
             field,
             option,
