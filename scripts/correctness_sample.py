@@ -855,11 +855,20 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(page)
     to_check = min(arguments.size, len(sampled))
+    unreadable = sum(
+        field.group == "unreadable" for work in works for field in work.fields.values()
+    )
     output.write(
         f"{qualifier_pack.counted(len(works), 'work')} in this library. "
         f"{len(sampled):,} in the sample: "
         f"{to_check:,} to check and {len(sampled) - to_check:,} in reserve.\n"
-        f"Seed {arguments.seed}.\nWrote the sheet.\n"
+        + (
+            f"{qualifier_pack.counted(unreadable, 'field')} could not be read "
+            "and will be left out.\n"
+            if unreadable
+            else ""
+        )
+        + f"Seed {arguments.seed}.\nWrote the sheet.\n"
     )
     return 0
 

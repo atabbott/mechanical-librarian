@@ -164,6 +164,10 @@ def test_a_written_value_it_cannot_work_out_is_unreadable(
     assert work.fields["tags"] == correctness.Field("unreadable")
     assert work.fields["title"].group == "none"
     assert work.fields["title"].lines
+    # The sampler says so before the round, not only the scorer after it.
+    assert _run(database, tmp_path / "sheet.html")[1] == (
+        "1 field could not be read and will be left out."
+    )
 
 
 def test_a_kept_field_is_one_automatic_kept(tmp_path: Path) -> None:
