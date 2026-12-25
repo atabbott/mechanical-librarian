@@ -3826,7 +3826,7 @@ it.each([
   ],
   [
     'spend_limit_reached',
-    'sk-synthetic',
+    openAiProjectKey,
     422,
     'button',
     'OpenAI reached the spending limit set on your account. Raise it, then try again.',
