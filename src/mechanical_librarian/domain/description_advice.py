@@ -200,7 +200,6 @@ def _mark_class() -> str:
 
 _MARKS = _mark_class()
 _UNMARKED = re.compile(f"[{_MARKS}]+")
-_LEADING_EDGE = re.compile(rf"^[\-_{_MARKS}]+")
 _WORDS = re.compile(r"\S+")
 _RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
 # What may follow a host in a web address: a path, port, query or fragment.
@@ -259,23 +258,16 @@ def _readings(text: str) -> tuple[str, ...]:
 def _shown(text: str) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
-    left out, so none can split an address the text still shows. A combining
-    mark stays as part of the name it is in; one that begins a name, at a
-    word's start or after a dot or other punctuation, belongs to no letter and
-    is read as nothing, so it cannot hide the name either."""
+    left out, so none can split an address the text still shows. Combining
+    marks stay, as parts of the name they are in."""
     folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
-    shown: list[str] = []
-    in_letter = False
-    for character in folded:
-        if invisible_character(character):
-            continue
-        if unicodedata.category(character)[0] == "M":
-            if in_letter:
-                shown.append(character)
-            continue
-        shown.append(character)
-        in_letter = character.isalnum() or character in "-_"
-    return "".join(shown)
+    return "".join(
+        character for character in folded if not invisible_character(character)
+    )
+
+
+def _mark(character: str) -> bool:
+    return unicodedata.category(character)[0] == "M"
 
 
 def _in_local_part(character: str) -> bool:
@@ -303,50 +295,73 @@ def _top_level(label: str) -> bool:
     )
 
 
-def _hosts(run: str) -> tuple[list[str], bool]:
+def _label_edges(label: str) -> tuple[int, int, bool]:
+    """Where a label's name starts and ends, and whether a hyphen or
+    underscore comes before it. Marks that begin a label belong to no letter
+    and no browser accepts them, so they are not part of the name; nor is a
+    hyphen or underscore at either edge, with the marks on it."""
+    start = 0
+    while start < len(label) and _mark(label[start]):
+        start += 1
+    edged = start < len(label) and label[start] in "-_"
+    while start < len(label) and (label[start] in "-_" or _mark(label[start])):
+        start += 1
+    end = len(label)
+    while end > start and (label[end - 1] in "-_" or _mark(label[end - 1])):
+        end -= 1
+    # Marks that follow a letter are part of it; only those after an edge
+    # hyphen or underscore are left out.
+    while end < len(label) and label[end] not in "-_":
+        end += 1
+    return start, end, edged
+
+
+def _hosts(run: str) -> tuple[list[tuple[str, int, int]], bool]:
     """The domains and IP addresses in one run of word characters, dots and
-    hyphens, and whether the first starts the run. Hyphens or underscores at
-    a label's edge end a name there, so `a.-evil.com-` holds `evil.com`."""
-    found: list[str] = []
-    chain: list[str] = []
+    hyphens, each with where it starts and ends in the run, and whether the
+    first starts the run. Hyphens or underscores at a label's edge end a name
+    there, so `a.-evil.com-` holds `evil.com`."""
+    found: list[tuple[str, int, int]] = []
+    chain: list[tuple[str, int, int]] = []
     starts = False
     chain_at = 0
 
     def close() -> None:
         nonlocal starts, chain
+        labels = [label for label, _, _ in chain]
         # A mark on a digit does not stop four numbers reading as an IP
         # address; the host keeps it, so no source's address is that host.
-        numbers = [_UNMARKED.sub("", label) for label in chain]
+        numbers = [_UNMARKED.sub("", label) for label in labels]
         if len(chain) == 4 and all(
             number.isdigit() and len(number) <= 3 and int(number) <= 255
             for number in numbers
         ):
-            host = ".".join(chain)
+            ends = 3
         else:
             ends = max(
-                (at for at, label in enumerate(chain) if at and _top_level(label)),
+                (at for at, label in enumerate(labels) if at and _top_level(label)),
                 default=0,
             )
-            host = ".".join(chain[: ends + 1]) if ends else ""
-        if host:
+        if ends:
             starts = starts or (not found and chain_at == 0)
-            found.append(host)
+            found.append((".".join(labels[: ends + 1]), chain[0][1], chain[ends][2]))
         chain = []
 
+    offset = 0
     for at, label in enumerate(run.split(".")):
-        # A mark after a leading hyphen or underscore begins the name.
-        trimmed = _LEADING_EDGE.sub("", label, count=1).rstrip("-_")
-        if not _LABEL.fullmatch(trimmed):
+        start, end, edged = _label_edges(label)
+        name = label[start:end]
+        if not _LABEL.fullmatch(name):
             close()
-            continue
-        leading = trimmed != label.rstrip("-_")
-        if leading or not chain:
-            close()
-            # A name after a hyphen or underscore does not start the run.
-            chain_at = -1 if leading else at
-        chain.append(trimmed)
-        if label.endswith(("-", "_")):
-            close()
+        else:
+            if edged or not chain:
+                close()
+                # A name after a hyphen or underscore does not start the run.
+                chain_at = -1 if edged else at
+            chain.append((name, offset + start, offset + end))
+            if end < len(label):
+                close()
+        offset += len(label) + 1
     close()
     return found, starts
 
@@ -377,7 +392,13 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
             local -= 1
         mailbox = word[local:at].lstrip(_QUOTING)
         if mailbox:
-            found.add(mailbox + "@" + domains[0])
+            domain = domains[0][0]
+            found.add(mailbox + "@" + domain)
+            # The mailbox after a quote or bracket that a word runs into, as
+            # in `href="jane@...`, is read too: the whole one still counts.
+            inner = mailbox[max(mailbox.rfind('"'), mailbox.rfind("(")) + 1 :]
+            if inner:
+                found.add(inner + "@" + domain)
             mailboxes.extend((local, at))
     spans = iter(zip(mailboxes[::2], mailboxes[1::2], strict=True))
     span = next(spans, None)
@@ -387,20 +408,16 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
         if span is not None and span[0] <= match.start():
             continue
         hosts, _ = _hosts(match.group())
-        found.update(hosts)
+        found.update(host for host, _, _ in hosts)
         if not hosts or word[match.end() : match.end() + 1] not in _ADDRESS_TAILS:
             continue
         # A host may end in the dot of a fully qualified name before its
         # port, path, query or fragment.
-        run = match.group()
-        host = hosts[-1]
-        if run.endswith(host):
-            start = match.end() - len(host)
-        elif run.endswith(host + "."):
-            start = match.end() - len(host) - 1
-        else:
-            continue
-        whole = start if whole is None else min(whole, start)
+        _, start, end = hosts[-1]
+        rest = match.group()[end:]
+        if rest in ("", "."):
+            start += match.start()
+            whole = start if whole is None else min(whole, start)
     found.update(_BARE_SCHEMES.findall(word))
     if whole is None:
         return None

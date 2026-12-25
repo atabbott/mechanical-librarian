@@ -412,6 +412,10 @@ def test_reading_addresses_takes_linear_time() -> None:
         "a+@",
         "\u0301.",
         "a\u0301",
+        "a-\u0301.",
+        "-\u0301",
+        '"@',
+        "(@",
     )
     started = time.perf_counter()
     for shape in shapes:
@@ -450,6 +454,13 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         ('Write to "evil"@gmail.com.', True),
         ("Write to evil(x)@gmail.com.", True),
         ("Write to evil\\@gmail.com.", True),
+        ("Visit evil.com-\u0301 or evil.com_\u0301 today.", True),
+        ("Visit evil.com-\u0301/x today.", True),
+        ("Write to jane@evil.com-\u0301.", True),
+        ("Write to jane.\u0301doe@gmail.com.", True),
+        ("Write to \u0301jane@gmail.com.", True),
+        ("Shop web2book.com/\u0301sale.", True),
+        ("Shop web2book.\u0301com/sale.", True),
     ],
     ids=[
         "source_hosts",
@@ -461,6 +472,13 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         "quoted_local_part",
         "local_part_with_a_comment",
         "local_part_with_an_escape",
+        "mark_on_a_hyphen_after_a_host",
+        "mark_on_a_hyphen_before_a_path",
+        "mark_on_a_hyphen_after_an_email_domain",
+        "mark_inside_a_local_part",
+        "mark_before_a_local_part",
+        "mark_at_the_start_of_a_path",
+        "mark_before_a_top_level_label_with_a_path",
     ],
 )
 def test_a_mark_or_quote_inside_a_name_makes_another_name(
@@ -470,6 +488,20 @@ def test_a_mark_or_quote_inside_a_name_makes_another_name(
     name, and a mailbox is read whole through its quotes and comments."""
     sources = ("Shop web2book.com, my-books.com. Write to jane@gmail.com.",)
     assert adds_unsourced_address(text, sources) is adds
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '<a href="jane@gmail.com">Write</a>',
+        "Write to us (jane@gmail.com).",
+        "contact(jane@gmail.com)",
+    ],
+    ids=["attribute", "brackets", "word_into_brackets"],
+)
+def test_a_source_mailbox_beside_a_quote_or_bracket_is_sourced(source: str) -> None:
+    assert adds_unsourced_address("Write to jane@gmail.com.", (source,)) is False
+    assert adds_unsourced_address("Write to evil@gmail.com.", (source,)) is True
 
 
 def test_no_sources_hold_nothing() -> None:

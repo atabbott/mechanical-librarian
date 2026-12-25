@@ -163,8 +163,9 @@ that names only that link's site or leaves out its `https://`. A web address
 counts whole, with its path, so a source's site with another page does not
 come from the source. Letters are compared regardless of case and width, in
 paths too, but an accent or other mark is part of a letter, so a name that
-gains or loses one is another name; a mark that begins a name belongs to no
-letter and is read as nothing. A link inside a source's address, such as a
+gains or loses one is another name, in a mailbox or path too; only a mark
+at the start of a domain's label, which no browser accepts, is read as
+nothing. A link inside a source's address, such as a
 redirect's target, also comes from that source, from its scheme to that
 address's end, for the first few. The check reads the text
 as stated and as it is written, after markup spelled in character
