@@ -683,3 +683,34 @@ def test_a_library_joining_after_a_capped_count_keeps_the_counts_in_order(
         assert total >= read >= searches >= compared >= checked >= ready
         assert failed <= total
     library.repository.close()
+
+
+# --- #2505: Book matching saved after a removed book's work failed ---------
+
+
+@pytest.mark.parametrize("item_2_code", ("failed", "stale"))
+def test_book_matching_saved_after_a_removed_book_failed_is_kept(
+    tmp_path: Path, item_2_code: str
+) -> None:
+    """Scan now twice; a book's work fails, the second scan no longer finds
+    that book, and the owner saves Book matching: the run keeps the removed
+    book's row, which has no work to bind, and the save is kept."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3", item_2_code)
+    _run_plan(
+        library,
+        (
+            (24, "scan_now"),
+            (25, "discovery"),
+            (25, "scan_now"),
+            (26, "item-2/extraction:failed"),
+            (26, "nothing"),
+            (26, "discovery_drops_item_2"),
+            (26, "matching"),
+        ),
+    )
+    assert library.repository._connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_presentation "
+        "WHERE row_kind='work' AND recovery_high_water_stage IS NOT NULL "
+        "AND work_id NOT IN (SELECT work_id FROM review_preparation_work)"
+    ).fetchone() == (0,)
+    library.repository.close()

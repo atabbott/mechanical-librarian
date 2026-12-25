@@ -1185,6 +1185,11 @@ brackets are GitHub issues.
   matching around a failed book, or a book going stale while Scan now waits.
   Installs stopped by the same-second case or an ended run's unfinished book
   now open; others are not repaired (#2479-#2482, #2434).
+- Saving Book matching while a library is being prepared is no longer refused
+  with the error "review preparation persistence failed" after one of the
+  library's books failed and a later scan in the same run no longer found
+  that book because it had been removed from the library. The save was lost
+  before and is now kept. The app still started normally afterwards (#2505).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports

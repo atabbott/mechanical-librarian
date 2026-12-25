@@ -793,12 +793,17 @@ def mark_preparation_recovery(connection: sqlite3.Connection, scan_id: str) -> N
         "AND NOT (presentation.work_stage='extraction' AND presentation.work_outcome IS NULL)",
         (cycle_id, scan_id),
     )
+    # Only a row whose work this scan still holds is bound: the row a run
+    # keeps for a removed book has no work to bind it to (#2505).
     presentation = connection.execute(
         "UPDATE review_preparation_presentation SET "
         "recovery_high_water_stage=work_stage,recovery_high_water_outcome=work_outcome "
         "WHERE scan_id=? "
-        "AND NOT (work_stage='extraction' AND work_outcome IS NULL)",
-        (scan_id,),
+        "AND NOT (work_stage='extraction' AND work_outcome IS NULL) "
+        "AND EXISTS(SELECT 1 FROM review_preparation_work AS authoritative "
+        "WHERE authoritative.work_id=review_preparation_presentation.work_id "
+        "AND authoritative.scan_id=?)",
+        (scan_id, scan_id),
     )
     if authoritative.rowcount != presentation.rowcount:
         raise MetadataReportError("review preparation persistence failed") from None
