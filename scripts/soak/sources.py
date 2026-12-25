@@ -57,6 +57,28 @@ _HARDCOVER_BURST = 10.0
 # iTunes says about 20 a minute; its throttle was met above twice that.
 _ITUNES_REFUSES_ABOVE = 40
 _SAMPLES = Path(__file__).parents[2] / "tests/support/audiobook_provider_payloads"
+# The form of Google Books' own answer (#2662): only the unit names the day's count.
+_GOOGLE_DAY_SPENT = {
+    "error": {
+        "code": 429,
+        "message": "Quota exceeded for quota metric 'Queries' and limit "
+        "'Queries per day' of service 'books.googleapis.com'.",
+        "errors": [{"domain": "global", "reason": "rateLimitExceeded"}],
+        "status": "RESOURCE_EXHAUSTED",
+        "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "RATE_LIMIT_EXCEEDED",
+                "domain": "googleapis.com",
+                "metadata": {
+                    "service": "books.googleapis.com",
+                    "quota_limit": "defaultPerDayPerProject",
+                    "quota_unit": "1/d/{project}",
+                },
+            }
+        ],
+    }
+}
 _COVER_ADDRESS = re.compile(
     r"/b/id/(\d+)-L|/edition/(\d+)/|/book/(\d+)\.jpg|00Soak(\d{6})|8000-(\d{12})"
 )
@@ -185,11 +207,7 @@ class Sources(httpx.BaseTransport):
                 # The day starts at midnight Pacific; the soak runs in winter.
                 key = (source, int((at - 8 * 3600) // DAY))
                 if self._used[key] >= self._daily[source]:
-                    reason = {"domain": "usageLimits", "reason": "dailyLimitExceeded"}
-                    status = {"code": 429, "status": "RESOURCE_EXHAUSTED"}
-                    return httpx.Response(
-                        429, json={"error": {**status, "errors": [reason]}}
-                    )
+                    return _json(429, _GOOGLE_DAY_SPENT)
                 self._used[key] += 1
             if source == "itunes":
                 seconds = self._seconds.get(source, collections.Counter())
