@@ -136,6 +136,10 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
         "Stone Saga (Stone Saga, Book 2)",
         "Stone Saga 02 - Stone Saga",
         "Book 2 of the Stone Saga",
+        "Stone Saga Series, Book 2",
+        "Stone Saga Trilogy 2",
+        "Stone Saga-Reihe, Band 2",
+        "Stone Saga 2: Stone Saga and the Tower",
     ),
 )
 def test_a_title_that_names_its_series_itself_keeps_its_number(current: str) -> None:

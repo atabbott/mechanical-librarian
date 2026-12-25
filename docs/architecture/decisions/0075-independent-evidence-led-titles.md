@@ -74,8 +74,8 @@ material title conflict, however many sources state it, when:
 
 - the library, the file or a source names a series whose name holds that title
   as whole words;
-- the current title itself says so, as in "Stone Saga, Book 2 (Stone Saga)" and
-  "Book 2 of the Stone Saga"; or
+- the current title itself says so, as in "Stone Saga, Book 2 (Stone Saga)",
+  "Stone Saga Series, Book 2" and "Book 2 of the Stone Saga"; or
 - nothing names a series, and nothing follows the number.
 
 A first volume whose label names the series again keeps its short title,
@@ -84,8 +84,8 @@ Stormfall Saga" becomes "Stormfall". The number may also stand first, as in
 "02 - Stone Saga", when a series is named; otherwise "2. Stormfall" becomes
 "Stormfall".
 
-Case, accents, punctuation, underscores and a leading English article do not
-matter.
+Case, accents, punctuation, underscores, English articles and a closing word
+such as "Series", "Trilogy" or "Reihe" do not matter.
 Japanese, Chinese and Korean names match without word boundaries. A volume
 number is a number in the digits of any script or a Roman numeral, alone or
 beside a volume word in the languages the product knows ("Band 2"), an English

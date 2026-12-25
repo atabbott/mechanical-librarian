@@ -57,6 +57,7 @@ _VOLUME: Final = re.compile(
 _SERIES_WORDS: Final = frozenset(
     {"series", "trilogy", "serie", "reihe", "trilogie", "trilogia"}
 )
+_SERIES_WORD: Final = re.compile(rf"\W*(?:{_either(_SERIES_WORDS)}|série)(?!\w)")
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
     rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
@@ -166,6 +167,10 @@ def leaves_only_the_series(
     named = any(named_within(series, value) for value in names)
     for after in _rests_after(title, candidate):
         found = _volume_first(after)
+        # "Stone Saga Series, Book 2" says itself that "Stone Saga" is a series.
+        word = _SERIES_WORD.match(after)
+        if word is not None and _volume_first(after[word.end() :]) is not None:
+            return True
         if found is None:
             # "Stone Saga (Stone Saga, Book 2)"
             for again in _rests_after(_LEADING_MARKS.sub("", after), candidate):
@@ -174,10 +179,9 @@ def leaves_only_the_series(
                     return True
             continue
         volume, rest = found
-        if _SERIES_LABEL.match(rest) and named_within(series, rest):
-            return not _is_first(volume)
-        # "Stone Saga 02 - Stone Saga" names nothing else either.
-        if named or not (names or rest) or _loose(rest) == _loose(candidate):
+        if named_within(series, rest):
+            return not (_is_first(volume) and _SERIES_LABEL.match(rest))
+        if named or not (names or rest):
             return True
     leading = _volume_first(title)
     if leading is None:
