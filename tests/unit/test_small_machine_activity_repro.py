@@ -25,7 +25,13 @@ def test_a_long_history_reads_inside_the_container_temp_space(
         "INSERT INTO description_advice_attempts "
         "SELECT printf('description_attempt_%032x',i),?,?,'openai','oracle',"
         "'succeeded',NULL,?,?+i FROM n",
-        (ATTEMPTS, "e" * 64, json.dumps({"review_case_id": case_id}), SEED_NOW, SEED_NOW),
+        (
+            ATTEMPTS,
+            "e" * 64,
+            json.dumps({"review_case_id": case_id}),
+            SEED_NOW,
+            SEED_NOW,
+        ),
     )
     connection.commit()
     soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
