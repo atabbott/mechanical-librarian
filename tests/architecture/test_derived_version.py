@@ -112,6 +112,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # differently over the same answers. So does a title whose article stands
     # beside a label (#2724).
     38: ("0b7265e30812daa73eb8b59f8de2695fee1b39ea1c6a1bd18f344b6d21477158", 2638),
+    # An audiobook takes up to five matching iTunes listings' covers as covers
+    # of one book (#2640; metadata-report-v90).
+    39: ("3dc2b5cee63645ba3968bd05a9ee8fbe330d35e384cbf1889311467fb409bee1", 2640),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

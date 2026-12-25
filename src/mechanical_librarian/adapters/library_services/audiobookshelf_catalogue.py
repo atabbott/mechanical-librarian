@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ssl
 from collections.abc import Callable
 from typing import Any, TypeGuard, cast
 from urllib.parse import quote
@@ -67,14 +68,33 @@ class _ItemNotFound(TargetConnectionError):
 _UNTITLED = UNTITLED_CATALOGUE_TITLE
 
 
+def transport_error_chain(error: BaseException) -> tuple[BaseException, ...]:
+    """The error and everything under it, outermost first.
+
+    `httpcore` re-raises without `from`, so the underlying socket or
+    certificate error is the implicit context rather than the declared cause
+    (#1008, #2716).
+    """
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and all(current is not seen for seen in chain):
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return tuple(chain)
+
+
 def target_connection_code(error: BaseException) -> str:
-    """Classify only the closed, owner-actionable target transport outcome."""
-    if isinstance(error, httpx.TransportError):
-        current: BaseException | None = error
-        while current is not None:
-            if "SSL" in type(current).__name__.upper():
-                return "tls"
-            current = current.__cause__
+    """Classify only the closed, owner-actionable target transport outcome.
+
+    A connection dropped during the handshake also raises a TLS error, but it
+    is a dropped connection, which passes by itself (ADR-0055, #2186).
+    """
+    if isinstance(error, httpx.TransportError) and any(
+        isinstance(link, ssl.SSLError)
+        and not isinstance(link, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+        for link in transport_error_chain(error)
+    ):
+        return "tls"
     return "unavailable"
 
 

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import socket
 import ssl
+import struct
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Event
 
 import httpcore
@@ -20,6 +23,9 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     transient_transport_failure,
 )
 from mechanical_librarian.domain.metadata_report import ProviderStatus
+from tests.support.loopback import answering
+from tests.support.ports import ReservedPort
+from tests.support.tls import synthetic_tls_identity
 
 
 def test_shared_pacer_spaces_starts_and_refuses_a_deadline_boundary() -> None:
@@ -303,6 +309,45 @@ def test_tls_anywhere_in_bounded_cause_chain_vetoes_retry(
     error: httpx.HTTPError,
 ) -> None:
     assert transient_transport_failure(error) is None
+
+
+def _failure(url: str) -> httpx.HTTPError:
+    with httpx.Client(trust_env=False, timeout=5) as client:
+        with pytest.raises(httpx.HTTPError) as raised:
+            client.get(url)
+    return raised.value
+
+
+def test_real_socket_failures_are_read_through_the_http_client(
+    tmp_path: Path,
+) -> None:
+    """The HTTP client re-raises a socket error without a cause, so a declared
+    cause in a test hid that no real reset or refusal was retried (#2726)."""
+
+    def reset(connection: socket.socket) -> None:
+        connection.recv(1)
+        connection.setsockopt(
+            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+        )
+
+    def untrusted(connection: socket.socket) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(*synthetic_tls_identity(tmp_path))
+        context.wrap_socket(connection, server_side=True).close()
+
+    with answering(reset) as port:
+        read = _failure(f"http://127.0.0.1:{port}/")
+        connect = _failure(f"https://127.0.0.1:{port}/")
+    with closing(ReservedPort()) as held:
+        refused = _failure(f"http://127.0.0.1:{held.number}/")
+    with answering(untrusted) as port:
+        certificate = _failure(f"https://127.0.0.1:{port}/")
+
+    assert transient_transport_failure(read) == "transport_read_error"
+    assert transient_transport_failure(connect) == "transport_connect_error"
+    assert transient_transport_failure(refused) == "transport_connect_error"
+    assert transient_transport_failure(certificate) is None
 
 
 @pytest.mark.parametrize(

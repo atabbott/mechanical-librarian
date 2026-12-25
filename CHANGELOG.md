@@ -155,6 +155,42 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- When Open Library or Google Books limits requests and names a time to come
+  back, recovery now waits that long, up to a day, before it tries the source
+  again, as it already does for every other source. The time was ignored, so
+  the next try came after 2 to 24 hours whatever the source asked. Find this
+  book now gives that time as when to search again. Google Books' burst and
+  daily limits keep their own fixed waits (#2442).
+- A field left to you now says why in five more cases, such as "No source
+  value meets the rules for choosing one for you.", instead of "No value was
+  chosen for you, and no more specific reason is known." A cover, and a title,
+  subtitle or series not settled together, no longer shows that line and
+  shows no other in its place (#2326).
+- When Audiobookshelf's certificate is refused, or its address answers without
+  TLS, preparation now says the secure connection failed and waits for you. It
+  said Audiobookshelf did not answer and kept checking by itself. A connection
+  that drops during the handshake is still checked again by itself (#2716).
+- A connection to a source that is reset or refused, or a source that cannot
+  be reached, is now tried again within the request, as a timeout already
+  was. It ended the lookup at once, and recovery tried the source again only
+  two hours later (#2726).
+- Activity now says "Waiting for preparation" on a change Automatic chose
+  when its work has been read again and is not prepared yet. The change read
+  "Planned" with no reason, or "Waiting to retry" although it was not tried
+  again. Where preparation failed, that lasted for days (#2346).
+- When Library's counts could not be loaded, Try again now stays on screen,
+  with its keyboard focus, while the page reads them again on its own. It
+  disappeared until that read answered, in the finished run's box and in
+  Activity's Library progress (#2330).
+- Five requests that named something gone, malformed or not ready no longer
+  answer 503, the status of a fault: acknowledging a replaced policy change
+  (409), activating a policy that does not exist (404), suspending with a
+  malformed category (422), returning a field to Automatic with nothing held
+  (409) and giving write permission with nothing prepared (409) (#2579).
+- An API request whose body cannot be read now answers 400 in the published
+  error form. It answered 400 in a form of its own. The published API now
+  lists on every operation the statuses answered before its route is
+  reached, such as 400 and 413, which some operations left out (#2580).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -555,6 +591,11 @@ brackets are GitHub issues.
   kept in memory until the database changes, so only the first request after
   a change takes that time and later ones take under a millisecond. Pages,
   counts and results are the same as before, and no rebuild is needed (#2440).
+- The first Activity request after a change is faster. Its status counts leave
+  out writes that are waiting, and that check read each write's stored record
+  several times, now once where it can. With 50,000 writes waiting on a test
+  library of 10,000 works, the count took 0.9 to 1.0 s, now 0.6 to 0.7 s. Counts
+  and which write goes next are the same, and no rebuild is needed (#2709).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -834,6 +875,11 @@ brackets are GitHub issues.
   nothing else about the audiobook. An iTunes failure never puts an audiobook
   under "Some lookups gave no usable answer" in Library. An audiobook that only
   iTunes found stays in the Not matched lens (#1779).
+- **Derived regeneration required.** Audiobooks can get iTunes covers again.
+  The store sends more listings than asked for, and nearly every answer was
+  refused for its length. The listings whose title and authors match the
+  audiobook are now picked out, at most five, and a listing's closing
+  "(Unabridged)" is ignored. Ebooks are searched as before (#2640).
 - The review case page says what happened in your words: history reads "You
   chose a proposed value." and "Automatic kept the current value." instead of
   "Owner selected…" and "Automatic policy…", entries no longer repeat their
@@ -1344,9 +1390,10 @@ brackets are GitHub issues.
   The added library now waits until preparation is resumed (#2471).
 - Settings no longer saves an Audiobookshelf endpoint that has no `http://`
   or `https://`, or names no host, such as `192.168.1.10:13378` or `http://`.
-  It refuses the save and nothing is saved. Before, the first was answered as
-  settings being unavailable, and `http://` alone was saved. An endpoint
-  saved before this check does not block saving other settings (#2576).
+  Nothing is saved, and the field says what an endpoint needs, with an example.
+  Before, the first was answered as settings being unavailable, and `http://`
+  alone was saved. An endpoint saved before this check does not block saving
+  other settings (#2576).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its

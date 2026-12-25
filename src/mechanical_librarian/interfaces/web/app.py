@@ -249,7 +249,7 @@ _REACT_ASSET_MEDIA_TYPES = {
 }
 _ShellResponse: TypeAlias = HTMLResponse | RedirectResponse
 
-# The rule these seven were chosen by:
+# The rule these were chosen by:
 #
 #   409 — the current recorded state refuses this effect; a decision changes it.
 #   503 — the machinery could not answer; time or repair changes it.
@@ -260,7 +260,7 @@ _ShellResponse: TypeAlias = HTMLResponse | RedirectResponse
 # exactly that. `persistence` is the machinery failing to answer and stays 503.
 # 403 was rejected: it would read plan-level consent as session-level auth.
 #
-# The rule decides these seven; it has not been applied to the whole guarded
+# The rule decides these; it has not been applied to the whole guarded
 # vocabulary, and saying otherwise would be the confident half-truth this set
 # exists to remove. What is settled, and what is not:
 #
@@ -271,12 +271,15 @@ _ShellResponse: TypeAlias = HTMLResponse | RedirectResponse
 #   The `_stale` reasons (`dependency`, `target_changed`, ...) are not errors at
 #   all: they are recorded on a 200 response, never raised.
 #
-#   Reachable and open. `manual_hold` is a refusal but reads as plausibly 404
-#   as 409; `not_ready` is changed by a scan as much as by a decision; and
-#   `enable`/`revoke` raise `consent` for malformed input, where 409 asserts a
-#   state conflict about an argument the caller simply got wrong. The `invalid_*`
-#   family answers 503 though it is client-shaped. None was reclassified here:
-#   each needs a decision this change did not take.
+#   Settled since (#2579). `manual_hold`, where nothing is held, and
+#   `not_ready`, where nothing is prepared, are refused by the state the request
+#   met, so both are 409.
+#
+#   Reachable and open. `enable`/`revoke` raise `consent` for malformed input,
+#   where 409 asserts a state conflict about an argument the caller simply got
+#   wrong. The `invalid_*` family answers 503 though it is client-shaped.
+#   Neither was reclassified here: each needs a decision this change did not
+#   take.
 # (#678)
 _FIELD_EFFECT_STATE_CONFLICT = frozenset(
     {
@@ -285,6 +288,8 @@ _FIELD_EFFECT_STATE_CONFLICT = frozenset(
         "claim_conflict",
         "consent",
         "draining",
+        "manual_hold",
+        "not_ready",
         "not_retryable",
         "paused",
         "transition_conflict",
@@ -2990,6 +2995,7 @@ class _ActivityEvent(_ClosedModel):
             "retry_waiting",
             "waiting_for_check",
             "waiting_for_link",
+            "waiting_for_preparation",
         ]
         | None
     ) = None
@@ -4067,7 +4073,9 @@ def _policy_application_http_error(
 ) -> HTTPException:
     code = str(error)
     status = (
-        409
+        404
+        if "not found" in code
+        else 409
         if "stale" in code or "processing" in code
         else (422 if "invalid" in code or "unqualified" in code else 503)
     )
@@ -4429,6 +4437,10 @@ def create_review_app(
         assets,
     )
 
+    # FastAPI refuses a body it cannot read with Starlette's own exception, which
+    # the class alone does not catch, so the status is named too (#2580). An
+    # unmatched path's 404 and 405 keep Starlette's answer.
+    @app.exception_handler(400)
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
         detail: object = error.detail
@@ -4459,8 +4471,48 @@ def create_review_app(
             return _error(422, "policy_validation")
         return _error(422, "invalid")
 
+    _document_boundary_answers(app)
     _document_build_identity_header(app)
     return app
+
+
+_UNSAFE_METHODS = ("post", "put", "patch", "delete")
+
+
+def _documented_error(description: str) -> dict[str, object]:
+    schema = {"$ref": "#/components/schemas/_ErrorResponse"}
+    return {
+        "content": {"application/json": {"schema": schema}},
+        "description": description,
+    }
+
+
+def _document_boundary_answers(app: FastAPI) -> None:
+    """Publish what the trust boundary can answer on every operation (#2580).
+
+    The boundary answers before routing, so a route's own table does not list
+    it: 400 for a request that does not name this workspace's address, or for a
+    body that cannot be read, and 413 for a body over its bound.
+    """
+    generate = app.openapi
+
+    def openapi() -> dict[str, object]:
+        schema = generate()
+        paths = cast("dict[str, dict[str, Any]]", schema.get("paths", {}))
+        for path, operations in paths.items():
+            if not path.startswith("/api/v1/"):
+                continue
+            for method, operation in operations.items():
+                answers = [(400, "Bad Request")]
+                if method in _UNSAFE_METHODS:
+                    answers.append((413, "Content Too Large"))
+                for status, description in answers:
+                    operation["responses"].setdefault(
+                        str(status), _documented_error(description)
+                    )
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
 
 def _document_build_identity_header(app: FastAPI) -> None:
@@ -4480,7 +4532,7 @@ def _document_build_identity_header(app: FastAPI) -> None:
                 or not isinstance(path_item, dict)
             ):
                 continue
-            for method in ("post", "put", "patch", "delete"):
+            for method in _UNSAFE_METHODS:
                 operation = path_item.get(method)
                 if not isinstance(operation, dict):
                     continue
@@ -4508,17 +4560,7 @@ def _document_build_identity_header(app: FastAPI) -> None:
                 responses = operation.setdefault("responses", {})
                 if isinstance(responses, dict):
                     responses.setdefault(
-                        "409",
-                        {
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "$ref": "#/components/schemas/_ErrorResponse"
-                                    }
-                                }
-                            },
-                            "description": "Browser build mismatch",
-                        },
+                        "409", _documented_error("Browser build mismatch")
                     )
         return schema
 
@@ -5421,6 +5463,7 @@ def _register_policy_routes(
     @app.get(
         "/api/v1/metadata-policy/automatic-safety",
         response_model=_AutomaticSafetyResponse,
+        responses={401: {"model": _ErrorResponse}},
     )
     def automatic_safety_state(
         ml_session: str = Depends(authenticated_session_cookie),
@@ -5492,7 +5535,9 @@ def _register_policy_routes(
             automatic_safety.suspend(
                 payload.reason, application.now(), payload.category
             )
-        except MetadataPolicyApplicationError:
+        except MetadataPolicyApplicationError as error:
+            if str(error) == "automatic safety is invalid":
+                raise HTTPException(422, detail={"code": "request"}) from None
             raise HTTPException(503, detail={"code": "persistence"}) from None
         except Exception:
             raise HTTPException(422, detail={"code": "request"}) from None
@@ -5646,7 +5691,7 @@ def _register_policy_routes(
         response_model=_PolicyActivationResponse,
         responses={
             status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
+            for status in (401, 403, 404, 409, 413, 422, 503)
         },
     )
     def activate_metadata_policy(
@@ -7315,7 +7360,8 @@ def _register_live_update_route(
                     "is answered with a `resync` event rather than a position "
                     "in this order."
                 ),
-            }
+            },
+            401: {"model": _ErrorResponse},
         },
         summary="Subscribe to ordered invalidation for this session",
         # Described rather than declared as dependencies: a `Header` or `Query`

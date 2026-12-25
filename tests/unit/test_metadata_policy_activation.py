@@ -2200,6 +2200,15 @@ def test_retry_reopens_the_scan_an_idle_claim_closed(state_path: Path) -> None:
 
     notebook.retry(transition.transition_id, 29)
 
+    # A change still running, or gone, is not one to acknowledge (#2579).
+    for identity, refusal in (
+        (transition.transition_id, "policy transition is processing"),
+        ("policy_transition_" + "0" * 64, "policy transition is stale"),
+    ):
+        with pytest.raises(MetadataPolicyApplicationError) as refused:
+            notebook.acknowledge(identity, 30)
+        assert str(refused.value) == refusal
+
     action = repository.claim_review_pipeline_action(30)
     assert action is not None
     assert ("proposal", report.report_id) == (action.stage, action.report_id)

@@ -2422,6 +2422,7 @@ class ContinuousGuardedApplication:
                 "retry_waiting",
                 "waiting_for_check",
                 "waiting_for_link",
+                "waiting_for_preparation",
             }
             for key, value in notes.items()
         ):

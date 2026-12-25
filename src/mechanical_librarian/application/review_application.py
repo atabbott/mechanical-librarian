@@ -2354,8 +2354,12 @@ class ReviewApplication:
     def _shows_hold(self, review_case_id: str, destination: str) -> bool:
         try:
             fields = self._cases.run(review_case_id)["fields"]
-        except ReviewWebError:
-            # A case that cannot be read shows nothing, so it releases nothing.
+        except ReviewWebError as error:
+            # A store that cannot be read is that failure, not a refused
+            # resume (#2579). A case that is gone shows nothing, so it
+            # releases nothing.
+            if error.code == "unavailable":
+                raise
             return False
         return any(
             isinstance(field, dict)
