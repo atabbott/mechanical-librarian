@@ -26,13 +26,12 @@ class _Waiting:
     def __init__(self, *waiting: str) -> None:
         self.waiting = waiting
 
-    def execute(self, _sql: str, parameters: tuple[str, ...]) -> Any:
-        found = (1,) if parameters[-1] in self.waiting else None
-        return type("Row", (), {"fetchone": lambda _self: found})()
+    def execute(self, _sql: str, _parameters: tuple[str, ...]) -> Any:
+        return [(field, f"answer-{field}", None, "null") for field in self.waiting]
 
 
 def _ignored(waiting: _Waiting, offer: tuple[dict[str, object], ...], field: str):
-    return question_check_runner._ignored(cast(Any, waiting), offer, _ITEM, field)
+    return question_check_runner.ignored_field(cast(Any, waiting), offer, _ITEM, field)
 
 
 def test_a_field_withheld_for_ignore_is_ignored_and_others_are_not() -> None:
@@ -57,3 +56,6 @@ def test_an_ignored_title_waits_for_a_subtitle_choice_asked_again() -> None:
     assert _ignored(_Waiting(), offer, "title")
     # A sibling also on Ignore is written with it.
     assert _ignored(_Waiting("series"), offer, "title")
+    # A sibling the case offers no choice on is not asked again.
+    kept = (*offer[:1], _proposal("subtitle", ignored=False) | {"result": {}})
+    assert _ignored(_Waiting("subtitle"), kept, "title")

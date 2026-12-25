@@ -22,6 +22,9 @@ from mechanical_librarian.adapters.persistence import decisions, schema
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
+from mechanical_librarian.adapters.persistence.question_check_runner import (
+    ignored_choice_waits,
+)
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
@@ -302,6 +305,9 @@ def test_a_waiting_choice_is_written_after_its_field_is_set_to_ignore(
         )
         assert _fields(library)["authors"]["needs_attention"] is False
         assert library.pending() == [carried_id]
+        # What keeps a work's case while such a choice waits reads the same.
+        item = ("primary", "ebooks", "item-1")
+        assert ignored_choice_waits(library.root._connection, library.case(), item)
 
         _authors_on(library, "ask", 25)
 
@@ -313,6 +319,8 @@ def test_a_waiting_choice_is_written_after_its_field_is_set_to_ignore(
 
         ((_, _, last_id),) = _outcomes(library)[-1:]
         assert writes == [last_id]
+        # Once written, nothing waits.
+        assert not ignored_choice_waits(library.root._connection, library.case(), item)
         assert_record_recomputes(library.root._connection)
 
 

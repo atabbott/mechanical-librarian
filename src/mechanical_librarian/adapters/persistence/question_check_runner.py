@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
-from typing import Literal, Protocol, cast
+from collections.abc import Callable, Mapping, Sequence
+from typing import Final, Literal, Protocol, cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     chosen_description_value,
@@ -40,6 +40,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     case_question,
+    case_target_part,
     policy_ignored_proposal,
 )
 from mechanical_librarian.domain.owner_field_answer import ItemKey
@@ -351,7 +352,7 @@ def _check_answer(
             answer,
             question,
             actionable,
-            ignored=_ignored(connection, offer, item, destination),
+            ignored=ignored_field(connection, offer, item, destination),
         )
         outcome = step.outcome
         if outcome is None or outcome == existing:
@@ -410,41 +411,85 @@ def _check_answer(
         connection.execute("RELEASE question_check")
 
 
-# Whether the book's record holds a value answer, not yet written and still
-# carry-eligible, for field `?` of the work `?`, `?`, `?`.
-_SIBLING_WAITS_SQL = (
-    "SELECT 1 FROM owner_field_answers record WHERE record.connection_name=? "
-    "AND record.library_name=? AND record.item_id=? AND record.destination=? "
+# The book's record answers that may still be written: an owner's accept
+# or entry, carry-eligible, unpinned and not yet written, as (field, answer,
+# seen target, selected value), for the work `?`, `?`, `?`.
+_WAITING_CHOICES_SQL = (
+    "SELECT record.destination,record.answer_id,record.seen_target_digest,"
+    "decision.selected_value_document FROM owner_field_answers record "
+    "JOIN human_decisions decision ON decision.decision_id=record.answer_id "
+    "WHERE record.connection_name=? AND record.library_name=? "
+    "AND record.item_id=? AND record.source='human' "
     "AND record.carry_eligible=1 AND record.pin_fingerprint IS NULL "
     "AND record.outcome IN ('accept','owner_entered') "
+    "AND record.destination<>'cover' "
     f"AND NOT {answer_written_sql('record.answer_id')}"
+)
+_OFFERED_OUTCOMES: Final = frozenset(
+    {"propose_change", "acceptable_choice", "unresolved_choice"}
 )
 
 
-def _ignored(
+def _waiting_fields(
+    connection: sqlite3.Connection, item: tuple[str, str, str]
+) -> dict[str, tuple[str, str | None, str]]:
+    return {
+        str(destination): (str(answer), seen, str(value))
+        for destination, answer, seen, value in connection.execute(
+            _WAITING_CHOICES_SQL, item
+        )
+    }
+
+
+def ignored_field(
     connection: sqlite3.Connection,
-    offer: tuple[dict[str, object], ...],
+    offer: Sequence[Mapping[str, object]],
     item: tuple[str, str, str],
     destination: str,
 ) -> bool:
     """Whether ``destination`` is withheld only because it is on Ignore, so a
     choice there not yet written is written all the same (#2721). Title,
-    subtitle and series share one question: where a member still offered
-    has its own unwritten choice, that choice is asked again, so the ignored
-    member is not written alone either."""
+    subtitle and series share one question: where a member the case still
+    offers a choice on has its own unwritten choice, that choice is asked
+    again, so the ignored member is not written alone either."""
     by_destination = {proposal.get("destination"): proposal for proposal in offer}
     proposal = by_destination.get(destination)
     if proposal is None or not policy_ignored_proposal(proposal):
         return False
     if destination not in LEVEL_COMBINATION_DESTINATIONS:
         return True
+    waiting = _waiting_fields(connection, item)
     return not any(
         sibling != destination
-        and sibling in by_destination
-        and not policy_ignored_proposal(by_destination[sibling])
-        and connection.execute(_SIBLING_WAITS_SQL, (*item, sibling)).fetchone()
+        and sibling in waiting
+        and cast(
+            "dict[str, object]", by_destination.get(sibling, {}).get("result", {})
+        ).get("outcome")
+        in _OFFERED_OUTCOMES
         for sibling in LEVEL_COMBINATION_DESTINATIONS
     )
+
+
+def ignored_choice_waits(
+    connection: sqlite3.Connection, case: ReviewCase, item: tuple[str, str, str]
+) -> bool:
+    """Whether ``case``'s question check will write an owner's choice on a
+    field the case withholds only for Ignore (#2721): it is not yet written,
+    its write is not stopped for the owner, its value can be written, and
+    the library still holds the value the owner saw."""
+    for destination, (answer, seen, value) in _waiting_fields(connection, item).items():
+        if not ignored_field(connection, case.proposals, item, destination):
+            continue
+        if seen != case_target_part(case, destination):
+            continue
+        if _chain_plan(connection, answer, destination)[0] == "stopped":
+            continue
+        try:
+            project_decision_value(destination, json.loads(value))
+        except (FieldEffectError, ValueError):
+            continue
+        return True
+    return False
 
 
 class _Transient(Exception):

@@ -42,7 +42,8 @@ chosen, and one of these settings:
 - Ignore leaves the field unchanged. Its proposals are marked
   `policy_ignored`, with no Attention row and no automatic decision. Your choice
   there that is not yet written is still written while Audiobookshelf holds
-  the value you saw.
+  the value you saw. A title, subtitle or series choice waits while another
+  of the three is asked again.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 

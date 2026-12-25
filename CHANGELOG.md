@@ -150,8 +150,10 @@ brackets are GitHub issues.
   [backups](docs/operations/backups-and-recovery.md) (#2302).
 - A choice you made on a field and that is not yet written is still written
   after you set the field to Ignore, as long as Audiobookshelf still holds the
-  value you saw; it used to read as decided and never be written. A book with
-  nothing else to decide keeps its case while such a choice waits (#2721).
+  value you saw; it used to read as decided and never be written. A title,
+  subtitle or series choice waits while another of the three is asked again.
+  A book with nothing else to decide keeps its case while such a choice waits
+  (#2721).
 - Three Policy options are renamed for what they do on audiobooks: "Keep names
   as written" is now "Ask me about narrators", "Year only" is "Ask me about
   audiobook dates" and "Keep the current layout" is "Ask me before splitting a
