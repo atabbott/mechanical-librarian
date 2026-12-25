@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain import dropped_volume
+from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
 from mechanical_librarian.domain.metadata_report import TargetSeries
-from mechanical_librarian.domain.proposal_set import leaves_only_the_series
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
@@ -41,6 +42,11 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone Saga, Vol. 1A",
         "Stone Saga «Tome 2»",
         "Stone Saga / Band 2",
+        "Stone_Saga_2",
+        "Stone-Saga 2",
+        "Stöne Saga: 2",
+        "Stone Saga, Books 1-3",
+        "Stone Saga’Book 2",
     ),
 )
 def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) -> None:
@@ -78,8 +84,93 @@ def test_a_dropped_volume_is_read_in_other_scripts(
     assert leaves_only_the_series(current, candidate, (candidate,))
 
 
+@pytest.mark.parametrize(
+    "current,candidate,series",
+    (
+        ("Stone Saga Series, Book 2", "Stone Saga Series", "Stone Saga"),
+        ("The Stone Saga Trilogy, Book 2", "The Stone Saga Trilogy", "Stone Saga"),
+        ("Stone Saga 1: Stone Saga", "Stone Saga", "Stone Saga"),
+        ("Stone Saga Series 1 (Stone Saga Series)", "Stone Saga Series", "Example"),
+        ("Stone & Saga 2", "Stone and Saga", "Stone & Saga"),
+        ("Vitamin A 2", "Vitamin A", "Vitamin A"),
+        ("Stone’s Saga 2", "Stone's Saga", "Stones Saga"),
+    ),
+)
+def test_a_series_is_known_by_its_loosely_read_name(
+    current: str, candidate: str, series: str
+) -> None:
+    assert leaves_only_the_series(current, candidate, (series,))
+
+
+@pytest.mark.parametrize("current", ("_", "ﷺ" * 30, "½" * 200, "2", "Stone Saga"))
+def test_an_odd_title_drops_no_volume(current: str) -> None:
+    for candidate in ("Stone Saga", "_", "The"):
+        assert not leaves_only_the_series(current, candidate, ("Stone Saga",))
+
+
+def test_a_long_title_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    read = dropped_volume._letters
+
+    def counted(character: str) -> str:
+        nonlocal calls
+        calls += 1
+        return read(character)
+
+    monkeypatch.setattr(dropped_volume, "_letters", counted)
+    for tail in (" a" * 250, " (" + "a " * 248 + ")", " Stone Saga" * 45):
+        leaves_only_the_series("Stone Saga" + tail, "Stone Saga", ("Stone Saga",))
+    assert calls < 12_000
+
+
 def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
     assert leaves_only_the_series("塔の物語2", "塔の物語", ("塔の物語シリーズ",))
+    assert leaves_only_the_series("塔の物語シリーズ2", "塔の物語", ())
+    assert not leaves_only_the_series("塔の物語嵐2", "塔の物語", ())
+
+
+@pytest.mark.parametrize(
+    "current",
+    (
+        "Stone Saga #2 (Stone Saga #2)",
+        "Stone Saga, Book 2 (Stone Saga)",
+        "Stone Saga, Book 2 of the Stone Saga",
+        "Stone Saga 2 (Stone Saga Series)",
+        "Stone Saga (Stone Saga, Book 2)",
+        "Stone Saga 02 - Stone Saga",
+        "Book 2 of the Stone Saga",
+        "Stone Saga Series, Book 2",
+        "Stone Saga Trilogy 2",
+        "Stone Saga-Reihe, Band 2",
+        "Stone Saga Trilogía, Libro 2",
+        "Stone Saga Serisi 2. Kitap",
+        "Stone Saga-sorozat 2. kötet",
+        "Stone Saga-reeks, deel 2",
+        "Stone Saga -sarja, osa 2",
+        "Stone Saga. Цикл, книга 2",
+        "Stone Saga (трилогия), книга 2",
+        "Stone Saga σειρά, βιβλίο 2",
+        "Stone Saga, trylogia, tom 2",
+        "Stone Saga Üçlemesi, Cilt 2",
+        "Stone Saga السلسلة الكتاب 2",
+        "02 - Stone Saga Series",
+        "Stone Saga 2: Stone Saga and the Tower",
+    ),
+)
+def test_a_title_that_names_its_series_itself_keeps_its_number(current: str) -> None:
+    for series in ((), ("Stone Saga",), ("Example Cycle",)):
+        assert leaves_only_the_series(current, "Stone Saga", series)
+
+
+@pytest.mark.parametrize(
+    "current",
+    ("02 - Stone Saga", "2. Stone Saga", "Book 2 - Stone Saga", "(2) Stone_Saga"),
+)
+def test_a_number_before_the_name_of_a_series_is_a_dropped_volume(current: str) -> None:
+    assert leaves_only_the_series(current, "Stone Saga", ("The Stone Saga",))
+    # Nothing says "Stone Saga" is a series, so it may be the book's own title.
+    assert not leaves_only_the_series(current, "Stone Saga", ())
+    assert not leaves_only_the_series(current, "Stone Saga", ("Example Cycle",))
 
 
 @pytest.mark.parametrize(
@@ -88,6 +179,9 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
         pytest.param("Stormfall (Stone Saga, Book 2)", "Stormfall", (), id="label"),
         pytest.param("Stone Saga 02 - Stormfall", "Stormfall", (), id="prefix"),
         pytest.param("2. Stormfall", "Stormfall", (), id="leading_number"),
+        pytest.param(
+            "Stormfall (Stone Saga Series, Book 2)", "Stormfall", (), id="series_word"
+        ),
         pytest.param(
             "Stormfall: 2 (Stone Saga)", "Stormfall", ("Stone Saga",), id="number_first"
         ),
@@ -102,6 +196,12 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
             "Stormfall",
             ("Stormfall Chronicles",),
             id="bracketed_series_named_for_its_first_book",
+        ),
+        pytest.param(
+            "Stormfall (Stormfall, Book 1)",
+            "Stormfall",
+            ("Stormfall",),
+            id="first_book_with_its_series_in_brackets",
         ),
         pytest.param("Stone Saga: Book Ivory", "Stone Saga", (), id="word_after_book"),
         pytest.param("Stone Saga, Book 2", "Stone Saga, Book 2", (), id="same"),
@@ -174,6 +274,27 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
             "Earth",
             "isbn_title_material_conflict",
             id="series_name_inside_a_longer_word",
+        ),
+        pytest.param(
+            "Stone Saga, Book 2 (Stone Saga)",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="label_repeats_the_series",
+        ),
+        pytest.param(
+            "Stone_Saga_2",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="underscores",
+        ),
+        pytest.param(
+            "02 - Stone Saga",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="number_before_the_series",
         ),
         pytest.param(
             "Stormfall (2)",

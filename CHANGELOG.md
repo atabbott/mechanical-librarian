@@ -2204,6 +2204,10 @@ brackets are GitHub issues.
   unabridged recording, and one labelled "(Ungekürzt)" no longer matches an
   abridged one. A source that lists a radio play in one of these languages no
   longer matches a recording labelled abridged or unabridged (#2784).
+  "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead, also
+  for "Stone_Saga_2", "Stone Saga, Book 2 (Stone Saga)" and, when a series is
+  named, "02 - Stone Saga". A title that keeps the book's own name is still
+  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
