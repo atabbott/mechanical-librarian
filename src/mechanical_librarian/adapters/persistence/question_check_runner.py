@@ -450,8 +450,9 @@ def ignored_field(
     """Whether ``destination`` is withheld only because it is on Ignore, so a
     choice there not yet written is written all the same (#2721). Title,
     subtitle and series share one question: where a member the case still
-    offers a choice on has its own unwritten choice, that choice is asked
-    again, so the ignored member is not written alone either."""
+    offers a choice on has its own unwritten choice, the ignored member is
+    not written alone either: it waits, whether that other choice is carried
+    or asked again, and is written at a later check."""
     by_destination = {proposal.get("destination"): proposal for proposal in offer}
     proposal = by_destination.get(destination)
     if proposal is None or not policy_ignored_proposal(proposal):

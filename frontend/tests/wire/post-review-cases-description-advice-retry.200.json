@@ -3,6 +3,6 @@
     "queued": true
   },
   "method": "POST",
-  "path": "/api/v1/review-cases/review_case_199c4fd477a85c3315bfb592edfce84a321c3d6f214a421cecf70a417925f0bc/description-advice/retry",
+  "path": "/api/v1/review-cases/review_case_156c28830e0ad9382a27fb32559b95969f7d422621a6829182683dbd2fe09d20/description-advice/retry",
   "status": 200
 }
