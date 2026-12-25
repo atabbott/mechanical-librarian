@@ -2120,6 +2120,10 @@ brackets are GitHub issues.
   matching has come each time they are opened. The count is kept until another
   change is saved; recording that Library was opened does not discard it
   (#2517).
+- On a large library, Library, Library search, Needs attention and Attention
+  open sooner right after a saved change: the count of prepared changes they
+  wait for now sets aside the changes already written before it looks at the
+  rest (#2699).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
