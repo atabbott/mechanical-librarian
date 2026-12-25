@@ -440,18 +440,22 @@ def test_a_document_over_the_word_budget_is_reported(corpus: Path) -> None:
     assert "over the 6000-word budget" in findings[0]
 
 
-def test_a_document_the_owner_allowed_more_has_its_own_budget(corpus: Path) -> None:
-    allowed = Path("docs") / "product" / "automation-policy.md"
+@pytest.mark.parametrize(
+    "allowed", sorted(checker.WORD_BUDGETS), ids=lambda path: path.name
+)
+def test_a_document_the_owner_allowed_more_has_its_own_budget(
+    corpus: Path, allowed: Path
+) -> None:
     budget = checker.WORD_BUDGETS[allowed]
     assert budget > checker.WORD_BUDGET
     (corpus / allowed).parent.mkdir(parents=True, exist_ok=True)
     (corpus / allowed).write_text(
-        "# Policy\n\n" + "word " * (budget - 2) + "\n", encoding="utf-8"
+        "# Allowed\n\n" + "word " * (budget - 2) + "\n", encoding="utf-8"
     )
     assert checker.oversized_documents(corpus) == ()
 
     (corpus / allowed).write_text(
-        "# Policy\n\n" + "word " * budget + "\n", encoding="utf-8"
+        "# Allowed\n\n" + "word " * budget + "\n", encoding="utf-8"
     )
     (finding,) = checker.oversized_documents(corpus)
     assert f"over the {budget}-word budget" in finding

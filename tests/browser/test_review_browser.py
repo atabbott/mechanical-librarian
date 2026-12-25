@@ -2415,6 +2415,11 @@ def _login(page: Page, origin: str) -> None:
     page.get_by_label("Password").fill(_PASSWORD)
     page.get_by_role("button", name="Sign in").click()
     page.wait_for_url(f"{origin}/library")
+    # Library opens only once its consent read, and the settings read that
+    # names libraries, have answered; it sends its own settings read as it
+    # opens. Returning earlier lets those reads land in a route or a hold the
+    # caller installs next.
+    page.locator("main").get_by_role("heading", name="Library", exact=True).wait_for()
 
 
 @contextmanager
@@ -7640,11 +7645,17 @@ def _setup_labs(family: dict[str, str] | None = None) -> dict[str, object]:
 _SONNET = {"engine": "anthropic", "family": "claude_sonnet"}
 
 
-@pytest.mark.parametrize("outcome", ["invalid_key", "csrf", "success"])
+@pytest.mark.parametrize("outcome", ["invalid_key", "csrf", "success", "dropped"])
 def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
     outcome: str,
 ) -> None:
-    """The key box's result stays in view beside Check key on a phone (#2056)."""
+    """The key box's result stays in view beside Check key on a phone (#2056).
+
+    A saved key is the step's outcome: its line, Replace key and a focused
+    Continue, with no empty key box until Replace key is pressed (#2142).
+    A replacement saved without its answer reaching the page shows the new
+    key, not the one it replaced.
+    """
 
     class State:
         def read(self, _verifier: str) -> SetupStateDocument:
@@ -7704,7 +7715,11 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
             route.fulfill(json=labs)
         elif path == "/api/setup/reviewer/key":
             sent.append(route.request.post_data_json)
-            if outcome == "success":
+            if outcome == "dropped" and len(sent) == 2:
+                # The replacement is saved, then its answer is lost.
+                labs = _setup_labs({"engine": "openai", "family": "gpt_luna"})
+                route.abort()
+            elif outcome in ("success", "dropped"):
                 labs = _setup_labs(_SONNET)
                 route.fulfill(json=labs)
             else:
@@ -7736,21 +7751,49 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
             ).to_be_visible()
             save = page.get_by_role("button", name="Check key")
             save.click()
-            if outcome == "success":
+            if outcome in ("success", "dropped"):
                 result = page.locator("#setup-main").get_by_text(
                     "Anthropic key saved. All four tasks use Claude Sonnet."
                 )
                 proceed = page.get_by_role("button", name="Continue")
+                replace = page.get_by_role("button", name="Replace key")
                 expect(proceed).to_be_focused()
-                expect(key_field).to_have_value("")
                 expect(result).to_be_in_viewport()
                 expect(proceed).to_be_in_viewport()
+                expect(replace).to_be_visible()
+                # No empty key box invites another key (#2142).
+                expect(key_field).to_be_hidden()
+                expect(save).to_be_hidden()
+                # Replace key opens the box empty and focused; a second key
+                # saves the same way and Continue is next again.
+                replace.click()
+                expect(key_field).to_be_focused()
+                expect(key_field).to_have_value("")
+                expect(
+                    page.get_by_role("button", name="Keep current key")
+                ).to_be_visible()
+                second = "sk-proj-second" if outcome == "dropped" else "sk-ant-second"
+                key_field.fill(second)
+                # Enter checks the key, as Check key does, and the page stays.
+                key_field.press("Enter")
+                expect(proceed).to_be_focused()
+                assert page.url == origin + "/"
+                if outcome == "dropped":
+                    expect(result).to_have_count(0)
+                    result = page.locator("#setup-main").get_by_text(
+                        "OpenAI key saved. All four tasks use GPT Luna."
+                    )
+                expect(result).to_be_in_viewport()
+                expect(key_field).to_be_hidden()
+                assert sent[1] == {"expected_revision": 3, "api_key": second}
+                # The overflow check below runs with the key box open.
+                replace.click()
             else:
                 alert = page.get_by_role("alert")
                 expect(alert).to_have_text(
                     "Your session was refreshed. Press again."
                     if outcome == "csrf"
-                    else "Anthropic rejected this key. Replace it and check it again."
+                    else "Anthropic rejected this key. Paste another key, then check it again."
                 )
                 # A refusal keeps what was typed (#2011).
                 expect(key_field).to_have_value("sk-ant-synthetic")
@@ -15166,13 +15209,24 @@ def test_review_complete_comes_into_view_and_fits_its_card() -> None:
             page.goto(f"{origin}/library?lens=all&preview={case_id}")
             heading = page.get_by_role("heading", name="Review complete", exact=True)
             choice = page.locator(".decision-canvas [role=radio][aria-checked=false]")
+            group = page.locator(".decision-canvas [role=radiogroup]")
             while not heading.count():
+                asked = group.get_attribute("aria-label")
                 choice.first.focus()
                 with page.expect_response(
                     lambda response: response.url.endswith("/decisions")
                 ):
                     page.keyboard.press("Space")
-                expect(heading.or_(choice.first)).to_be_visible()
+                # The decided field keeps its other option on screen until the
+                # next field, or Review complete, takes its place.
+                expect(
+                    heading.or_(
+                        page.locator(
+                            f".decision-canvas [role=radiogroup]:not([aria-label={json.dumps(asked)}])"
+                            " [role=radio][aria-checked=false]"
+                        ).first
+                    )
+                ).to_be_visible()
             failures = []
             for theme in ("light", "dark"):
                 toggle = page.get_by_role("button", name=f"Use {theme} mode")
@@ -15866,6 +15920,9 @@ def test_packaged_description_cost_in_settings_and_none_in_setup(width: int) -> 
                     _setup_asset_server(certificate, key, port) as origin,
                 ):
                     page.goto(origin)
+                    # The saved choice shows first; the key box opens on
+                    # Replace key (#2142). Neither shows a cost.
+                    page.get_by_role("button", name="Replace key").click()
                     expect(
                         page.get_by_label(
                             "API key from Anthropic, OpenAI or OpenRouter"

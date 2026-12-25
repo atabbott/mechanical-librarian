@@ -66,9 +66,14 @@ CORPUS_ROOT = Path("docs")
 CORPUS_ENTRY_POINT = CORPUS_ROOT / "README.md"
 CHANGELOG = Path("CHANGELOG.md")
 WORD_BUDGET = 6000
-# Documents the owner allowed past `WORD_BUDGET` (2026-12-24, #2253: restore
-# the policy page's sentences and raise its limit to 6,100), each with its own cap.
-WORD_BUDGETS = {Path("docs") / "product" / "automation-policy.md": 6100}
+# Documents the owner allowed past `WORD_BUDGET`, each with its own cap:
+# review-experience.md (2026-12-24, #2332: "We can make it longer than 6,000
+# words if it is helpful") and automation-policy.md (2026-12-24, #2253: restore
+# the policy page's sentences and raise its limit to 6,100).
+WORD_BUDGETS = {
+    Path("docs") / "product" / "review-experience.md": 6500,
+    Path("docs") / "product" / "automation-policy.md": 6100,
+}
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the
 # decisions rather than being decisions, so they are named out explicitly.

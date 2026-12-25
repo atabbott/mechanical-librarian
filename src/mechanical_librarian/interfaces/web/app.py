@@ -4868,6 +4868,20 @@ def _register_session_routes(
         return response
 
 
+def _refuse_other_site(request: Request) -> None:
+    """Refuse a safe request that a browser marks as started by another site.
+
+    The session cookie is Lax (#2109), so a top-level navigation from another
+    site arrives signed in. A GET that does more than read a page, such as
+    starting a download or holding a stream, answers 403 origin unless its
+    `Sec-Fetch-Site` is `same-origin`; a client that sends no such header is
+    not a browser and is not refused here.
+    """
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site is not None and fetch_site != "same-origin":
+        raise HTTPException(403, detail={"code": "origin"})
+
+
 def _register_write_plan_route(
     app: FastAPI,
     application: ReviewApplication,
@@ -4897,12 +4911,9 @@ def _register_write_plan_route(
         received as a complete one.
         """
         _require_session(application, ml_session)
-        # The workspace fetches this file from its own page. The session cookie
-        # is Lax (#2109), so another site could otherwise start the download
-        # and hold the export reader; a browser marks that request's site.
-        fetch_site = request.headers.get("sec-fetch-site")
-        if fetch_site is not None and fetch_site != "same-origin":
-            raise HTTPException(403, detail={"code": "origin"})
+        # The workspace fetches this file from its own page; another site
+        # could otherwise start the download and hold the export reader.
+        _refuse_other_site(request)
         stream = None
         try:
             stream = application.activity_write_plan_file(format)
@@ -6889,6 +6900,10 @@ def _register_live_update_route(
         origin = request.headers.get("origin")
         if origin is not None and origin != configuration.canonical_origin:
             raise HTTPException(403, detail={"code": "origin"})
+        # Only the workspace's own EventSource subscribes. A navigation from
+        # another site carries no Origin, and would otherwise hold one of the
+        # channel's few subscriber places for as long as its tab stays open.
+        _refuse_other_site(request)
         channel = application.updates
         try:
             subscription = channel.subscribe(

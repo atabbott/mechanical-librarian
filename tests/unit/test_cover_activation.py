@@ -1694,6 +1694,20 @@ def test_cover_decision_v4_binds_option_and_reason_and_rejects_tampering():
         == COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256
     )
     assert parse_automatic_authority(current.to_json()) == current
+    # Only the exact document it wrote decodes: another origin or an added
+    # key is refused even when the rest is canonical.
+    for tampered in (
+        current.to_json().replace(
+            '"origin":"automatic_cover_policy"', '"origin":"automatic_policy"'
+        ),
+        json.dumps(
+            {**json.loads(current.to_json()), "extra": 1},
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    ):
+        with pytest.raises(AutomaticDecisionError):
+            parse_automatic_authority(tampered)
     # The ADR-0073 replacement option is retired (#1363 Q11).
     for bad in (
         None,
@@ -1733,6 +1747,49 @@ def test_cover_decision_v4_binds_option_and_reason_and_rejects_tampering():
         CoverAutomaticDecision.create(
             **(arguments | {"qualification_identity": identity})
         )
+
+
+def test_an_audiobook_cover_fill_decodes_only_while_its_record_is_current(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mechanical_librarian.domain import audiobook_decision_qualification
+    from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
+    from mechanical_librarian.domain.cover_automatic_decision import (
+        parse_automatic_authority,
+    )
+
+    identity = audiobook_decision_qualification.F46_COVER_FILL_IDENTITY
+    raw = json.loads(
+        json.loads(
+            (Path(__file__).parents[1] / "fixtures/cover-authority-v2.json").read_text()
+        )["decisions"][0]
+    )
+    arguments = {
+        name: raw.get(name)
+        for name in inspect.signature(CoverAutomaticDecision.create).parameters
+    } | {
+        "rank_key": tuple(raw["rank_key"]),
+        "citation_ids": tuple(raw["citation_ids"]),
+        "policy_option": identity.split(":", 1)[1],
+        "qualification_identity": identity,
+    }
+    passing = audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+    monkeypatch.setattr(
+        audiobook_decision_qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        passing | {identity},
+    )
+    document = CoverAutomaticDecision.create(**arguments).to_json()
+    assert parse_automatic_authority(document).to_json() == document
+    # A record that no longer passes the identity refuses the persisted
+    # decision, exactly as a rotated record does (ADR-0087).
+    monkeypatch.setattr(
+        audiobook_decision_qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        passing - {identity},
+    )
+    with pytest.raises(AutomaticDecisionError):
+        parse_automatic_authority(document)
 
 
 @pytest.mark.parametrize(
