@@ -35,8 +35,10 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
@@ -930,7 +932,7 @@ def _optional_string_list(
             # members are deliberately not inspected or retained.
             schema_rejections(1)
         return ()
-    values: list[str] = []
+    members = StatedMembers[str]()
     for item in value:
         try:
             text = _text(item)
@@ -938,8 +940,8 @@ def _optional_string_list(
             if schema_rejections is not None:
                 schema_rejections(1)
             continue
-        values.append(text)
-    return tuple(values)
+        members.add(item, text)
+    return tuple(members.values)
 
 
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
@@ -965,7 +967,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 def _provider_error(status_code: int, payload: bytes, *, now: float) -> ProviderFailure:

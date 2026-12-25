@@ -46,6 +46,7 @@ from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from tests.integration.test_owner_field_record import _regenerated
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.level_offers import field_of
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
@@ -54,7 +55,6 @@ from tests.support.owner_field_record import (
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_level_offer_binding import field_of
 from tests.unit.test_owner_answer_holds import _activate, _profile
 
 _ORIGIN = "https://review.test"
