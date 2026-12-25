@@ -41,8 +41,9 @@ chosen, and one of these settings:
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
   `policy_ignored`, with no Attention row and no automatic decision.
-  Turning the field back on prepares a finished work again from the evidence
-  already kept, so its proposals count.
+  When you set the field to Ask me or Automatic and activate the policy, a
+  finished work is prepared again from the evidence already kept, so the
+  field is then asked or decided.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 

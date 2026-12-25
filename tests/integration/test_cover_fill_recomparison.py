@@ -267,7 +267,7 @@ def test_a_fill_is_planned_again_at_each_later_reading(tmp_path: Path) -> None:
         assert orders == {True, False}
 
 
-@pytest.mark.parametrize("state", ("applying", "may_have_landed"))
+@pytest.mark.parametrize("state", ("applying", "may_have_landed", "connection_lost"))
 def test_a_fill_whose_write_started_is_left_as_it_is(
     tmp_path: Path, state: str
 ) -> None:
@@ -285,20 +285,30 @@ def test_a_fill_whose_write_started_is_left_as_it_is(
             repository.transition_field_effect(plan_id, "claimed", "applying", 12)
             assert repository.get_field_effect(plan_id).state == "applying"
         else:
-            # A retry whose request may have reached Audiobookshelf.
-            _started(state, application, operation, target, repository)
+            # A retry whose request may have reached Audiobookshelf, or the
+            # same one released when its connection was lost.
+            _started("may_have_landed", application, operation, target, repository)
+            if state == "connection_lost":
+                waiting = repository.get_field_effect(plan_id)
+                at = waiting.updated_at + 1
+                repository.claim_field_effect(plan_id, "retryable", "d" * 64, at)
+                repository.transition_field_effect(
+                    plan_id, "claimed", "stale", at + 1, "connection"
+                )
             assert repository._connection.execute(
                 "SELECT count(*) FROM field_effect_events "
                 "WHERE plan_id=? AND kind='applying'",
                 (plan_id,),
             ).fetchone() == (1,)
         (written,) = _selections(repository)
+        started = repository.get_field_effect(plan_id)
         after = _reviewer_changed(prepared)
         assert json.loads(after)["consideration_id"] != written["consideration_id"]
         assert _selections(repository) == [written]
         assert repository._connection.execute(
             "SELECT count(*) FROM automatic_cover_selections"
         ).fetchone() == (1,)
+        assert repository.get_field_effect(plan_id) == started
 
 
 def test_a_fill_admitted_again_on_its_own_comparison_is_kept(tmp_path: Path) -> None:

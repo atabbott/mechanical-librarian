@@ -148,17 +148,17 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
-- A finished book comes back when you turn on a field you had set to Ignore. If
-  every change its sources proposed was on ignored fields, it stayed out of
-  review until its next scheduled search, up to 90 days later. Saving the policy
-  now prepares it again, and the policy preview counts it. See
-  [automation policy](docs/product/automation-policy.md) (#2735).
-- A cover Automatic chose for a book with none is no longer lost when the covers
-  are compared again before it is written. That happens after a saved policy,
-  Book matching or cover reviewer change, a finished lookup or a new reading.
-  The new comparison now chooses again, where the cover used to go to Attention.
-  A cover already being written is left as it is. A book already sent there
-  returns when its covers are next compared (#2329).
+- A finished book is looked at again when you turn on a field you had set to
+  Ignore. If every change its sources proposed was on ignored fields, it stayed
+  out of review until its next scheduled search, up to 90 days later.
+  Activating the policy now prepares it again, and the policy preview counts
+  it. See [automation policy](docs/product/automation-policy.md) (#2735).
+- A cover Automatic chose for a book with none is no longer lost when its
+  covers are compared again before the write starts: after you activate a
+  policy or save Book matching or the cover reviewer, when a lookup finishes
+  or when the book is read again. Automatic now chooses again instead of
+  sending the cover to Attention, and a cover already sent there leaves it at
+  the next comparison. A write that has started is left as it is (#2329).
 - Entering Preview mode while an earlier policy change is still being applied
   now says that the update is still running and to try again once it finishes.
   It used to say that no answer came back, although nothing had changed (#2715).
