@@ -437,6 +437,7 @@ def accept_preparation_trigger(
     previous_rescan_requested: bool = False,
 ) -> None:
     """Extend the visible nonterminal run or atomically replace its terminal run."""
+    requested_at = accepted_at
     accepted_at = _presentation_time(connection, accepted_at)
     deferred = (
         connection.execute(
@@ -474,7 +475,10 @@ def accept_preparation_trigger(
         )
     )
     if not repeated:
-        material = f"preparation-cycle-v1\0{run_id}\0{scan_id}\0{accepted_at}\0{previous_scan_state or 'new'}"
+        # The cycle is named by the second it was asked for, not the second
+        # it records: while the clock is behind the run, two requests in
+        # different seconds record the same one (#2479).
+        material = f"preparation-cycle-v1\0{run_id}\0{scan_id}\0{requested_at}\0{previous_scan_state or 'new'}"
         cycle_id = "preparation_cycle_" + hashlib.sha256(material.encode()).hexdigest()
         if enrollment is not None and enrollment[0] == cycle_id:
             # The same request again within the second: its cycle, accepted
@@ -1107,14 +1111,15 @@ def refresh_preparation_work(
     )
     old_active = presentation[4] == "running"
     new_active = authoritative[1] == "running"
-    # Only a checked book can be ready, and no run fails more books than it
-    # has. A book this run already counted can come back as a new row, when
+    # No run passes more books than it has, and only a checked book can be
+    # ready. A book this run already counted can come back as a new row, when
     # a newer scan took its work over and its projection was requeued, so
-    # ready stops at checked and failed at the total (#2482).
+    # every passage stops at the total and ready at checked (#2482).
     connection.execute(
-        "UPDATE review_preparation_presentation SET updated_at=?,active_count=active_count+?,read=read+?,"
-        "searches_finished=searches_finished+?,compared=compared+?,checked=checked+?,"
-        "ready=MIN(checked+?,ready+?),failed=MIN(total,failed+?),completion_count=completion_count+? "
+        "UPDATE review_preparation_presentation SET updated_at=?,active_count=active_count+?,"
+        "read=MIN(total,read+?),searches_finished=MIN(total,searches_finished+?),"
+        "compared=MIN(total,compared+?),checked=MIN(total,checked+?),"
+        "ready=MIN(total,checked+?,ready+?),failed=MIN(total,failed+?),completion_count=completion_count+? "
         "WHERE row_id='run' AND run_id=?",
         (
             updated_at,
