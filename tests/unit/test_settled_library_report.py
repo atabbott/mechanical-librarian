@@ -19,7 +19,8 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple, cast
+from types import SimpleNamespace
+from typing import Any, NamedTuple, cast
 
 import pytest
 import scripts.cold_start_report as cold_start
@@ -43,6 +44,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     _FAILED_ANSWER_DUE_SQL,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
+    _AUTOMATIC_EFFECT_HELD_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -69,6 +71,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
     field_hold_seconds,
 )
+from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderStatus,
@@ -81,10 +84,13 @@ from mechanical_librarian.domain.provider_recovery import (
     ProviderRecovery,
     ProviderRecoveryJob,
 )
-from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
+from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS, ReviewCase
 from tests.support.automatic_titles import automatic_title_store, queued_decision
 from tests.support.cold_start_stores import STORE_SECRETS as _STORE_SECRETS
+from tests.support.cold_start_stores import admit_report as _admit_report
 from tests.support.cold_start_stores import cold_start_configuration as _configuration
+from tests.support.cold_start_stores import compare_cover as _compare_cover
+from tests.support.cold_start_stores import cover_report as _cover_report
 from tests.support.cold_start_stores import for_item as _for_item
 from tests.support.cold_start_stores import (
     publish_current_cover_consideration as _publish_current_cover_consideration,
@@ -1332,6 +1338,115 @@ def test_a_case_kept_for_a_recent_write_is_scheduled_to_retire(
     assert cast("dict[str, object]", report["quiescence"])["quiescent"] is True
 
 
+def _cover_chosen_then_read_again(tmp_path: Path, *, fetching: bool) -> Path:
+    """The owner chooses a cover on the work's case through the real command;
+    the work is read again into a new case, whose covers are compared while
+    a source is still answering when `fetching`. Discovery's own stage for
+    the unchanged work is then checked with no source answering, under the
+    live replay reference: projected again, or left complete. Returns the
+    database."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    try:
+        names = {"connection": "primary", "library": "ebooks", "item": "covered"}
+        first = _cover_report(tmp_path, identity="4", **names)
+        chosen_case = _admit_report(repository, first)
+        comparer = _compare_cover(repository, tmp_path, chosen_case, first)
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(chosen_case))["case"]
+        )
+        document = json.loads(
+            cast("str", repository.current_cover_consideration_document(chosen_case))
+        )
+        chosen = next(
+            candidate
+            for candidate in document["candidates"]
+            if candidate["selectable"] and not candidate["incumbent"]
+        )
+        # The live authority the comparison was made under and the owner's
+        # cover check, as the app binds them when it composes the service.
+        repository.bind_current_cover_authority(
+            document["policy_reference"], document["replay_reference"]
+        )
+        repository.bind_owner_cover_validation(comparer.require_owner_cover)
+        proposal = next(row for row in case.proposals if row["destination"] == "cover")
+        repository.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination="cover",
+                actor="owner",
+                outcome="accept",
+                selected_value={"kind": "cover", "value": chosen["artifact_id"]},
+                idempotency_key="synthetic-owner-cover-0001",
+                occurred_at=10,
+            ),
+            cover_consideration_id=document["consideration_id"],
+            cover_confirmation={
+                "expected_selection_id": None,
+                "confirm_unverified_match": True,
+            },
+        )
+        # The file was rewritten since: a new reading, a new case.
+        later = _rewritten(first)
+        later_case = _admit_report(repository, later, first)
+        assert later_case != chosen_case
+        service = _compare_cover(
+            repository, tmp_path, later_case, later, fetching=fetching
+        )
+        compared = cast(
+            "str", repository.current_cover_consideration_document(later_case)
+        )
+        assert json.loads(compared)["provider_fetching"] is fetching
+        # No source answers now: discovery's own stage for the unchanged work.
+        repository.bind_cover_consideration_currentness(lambda *_identity: False)
+        stage = cast("Any", repository)._review_preparation._settled_work_stage(
+            SimpleNamespace(connection="primary", library="ebooks"),
+            "covered",
+            (
+                evaluate_report(later).proposal_set_id,
+                later.report_id,
+                later_case,
+            ),
+            (json.loads(compared)["policy_reference"], service.replay_reference, None),
+            100,
+        )
+        assert stage[:2] == (
+            ("projection", "queued") if fetching else ("complete",) * 2
+        )
+    finally:
+        repository.close()
+    return database
+
+
+@pytest.mark.parametrize("fetching", (True, False), ids=("answering", "answered"))
+def test_a_chosen_cover_whose_check_waited_on_a_source_will_be_compared_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fetching: bool
+) -> None:
+    """A chosen cover whose case was compared while a source was still
+    answering owes the check its answer; once no source answers, the next
+    discovery projects the work again and compares its cover once more
+    (#2268), so it will run. A comparison made with no source answering ran
+    the check, and discovery leaves the work complete. The report agrees
+    with discovery's own stage of the same work.
+
+    Negative control: without the class (the report before #2268), nothing
+    is counted to run while discovery would run the work again."""
+    database = _cover_chosen_then_read_again(tmp_path, fetching=fetching)
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+
+    def will_run() -> dict[str, object]:
+        quiescence = cast(
+            "dict[str, dict[str, object]]", _assemble(database, recovery)["quiescence"]
+        )
+        return {key: value for key, value in quiescence["will_run"].items() if value}
+
+    assert will_run() == ({"cover_checks_waiting_on_a_source": 1} if fetching else {})
+    monkeypatch.setattr(settled, "_cover_check_rows", lambda _connection: [])
+    assert will_run() == {}
+
+
 # A7 (GitHub review 6499855447): the field-effect scheduler's own work.
 
 
@@ -1454,28 +1569,43 @@ def test_a_pending_automatic_write_is_not_settled(tmp_path: Path) -> None:
         store.close()
 
 
-def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
-    """Leave one write in the named state; return the scheduler's own check
-    of what it does with it next."""
+_AUTOMATIC_STATES = frozenset(
+    {
+        "automatic-off",
+        "automatic-off-paused",
+        "ready-safety-paused",
+        "ready-safety-suspended",
+        "reading-replaced",
+    }
+)
+
+
+def _rewritten(first: MetadataReport) -> MetadataReport:
+    """The work's next reading after its file was rewritten, as a recent
+    write leaves it: the same report over new content."""
+    return MetadataReport.create(
+        target=first.target,
+        file=replace(first.file, content_digest="d" * 64),
+        local_claims=first.local_claims,
+        local_reasons=first.local_reasons,
+        providers=first.providers,
+        cover_sources=first.cover_sources,
+    )
+
+
+def _automatic_write_state(
+    store: OwnerStore, name: str, plan_id: str
+) -> Callable[[], None]:
+    """Leave the ready automatic write `plan_id` waiting as `name` names:
+    outside Automatic, held by its safety, or decided on a replaced reading;
+    return the scheduler's own check of what it does with it next."""
     repository = store.repository
-    plan_id = _planned(store)
 
     def selected() -> str | None:
         chosen = repository.next_field_effect_plan_id(None)
         return None if chosen is None else chosen[0]
 
-    def check() -> None:
-        assert selected() == plan_id
-
-    if name == "paused":
-        repository.set_field_effect_paused(True, store.clock())
-
-        def check() -> None:
-            assert selected() is None
-            assert _write_scheduler(store).run_cycle() is False
-            assert store.patches == []
-
-    elif name in {"automatic-off", "automatic-off-paused"}:
+    if name in {"automatic-off", "automatic-off-paused"}:
         if name == "automatic-off-paused":
             repository.set_field_effect_paused(True, store.clock())
         # The owner leaves Automatic, as Enter Preview does.
@@ -1501,6 +1631,80 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             )
             repository._connection.commit()
             assert selected() == plan_id
+
+    elif name in {"ready-safety-paused", "ready-safety-suspended"}:
+        # The owner's Pause, or a suspension Automatic records on a failed
+        # admission, after the plan was made: the deferral passes the ready
+        # plan by, and neither lifts by itself (#2338).
+        if name == "ready-safety-paused":
+            repository.pause_automatic_safety(True, store.clock())
+        else:
+            repository.set_automatic_safety_state(
+                AutomaticSafetyState(False, "automatic_authority_failed", ()),
+                store.clock(),
+            )
+
+        def check() -> None:
+            scheduler = _write_scheduler(store)
+            for _ in range(3):
+                store.ticks += 10**6
+                scheduler.run_cycle()
+            assert selected() is None
+            assert store.patches == []
+            assert repository.lift_field_effect_holds(store.ticks + 10**6) == 0
+            assert selected() is None
+            if name == "ready-safety-paused":
+                repository.pause_automatic_safety(False, store.clock())
+            else:
+                repository.recover_automatic_safety(store.clock(), None)
+            assert selected() == plan_id
+
+    else:
+        assert name == "reading-replaced", name
+        # The work is read again and preparation has not admitted the new
+        # report yet: Automatic's plan waits, as its evidence was replaced
+        # (#2325).
+        (document,) = repository._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id="
+            "(SELECT report_id FROM current_metadata_reports)"
+        ).fetchone()
+        first = MetadataReport.from_json(document)
+        later = _rewritten(first)
+        repository.publish(later, lambda: True, first.report_id)
+
+        def check() -> None:
+            assert selected() is None
+            assert repository.field_effect_deferred(plan_id)
+            # Admission ends the wait; the ordinary guards then end the plan.
+            store.admit(later)
+            assert not repository.field_effect_deferred(plan_id)
+
+    return check
+
+
+def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
+    """Leave one write in the named state; return the scheduler's own check
+    of what it does with it next."""
+    repository = store.repository
+    plan_id = _planned(store)
+
+    def selected() -> str | None:
+        chosen = repository.next_field_effect_plan_id(None)
+        return None if chosen is None else chosen[0]
+
+    def check() -> None:
+        assert selected() == plan_id
+
+    if name == "paused":
+        repository.set_field_effect_paused(True, store.clock())
+
+        def check() -> None:
+            assert selected() is None
+            assert _write_scheduler(store).run_cycle() is False
+            assert store.patches == []
+
+    elif name in _AUTOMATIC_STATES:
+        check = _automatic_write_state(store, name, plan_id)
 
     elif name == "deferred":
         repository.suspend_field_effect_capability(
@@ -1677,8 +1881,21 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             True,
             False,
         ),
+        (
+            "ready-safety-paused",
+            "waiting_for_owner.writes_automatic_safety",
+            True,
+            False,
+        ),
+        (
+            "ready-safety-suspended",
+            "waiting_for_owner.writes_automatic_safety",
+            True,
+            False,
+        ),
         ("stopped", "waiting_for_owner.writes_stopped", True, False),
         ("deferred", "undetermined.writes_deferred", False, False),
+        ("reading-replaced", "undetermined.writes_deferred", False, False),
         ("held", "undetermined.writes_held", False, False),
         (
             "held-by-refusal",
@@ -1705,8 +1922,11 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         "automatic-off-paused",
         "safety-paused",
         "safety-suspended",
+        "ready-safety-paused",
+        "ready-safety-suspended",
         "stopped",
         "deferred",
+        "reading-replaced",
         "held",
         "held-by-refusal",
         "held-by-refusal-paused",
@@ -1915,8 +2135,11 @@ def test_a_decision_no_reader_can_parse_is_unresolved_and_stops_the_walk(
 def test_the_owner_holds_are_the_product_s_own_terms() -> None:
     """The posture and safety terms the report names are spelled exactly as
     the scheduler's deferral and a stopped write's hold spell them."""
-    assert settled._AUTOMATIC_OFF_TERM_SQL in _FIELD_EFFECT_DEFERRED_SQL
-    assert settled._AUTOMATIC_SAFETY_HELD_SQL in _STOPPED_WRITE_BLOCKED_SQL
+    # A ready automatic plan is deferred outside Automatic or while its
+    # safety holds it (#2338), which the report splits into its two owner
+    # holds; a stopped write is held by the same safety term.
+    assert settled._AUTOMATIC_DEFERRED_TERM_SQL in _FIELD_EFFECT_DEFERRED_SQL
+    assert "OR " + _AUTOMATIC_EFFECT_HELD_SQL + ")" in _STOPPED_WRITE_BLOCKED_SQL
     # A refusal holds a stopped write on its field, or on the subtitle it
     # carries, as the stopped write's hold pairs them.
     pairing = (

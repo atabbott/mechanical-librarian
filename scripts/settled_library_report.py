@@ -54,6 +54,9 @@ from typing import TextIO, cast
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence.cover_question_check import (
+    cover_answer_owed,
+)
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _OWNER_ACTION_COUNT_SQL,
 )
@@ -68,12 +71,13 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
+    _ANSWERING_ENDED_SQL,
     _FAILED_ANSWER_PACE_SQL,
     _FAILED_ANSWER_SQL,
     _proposal_actionable,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
-    _AUTOMATIC_SAFETY_BLOCKED_SQL,
+    _AUTOMATIC_EFFECT_HELD_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _LATEST_VERIFIED_WRITE_SQL,
@@ -279,6 +283,19 @@ _COVER_ANSWERS_SQL = (
     "WHERE " + _FAILED_ANSWER_SQL
 )
 _END_OF_TIME = 2**63 - 1
+# Each current case whose current cover comparison was made while a source
+# was still answering, now that none is (`_ANSWERING_ENDED_SQL`, #2268). A
+# copy comes from a stopped install, where no source answers, so the live
+# test reads every comparison inactive, as the read-only connection binds it.
+_COVER_CHECKS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,ml.review_case_id,"
+    "ml.proposal_set_id FROM current_review_packages ml "
+    "JOIN current_cover_considerations pointer "
+    "ON pointer.review_case_id=ml.review_case_id "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=pointer.consideration_id "
+    "WHERE " + _ANSWERING_ENDED_SQL
+)
 # Each current case kept for a recent write (#1523), by its work.
 _KEPT_SQL = (
     "SELECT pointer.connection_name,pointer.library_name,pointer.item_id "
@@ -458,30 +475,41 @@ _RECOVERY_RULES_SQL = (
 )
 _DAILY_RULES = frozenset({"scheduled", "spent_requeued", "spent_pending"})
 # An automatic write waits outside the Automatic posture, which only the
-# owner's Turn on Automatic restores (`activate_qualified_automatic`): `_FIELD_EFFECT_DEFERRED_SQL`'s automatic
-# term, under its own guard of a malformed document.
-_AUTOMATIC_OFF_TERM_SQL = (
-    "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
-    "AND NOT " + _AUTOMATIC_POSTURE_SQL + ")"
+# owner's Turn on Automatic restores (`activate_qualified_automatic`), or
+# while Automatic is paused or suspended for its decision's lane, which only
+# the owner's Resume automatic decisions or Recover lifts
+# (`AutomaticSafetyControls`); a suspension never clears by itself.
+# `_FIELD_EFFECT_DEFERRED_SQL` defers a ready plan for either (#2338), and
+# `_STOPPED_WRITE_BLOCKED_SQL` holds a stopped write for the second, each
+# under its own guard of a malformed document.
+_AUTOMATIC_ORIGIN_SQL = (
+    "json_extract(effect.document,'$.plan.authority.origin')='automatic_policy'"
 )
-_AUTOMATIC_OFF_SQL = (
-    "(CASE WHEN json_valid(effect.document) THEN COALESCE("
-    + _AUTOMATIC_OFF_TERM_SQL
-    + ",0) ELSE 0 END)"
-)
-# A stopped write Automatic's safety pause or suspension holds: that term of
-# `_STOPPED_WRITE_BLOCKED_SQL`. Only the owner's Resume automatic decisions
-# or Recover lifts it (`AutomaticSafetyControls`); a suspension never clears
-# by itself.
-_AUTOMATIC_SAFETY_HELD_SQL = (
-    "EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
-    "json_extract(document,'$.policy_category') AS policy_category "
-    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
-    "FROM automatic_description_decisions) outcome WHERE safety.singleton=1 "
-    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
-    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
-    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+_AUTOMATIC_DEFERRED_TERM_SQL = (
+    "("
+    + _AUTOMATIC_ORIGIN_SQL
+    + " AND (NOT "
+    + _AUTOMATIC_POSTURE_SQL
+    + " OR "
+    + _AUTOMATIC_EFFECT_HELD_SQL
     + "))"
+)
+
+
+def _guarded(term: str) -> str:
+    """`term` over a well-formed effect document; a malformed one is false."""
+    return (
+        "(CASE WHEN json_valid(effect.document) THEN COALESCE("
+        + term
+        + ",0) ELSE 0 END)"
+    )
+
+
+_AUTOMATIC_OFF_SQL = _guarded(
+    "(" + _AUTOMATIC_ORIGIN_SQL + " AND NOT " + _AUTOMATIC_POSTURE_SQL + ")"
+)
+_AUTOMATIC_READY_HELD_SQL = _guarded(
+    "(" + _AUTOMATIC_ORIGIN_SQL + " AND " + _AUTOMATIC_EFFECT_HELD_SQL + ")"
 )
 # The library's refusals the scheduler records as suspensions of a field.
 _REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
@@ -518,7 +546,9 @@ _LIBRARY_REFUSED_SQL = (
 # a ready plan not deferred is the next claim (`next_field_effect_plan_id`);
 # a stopped write with rounds and room left is revived once its wait has
 # passed unless something holds it (`revive_due_field_effect_retries`,
-# Activity's retry count). What only the owner lifts is named first.
+# Activity's retry count). What only the owner lifts is named first: a
+# ready automatic plan the deferral passes by for Automatic's posture or
+# safety (#2338) is `automatic_off` or `safety_held`, not `deferred`.
 _WRITE_PLANS_SQL = (
     "SELECT effect.connection_name,effect.library_name,CASE WHEN "
     + readback_waiting_sql("effect")
@@ -531,6 +561,8 @@ _WRITE_PLANS_SQL = (
     + " THEN CASE WHEN "
     + _AUTOMATIC_OFF_SQL
     + " THEN 'automatic_off' WHEN "
+    + _AUTOMATIC_READY_HELD_SQL
+    + " THEN 'safety_held' WHEN "
     + _FIELD_EFFECT_DEFERRED_SQL
     + " THEN 'deferred' ELSE 'ready' END WHEN "
     + _RETRIED_STALE_SQL
@@ -541,7 +573,7 @@ _WRITE_PLANS_SQL = (
     + "<? AND "
     + _RETRY_ROOM_SQL
     + " THEN CASE WHEN "
-    + _AUTOMATIC_SAFETY_HELD_SQL
+    + _AUTOMATIC_EFFECT_HELD_SQL
     + " THEN 'safety_held' WHEN "
     + _LIBRARY_REFUSED_SQL
     + " THEN 'library_refused' WHEN "
@@ -650,6 +682,28 @@ def _cover_answer_rows(connection: sqlite3.Connection) -> list[tuple[object, ...
     ).fetchall():
         if _proposal_actionable(connection, proposal_set_id):
             counts[(name, library, bool(paced))] += 1
+    return [(*key, count) for key, count in sorted(counts.items(), key=str)]
+
+
+def _cover_check_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
+    """(connection, library, count) of the chosen covers whose check waited on
+    a comparison made while a source answered (#2268).
+
+    Discovery projects such a work again (`_cover_check_waits`), which
+    compares its cover once more and runs the check, when the case may owe
+    the check a chosen cover (`cover_answer_owed`) and its proposal set has
+    anything actionable. Discovery does so only with the live replay
+    reference, which a composed cover service binds; it is not in a copy, so
+    every such case is counted (conservative).
+    """
+    counts: Counter[tuple[object, object]] = Counter()
+    for name, library, review_case_id, proposal_set_id in connection.execute(
+        _COVER_CHECKS_SQL
+    ).fetchall():
+        if cover_answer_owed(connection, review_case_id) and _proposal_actionable(
+            connection, proposal_set_id
+        ):
+            counts[(name, library)] += 1
     return [(*key, count) for key, count in sorted(counts.items(), key=str)]
 
 
@@ -768,6 +822,7 @@ def settled_snapshot(
             "decisions": _decision_rows(connection),
             "abstentions": rows(connection, _ABSTENTIONS_SQL),
             "cover_answers": _cover_answer_rows(connection),
+            "cover_checks": _cover_check_rows(connection),
             "kept": _kept_rows(connection),
             "write_plans": rows(
                 connection, _WRITE_PLANS_SQL, (FIELD_EFFECT_RETRY_ROUNDS,)
@@ -884,19 +939,20 @@ def _write_queue(
     A decision with consent is planned even while writes are paused, and one
     whose field the library refused is asked about again by itself; a ready,
     deferred or held write waits for Resume while they are. An automatic
-    write outside Automatic waits for Turn on Automatic, and a stopped one
-    Automatic's safety holds for Resume automatic decisions or Recover: only
-    the owner gives either. A stopped write held by the library's refusal of
-    its field is asked about again only through a pending decision on that
-    field, counted as `writes_refused_by_library`, or through the owner's
-    permission view while one is pending; with neither it waits for the
-    owner (#2454). While its connection is lost it is held instead: the
-    connection's probe asks about the probed item's field, so the write may
-    go again if it, or another write of its field, is the probe; once a
-    probe clears the connection without allowing its field, it waits for
-    the owner. A
-    deferred write waits for its work's next reading, its check, its field's
-    hold or another write of its field; a held one for its lost connection
+    write outside Automatic waits for Turn on Automatic, and a ready or
+    stopped one Automatic's safety holds for Resume automatic decisions or
+    Recover: only the owner gives either. A stopped write held by the
+    library's refusal of its field is asked about again only through a
+    pending decision on that field, counted as `writes_refused_by_library`,
+    or through the owner's permission view while one is pending; with
+    neither it waits for the owner (#2454). While its connection is lost it
+    is held instead: the connection's probe asks about the probed item's
+    field, so the write may go again if it, or another write of its field,
+    is the probe; once a probe clears the connection without allowing its
+    field, it waits for the owner. A deferred write waits for its work's
+    next reading, its work's new reading to be admitted (#2325), its check,
+    its field's hold or another write of its field; a held one for its lost
+    connection
     to answer again or for its work's next reading; a read-back for its lost
     connection to answer, which the scheduler asks each pass. Which comes
     first is not in the copies.
@@ -1015,6 +1071,7 @@ def _quiescence(
         "cover_answers_retrying": sum(
             cast("int", row[3]) for row in configured("cover_answers") if row[2]
         ),
+        "cover_checks_waiting_on_a_source": total("cover_checks", 2),
         "reviewer_requests_in_flight": cast(
             "int", cast("list[tuple[object, ...]]", settled["reviewer_requests"])[0][0]
         ),

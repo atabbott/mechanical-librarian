@@ -42,8 +42,10 @@ rebuild checks describes.
 count under `will_run` is zero. Those are scans and works in flight, stale
 works, failed works waiting on their backoff, undelivered recovery handoffs,
 description and reviewer requests, failed cover answers the reviewer is asked
-again on their own schedule (`cover_answers_retrying`), connections waiting
-to be checked, and provider recovery jobs that can still run, including one
+again on their own schedule (`cover_answers_retrying`), chosen covers whose
+check waited on a comparison made while a source was still answering, which
+the next discovery compares again now that none is
+(`cover_checks_waiting_on_a_source`), connections waiting to be checked, and provider recovery jobs that can still run, including one
 that runs only if another job's try answers or fails. A finished work's
 scheduled search, a kept case's retirement and the library poll are left out;
 `scheduled` gives when the next of each is due.
@@ -65,9 +67,10 @@ Under `waiting_for_owner`: a pending decision without consent
 (`writes_awaiting_permission`), a write held by paused writes
 (`writes_paused`), an automatic write held while Automatic is off, which
 only the owner's Turn on Automatic restores (`writes_automatic_off`), a
-stopped write held by Automatic's safety pause or a safety suspension,
-which only the owner's Resume automatic decisions or Recover lifts
-(`writes_automatic_safety`), a stopped write held because the library
+ready or stopped automatic write held by Automatic's safety pause or a
+safety suspension of its field's lane, which only the owner's Resume
+automatic decisions or Recover lifts (`writes_automatic_safety`); a ready
+one waits unclaimed while other writes go out (#2338), a stopped write held because the library
 refused its field, for permission or because it has no such field
 (`writes_held_by_library_refusal`), and one that stopped for the owner
 (`writes_stopped`). Nothing asks the library about a stopped write's field
@@ -88,8 +91,10 @@ permission, so it can be quiet but not settled.
 
 Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
-write deferred until its work is read again, its check or another write of
-its field ends, or its field's hold lifts (`writes_deferred`); a stopped
+write deferred until its work is read again, its work's new reading is
+admitted (an automatic write decided on the reading it replaced), its check
+or another write of its field ends, or its field's hold lifts
+(`writes_deferred`); a stopped
 write held by a lost connection, also one whose field the library
 refused, or by an unread book link (`writes_held`); a read-back waiting for its lost connection,
 which the scheduler asks about on every pass (`writes_waiting_for_target`);
@@ -156,7 +161,7 @@ install went quiet, only bounds on it:
 | `libraries[].lane_outcomes` | Each provider's lane end states as `answered`, `no_match`, `throttled`, `source_failure`, `refused`, `not_asked` or `unknown`. |
 | `libraries[].extraction_failures` | Failed works at extraction by medium and failure code, `retrying` or `waiting_for_owner`, and how many name a track. `failures_by_stage` counts every failed work. |
 | `libraries[].automatic_decisions` | The latest policy generation's decision on each field of each current case, as `keep`, `ignore`, `fill`, `replace` or `same_as_current`, with `excluded_earlier_generations`. |
-| `libraries[].abstentions` | Per medium, the automatic abstentions of each case's current shadow outcome set by field and reason, and `other_total`. |
+| `libraries[].abstentions` | Per medium, the automatic abstentions of each case's current shadow outcome set by field and reason, and `other_total`. An abstention on a field offered without asking still counts here, though it asks nothing in `headline`. |
 | `libraries[].audiobook_discovery` | Cold-start's audiobook figures side by side: reports, without a retained recording candidate, evidence only and its share, dispatches per item, items a provider never dispatched for, and attention fields on cases. |
 | `interaction_latency` | Always `null`, with `interaction_latency_unavailable_reason: live_host_measurement`. |
 
@@ -197,7 +202,9 @@ recovery store records no work for them.
   name no library.
 - Failed cover answers are counted whether or not a cover reviewer is ready,
   which the copies cannot say. A case kept for a recent write asks no advice,
-  so its failed answer is not counted.
+  so its failed answer is not counted. A chosen cover whose check waited on a
+  source is counted whether or not the install composes a cover service,
+  which discovery needs to compare it again and the copies cannot say.
 - Writes are counted for configured libraries, by what the write scheduler
   does next. It does not say whether a write will land: that needs the
   library's answers. A pending automatic choice equal to the field's value is

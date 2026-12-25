@@ -106,22 +106,57 @@ def publish_current_cover_consideration(
     item: str,
     identity: str,
 ) -> str:
+    report = cover_report(
+        root, connection=connection, library=library, item=item, identity=identity
+    )
+    review_case_id = admit_report(repository, report)
+    compare_cover(repository, root, review_case_id, report)
+    return review_case_id
+
+
+def cover_report(
+    root: Path, *, connection: str, library: str, item: str, identity: str
+) -> MetadataReport:
+    """A report of `item` whose sources offer covers, with no readable
+    current cover, so the work's cover asks (#1310)."""
     qualified, _proposal = _qualified_cover_report(root)
-    report = for_item(
+    return for_item(
         qualified,
         item,
         identity,
         connection=connection,
         library=library,
-        # Without its readable current cover the work's cover asks; a
-        # readable one is kept without asking (#1310).
         readable_cover=False,
     )
+
+
+def admit_report(
+    repository: SQLiteMetadataReportRepository,
+    report: MetadataReport,
+    replaces: MetadataReport | None = None,
+) -> str:
+    """Publish `report`, in place of `replaces` when given, and admit its
+    case; returns the case."""
     proposal = evaluate_report(report)
-    repository.publish(report, lambda: True)
+    if replaces is None:
+        repository.publish(report, lambda: True)
+    else:
+        repository.publish(report, lambda: True, replaces.report_id)
     repository.publish_proposal(proposal)
     admission = json.loads(repository.admit_review_case(proposal))
-    review_case_id = cast("str", admission["review_case_id"])
+    return cast("str", admission["review_case_id"])
+
+
+def compare_cover(
+    repository: SQLiteMetadataReportRepository,
+    root: Path,
+    review_case_id: str,
+    report: MetadataReport,
+    *,
+    fetching: bool = False,
+) -> CoverConsiderationService:
+    """Compare the case's covers, as preparation does, while a source is
+    still answering for the work when `fetching`; returns the service."""
     detail = InspectCurrentReviewCase(repository).run(review_case_id)
     cover_field = next(
         field
@@ -130,7 +165,9 @@ def publish_current_cover_consideration(
     )
     cover_result = next(
         dict(result)
-        for result in cast("list[dict[str, object]]", proposal.to_data()["results"])
+        for result in cast(
+            "list[dict[str, object]]", evaluate_report(report).to_data()["results"]
+        )
         if result["destination"] == "cover"
     )
     cover_result["proposal_id"] = cover_field["proposal_id"]
@@ -146,13 +183,15 @@ def publish_current_cover_consideration(
             preview_digests[artifact]
         ),
         read_preview_digest=artifacts.read_preview_digest,
+        require_artifact=artifacts.require_artifact,
         clock=lambda: 1,
+        provider_fetching=lambda _report: fetching,
     )
-    repository.bind_cover_consideration_currentness(lambda *_identity: False)
+    repository.bind_cover_consideration_currentness(lambda *_identity: fetching)
     service.update_policy(service._policy)
     consideration = service.ensure(review_case_id, report.to_json(), cover_result)
     assert consideration["consideration_id"]
-    return review_case_id
+    return service
 
 
 def write_bootstrap(path: Path, mounts: list[dict[str, object]] | None = None) -> Path:
