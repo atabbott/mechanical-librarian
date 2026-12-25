@@ -161,8 +161,9 @@ elsewhere, or hides characters, could be written without anyone reading it.
 A rewrite that keeps a source's link can still be written, and so can one
 that names only that link's site or leaves out its `https://`. A web address
 counts whole, with its path, so a source's site with another page does not
-come from the source. Letters are compared regardless of case and width, in
-paths too, but an accent or other mark is part of a letter, so a name that
+come from the source. As a browser reads them, a backslash is a slash and a
+percent-encoded letter, digit, dot, hyphen or underscore is itself. Letters
+are compared regardless of case and width, in paths too, but an accent or other mark is part of a letter, so a name that
 gains or loses one is another name, in a mailbox or path too; only a mark
 at the start of a domain's label, which no browser accepts, is left out of
 the domain. A link inside a source's address, such as a

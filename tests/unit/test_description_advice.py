@@ -468,6 +468,11 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         ),
         ("Write to jane@gmail.com.\u0301/evil.", True),
         ("Shop web2book.com/sale or web2book.com.", False),
+        ("Shop web2book.com\\evil or web2book.com.\\evil.", True),
+        ("Shop web2book.com\\sale.", False),
+        ("Shop evil%2ecom/x or evil.c%6Fm/x.", True),
+        ("Shop web2book.com%2e/evil or web2book%2Ecom/evil.", True),
+        ("Shop web2book%2ecom/sale.", False),
     ],
     ids=[
         "source_hosts",
@@ -490,6 +495,11 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
         "edge_after_a_host_before_a_path",
         "mark_on_a_final_dot_after_an_email_domain",
         "source_forms",
+        "backslash_before_a_path",
+        "source_address_with_a_backslash",
+        "percent_encoded_host",
+        "percent_encoded_dot_before_a_path",
+        "source_address_with_a_percent_encoded_dot",
     ],
 )
 def test_a_mark_or_quote_inside_a_name_makes_another_name(

@@ -226,9 +226,13 @@ _INNER_ADDRESSES = 4
 _DESTINATION = re.compile(r"[ \t]*(\S*)")
 # Punctuation that ends the sentence or link a destination stands in.
 _DESTINATION_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
-# Full stops a browser reads as the dot between a domain's labels; NFKC has
-# already turned the full-width and half-width ones into these two.
-_LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": "."})
+# Full stops a browser reads as the dot between a domain's labels (NFKC has
+# already turned the full-width and half-width ones into these two), and the
+# backslash it reads as a slash after a host.
+_LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\\": "/"})
+# A percent-encoded letter, digit, dot, hyphen or underscore, which a browser
+# decodes in a host; it is read decoded everywhere, in sources too.
+_PERCENT = re.compile(r"%(2[de]|3[0-9]|[46][1-9a-f]|[57][0-9a]|5f)", re.IGNORECASE)
 _LABEL = re.compile(rf"[^\W_](?:[\w\-{_MARKS}]{{0,61}}(?:[^\W_]|[{_MARKS}]))?")
 # Scripts written without spaces between words: a domain never ends in their
 # letters, so a sentence that ends in one and runs on is not read as one.
@@ -259,9 +263,12 @@ def _readings(text: str) -> tuple[str, ...]:
 def _shown(text: str) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
-    left out, so none can split an address the text still shows. Combining
-    marks stay, as parts of the name they are in."""
-    folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
+    left out, so none can split an address the text still shows. A backslash
+    reads as the slash a browser takes it for, and a percent-encoded letter,
+    digit, dot, hyphen or underscore as itself. Combining marks stay, as parts
+    of the name they are in."""
+    normal = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS)
+    folded = _PERCENT.sub(lambda code: chr(int(code[1], 16)), normal).casefold()
     return "".join(
         character for character in folded if not invisible_character(character)
     )
