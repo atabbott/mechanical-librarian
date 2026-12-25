@@ -3612,6 +3612,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 _shadow_outcome_set("preview-2", ("series",)),
             ],
             "next_cursor": None,
+            "none_decided": True,
         }
     if path == "/api/v1/metadata-policy/transition":
         return {

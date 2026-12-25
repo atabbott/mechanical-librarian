@@ -1730,8 +1730,12 @@ class _CoverChecks(ReviewerAccessStore):
     `test_cover_comparison_due` and `test_cover_reviewer_change`."""
 
     checked = True
+    asked: tuple[int, object] | None = None
 
-    def cover_check_waits(self, revision: int, engine: Any) -> bool:
+    def cover_check_waits(
+        self, revision: int, engine: Any, now: int, libraries: Any
+    ) -> bool:
+        self.asked = (now, libraries)
         return self.checked
 
 
@@ -1877,11 +1881,14 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
         {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
         {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
     )
-    cast("_CoverChecks", operations._repository).checked = False
-    assert [pause["next_check_at"] for pause in operations.paused_services()] == [
+    checks = cast("_CoverChecks", operations._repository)
+    checks.checked = False
+    listed = (("primary", "ebooks"),)
+    assert [pause["next_check_at"] for pause in operations.paused_services(listed)] == [
         None,
         None,
     ]
+    assert checks.asked == (now[0], listed)
     operations.configure_lab("anthropic", revision, "")
     assert operations.paused_services() == ()
     assert operations._repository.snapshot()[1]["anthropic"] == "anthropic-key"

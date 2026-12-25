@@ -4269,3 +4269,84 @@ it('focuses Current covers when the address names it', async () => {
     window.history.replaceState({}, '', '/')
   }
 })
+
+// Status-truth check (25 Dec 2026): the Policy sidebar's safety
+// lines read against the posture and safety state they claim.
+describe('Policy safety lines say what is true', () => {
+  const automaticPosture = vi.fn(async (): Promise<PreviewPostureView> => ({
+    schema_version: 'preview-posture-v1',
+    posture: 'automatic',
+    authority: 'decision_only',
+    can_leave_preview: false,
+  }))
+  const openSummary = async () => {
+    await screen.findByRole('heading', { name: 'Library policy' })
+    const summary = screen
+      .getByText(/^(?:Preview mode is on|Automatic is on|Automatic is off)$/u)
+      .closest('summary')
+    if (!summary) throw new Error('Safety summary missing')
+    await userEvent.setup().click(summary)
+    return summary
+  }
+
+  // In Automatic, each Preview outcome is the input of the automatic
+  // decisions recorded with it in the same transaction
+  // (metadata_reports.persist_shadow_outcome), so a result listed then may
+  // have been decided and written.
+  it('does not say recent Preview results were not decided while Automatic decides from them', async () => {
+    renderRoute('/policy', {
+      ...createHttp(),
+      getPreviewPosture: automaticPosture,
+      getPreviewSample: vi.fn(async () => ({
+        schema_version: 'preview-outcome-sample-v2',
+        authority: 'none',
+        items: [{} as never],
+        next_cursor: null,
+        none_decided: false,
+      })),
+    } as ReviewHttp)
+    await openSummary()
+    expect(await screen.findByText(/recent Preview result/u)).toBeInTheDocument()
+    expect(screen.queryByText(/None was decided or written\./u)).toBeNull()
+  })
+
+  // Back in Preview after Automatic, the listed results may include ones
+  // Automatic decided before the switch; the server says so (#2612).
+  const previewPosture = vi.fn(async (): Promise<PreviewPostureView> => ({
+    schema_version: 'preview-posture-v1',
+    posture: 'preview',
+    authority: 'none',
+    can_leave_preview: false,
+  }))
+  const previewSample = (noneDecided: boolean) =>
+    vi.fn(async () => ({
+      schema_version: 'preview-outcome-sample-v2',
+      authority: 'none',
+      items: [{} as never, {} as never],
+      next_cursor: null,
+      none_decided: noneDecided,
+    }))
+
+  it('does not say none was decided in Preview when Automatic decided a listed result', async () => {
+    renderRoute('/policy', {
+      ...createHttp(),
+      getPreviewPosture: previewPosture,
+      getPreviewSample: previewSample(false),
+    } as ReviewHttp)
+    await openSummary()
+    expect(await screen.findByText('2 recent Preview results.')).toBeInTheDocument()
+    expect(screen.queryByText(/None was decided or written\./u)).toBeNull()
+  })
+
+  it('says none was decided in Preview when Automatic decided no listed result', async () => {
+    renderRoute('/policy', {
+      ...createHttp(),
+      getPreviewPosture: previewPosture,
+      getPreviewSample: previewSample(true),
+    } as ReviewHttp)
+    await openSummary()
+    expect(
+      await screen.findByText('2 recent Preview results. None was decided or written.'),
+    ).toBeInTheDocument()
+  })
+})

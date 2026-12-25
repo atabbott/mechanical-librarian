@@ -6606,8 +6606,8 @@ def test_sample_bounds_limit_fifty_at_maximum_reference_cardinality() -> None:
         repository.close()
 
     class SampleRepository:
-        def list_shadow_outcomes(self, limit):
-            return tuple((outcome.to_json(), index) for index in range(limit))
+        def list_shadow_sample(self, limit):
+            return tuple((outcome.to_json(), index, False) for index in range(limit))
 
     sample = PolicyNotebook(SampleRepository(), (), {}).shadow_sample(50)
     serialized = json.dumps(
@@ -11110,3 +11110,124 @@ def test_policy_default_sample_route_reads_retained_ordinary_asin(
         assert response.json()["items"] == [{**stored, "evaluated_at": row[-2]}]
     finally:
         next(context, None)
+
+
+def test_automatic_decides_from_the_listed_preview_results() -> None:
+    """In Automatic, a listed Preview result is the input of the automatic
+    decision recorded with it, so Policy's sidebar says "None was decided or
+    written." of the recent Preview results only in Preview (#2612)."""
+    local = "Plain Work [retail]"
+    report = _proposal_report(
+        fields=_fields(
+            local,
+            title=TargetField(
+                TargetDestination.TITLE,
+                TargetFieldState.VALUE,
+                local,
+            ),
+        ),
+        local_claims=(_consensus_local_title(local),),
+        providers=(
+            _consensus_provider_title("open_library", "Plain Work"),
+            _consensus_provider_title("hardcover", "Plain Work"),
+        ),
+    )
+    profile = _preview_automatic_profile()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        repository.enter_shadow_preview(1, ())
+        resolved = resolve_policy(profile, report.target.library)
+        _activate_profile(repository, profile, resolved, report.target.library)
+        repository.activate_qualified_automatic(3)
+        proposal = evaluate_report(
+            report, resolved.resolved_id, dict(resolved.destinations)
+        )
+        case_id = _publish_case(repository, report, proposal)["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 4)
+
+        listed = {
+            ShadowOutcomeSet.from_json(document).review_case_id
+            for document, _ in repository.list_shadow_outcomes(10)
+        }
+        decided = {
+            row[0]
+            for row in repository._connection.execute(
+                "SELECT review_case_id FROM automatic_decisions"
+            )
+        }
+        posture = repository.shadow_posture()
+        repository.close()
+        assert "automatic" == posture
+        assert listed, "the sample lists the outcome"
+        assert listed & decided, (
+            "a listed Preview result's work has an automatic decision"
+        )
+
+
+def test_preview_after_automatic_does_not_say_a_decided_result_was_not_decided() -> (
+    None
+):
+    """Back in Preview after Automatic, a listed Preview result whose work
+    Automatic decided keeps the sample from saying none was decided, while a
+    sample of undecided work still says so (#2612)."""
+    local = "Plain Work [retail]"
+    report = _proposal_report(
+        fields=_fields(
+            local,
+            title=TargetField(
+                TargetDestination.TITLE,
+                TargetFieldState.VALUE,
+                local,
+            ),
+        ),
+        local_claims=(_consensus_local_title(local),),
+        providers=(
+            _consensus_provider_title("open_library", "Plain Work"),
+            _consensus_provider_title("hardcover", "Plain Work"),
+        ),
+    )
+    profile = _preview_automatic_profile()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        repository.enter_shadow_preview(1, ())
+        resolved = resolve_policy(profile, report.target.library)
+        _activate_profile(repository, profile, resolved, report.target.library)
+        repository.activate_qualified_automatic(3)
+        proposal = evaluate_report(
+            report, resolved.resolved_id, dict(resolved.destinations)
+        )
+        case_id = _publish_case(repository, report, proposal)["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 4)
+        repository.enter_shadow_preview(5, ())
+        notebook = PolicyNotebook(repository, (report.target.library,), {})
+        sample = notebook.shadow_sample(10)
+        decided = {
+            row[0]
+            for row in repository._connection.execute(
+                "SELECT review_case_id FROM automatic_decisions"
+            )
+        }
+        posture = repository.shadow_posture()
+        repository.close()
+
+        preview_only = open_repository(Path(temporary) / "preview.sqlite")
+        preview_only.enter_shadow_preview(1, ())
+        _activate_profile(preview_only, profile, resolved, report.target.library)
+        undecided_case = _publish_case(preview_only, report, proposal)["review_case_id"]
+        preview_only.persist_shadow_outcome(undecided_case, 4)
+        undecided = PolicyNotebook(
+            preview_only, (report.target.library,), {}
+        ).shadow_sample(10)
+        never_decided = preview_only._connection.execute(
+            "SELECT COUNT(*) FROM automatic_decisions"
+        ).fetchone()
+        preview_only.close()
+    assert "preview" == posture
+    assert [case_id] == [item["review_case_id"] for item in sample["items"]]
+    assert case_id in decided
+    assert sample["none_decided"] is False
+    assert (0,) == never_decided
+    assert [undecided_case] == [item["review_case_id"] for item in undecided["items"]]
+    assert undecided["none_decided"] is True

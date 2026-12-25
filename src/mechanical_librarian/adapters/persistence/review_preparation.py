@@ -52,10 +52,11 @@ aggregate moves, as long as its delegating stub stays on the repository.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -644,13 +645,16 @@ def _proposal_actionable(
 # The failed answers a paused cover service's check may ask (#2279): each
 # current case's, whichever service gave it, that the owner has not decided
 # and whose work discovery or a reviewer save projects again
-# (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first.
+# (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first. A work
+# whose projection failed is left out until discovery retries it (#2198).
 _PAUSED_ANSWERS_SQL = (
-    "SELECT consideration.consideration_id,w.proposal_set_id "
+    "SELECT consideration.consideration_id,w.proposal_set_id,"
+    "w.connection_name,w.library_name "
     + _CURRENT_COVER_WORK_SQL
     + "WHERE ("
     + _COVER_COMPARISON_WORK_CONDITION_SQL
-    + "OR (w.stage='projection' AND w.state IN ('queued','running'))) AND "
+    + "OR (w.stage='projection' AND w.state IN ('queued','running'))) "
+    "AND (w.state!='failed' OR w.failed_retry_at<=:now) AND "
     + _FAILED_ANSWER_SQL
     + " ORDER BY consideration.occurred_at,consideration.consideration_id"
 )
@@ -664,16 +668,22 @@ def _reviewer_parameters(ready_reviewer: tuple[int, str] | None) -> dict[str, ob
 
 
 def paused_service_check(
-    connection: sqlite3.Connection, ready_reviewer: tuple[int, str] | None
+    connection: sqlite3.Connection,
+    ready_reviewer: tuple[int, str] | None,
+    now: int,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> str | None:
     """The failed answer the paused cover service's check asks (#2279):
     while the service the ready cover reviewer (`_reviewer_parameters`) runs
     on is paused at its revision, the oldest failed answer a projection will
     reach (`_PAUSED_ANSWERS_SQL`, of a case whose ProposalSet has anything
     actionable), so an answer of a case no longer current, or kept, never
-    holds the check. None with no such pause, or with no cover to drive its
-    next question. Read once for a discovery pass, a reviewer save or a
-    projection, not once per comparison."""
+    holds the check. ``libraries`` are the (connection, library) pairs it may
+    come from: a discovery or projection names its own, so a library no
+    discovery reaches, removed or unanswered, never holds the check of
+    another. `claim_hold` still lets one question through. None with no such
+    pause, or with no cover to drive its next question. Read once for a
+    discovery pass, a reviewer save or a projection, not once per comparison."""
     if (
         ready_reviewer is None
         or connection.execute(
@@ -683,10 +693,12 @@ def paused_service_check(
         is None
     ):
         return None
-    for consideration_id, proposal_set_id in connection.execute(
-        _PAUSED_ANSWERS_SQL
+    for consideration_id, proposal_set_id, *library in connection.execute(
+        _PAUSED_ANSWERS_SQL, {"now": now}
     ).fetchall():
-        if _proposal_actionable(connection, proposal_set_id):
+        if (libraries is None or tuple(library) in libraries) and _proposal_actionable(
+            connection, proposal_set_id
+        ):
             return str(consideration_id)
     return None
 
@@ -745,7 +757,7 @@ def request_cover_comparison(
             "replay": replay_reference,
             **_reviewer_parameters(ready_reviewer),
             "now": updated_at,
-            "check": paused_service_check(connection, ready_reviewer),
+            "check": paused_service_check(connection, ready_reviewer, updated_at),
         },
         updated_at,
         PreparationTrigger.REVIEWER_CHANGED,
@@ -825,7 +837,16 @@ def cover_answer_due(
         ).fetchone()
         is not None
     ):
-        parameters["check"] = paused_service_check(connection, ready_reviewer)
+        parameters["check"] = paused_service_check(
+            connection,
+            ready_reviewer,
+            now,
+            connection.execute(
+                "SELECT connection_name,library_name FROM review_preparation_work "
+                "WHERE work_id=?",
+                (work_id,),
+            ).fetchall(),
+        )
     row = connection.execute(
         "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
         "FROM current_cover_considerations pointer "
@@ -875,7 +896,9 @@ def matching_check_given_up(
 
 
 def matching_check_counts(
-    connection: sqlite3.Connection, work_identity_level: str
+    connection: sqlite3.Connection,
+    work_identity_level: str,
+    libraries: Iterable[tuple[str, str]] | None = None,
 ) -> tuple[int, int, int]:
     """Current works, works being checked, and works whose check gave up.
 
@@ -889,15 +912,36 @@ def matching_check_counts(
     item's current report or the current report for its item's file, because
     the next scan replaces it, is not counted as either: only that scan, not
     a save, can bring it up to date.
+
+    With `libraries`, only those (connection, library) pairs count: a removed
+    library's cases stay in the store, and no scan of it will check them
+    (#2647).
     """
+    configured = (
+        None
+        if libraries is None
+        else json.dumps(
+            sorted([list(pair) for pair in libraries]), separators=(",", ":")
+        )
+    )
+
+    def in_configured(lineage: str) -> str:
+        return (
+            "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+            f"WHERE json_extract(configured.value,'$[0]')={lineage}connection_name "
+            f"AND json_extract(configured.value,'$[1]')={lineage}library_name))"
+        )
+
     current = connection.execute(
         "SELECT count(*) FROM current_review_case_lineages "
-        "WHERE review_case_id IS NOT NULL"
+        "WHERE review_case_id IS NOT NULL " + in_configured(""),
+        (configured, configured),
     ).fetchone()[0]
     unchecked, checking = connection.execute(
         "SELECT count(*),coalesce(sum(w.state IN ('queued','delayed','running')),0) "
-        + _MATCHING_UNCHECKED_SQL,
-        (work_identity_level, work_identity_level),
+        + _MATCHING_UNCHECKED_SQL
+        + in_configured("c."),
+        (work_identity_level, work_identity_level, configured, configured),
     ).fetchone()
     return int(current), int(checking), int(unchecked) - int(checking)
 
@@ -1883,7 +1927,12 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                             "WHERE scan_id=? AND item_id=?",
                             (action.scan_id, candidate[0]),
                         )
-            check = paused_service_check(self._connection, cover_ready_reviewer)
+            check = paused_service_check(
+                self._connection,
+                cover_ready_reviewer,
+                completed_at,
+                ((action.connection, action.library),),
+            )
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):

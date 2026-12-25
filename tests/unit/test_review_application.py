@@ -11,6 +11,7 @@ from typing import Any, cast, get_protocol_members, get_type_hints
 
 import pytest
 
+from mechanical_librarian.application import operations as operations_module
 from mechanical_librarian.application import (
     review_application as review_application_module,
 )
@@ -1400,7 +1401,7 @@ def test_preparation_view_names_each_paused_reviewer_service(
 
         unreadable = False
 
-        def paused_services(self) -> tuple[dict[str, object], ...]:
+        def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
             if self.unreadable:
                 raise ReviewerAccessRepositoryError("reviewer access is unavailable")
             return pauses
@@ -1838,7 +1839,7 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def cover_observation_ready(self) -> tuple[int, str] | None:
             return 7, "openrouter"
 
-        def paused_services(self) -> tuple[dict[str, object], ...]:
+        def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
             return ()
 
         def daily_limits(self) -> tuple[dict[str, object], ...]:
@@ -2492,3 +2493,70 @@ def test_shutdown_keeps_the_state_owner_open_while_a_restore_point_check_runs(
         assert closed == []
     finally:
         release.set()
+
+
+def test_shutdown_keeps_the_state_owner_open_while_an_owner_word_refresh_runs(
+    repository: FakeReviewRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh of the owner word reads the state owner, so `stop` waits for
+    one under way within its budget and, past the budget, reports the lane
+    unfinished and leaves the owner open instead of closing it under the
+    read (#2619)."""
+    monkeypatch.setattr(operations_module, "OWNER_WORD_REFRESH_SECONDS", 0.01)
+    entered = threading.Event()
+    release = threading.Event()
+    closed: list[str] = []
+    reads: list[int] = []
+
+    def owner_stops(_libraries: object) -> dict[str, object]:
+        reads.append(1)
+        # The first read is the start's own; the next is the background one.
+        if len(reads) > 1:
+            entered.set()
+            release.wait(10)
+        return {"signals": []}
+
+    repository.operational_snapshot = lambda _libraries=None: {"signals": []}
+    repository.owner_stop_snapshot = owner_stops
+    repository.close = lambda: closed.append("closed")  # type: ignore[method-assign]
+
+    def compose(shutdown_seconds: int) -> ReviewApplication:
+        return compose_review_application(
+            state_owner=repository,
+            session_store=repository,
+            case_store=repository,
+            decision_store=repository,
+            library_store=repository,
+            policy_store=repository,
+            verify_password=lambda value: value == "correct horse",
+            session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+            client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+            clock=lambda: _NOW,
+            session_lifetime_seconds=600,
+            graceful_shutdown_seconds=shutdown_seconds,
+            close_state_owner=True,
+            operational_timings=cast(
+                "TimingRepository", SimpleNamespace(list=lambda: ())
+            ),
+        )
+
+    application = compose(0)
+    application.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(ReviewApplicationError, match="^unavailable$"):
+            application.stop()
+        assert closed == []
+    finally:
+        release.set()
+
+    # Within the budget, `stop` waits for the refresh, then closes.
+    entered.clear()
+    release.clear()
+    reads.clear()
+    application = compose(10)
+    application.start()
+    assert entered.wait(10)
+    threading.Timer(0.05, release.set).start()
+    application.stop()
+    assert closed == ["closed"]

@@ -17,6 +17,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     _FILESYSTEM_URI_PATTERN,
     _FORBIDDEN_ASCII_CODEPOINTS,
     _FORBIDDEN_CODEPOINTS,
+    _FORBIDDEN_STRICT_CODEPOINTS,
     _HOME_PATH_PATTERN,
     _HTML_TAG_SLASH_PATTERN,
     _LABELLED_PATH_PATTERN,
@@ -38,9 +39,6 @@ from mechanical_librarian.domain.evidence_bounds import (
 # of the set rather than against itself.
 _BIDI_CONTROLS = frozenset(
     {
-        0x061C,
-        0x200E,
-        0x200F,
         0x202A,
         0x202B,
         0x202C,
@@ -52,6 +50,11 @@ _BIDI_CONTROLS = frozenset(
         0x2069,
     }
 )
+
+
+# The direction marks a title or name keeps as spelled (ADR-0018, #2554);
+# every other text refuses them.
+_DIRECTION_MARKS = frozenset({0x061C, 0x200E, 0x200F})
 
 
 def _forbidden_codepoint(codepoint: int) -> bool:
@@ -74,6 +77,29 @@ def test_pattern_matches_exactly_the_forbidden_codepoints() -> None:
         != _forbidden_codepoint(codepoint)
     ]
     assert mismatches == []
+
+
+def test_strict_pattern_also_refuses_exactly_the_direction_marks() -> None:
+    mismatches = [
+        hex(codepoint)
+        for codepoint in range(0x110000)
+        if bool(_FORBIDDEN_STRICT_CODEPOINTS.search(chr(codepoint)))
+        != (_forbidden_codepoint(codepoint) or codepoint in _DIRECTION_MARKS)
+    ]
+    assert mismatches == []
+
+
+@pytest.mark.parametrize("mark", ["\u200e", "\u200f", "\u061c"])
+def test_a_direction_mark_is_text_but_not_a_description_or_path(mark: str) -> None:
+    assert validate_text(f"\u05e1\u05e4\u05e8{mark} 2", "title", 64)
+    with pytest.raises(EvidenceValueError):
+        validate_incumbent_description(f"\u05e1\u05e4\u05e8{mark} 2", "label", 64)
+    with pytest.raises(EvidenceValueError):
+        evidence_bounds.validate_source_description(
+            f"\u05e1\u05e4\u05e8{mark}\n2", "label", 64
+        )
+    assert evidence_bounds.has_forbidden_codepoints(f"Books/\u05e1{mark}")
+    assert replace_forbidden_codepoints(f"A{mark}B") == "A\ufffdB"
 
 
 def test_ascii_pattern_matches_exactly_the_forbidden_ascii_codepoints() -> None:

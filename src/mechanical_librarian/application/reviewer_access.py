@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from importlib.resources import files
 from threading import RLock
@@ -209,7 +209,13 @@ class ReviewerAccessRepository(Protocol):
     # at: one at any other revision is no pause.
     def holds(self) -> tuple[ReviewerHold, ...]: ...
 
-    def cover_check_waits(self, revision: int, engine: ReviewerEngine) -> bool: ...
+    def cover_check_waits(
+        self,
+        revision: int,
+        engine: ReviewerEngine,
+        now: int,
+        libraries: Collection[tuple[str, str]] | None,
+    ) -> bool: ...
 
     def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
@@ -1565,11 +1571,14 @@ class ReviewerAccessOperations:
         except Exception:  # noqa: BLE001 - the question's outcome stands
             return
 
-    def paused_services(self) -> tuple[dict[str, object], ...]:
+    def paused_services(
+        self, libraries: Collection[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, object], ...]:
         """Each paused service, why, and when its next question goes through:
         none for a service that asks about no cover, or whose failed cover
         answers no projection will reach, which only its next question or a
-        check of its key ends."""
+        check of its key ends. ``libraries``, the (connection, library) pairs
+        Settings lists, leaves out the answers of a removed library."""
         document, keys = self._keys()
         holds = cast(
             "tuple[ReviewerHold, ...]", self._serialized(self._repository.holds)
@@ -1582,7 +1591,7 @@ class ReviewerAccessOperations:
                 "bool",
                 self._serialized(
                     lambda: self._repository.cover_check_waits(
-                        document.revision, covers
+                        document.revision, covers, int(self._clock()), libraries
                     )
                 ),
             )

@@ -1582,6 +1582,11 @@ class ReviewApplication:
         ):
             # A check still under way uses the state owner, so it stays open.
             failures.append(ReviewApplicationError("unavailable"))
+        if self._operations is not None and not self._operations.join(
+            max(0.0, deadline - time.monotonic())
+        ):
+            # So does a refresh of the owner word under way (#2619).
+            failures.append(ReviewApplicationError("unavailable"))
         if failures:
             first, *later = failures
             for failure in later:
@@ -2428,7 +2433,11 @@ class ReviewApplication:
         if self._reviewer_access is None:
             return ()
         try:
-            return self._reviewer_access.paused_services()
+            return self._reviewer_access.paused_services(
+                None
+                if self._preparation is None
+                else tuple(row[:2] for row in self._preparation.libraries)
+            )
         except Exception:  # noqa: BLE001 - the preparation answer stands
             return ()
 

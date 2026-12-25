@@ -27,6 +27,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -115,6 +116,7 @@ def isbn_title_report(
     provider_languages: tuple[str | None, ...] = (),
     local_language: str | None = None,
     title_state: FieldState = FieldState.VALID,
+    target_series: tuple[TargetSeries, ...] = (),
     lane_statuses: Mapping[tuple[str, int], ProviderStatus] | None = None,
 ) -> MetadataReport:
     local = [
@@ -211,6 +213,15 @@ def isbn_title_report(
             TargetDestination.AUTHORS,
             TargetFieldState.VALUE if target_authors else TargetFieldState.EMPTY,
             target_authors if target_authors else None,
+        ),
+        **(
+            {
+                "series": TargetField(
+                    TargetDestination.SERIES, TargetFieldState.VALUE, target_series
+                )
+            }
+            if target_series
+            else {}
         ),
     )
     if empty_target_title:

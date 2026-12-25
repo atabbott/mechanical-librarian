@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Collection
 from threading import RLock
 
 from mechanical_librarian.adapters.persistence.description_advice import (
@@ -204,14 +205,22 @@ class ReviewerAccessStore(ConnectionScoped):
 
         return self._serialized(read)
 
-    def cover_check_waits(self, revision: int, engine: ReviewerEngine) -> bool:
-        """Whether a failed cover answer a projection will reach waits on
-        the cover service ``engine``, paused at ``revision``: that answer is
-        its check (#2279)."""
+    def cover_check_waits(
+        self,
+        revision: int,
+        engine: ReviewerEngine,
+        now: int,
+        libraries: Collection[tuple[str, str]] | None,
+    ) -> bool:
+        """Whether a failed cover answer a projection will reach, in one of
+        ``libraries`` when given, waits on the cover service ``engine``,
+        paused at ``revision``: that answer is its check (#2279)."""
 
         def read() -> bool:
             try:
-                check = paused_service_check(self._connection, (revision, engine))
+                check = paused_service_check(
+                    self._connection, (revision, engine), now, libraries
+                )
             except sqlite3.Error as error:
                 raise ReviewerAccessStoreError(
                     "reviewer access is unavailable"

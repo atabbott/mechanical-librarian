@@ -132,7 +132,7 @@ class _ReviewerAccess:
     def cover_observation_ready(self) -> tuple[int, str] | None:
         return None
 
-    def paused_services(self) -> tuple[dict[str, object], ...]:
+    def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
         return ()
 
     def daily_limits(self) -> tuple[dict[str, object], ...]:

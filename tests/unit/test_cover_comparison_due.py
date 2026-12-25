@@ -59,7 +59,8 @@ def _store() -> sqlite3.Connection:
         "CREATE TABLE review_preparation_work(work_id TEXT PRIMARY KEY,scan_id TEXT,"
         "connection_name TEXT,library_name TEXT,item_id TEXT,file_identity TEXT,"
         "report_id TEXT,proposal_set_id TEXT,review_case_id TEXT,stage TEXT,"
-        "state TEXT,outcome TEXT,refresh_requested INTEGER)"
+        "state TEXT,outcome TEXT,refresh_requested INTEGER,"
+        "failed_retry_at INTEGER DEFAULT 0)"
     )
     connection.execute(
         "CREATE TABLE current_metadata_report_lineages(connection_name TEXT,"
@@ -103,7 +104,7 @@ def _work(
     report = f"report-{item}-{case}"
     connection.execute(
         "INSERT OR REPLACE INTO review_preparation_work VALUES"
-        "(?,'scan','primary','ebooks',?,'file',?,?,?,?,?,?,0)",
+        "(?,'scan','primary','ebooks',?,'file',?,?,?,?,?,?,0,0)",
         (
             item,
             item,
@@ -198,7 +199,7 @@ def _due(
             "ready": 7,
             "cover_engine": covers,
             "now": now,
-            "check": paused_service_check(connection, (7, covers)),
+            "check": paused_service_check(connection, (7, covers), now),
         },
     ).fetchone()
     return bool(due)
@@ -448,7 +449,7 @@ def test_a_pause_of_a_service_covers_left_leaves_its_answers_to_the_cover_servic
         connection, 1_200, None, code="timed_out", engine="anthropic", case="case-c"
     )
     connection.execute("INSERT INTO reviewer_service_holds VALUES('anthropic',7,9000)")
-    assert paused_service_check(connection, (7, "openai")) is None
+    assert paused_service_check(connection, (7, "openai"), 1_300) is None
     assert [_due(connection, value, 1_300, "openai") for value in refused] == [
         True,
         True,
@@ -554,6 +555,22 @@ _UNREACHED = "UPDATE review_preparation_work SET "
             ),
             True,
         ),
+        (
+            lambda connection, _kept: connection.execute(
+                _UNREACHED + "stage='projection',state='failed',failed_retry_at=5001 "
+                "WHERE item_id=?",
+                (_ITEM,),
+            ),
+            False,
+        ),
+        (
+            lambda connection, _kept: connection.execute(
+                _UNREACHED + "stage='projection',state='failed',failed_retry_at=NULL "
+                "WHERE item_id=?",
+                (_ITEM,),
+            ),
+            False,
+        ),
     ],
     ids=[
         "item_has_a_new_case",
@@ -564,6 +581,8 @@ _UNREACHED = "UPDATE review_preparation_work SET "
         "case_superseded",
         "projecting",
         "projection_failed",
+        "projection_failed_and_not_due",
+        "projection_failed_until_the_owner_asks",
     ],
 )
 def test_a_paused_service_checks_its_oldest_answer_a_projection_reaches(
@@ -573,15 +592,16 @@ def test_a_paused_service_checks_its_oldest_answer_a_projection_reaches(
 ) -> None:
     """A paused service's check is its oldest failed answer of a current
     case (admitted or superseded) whose work a projection reaches: complete,
-    or projecting, or whose projection failed. An answer of an item's
-    earlier case, whose comparison pointer stays after the item gets a new
-    case, of a retired case, of a case kept with nothing actionable, or of
-    a work waiting to be read afresh or failed before projection, never
-    holds the check, so the newer answer of a current case is asked.
+    or projecting, or whose projection failed and is due its retry. An
+    answer of an item's earlier case, whose comparison pointer stays after
+    the item gets a new case, of a retired case, of a case kept with nothing
+    actionable, or of a work waiting to be read afresh, failed before
+    projection or not due its retry, never holds the check, so the newer
+    answer of a current case is asked.
 
     Negative control: with every current comparison a candidate, as
-    before, the first five cases fail: the unreached answer keeps the
-    check and the current case's answer is never due."""
+    before, the first five cases and the last two fail: the unreached answer
+    keeps the check and the current case's answer is never due."""
     connection = _store()
     earlier = _fail(
         connection, 500, 6, code="timed_out", case="earlier-case", item=_ITEM
@@ -594,3 +614,43 @@ def test_a_paused_service_checks_its_oldest_answer_a_projection_reaches(
         reached,
         not reached,
     ]
+
+
+def test_a_librarys_check_is_its_own_oldest_failed_answer() -> None:
+    """A discovery or projection names its own library, so an older failed
+    answer in a library no discovery reaches, removed from Settings or
+    unanswered, never holds the check of another; every library's answers
+    count when none is named, and only the listed ones' for the owner.
+
+    Negative control: with the oldest answer of the whole store the check,
+    as before, the listed library's answer is never its check."""
+    connection = _store()
+    removed = _fail(connection, 500, 7, code="quota_exhausted", case="removed-case")
+    connection.execute("UPDATE review_preparation_work SET library_name='old'")
+    for table in (
+        "current_metadata_report_lineages",
+        "current_metadata_reports",
+        "current_review_case_lineages",
+        "current_review_packages",
+    ):
+        connection.execute(
+            f"UPDATE {table} SET library_name='old'"  # noqa: S608 - fixed table names
+        )
+    listed = _fail(connection, 1_000, 7, code="quota_exhausted", case="listed-case")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "ALTER TABLE review_preparation_work ADD COLUMN cover_reask INTEGER DEFAULT 0"
+    )
+
+    def check(*libraries: tuple[str, str]) -> str | None:
+        return paused_service_check(
+            connection, (7, "openrouter"), 5_000, libraries or None
+        )
+
+    assert check() == removed
+    assert check(("primary", "old")) == removed
+    assert check(("primary", "ebooks")) == listed
+    assert check(("primary", "comics")) is None
+    assert cover_answer_due(
+        connection, "listed-case", "listed-case", _REPLAY, (7, "openrouter"), 5_000
+    )

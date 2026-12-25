@@ -306,7 +306,9 @@ class _PagedRepository:
     def field_effect_exhausted_waiting(self, now):
         return frozenset()
 
-    def pending_field_effect_plan_entries(self, per_group, limit, library_order):
+    def pending_field_effect_plan_entries(
+        self, per_group, limit, library_order, configured=None
+    ):
         def library_of(value) -> str:
             return "beta" if value.occurred_at == 101 else "alpha"
 
@@ -324,6 +326,8 @@ class _PagedRepository:
         entries = []
         for value in sorted(self.decisions, key=order):
             library = library_of(value)
+            if configured is not None and ("primary", library) not in configured:
+                continue
             group = (library, value.destination)
             listed[group] = listed.get(group, 0) + 1
             if per_group is None or listed[group] <= per_group:
@@ -394,7 +398,8 @@ class _PagedRepository:
             "total": 0,
         }
 
-    def field_effect_activity_summary(self):
+    def field_effect_activity_summary(self, configured=None):
+        self.summary_configured = configured
         return self.field_effect_activity_data(50)
 
     def grant_field_effect_consent_matrix(self, *arguments):
@@ -637,7 +642,9 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
                 for index in range(groups)
             )
 
-        def pending_field_effect_plan_entries(self, per_group, limit, library_order):
+        def pending_field_effect_plan_entries(
+            self, per_group, limit, library_order, configured=None
+        ):
             assert (per_group, limit) == (
                 EXAMPLES_PER_GROUP,
                 EXAMPLES_PER_GROUP * groups,
@@ -661,7 +668,8 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
         {},
         {},
         authority,
-        (("primary", "alpha"),),
+        # Only configured libraries' prepared work is offered (#2605).
+        tuple(("primary", f"library-{index:03d}") for index in range(groups)),
         lambda: 1,
         lambda *_: None,
         activity_only=True,
@@ -861,6 +869,63 @@ def test_write_plan_file_lists_every_change_in_snapshots_that_end() -> None:
     # The list is one snapshot and the rows another, each ended.
     assert repository.snapshots == ["enter", "exit"] * 2
     assert released == ["released"]
+
+
+def test_write_plan_file_leaves_out_a_removed_librarys_changes() -> None:
+    """The file, like the panel beside it, totals and lists only the
+    libraries configured in Settings: `beta` was removed (#2605)."""
+    repository = _FileRepository(_two_libraries(3))
+    service = ContinuousGuardedApplication(
+        repository,
+        {},
+        {},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: 7,
+        lambda *_: (_ for _ in ()).throw(AssertionError("no scan is requested")),
+        activity_only=True,
+    )
+    document = json.loads(
+        _drain(
+            service.activity_write_plan_file(
+                "json", lambda: False, {"alpha": "Alpha books", "beta": "Beta books"}
+            )
+        )
+    )
+    assert document["total"] == document["listed"] == 2
+    assert [row["library"] for row in document["changes"]] == [
+        "Alpha books",
+        "Alpha books",
+    ]
+
+
+def test_both_plans_ask_the_store_for_the_configured_pairs_only() -> None:
+    """A removed connection can hold a library of a configured library's name.
+    The inline plan and the file pass the exact (connection, library) pairs,
+    so the store leaves those changes out before it groups or limits (#2605).
+    """
+
+    class Recording(_FileRepository):
+        def __init__(self, decisions) -> None:
+            super().__init__(decisions)
+            self.asked: list[object] = []
+
+        def pending_field_effect_plan_entries(
+            self, per_group, limit, library_order, configured=None
+        ):
+            self.asked.append(configured)
+            return super().pending_field_effect_plan_entries(
+                per_group, limit, library_order, configured
+            )
+
+    repository = Recording(_two_libraries(3))
+    service = _file_service(repository)
+    plan = service.activity_permission_readiness()["plan"]
+    _drain(service.activity_write_plan_file("json", lambda: False, {}))
+
+    pairs = (("primary", "alpha"), ("primary", "beta"))
+    assert repository.asked == [pairs, pairs]
+    assert plan["total"] == 3
 
 
 def test_write_plan_file_sends_nothing_inside_a_snapshot(
@@ -3137,6 +3202,9 @@ class _WalkRepository(_PagedRepository):
             raise FieldEffectError("consent")
         return object()
 
+    def field_effect_paused(self):
+        return False
+
 
 class _WalkPlanner(_Planner):
     def __init__(self, planned=None) -> None:
@@ -4317,6 +4385,10 @@ class _ConsentRepository(_Repository):
         self.consented = consented
         self.fault = fault
         self.asked: list[str] = []
+        self.paused = False
+
+    def field_effect_paused(self):
+        return self.paused
 
     def current_field_effect_consent(self, connection, library, destination):
         del connection, library
@@ -4378,6 +4450,10 @@ def test_destination_consent_is_reported_without_granting_anything(
     # An unconfigured library is answered without asking the store at all.
     repository.asked.clear()
     assert service.destinations_consented("primary", "gamma", ("title",)) is False
+    assert repository.asked == []
+    # While writes are paused no decision starts applying (#2609).
+    repository.paused = True
+    assert service.destinations_consented("primary", "alpha", ("title",)) is False
     assert repository.asked == []
 
 
@@ -4837,3 +4913,67 @@ def test_each_pass_revives_due_stopped_writes_and_announces_activity() -> None:
     service._run_until_idle()
     assert service._schedule_generation == generation + 1
     assert announced == []
+
+
+def test_a_removed_librarys_prepared_work_is_not_awaiting_permission() -> None:
+    """`alpha` is the one configured library and its title holds permission.
+    A removed library `gone` still has prepared decisions in the store (the
+    store keeps a removed library's rows, #2208). No grant can be offered for
+    `gone`, so its work is not "Awaiting permission", and it must not turn the
+    write card to off ("Nothing else is written until you give permission")."""
+    from typing import cast
+
+    from mechanical_librarian.application.continuous_field_effects import (
+        ContinuousFieldEffectRepository,
+        ContinuousGuardedApplication,
+    )
+    from mechanical_librarian.application.field_effects import (
+        AuthorityCurrentness,
+    )
+
+    class Repository(_PagedRepository):
+        def pending_field_effect_decision_counts(self):
+            return (
+                {
+                    "connection": "primary",
+                    "library": "gone",
+                    "origin": "automatic",
+                    "destination": "title",
+                    "count": 2,
+                },
+            )
+
+        def field_effect_activity_data(self, _limit):
+            return {
+                "lapsed_consents": [],
+                "consented_destinations": [
+                    {
+                        "connection": "primary",
+                        "library": "alpha",
+                        "destination": "title",
+                    }
+                ],
+                "counts": {},
+                "events": [],
+                "paused": False,
+                "suspensions": [],
+            }
+
+    repository = Repository([])
+    service = ContinuousGuardedApplication(
+        cast("ContinuousFieldEffectRepository", repository),
+        cast(
+            "dict[tuple[str, str], GuardedFieldApplication]",
+            {("primary", "alpha"): _Planner()},
+        ),
+        {("primary", "alpha"): _MixedCapability()},
+        cast("AuthorityCurrentness", _Authority()),
+        (("primary", "alpha"),),
+        lambda: 1,
+        lambda *_: None,
+    )
+    activity = service.activity()
+    assert [item["library"] for item in activity["configured_libraries"]] == ["alpha"]
+    assert activity["waiting"]["awaiting_permission"] == 0
+    # Activity's stopped-change count is read for the same libraries (#2604).
+    assert repository.summary_configured == (("primary", "alpha"),)
