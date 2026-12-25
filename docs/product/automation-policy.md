@@ -307,7 +307,7 @@ and a title that only adds accents is a replacement. A title withheld for
 either reason still counts as a proposal, so if sources also propose a
 different replacement title, that one is not chosen for you either and you are
 asked to decide. Keeping the current title is unaffected: when sources support
-it, it is still kept automatically, even if one source drops its accents.
+it, it is kept automatically, even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
