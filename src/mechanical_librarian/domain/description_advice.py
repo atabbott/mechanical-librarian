@@ -288,6 +288,13 @@ _TAIL_ON = re.compile(
     rf"\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]{{2}}))"
     r"|\.xn--[a-z0-9\-]*+(?=_)"
 )
+# One in ASCII with any other character after it, before NFKC joins the two:
+# some link finders end the address there, as in `example.comé1`. Read in a
+# rewrite only, since a browser reads the longer name.
+_ASCII_ON = re.compile(
+    r"[.\u3002\uff0e\uff61](?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def _readings(text: str) -> tuple[str, ...]:
@@ -597,7 +604,9 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
             stated,
             _signs_parted(stated, by_letter_style=False),
             # A source's name is not cut inside its letters.
-            _signs_parted(stated, by_letter_style=not as_source),
+            stated
+            if as_source
+            else _ASCII_ON.sub(r"\g<0> ", _signs_parted(stated, by_letter_style=True)),
         }
         for decoded in (False, True)
     }

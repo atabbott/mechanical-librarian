@@ -614,6 +614,9 @@ def test_a_source_mailbox_beside_a_quote_or_bracket_is_sourced(source: str) -> N
         ("Visit evil.cｏm² now.", "A story.", True),
         ("Visit evil.com𝐱2 or evil.comｘ1 now.", "A story.", True),
         ("Visit evil.com now.", "At evil.com𝐱2 or evil.comｘ.", True),
+        ("Visit evil.comé1 now.", "A story.", True),
+        ("Visit evil.com\u03011 or evil.co\u0301m1 now.", "A story.", True),
+        ("Visit evil.com now.", "At evil.comé1.", True),
         ("[t](javascript:)", "A javascript: link.", True),
     ],
     ids=[
@@ -677,6 +680,9 @@ def test_a_source_mailbox_beside_a_quote_or_bracket_is_sourced(source: str) -> N
         "domain_in_mixed_widths_before_a_superscript",
         "domain_before_a_styled_letter",
         "domain_inside_a_styled_source_name",
+        "domain_before_an_accented_letter_and_a_digit",
+        "domain_before_a_mark_and_a_digit",
+        "domain_inside_an_accented_source_name",
         "markdown_link_to_a_source_bare_scheme",
     ],
 )
