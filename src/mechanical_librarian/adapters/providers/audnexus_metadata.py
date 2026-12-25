@@ -747,6 +747,9 @@ def _series(
     position = value.get("position")
     if type(position) is int and not isinstance(position, bool):
         position = str(position)
+    elif type(position) is str and not position.strip():
+        # A blank position is an unnumbered membership, as on Audible.
+        position = None
     return name, position
 
 

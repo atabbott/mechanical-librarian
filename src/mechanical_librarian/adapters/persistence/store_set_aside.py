@@ -410,7 +410,9 @@ def _differs(
             # A full volume, not a store to leave: the start waits.
             raise
         return False
-    except (sqlite3.Error, MetadataReportError):
+    except (sqlite3.Error, MetadataReportError, UnicodeError):
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
         return False
 
 

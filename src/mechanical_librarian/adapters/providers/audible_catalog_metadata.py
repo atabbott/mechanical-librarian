@@ -1187,6 +1187,9 @@ def _series(
         sequence = item.get("sequence")
         if type(sequence) is int and not isinstance(sequence, bool):
             sequence = str(sequence)
+        elif type(sequence) is str and not sequence.strip():
+            # Audible states an unnumbered membership as a blank position.
+            sequence = None
         memberships.append((title, sequence))
     return tuple(memberships) or ((None, None),)
 
