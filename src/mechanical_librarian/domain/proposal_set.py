@@ -1645,7 +1645,7 @@ def _word_letters(text: str) -> tuple[list[tuple[str, list[str]]], set[int], set
     return letters, starts, ends
 
 
-def _title_runs(current: str, candidate: str) -> list[list[tuple[str, list[str]]]]:
+def _letter_runs(current: str, candidate: str) -> list[list[tuple[str, list[str]]]]:
     """The whole words of the current title that read as the candidate's
     letters, so a label, number or article beside them is set aside."""
     ours, starts, ends = _word_letters(current)
@@ -1666,7 +1666,7 @@ def mark_stripped_title(current: str, candidate: str) -> bool:
     also when the current title carries a label, number or article beside
     them: "Die Rauber" for "Die Räuber (epub)" or "01 - Die Räuber" (#2555)."""
     theirs = _letter_clusters(candidate)
-    runs = _title_runs(current, candidate)
+    runs = _letter_runs(current, candidate)
     return bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
 
 
@@ -1704,7 +1704,7 @@ def script_changed_title(current: str, candidate: str) -> bool:
         bool(ours)
         and bool(theirs)
         and ours.isdisjoint(theirs)
-        and not _title_runs(current, candidate)
+        and not _letter_runs(current, candidate)
     )
 
 
