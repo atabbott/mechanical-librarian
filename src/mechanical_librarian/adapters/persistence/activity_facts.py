@@ -14,6 +14,7 @@ answers from the canonical path.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -120,6 +121,34 @@ def _encoded(values: object) -> bytes:
 
 def _key(table: str, *values: object) -> Key:
     return table, _encoded(values)
+
+
+# The longest stored key the start-up check decodes; a longer one costs the
+# table its mark rather than an unbounded parse.
+_KEY_LIMIT = 4096
+
+
+def _decoded(key: object, arity: int) -> tuple[object, ...] | None:
+    """The primary key values that ``_encoded`` wrote as ``key``.
+
+    None for a key that no source row could have written exactly: one that
+    does not parse back to ``arity`` SQLite values (NULL, which no lookup can
+    find, included) or that would not encode to the same bytes again.
+    """
+    if type(key) is not bytes or len(key) > _KEY_LIMIT:
+        return None
+    try:
+        values = ast.literal_eval(key.decode())
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return None
+    if (
+        type(values) is not tuple
+        or len(values) != arity
+        or any(type(value) not in (int, float, str, bytes) for value in values)
+        or _encoded(values) != key
+    ):
+        return None
+    return values
 
 
 def _blob(text: str) -> bytes:
@@ -859,6 +888,21 @@ class _Unavailable(Exception):
     """The file failed or is disabled: Activity serves the canonical path."""
 
 
+class _Busy(_Unavailable):
+    """Another process holds the file's lock: this read serves the canonical
+    path, and the file stays as it is for the next one."""
+
+
+def _busy(error: BaseException) -> bool:
+    """Whether ``error`` is SQLite's busy or locked result, which another
+    connection's lock causes and which says nothing about the file."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return type(code) is int and code & 0xFF in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
 class _Lost(Exception):
     """Another borrower published first: this read serves the canonical path."""
 
@@ -883,6 +927,14 @@ class _Check:
     # shares of this check wrote for its rows that had none.
     matched: int = 0
     inserted: int = 0
+    # Set once an append-only table's rows are read while its file holds a
+    # witness none of them matched, as after a restore: its stored witnesses
+    # are then swept, after the key last swept, and those whose row the
+    # snapshot does not hold removed. ``exact`` is cleared by a stored key
+    # that cannot be looked up, which leaves the table without a mark.
+    sweeping: bool = False
+    swept: bytes | None = None
+    exact: bool = True
     seen: int = 0
     last: int = 0
     marks: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -948,7 +1000,9 @@ class ActivityFactStore:
     def _held(self, *, writing: bool = False) -> Iterator[sqlite3.Connection]:
         """The open file, under the store lock. A file error discards the
         file: damage found by a read is built again once, a failed write
-        disables the store (ADR-0117, decisions 5 and 6)."""
+        disables the store (ADR-0117, decisions 5 and 6). A lock another
+        process holds past the busy timeout, such as a backup reading the
+        file, only rolls back: that read or write is tried again later."""
         with self._lock:
             db = self._db
             if db is None or self._disabled:
@@ -956,6 +1010,8 @@ class ActivityFactStore:
             try:
                 yield db
             except _FILE_ERRORS as error:
+                if _busy(error):
+                    raise _Busy from error
                 self._fail(damaged=not writing)
                 raise _Unavailable from error
             finally:
@@ -1183,10 +1239,12 @@ class ActivityFactStore:
 
         A share reads at most ``_CHECK_ROWS`` source rows, in rowid order or,
         in a WITHOUT ROWID table, primary key order, and only those rows'
-        stored digests. A table whose file holds a witness no source row
-        matched keeps no mark from the check, so the final step witnesses it
-        whole and removes that witness; the final step witnesses every table
-        that may change whole in any case.
+        stored digests. When an append-only table's file holds a witness no
+        source row matched, as after a restore, its stored witnesses are then
+        swept in shares of as many keys, each looked up in the snapshot, and
+        the ones without a row removed, so the table keeps its mark. The final
+        step witnesses every table that may change whole in any case, and
+        removes such a witness there.
         """
         changes: Changes = {}
         budget = _CHECK_ROWS
@@ -1196,6 +1254,17 @@ class ActivityFactStore:
         while budget and check.index < len(_TABLES):
             table = _TABLES[check.index]
             shape = _shape(connection, table)
+            if check.sweeping:
+                budget -= self._sweep_witnesses(
+                    connection, check, table, shape, budget, changes
+                )
+                if check.sweeping:
+                    break
+                if check.exact:
+                    check.marks[table] = (check.last, check.seen)
+                self._next_table(check)
+                fresh = 0
+                continue
             rowid = table in check.rowid_tables
             order = (
                 "rowid" if rowid else ",".join(shape.names[i] for i in shape.primary)
@@ -1254,11 +1323,14 @@ class ActivityFactStore:
                     "SELECT count(*) FROM witnesses WHERE source=?", (table,)
                 ).fetchone()
             # A removed case is found, and its outcomes bound again, there too.
-            if count == check.matched + check.inserted and table in check.append_only:
-                check.marks[table] = (check.last, check.seen)
-            check.after, check.seen, check.last = None, 0, 0
-            check.matched, check.inserted, fresh = 0, 0, 0
-            check.index += 1
+            if count == check.matched + check.inserted:
+                if table in check.append_only:
+                    check.marks[table] = (check.last, check.seen)
+            elif table in check.append_only and shape.primary:
+                check.sweeping, check.swept, check.exact = True, None, True
+                continue
+            self._next_table(check)
+            fresh = 0
         if changes:
 
             def write(db: sqlite3.Connection) -> None:
@@ -1276,6 +1348,75 @@ class ActivityFactStore:
             with self._held() as db:
                 (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
             check.phase = "group" if pending > _PROJECT_CANDIDATES else "final"
+
+    @staticmethod
+    def _next_table(check: _Check) -> None:
+        check.after, check.seen, check.last = None, 0, 0
+        check.matched, check.inserted = 0, 0
+        check.sweeping, check.swept, check.exact = False, None, True
+        check.index += 1
+
+    def _sweep_witnesses(
+        self,
+        connection: sqlite3.Connection,
+        check: _Check,
+        table: str,
+        shape: _Shape,
+        budget: int,
+        changes: Changes,
+    ) -> int:
+        """Sweep the next ``budget`` stored witnesses of ``table`` in key order.
+
+        Each key is looked up in the snapshot by its primary key; a witness
+        whose row is not there is removed with the share, making what it
+        reached pending. Returns how many keys were read; the sweep ends at a
+        share that reads fewer.
+        """
+        with self._held() as db:
+            keys = (
+                db.execute(
+                    "SELECT key FROM witnesses WHERE source=? ORDER BY key LIMIT ?",
+                    (table, budget),
+                )
+                if check.swept is None
+                else db.execute(
+                    "SELECT key FROM witnesses WHERE source=? AND key>? "
+                    "ORDER BY key LIMIT ?",
+                    (table, check.swept, budget),
+                )
+            ).fetchall()
+            if any(type(key) is not bytes for (key,) in keys):
+                raise sqlite3.DatabaseError("activity fact witness is damaged")
+        names = ",".join(shape.names[i] for i in shape.primary)
+        values: dict[bytes, tuple[object, ...]] = {}
+        for (key,) in keys:
+            value = _decoded(key, len(shape.primary))
+            if value is None:
+                check.exact = False
+            else:
+                values[key] = value
+        found: set[bytes] = set()
+        listed = list(values.values())
+        placeholder = "(" + ",".join("?" * len(shape.primary)) + ")"
+        for start in range(0, len(listed), _CASE_CHUNK):
+            chunk = listed[start : start + _CASE_CHUNK]
+            found.update(
+                _key(table, *row)[1]
+                for row in connection.execute(
+                    f"SELECT {names} FROM {table} WHERE ({names}) IN "
+                    f"(VALUES {','.join([placeholder] * len(chunk))})",
+                    [item for value in chunk for item in value],
+                )
+            )
+        for key in values.keys() - found:
+            changes[(table, key)] = None
+            if table == "review_cases":
+                check.cases.add((table, key))
+        if keys:
+            check.swept = keys[-1][0]
+        if len(keys) < budget:
+            check.sweeping = False
+        return len(keys)
 
     def _regroup(self, check: _Check, version: int) -> None:
         """Order the next bounded share of pending candidates by review case."""

@@ -8,12 +8,12 @@ The file follows the private caches' open rules (`_open_private_cache`): an
 absent file is created owner-only (`0600`) with the exact schema and a
 delete journal, and an existing one must be exactly that. Its header names the
 file's format, the build that wrote it (a digest of the installed package's
-Python files) and the application database's ledger binding
-(`ledger_meta`). A file that is refused or whose header differs is discarded
-and made again once; a second failure leaves the store disabled for the
-process, and Activity answers from the canonical path. The file is never
-repaired and never authority: every fact in it is checked again before it is
-served.
+Python files and of the Python and SQLite it runs on) and the application
+database's ledger binding (`ledger_meta`). A file that is refused or whose
+header differs is discarded and made again once; a second failure leaves the
+store disabled for the process, and Activity answers from the canonical path.
+The file is never repaired and never authority: every fact in it is checked
+again before it is served.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import hashlib
 import os
 import sqlite3
 import stat
+import sys
 from functools import cache
 from pathlib import Path
 
@@ -89,7 +90,9 @@ _TABLES_SQL = (
 _INDEXES_SQL = (
     "CREATE INDEX aliases_by_alias ON aliases(alias,alias_key)",
     "CREATE INDEX edges_by_witness ON edges(source,key)",
-    "CREATE INDEX facts_order_by_candidate ON facts_order(kind,identity)",
+    # Unique, so a candidate has one order row and a second can never be
+    # stored or served twice.
+    "CREATE UNIQUE INDEX facts_order_by_candidate ON facts_order(kind,identity)",
     "CREATE INDEX pending_by_grouping ON pending(grouping,kind,identity)",
     "CREATE INDEX witness_candidates_by_candidate ON witness_candidates(kind,identity)",
 )
@@ -101,6 +104,8 @@ def _table_name(statement: str) -> str:
 
 def _index_name(statement: str) -> tuple[str, str]:
     words = statement.split()
+    if words[1] == "UNIQUE":
+        words.pop(1)
     return words[2], words[4].split("(")[0]
 
 
@@ -122,10 +127,15 @@ def build_digest() -> bytes:
     Files are taken in order of their path relative to the package, and each
     contributes its path and its own SHA-256, so a renamed, added, removed or
     changed module names another build. `__version__` is the same in every
-    build, so it cannot.
+    build, so it cannot. The Python and SQLite versions come first: search
+    text is case-folded by Python's Unicode tables and events are rendered
+    with SQLite's JSON functions, so a new runtime names another build too.
     """
     root = Path(mechanical_librarian.__file__).resolve().parent
     digest = hashlib.sha256()
+    for runtime in (sys.version, sqlite3.sqlite_version):
+        encoded = runtime.encode("utf-8", "surrogateescape")
+        digest.update(len(encoded).to_bytes(4, "big") + encoded)
     for path in sorted(
         root.rglob("*.py"), key=lambda item: item.relative_to(root).as_posix()
     ):

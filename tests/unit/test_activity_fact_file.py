@@ -29,7 +29,10 @@ from typing import cast
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import activity_facts
+from mechanical_librarian.adapters.persistence import (
+    activity_fact_file,
+    activity_facts,
+)
 from mechanical_librarian.adapters.persistence.activity_facts import ActivityFactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -378,6 +381,74 @@ def test_a_changed_search_text_or_order_row_is_found_within_one_lap(
     assert after.facts[candidate] == _full_rendered(ledger, candidate)
     assert not store._rebuilt and not store._disabled
     assert _pages(ledger.reader, queries) == _pages(ledger.canonical, queries)
+
+
+def test_a_second_order_row_for_one_event_is_refused_by_the_file(
+    ledger: _Ledger,  # noqa: F811
+) -> None:
+    """ADR-0117 decision 3: one event has one order row, so a copy written
+    outside the product cannot be served twice or hide from the sweep."""
+    facts = ledger.store._path
+    kind, identity = _newest(facts)
+    with _raw(facts) as raw, pytest.raises(sqlite3.IntegrityError):
+        raw.execute(
+            "INSERT INTO facts_order SELECT occurred_at-1,event_id,kind,identity,"
+            "event_type FROM facts_order WHERE kind=? AND identity=?",
+            (kind, identity),
+        )
+    ledger.read()
+    assert not ledger.store._rebuilt and not ledger.store._disabled
+    ledger.assert_exact()
+
+
+def test_another_reader_holding_the_file_leaves_it_for_the_next_read(
+    ledger: _Ledger,  # noqa: F811
+) -> None:
+    """A backup or a shell reading the file past its busy timeout makes that
+    publication wait for a later read: the file is neither disabled nor
+    deleted, and the next read publishes and serves from it."""
+    store = ledger.store
+    facts = store._path
+    before = store._version
+    other = _raw(facts)
+    try:
+        other.execute("BEGIN")
+        other.execute("SELECT count(*) FROM fact_documents").fetchone()
+        _record_decision(ledger.root, 1)
+        ledger.read()
+        assert store._version == before
+    finally:
+        other.execute("COMMIT")
+        other.close()
+    assert facts.exists()
+    assert not store._disabled and not store._rebuilt and ledger.serving()
+    assert _pages(ledger.reader) == _pages(ledger.canonical)
+    assert store._version > before
+    head = store.status(_borrower(ledger.reader))
+    assert head is not None and head.serving
+    ledger.assert_exact()
+
+
+def test_a_new_python_or_sqlite_names_another_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search text is case-folded by Python and events are rendered with
+    SQLite's JSON functions, so either runtime changing discards the file."""
+    build = activity_fact_file.build_digest
+    build.cache_clear()
+    try:
+        current = build()
+        monkeypatch.setattr(sys, "version", sys.version + " (another)")
+        build.cache_clear()
+        python = build()
+        monkeypatch.undo()
+        monkeypatch.setattr(sqlite3, "sqlite_version", "0.0.0")
+        build.cache_clear()
+        assert len({current, python, build()}) == 3
+    finally:
+        monkeypatch.undo()
+        build.cache_clear()
+    assert build() == current
 
 
 def _full_rendered(

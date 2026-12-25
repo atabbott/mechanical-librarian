@@ -12,6 +12,7 @@ import os
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -327,10 +328,11 @@ def test_the_start_up_check_removes_a_witness_whose_row_is_gone(
     ledger: _Ledger,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A row removed while no generation ran leaves a witness that no source
-    row matches. The check keeps no mark for its table, so the final step
-    witnesses the table whole and removes it; every share of the check reads
-    at most its budget of rows and their stored digests."""
+    """A row removed while no generation ran, as by a restore, leaves a
+    witness that no source row matches. The check sweeps the table's stored
+    witnesses in shares of its budget, removes that one and keeps the
+    table's mark, so the final step reads no append-only table whole
+    (ADR-0117, decision 4)."""
     monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
     table = "human_decision_events"
     facts = _facts_path(ledger.path)
@@ -351,17 +353,83 @@ def test_the_start_up_check_removes_a_witness_whose_row_is_gone(
             shares.append(len(keys))
         return stored_for(source, keys)
 
+    swept: list[int] = []
+    sweep = store._sweep_witnesses
+
+    def counted(*arguments: Any) -> int:
+        read = sweep(*arguments)
+        swept.append(read)
+        return read
+
+    whole: list[str] = []
+    digests = store._digests
+
+    def read_whole(source: str) -> dict[bytes, bytes]:
+        whole.append(source)
+        return digests(source)
+
     monkeypatch.setattr(store, "_stored_for", recorded)
+    monkeypatch.setattr(store, "_sweep_witnesses", counted)
+    monkeypatch.setattr(store, "_digests", read_whole)
     try:
         activity = reader._field_effect_activity
         activity._activity_fact_step()
         while (check := store._check) is not None and check.phase == "rows":
             activity._activity_fact_step()
         assert check is not None
-        assert table not in check.marks
+        assert table in check.marks
         assert "field_effect_events" in check.marks
         assert shares and max(shares) <= 2
+        assert swept and max(swept) <= 2
         reader.initialize_activity_facts()
+        assert whole and not set(whole) & check.append_only
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_a_restored_older_database_keeps_every_append_only_mark(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backup restored beside a newer file has the same ledger state, so
+    the file is kept (ADR-0117, decisions 5 and 9). Its witnesses for rows
+    the backup lacks are swept away in bounded shares, every append-only
+    table keeps its mark, and the final step reads none of them whole."""
+    facts = _facts_path(ledger.path)
+    _previous(ledger.root, ledger.path, facts)
+    older = sqlite3.connect(":memory:")
+    try:
+        ledger.root._connection.backup(older)
+        for index in range(1, 4):
+            _record_decision(ledger.root, index)
+        newer = _previous(ledger.root, ledger.path, facts)
+        older.backup(ledger.root._connection)
+    finally:
+        older.close()
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 64)
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    whole: list[str] = []
+    digests = store._digests
+
+    def read_whole(source: str) -> dict[bytes, bytes]:
+        whole.append(source)
+        return digests(source)
+
+    monkeypatch.setattr(store, "_digests", read_whole)
+    try:
+        activity = reader._field_effect_activity
+        activity._activity_fact_step()
+        while (check := store._check) is not None and check.phase == "rows":
+            activity._activity_fact_step()
+        assert check is not None
+        assert set(check.marks) == check.append_only
+        reader.initialize_activity_facts()
+        assert whole and not set(whole) & check.append_only
+        current = store.contents()
+        assert current is not None
+        assert set(newer.facts) - set(current.facts)
         _assert_served_exactly(ledger.root, ledger.path, reader, store)
     finally:
         reader.close()

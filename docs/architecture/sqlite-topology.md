@@ -367,40 +367,42 @@ amending [ADR-0082](decisions/0082-runtime-activity-facts.md)): each rendered
 event with its SHA-256, search text and order key, and the witnesses it was
 rendered from. It grants no authority and feeds no write.
 
-- It opens like the kept-answer stores, with a header naming its format,
-  build and the application database's ledger binding. Anything else is
-  discarded and made again; a directory there leaves Activity on the
-  canonical query.
+- It opens like the kept-answer stores; its header names its format, build
+  and the application database's ledger binding, and any other file is
+  discarded and made again.
 - A new reader generation checks every stored witness against its source
   row, in reads of at most 2,048 rows, and renders again only events whose
-  witnesses differ. Until then Activity serves the canonical query, and
+  witnesses differ. After a restore, witnesses of missing rows are swept out
+  the same way. Until then Activity serves the canonical query, and
   each request first takes about a quarter second of those steps.
 - Mutable tables are re-witnessed whole at each changed revision.
   Insert-only tables (whose triggers refuse update and delete) record
   `max(rowid)` and `count(*)`, and a refresh reads only rows above that mark;
   a lower mark, a reused key or an unexplained count re-witnesses the table.
-- Each refresh or unchanged read re-verifies the next 256 insert-only rows
-  in a rolling in-memory sweep, so an in-place edit that keeps mark and count
-  is still found; a clean step also renders 16 stored events again.
-- One refresh projects at most 512 affected candidates; a state with some
-  pending is never served; further bounded reads project the rest,
-  and a third attempt serves the canonical query.
+- Each read re-verifies the next 256 insert-only rows in a rolling sweep,
+  finding an in-place edit that keeps mark and count; a clean step also
+  renders 16 stored events again.
+- One refresh projects at most 512 affected candidates and later bounded
+  reads the rest; a state with any pending is never served, and a third
+  attempt serves the canonical query.
 - Publication compare-and-swaps the file's version; a page and its count are
   read at that version.
 - Each event is checked against its digest when read; one over 12 MiB is
   refused unread. Damage found while serving discards the file, built again
   in the background once per process; a second damage, a full disk or a
-  failed write leaves Activity on the canonical query until restart.
-- A background projector takes the same bounded steps while no request
-  holds the reader, each one read transaction under the reader's admission,
-  so a request, a stop or a writer waits at most for one step; none before
-  its generation is admitted, after Book matching alignment commits (#2122).
-- Schema drift or a disabled store falls back to the canonical query, which
-  ranks, counts and orders short keys, then reads full rows for one page, or
-  64 keys at a time in a search, sparing the 64 MiB of temporary space.
+  failed write leaves Activity on the canonical query until restart. A backup
+  or other process locking the file sends only that request to the canonical
+  query.
+- A background projector takes the same bounded steps, each one read
+  transaction under the reader's admission, while no request holds the
+  reader, so a request, stop or writer waits for one step at most. It starts
+  once its generation is admitted (#2122).
+- Schema drift or a disabled store falls back to the canonical query: short
+  keys ranked, counted and ordered, then full rows for one page, or 64 keys at
+  a time in a search.
 
-Trigger classification is read from the live schema with `pragma_table_list`,
-which needs SQLite 3.37 or later.
+Trigger classification reads the live schema with `pragma_table_list`
+(SQLite 3.37 or later).
 
 Activity also keeps its last prepared counts and the permission check's plan
 examples (a read of at most 100 rows) on that connection and serves them only
