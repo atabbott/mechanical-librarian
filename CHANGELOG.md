@@ -1247,6 +1247,17 @@ brackets are GitHub issues.
   up one of several works whose retries had come due at the same time. In
   each case it now starts normally and preparation carries on. An install
   that already stops this way is not repaired by this build (#2444).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after the host clock is set back during preparation, a
+  rescan or Scan now in the second a book's failure is recorded, saving Book
+  matching around a failed book, or a book going stale while Scan now waits.
+  Installs stopped by the same-second case or an ended run's unfinished book
+  now open; others are not repaired (#2479-#2482, #2434).
+- Saving Book matching while a library is being prepared is no longer refused
+  with the error "review preparation persistence failed" after one of the
+  library's books failed and a later scan in the same run no longer found
+  that book because it had been removed from the library. The save was lost
+  before and is now kept. The app still started normally afterwards (#2505).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
@@ -1254,6 +1265,13 @@ brackets are GitHub issues.
   now on a finished library with a failed book while another library is
   still being prepared, or after a library's preparation finishes or is
   queued again by Resume in the same second as its previous finish (#2417).
+- Three more cases no longer leave Mechanical Librarian stopping at every
+  start with `first boot state is unavailable`, which also kept you from
+  opening Settings. Each needed Mechanical Librarian to stop running while
+  preparation was still running. One was activating or retrying a policy.
+  Another was a source's retry bringing back a new search result. The
+  third was a Preview mode result for a work that had changed since. In
+  each case it now starts normally and preparation carries on (#2445).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1636,6 +1654,9 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- Removing a library added during a pause, once the rest of the run has
+  finished, no longer leaves the app reporting its database as unavailable or
+  incompatible at the next start. Preparation shows the run finished (#2502).
 - A scheduled scan that comes due while the database is busy with another
   task, such as opening the Activity page on a library with a very long
   history right after the app starts, is tried again a moment later.
@@ -1645,6 +1666,9 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- Preparation no longer stops until a restart if another task holds the
+  database just as it starts. It tries again about a second later to recover
+  interrupted work and take in libraries added during a pause (#2466).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
