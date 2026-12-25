@@ -2569,14 +2569,22 @@ class ReviewPreparationSupervisor:
             self._next_schedule_at = next_schedule_at
 
     def _run(self, lane: int) -> None:
+        self._admission.wait()
+        admission = self._pipeline._operation_admission
+        with (
+            nullcontext(not self._stop.is_set())
+            if admission is None
+            else admission.workers("preparation", self, self._stop.is_set)
+        ) as admitted:
+            if admitted:
+                self._work(lane)
+
+    def _work(self, lane: int) -> None:
         with (
             nullcontext()
             if self._pipeline._operation_admission is None
             else self._pipeline._operation_admission.classify("background")
         ):
-            self._admission.wait()
-            if self._stop.is_set():
-                return
             if self._dormant_start:
                 with self._startup_lock:
                     if self._dormant_start:

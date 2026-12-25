@@ -2553,14 +2553,21 @@ class ContinuousGuardedApplication:
         return results
 
     def _run(self) -> None:
+        self._admission.wait()
+        with (
+            nullcontext(not self._stop.is_set())
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as admitted:
+            if admitted:
+                self._work()
+
+    def _work(self) -> None:
         with (
             nullcontext()
             if self._operation_admission is None
             else self._operation_admission.classify("background")
         ):
-            self._admission.wait()
-            if self._stop.is_set():
-                return
             if self._dormant_start:
                 self._dormant_start = False
                 try:

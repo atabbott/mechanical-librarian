@@ -770,6 +770,9 @@ class ReviewApplication:
         self._browse = browse
         self._browse_observation = browse_observation
         self._admission = admission or OperationAdmission()
+        # Draining ends the files still being produced. Reads already accepted
+        # are answered until the application stops (#2627).
+        self._browse_draining = False
         self._browse_closed = False
         self._browse_lifetime = Condition()
         self._active_browses = 0
@@ -1375,6 +1378,12 @@ class ReviewApplication:
                 )
             )
             raise ReviewApplicationError(code) from error
+        except CoverConsiderationError as error:
+            # Another save published its cover rules after this one read them,
+            # so its revision is out of date too (#2628).
+            raise ReviewApplicationError(
+                "settings_stale" if error.code == "stale" else "settings_unavailable"
+            ) from error
         except Exception as error:
             raise ReviewApplicationError("settings_unavailable") from error
 
@@ -1461,7 +1470,7 @@ class ReviewApplication:
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
         with self._browse_lifetime:
-            self._browse_closed = True
+            self._browse_draining = True
         self._updates.close()
         if isinstance(self._field_application, ContinuousGuardedApplication):
             self._field_application.close_admission()
@@ -1479,7 +1488,7 @@ class ReviewApplication:
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
         with self._browse_lifetime:
-            self._browse_closed = True
+            self._browse_draining = self._browse_closed = True
         # Every shutdown step below must be attempted even after an earlier one
         # fails, or a background lane keeps running past the point the owner
         # asked it to stop. The five collectors are broad because the steps are
@@ -2191,7 +2200,7 @@ class ReviewApplication:
         or nobody has read for a minute, whatever the response does.
         """
         with self._browse_lifetime:
-            if self._browse_closed:
+            if self._browse_draining:
                 raise ReviewApplicationError("unavailable")
             self._active_browses += 1
 
@@ -2210,7 +2219,7 @@ class ReviewApplication:
             if reader is None:
                 raise ReviewApplicationError("unavailable")
             stream = reader.activity_write_plan_file(
-                format, lambda: self._browse_closed, labels
+                format, lambda: self._browse_draining, labels
             )
         except BaseException:
             release()

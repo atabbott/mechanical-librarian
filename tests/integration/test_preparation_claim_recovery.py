@@ -920,6 +920,86 @@ def test_actual_supervisor_startup_failure_latches_closed_admission(
         supervisor.stop()
 
 
+@pytest.mark.parametrize("sources_changed", (False, True), ids=["same", "changed"])
+def test_a_settings_save_leaves_a_book_to_the_worker_still_reading_it(
+    root: SQLiteMetadataReportRepository, tmp_path: Path, sources_changed: bool
+) -> None:
+    """The next runtime recovers only once the previous one's lanes have ended,
+    so the book keeps its one attempt (#2626) and one claim (#2632)."""
+    import threading
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    admission = OperationAdmission()
+    reading, release, recovered, advanced = (threading.Event() for _ in range(4))
+    claims: list[tuple[str, PipelineAction]] = []
+
+    def supervisor(name: str, producer: str) -> ReviewPreparationSupervisor:
+        pipeline = _pipeline(root, path, admission=admission)
+        pipeline._libraries = {("primary", "fiction"): ("lib-1", producer)}
+        pipeline._observation_repository_factory = lambda: open_repository(
+            path, authority=root.authority, cross_thread=True, admission=admission
+        )
+        original, recover = pipeline._extract, pipeline.recover
+
+        def extract(repository, action: PipelineAction, claim_next: bool):
+            claims.append((name, action))
+            if name == "previous":
+                reading.set()
+                assert release.wait(5)
+            else:
+                advanced.set()
+            return original(repository, action, claim_next)
+
+        def providers(*_: object) -> tuple[()]:
+            if name == "next":
+                advanced.set()
+            return ()
+
+        def recovering() -> None:
+            recover()
+            if name == "next":
+                recovered.set()
+
+        pipeline._extract = extract
+        pipeline._providers = providers
+        pipeline._discover = lambda *_: (1, "a" * 64, (_catalogue_entry(),))
+        pipeline.recover = recovering  # type: ignore[method-assign]
+        return ReviewPreparationSupervisor(pipeline)
+
+    def work() -> tuple[object, ...]:
+        row = root._connection.execute(
+            "SELECT stage,state,attempt FROM review_preparation_work"
+        ).fetchone()
+        return cast("tuple[object, ...]", row)
+
+    previous = supervisor("previous", _PRODUCER)
+    following = supervisor("next", "b" * 64 if sources_changed else _PRODUCER)
+    try:
+        previous.start()
+        assert reading.wait(5)
+        following.start_dormant()
+        previous.suspend_admission()
+        following.admit()
+        previous.begin_drain()
+        assert not recovered.wait(0.3)
+        assert work() == ("extraction", "running", 1)
+        release.set()
+        assert recovered.wait(5)
+        assert advanced.wait(5)
+        assert not previous.recovery_required and not following.recovery_required
+        assert [name for name, _ in claims] == (
+            ["previous", "next"] if sources_changed else ["previous"]
+        )
+    finally:
+        release.set()
+        previous.stop()
+        following.stop()
+
+
 def test_actual_supervisor_timeout_retains_exact_active_claim_before_close(
     root: SQLiteMetadataReportRepository, tmp_path: Path
 ) -> None:

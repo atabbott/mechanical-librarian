@@ -1656,6 +1656,19 @@ brackets are GitHub issues.
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
+- Saving Settings while books are being prepared no longer uses up the attempts
+  of the book being read. The server that takes over now waits for the one it
+  replaces to finish the step it is on. Before, three saves in a row could show
+  that book as failed for an hour (#2626), and a save that changed a library's
+  sources could stop preparation until a restart (#2632).
+- Saving Settings while a change is being written to Audiobookshelf no longer
+  sends that change twice. In a rare order, the second copy could put an older
+  value back over a newer choice (#2633).
+- Library and Attention no longer fail to load when they are opened just as a
+  Settings save takes effect (#2627).
+- A Settings save overtaken by one from another tab is now refused as out of
+  date, as any other stale save is, and your edits stay on the page. In one
+  order it was reported as a server fault and the edits were lost (#2628).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
