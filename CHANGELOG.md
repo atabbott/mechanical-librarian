@@ -1970,8 +1970,8 @@ brackets are GitHub issues.
   only the counts it states, and opening Library no longer discards the count
   kept from the last time. After any other saved change it still counts again
   (#2517).
-- A library title stored with separate accent characters, or with a doubled
-  space, no longer stops that book's report when a source answers with
+- **Derived regeneration required.** A library title stored with separate
+  accent characters, or with a doubled space, no longer stops that book's report when a source answers with
   several recordings of it (#2636). A stray space or line end around a value
   from a source no longer discards the value, so it can support or dispute
   what is written (#2637).
