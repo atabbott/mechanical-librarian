@@ -4,14 +4,14 @@ An automatic field decision carries the qualification manifest current when
 it was recorded. A later version that changes that option's qualification
 makes the manifest stale: the decision can no longer authorize a write, so
 granting consent would not apply it. Activity counts those per library beside
-Awaiting permission, and leaves them out of it. The scheduler steps over one
+Waiting for permission, and leaves them out of it. The scheduler steps over one
 instead of stopping every decision behind it, and granting consent with one
 pending still works.
 
 These drive the real preparation harness of `tests/support/prepared_library.py`.
 An upgrade that changes the manifest is stood in for by changing the current
 manifest of the decision's option after it was recorded, which is the only
-input `qualification_manifest_is_current` reads. Activity's ledger still
+input `qualification_manifest_is_current` reads. Activity's Events still
 shows the decision, read afresh after a restart: it is history, parsed
 without asking whether it could still authorize a write.
 """
@@ -167,7 +167,7 @@ def test_activity_counts_them_beside_awaiting_permission(
     assert consent["configured_libraries"] == after["configured_libraries"]
 
     # Each destination counts what its permission would carry, so the offer's
-    # prepared changes agree with Awaiting permission.
+    # prepared changes agree with Waiting for permission.
     def destination_prepared(activity: dict[str, object]) -> dict[str, int]:
         return {
             str(destination["destination"]): int(cast(int, destination["prepared"]))

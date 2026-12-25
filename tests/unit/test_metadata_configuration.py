@@ -1365,7 +1365,7 @@ def test_malformed_target_authorities_are_rejected_before_client_creation(
         target_client_token,
     )
 
-    with pytest.raises(CredentialError, match="target endpoint is invalid"):
+    with pytest.raises(CredentialError, match="^target endpoint is invalid$"):
         target_client_token(origin, "synthetic-token", 5)
 
 

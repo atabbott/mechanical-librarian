@@ -8,7 +8,9 @@ These seams cross this aggregate's boundary, and each is resolved differently:
 
 - `_restart_metadata_policy_work` writes only `review_preparation_work`, so it
   belongs to review preparation and is injected as one narrow typed callable
-  rather than moved here.
+  rather than moved here. Preparation follows the restarted works once per
+  activation or retry, through `follow_requeued_works`, so an open run never
+  shows one complete over queued work (#2445).
 - `activate_metadata_policy` writes `current_review_case_lineages`,
   `review_case_transitions` and `review_preparation_scans` inside its own
   transaction. Those writes travel with it until the aggregates that own those
@@ -48,6 +50,9 @@ from collections.abc import Callable
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    follow_requeued_works,
+)
 from mechanical_librarian.adapters.persistence.proposal_sets import (
     _validate_proposal_row,
 )
@@ -281,6 +286,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("shadow posture persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def activate_qualified_automatic(self, updated_at: int) -> str:
@@ -344,6 +352,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("automatic posture persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def create_metadata_policy_draft(self, document: str) -> str:
@@ -391,6 +402,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("metadata policy draft is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def get_metadata_policy_draft(self, policy_id: str) -> str:
@@ -513,7 +527,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             result = PolicyPreviewCapture(profile, row[0], tuple(captured))
             transaction.commit()
             return result
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -755,6 +769,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "active metadata policy resolution is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def activate_metadata_policy(
@@ -961,6 +978,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 raise PolicyContentionError(
                     "stale", "metadata policy activation is stale"
                 )
+            self._follow_transition_works(transition_id, activated_at)
             self._refresh_metadata_policy_transition(transition_id, activated_at)
             result = self.metadata_policy_transition()
             if result is None or result.transition_id != transition_id:
@@ -981,6 +999,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "metadata policy activation is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _retire_for_policy_transition(
         self,
@@ -1108,6 +1129,21 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 failure,
                 activated_at,
             ),
+        )
+
+    def _follow_transition_works(self, transition_id: str, updated_at: int) -> None:
+        """Keep Preparation true for the works this transition restarted."""
+        follow_requeued_works(
+            self._connection,
+            tuple(
+                cast(str, row[0])
+                for row in self._connection.execute(
+                    "SELECT work_id FROM metadata_policy_transition_items "
+                    "WHERE transition_id=? AND work_id IS NOT NULL",
+                    (transition_id,),
+                ).fetchall()
+            ),
+            updated_at,
         )
 
     def _refresh_metadata_policy_transition(
@@ -1244,6 +1280,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                     (retried_at, retried_at, work_id),
                 )
                 self._connection.execute(_REOPEN_LATEST_SCAN_SQL, (retried_at, work_id))
+            self._follow_transition_works(transition_id, retried_at)
             self._refresh_metadata_policy_transition(transition_id, retried_at)
             result = self.metadata_policy_transition()
             if result is None or result.transition_id != transition_id:
@@ -1257,6 +1294,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "metadata policy transition is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def acknowledge_metadata_policy_transition(
@@ -1285,6 +1325,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError(
                 "metadata policy transition is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def current_unapplied_count(self, library: str) -> int:
@@ -1358,12 +1401,12 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 raise MetadataReportError("policy preview is unavailable")
             transaction.commit()
             return total_row[0], pairs
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (sqlite3.Error, TypeError, ValueError) as error:
             transaction.rollback()
             raise MetadataReportError("policy preview is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _policy_destinations_for(
         self, report: MetadataReport, proposal: ProposalSet

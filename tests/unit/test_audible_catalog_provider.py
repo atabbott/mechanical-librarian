@@ -343,6 +343,89 @@ def test_a_lookup_walks_the_marketplace_order_and_names_the_one_that_resolved() 
     assert marketplace[0].value in AUDIOBOOK_MARKETPLACES
 
 
+def _unlisted(asin: str = _ASIN, **stated: Any) -> httpx.Response:
+    """What a marketplace answers for a product it does not sell."""
+    return _json(
+        {
+            "product": {
+                "asin": asin,
+                "asset_details": [],
+                "is_vvab": False,
+                **stated,
+            },
+            "response_groups": ["always-returned"],
+        }
+    )
+
+
+def test_a_product_naming_only_its_asin_advances_the_marketplace_walk() -> None:
+    seen, handle = _recorder(
+        {AUDIBLE_CATALOG_URLS["de"]: _json(payload("audible_lookup"))},
+        default=_unlisted(),
+    )
+    result = _provider(handle, marketplaces=("us", "uk", "de")).observe(asin_plan())
+    (candidate,) = result.observation.candidates
+
+    assert ProviderStatus.CANDIDATES is result.observation.status
+    assert [AUDIBLE_MARKETPLACE_HOSTS[code] for code in ("us", "uk", "de")] == [
+        url.host for url in seen
+    ]
+    assert ("Ember Tide Protocol",) == tuple(
+        claim.value for claim in _claims(candidate, ClaimKind.TITLE)
+    )
+    assert ("de",) == tuple(
+        value.value
+        for value in _evidence(candidate, ProviderEvidenceKind.ASIN_MARKETPLACE)
+    )
+    assert [True] == [value.url is not None for value in result.cover_descriptors]
+
+
+def test_a_product_no_marketplace_sells_is_a_no_match() -> None:
+    seen, handle = _recorder(default=_unlisted())
+    result = _provider(handle, marketplaces=("us", "uk")).observe(asin_plan())
+
+    assert ProviderStatus.NO_MATCH is result.observation.status
+    assert 2 == len(seen)
+    assert () == result.observation.candidates
+    assert () == result.cover_descriptors
+
+
+@pytest.mark.parametrize(
+    "stated",
+    (
+        {"title": "Ember Tide Protocol"},
+        {"authors": [{"name": "Corin Halloway"}]},
+        {"runtime_length_min": 971},
+    ),
+    ids=("title", "authors", "runtime"),
+)
+def test_a_product_stating_anything_that_identifies_it_ends_the_walk(
+    stated: dict[str, Any],
+) -> None:
+    seen, handle = _recorder(default=_unlisted(**stated))
+    observation = (
+        _provider(handle, marketplaces=("us", "uk")).observe(asin_plan()).observation
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert 1 == len(seen)
+
+
+def test_a_failure_after_an_unlisted_product_ends_the_lane() -> None:
+    seen, handle = _recorder(
+        {AUDIBLE_CATALOG_URLS["uk"]: _json({"message": "no"}, 401)},
+        default=_unlisted(),
+    )
+    observation = (
+        _provider(handle, marketplaces=("us", "uk", "de"))
+        .observe(asin_plan())
+        .observation
+    )
+
+    assert ProviderStatus.AUTHENTICATION is observation.status
+    assert 2 == len(seen)
+
+
 def test_an_asin_absent_from_every_marketplace_is_a_no_match() -> None:
     seen, handle = _recorder(default=_json({"message": "not found"}, 404))
     observation = (
@@ -3182,16 +3265,19 @@ def test_a_vetoed_own_product_found_again_by_the_search_merges() -> None:
     _own_asin_report(observation, _ASIN)
 
 
-def test_an_own_asin_no_marketplace_carries_is_searched() -> None:
+@pytest.mark.parametrize(
+    "absent",
+    (_json({"message": "no"}, 404), _unlisted(_WRONG_ASIN)),
+    ids=("not_found", "unlisted"),
+)
+def test_an_own_asin_no_marketplace_carries_is_searched(
+    absent: httpx.Response,
+) -> None:
     plan = _own_asin_plan(_WRONG_ASIN)
     seen, handle = _recorder(
         {
-            AUDIBLE_CATALOG_URLS["us"] + "/" + _WRONG_ASIN: _json(
-                {"message": "no"}, 404
-            ),
-            AUDIBLE_CATALOG_URLS["uk"] + "/" + _WRONG_ASIN: _json(
-                {"message": "no"}, 404
-            ),
+            AUDIBLE_CATALOG_URLS["us"] + "/" + _WRONG_ASIN: absent,
+            AUDIBLE_CATALOG_URLS["uk"] + "/" + _WRONG_ASIN: absent,
         },
         default=_json(_search_page(0)),
     )

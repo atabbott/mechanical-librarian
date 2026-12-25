@@ -77,6 +77,21 @@ def sqlite_busy(error: sqlite3.Error) -> bool:
     return type(code) is int and code & 0xFF in (5, 6)
 
 
+def released_plain_busy(error: BaseException, scope: TransactionScope) -> bool:
+    """Whether a failure is plain ``SQLITE_BUSY`` after a proven release.
+
+    Only a scope that no longer owns a transaction, on a connection outside
+    any, leaves the database exactly as it was. Any other code, an extended
+    busy code, or a release that cannot be read is not (#2463, #2466).
+    """
+    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+        return False
+    try:
+        return not scope.started and not scope._connection.in_transaction
+    except sqlite3.Error:
+        return False
+
+
 def _deny_sqlite(*_args: object) -> int:
     return sqlite3.SQLITE_DENY
 

@@ -462,7 +462,7 @@ describe('consent outlives a suspension (#1286 B1)', () => {
     }
     // Both fiction and research hold permission; only fiction still writes.
     expect(writesOffSentence(data, ['fiction', 'research'], (name) => name)).toBe(
-      'Writes are enabled for fiction. history needs permission. Writes to research are held.',
+      'Writes are on for fiction. history needs permission. Writes to research are held.',
     )
     // With no library writing, writes are off and the held one is named (#1286 L2).
     expect(writesOffSentence(data, ['research'], (name) => name)).toBe(
@@ -480,8 +480,6 @@ describe('consent outlives a suspension (#1286 B1)', () => {
       configured_libraries: [fiction.configured],
     }
     // The waiting field is said by the line under this sentence (#1765).
-    expect(writesOffSentence(data, ['fiction'], (name) => name)).toBe(
-      'Writes are enabled for fiction.',
-    )
+    expect(writesOffSentence(data, ['fiction'], (name) => name)).toBe('Writes are on for fiction.')
   })
 })

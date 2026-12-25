@@ -26,12 +26,15 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import (
     COVER_PAGE_SIZE,
+    COVER_VIEWS,
     REVIEW_COVER_CALIBRATION_SCHEMA,
     REVIEW_COVERS_SCHEMA,
     CalibrationRow,
     CoverRow,
+    CoverView,
     _cover_binding,
     cover_calibration,
     cover_page,
@@ -465,7 +468,7 @@ def test_an_unreadable_current_cover_with_a_candidate_is_suggested(
     ) as library:
         decide = _page(library.repository, "decide", None)
         kept = _page(library.repository, "kept", None)
-        # A suggestion is To decide, never Library's Needs attention (#1363, S9).
+        # A suggestion is To decide, never Library's Needs you (#1363, S9).
         assert (
             library.repository.read_review_library(
                 None, 25, 0, "needs_attention"
@@ -769,6 +772,141 @@ def test_switched_reads_back_newest_first_and_counts_the_works_before(
     assert (second.before, second.matched) == (2, 5)
     assert back.rows == first.rows
     assert back.before == 0
+
+
+def test_switched_counts_the_works_before_every_page_of_replaced_covers(
+    tmp_path: Path,
+) -> None:
+    """Every page of replaced covers and fills knows how many come before it,
+    read forward, read back and past the end (#2493)."""
+    items = tuple(f"item-{index}" for index in range(1, 9))
+    with _library(tmp_path, items) as library:
+        original = _abs_digest(library.report)
+        # Item 8 stays kept, so a count that is not the tab's own shows. Items
+        # 3 to 5 were verified in one second: their listing sequence orders
+        # them, and the fill, which has none, comes last.
+        for index, at, sequence in (
+            (1, 100, 1),
+            (2, 200, 2),
+            (3, 300, None),
+            (4, 300, 3),
+            (5, 300, 4),
+            (6, 400, 5),
+            (7, 500, 6),
+        ):
+            _switch(
+                library,
+                f"item-{index}",
+                plan=str(index),
+                at=at,
+                original=None if sequence is None else original,
+                sequence=sequence,
+            )
+        named = {case: item for item, case in library.cases.items()}
+        store = library.repository
+
+        def read(**anchor: Any) -> tuple[list[str], int, int]:
+            page = store.read_review_covers(
+                "switched", 2, anchor.pop("after", None), **anchor
+            )
+            return (
+                [named[row.review_case_id] for row in page.rows],
+                page.before,
+                page.matched,
+            )
+
+        keys = [row.key for row in store.read_review_covers("switched", 25, None).rows]
+        assert read() == (["item-7", "item-6"], 0, 7)
+        assert read(after=keys[1]) == (["item-5", "item-4"], 2, 7)
+        assert read(after=keys[3]) == (["item-3", "item-2"], 4, 7)
+        assert read(after=keys[5]) == (["item-1"], 6, 7)
+        assert read(after=keys[6]) == ([], 7, 7)
+        assert read(before=keys[6]) == (["item-3", "item-2"], 4, 7)
+        assert read(before=keys[4]) == (["item-5", "item-4"], 2, 7)
+        assert read(before=keys[1]) == (["item-7"], 0, 7)
+        assert read(before=keys[0]) == ([], 0, 7)
+
+
+@pytest.mark.parametrize("view", COVER_VIEWS)
+def test_one_read_builds_the_works_once(tmp_path: Path, view: CoverView) -> None:
+    """The page, the tab counts and Show's options share one pass over the
+    current works, whose cost grows with the library (#2493)."""
+    with _library(tmp_path, ("item-1", "item-2")) as library:
+        _switch(library, "item-1", plan="1", at=100, original=None)
+        connection = library.repository._connection
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            library.repository.read_review_covers(view, 1, None)
+        finally:
+            connection.set_trace_callback(None)
+        reads = [text for text in statements if "current_review_packages" in text]
+        plan = [
+            detail
+            for statement in reads
+            for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + statement)
+        ]
+        # Each place a statement reads a table from opens it again, whatever
+        # alias it gives the table.
+        stored = {
+            root: (table, name)
+            for root, table, name in connection.execute(
+                "SELECT rootpage,tbl_name,name FROM sqlite_schema WHERE rootpage>0"
+            )
+        }
+        opened = [
+            stored.get(root, ("", ""))
+            for statement in reads
+            for _, code, _, root, *_ in connection.execute("EXPLAIN " + statement)
+            if code == "OpenRead"
+        ]
+    works = [name for table, name in opened if table == "current_review_packages"]
+    assert works == ["current_review_packages"]
+    assert opened.count(("cover_taste_verdicts",) * 2) == 1
+    # Of all the stored writes, only the covers' rows are read.
+    assert [detail for detail in plan if detail.startswith("SCAN effect")] == [
+        "SCAN effect USING INDEX field_effects_target"
+    ]
+
+
+def test_a_damaged_write_or_report_off_the_page_still_refuses_switched(
+    tmp_path: Path,
+) -> None:
+    """Reading less never hides damage: a cover write of a work no longer
+    listed, or the report of a switch on another page, refuses the read."""
+    with _library(tmp_path, ("item-1", "item-2")) as library:
+        for index in (1, 2):
+            _switch(
+                library,
+                f"item-{index}",
+                plan=str(index),
+                at=100 * index,
+                original=str(index) * 64,
+                sequence=index,
+                reason="below_floor" if index == 2 else "wrong_shape",
+            )
+        store = library.repository
+        connection = store._connection
+        assert len(store.read_review_covers("switched", 1, None).rows) == 1
+
+        # The older switch's report, which only Show's options read.
+        connection.execute("DROP TRIGGER metadata_reports_no_update")
+        damage = "UPDATE metadata_reports SET document=? WHERE item_id='item-1'"
+        connection.execute(damage, ("{damaged",))
+        with pytest.raises(MetadataReportError):
+            store.read_review_covers("switched", 1, None)
+        connection.execute(damage, (library.report.to_json(),))
+        assert len(store.read_review_covers("switched", 1, None).rows) == 1
+
+        # The write's own index reads its document, so it is dropped first.
+        connection.execute("DROP INDEX field_effects_companion_decision")
+        connection.execute(
+            "UPDATE field_effects SET work_id='gone',document='{damaged' "
+            "WHERE work_id='item-1'"
+        )
+        for view in COVER_VIEWS:
+            with pytest.raises(MetadataReportError):
+                store.read_review_covers(view, 1, None)
 
 
 def test_show_keeps_the_switches_of_one_reason_over_every_page(

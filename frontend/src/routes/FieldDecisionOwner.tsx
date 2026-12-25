@@ -39,7 +39,7 @@ const quotedValue = (value: { kind: string; value: unknown } | null | undefined)
   value && !isClear(value) ? `“${displayValue(value.value)}”` : 'nothing'
 const withdrawCopy = {
   in_progress:
-    'This decision is being written to your library. You can change it once the write finishes.',
+    'This choice is being written to your library. You can change it once the write finishes.',
   written: writtenRefusal,
 } as const
 

@@ -46,7 +46,7 @@ import {
   onOffWord,
   providerLabel,
   readNumber,
-  rebase,
+  rebaseSettings,
   same,
   sectionLabel,
   sectionOf,
@@ -355,7 +355,7 @@ export default function SettingsPage() {
     return (
       <section className="settings-state" data-route-focus tabIndex={-1}>
         <h1>Settings could not be loaded</h1>
-        <p role="alert">If trying again does not help, restart the Mechanical Librarian service.</p>
+        <p role="alert">If trying again does not help, restart Mechanical Librarian.</p>
         <button type="button" onClick={() => void query.refetch()}>
           Try again
         </button>
@@ -481,7 +481,7 @@ const SettingsEditor = ({
   // Newer saved values (another tab, or the separate Policy description save)
   // are merged under the draft instead of replacing it.
   if (view.document.revision !== base.revision) {
-    const [merged, count] = rebase(base, draft, view.document)
+    const [merged, count] = rebaseSettings(base, draft, view.document)
     const kept = !same(draft, base)
     // A pending secret follows the key's newer presence: a value becomes a set
     // or a replacement to match, and a clear of an absent key is dropped.
@@ -495,7 +495,7 @@ const SettingsEditor = ({
       }),
     )
     setBase(clone(view.document))
-    setDraft(clone(merged as Document))
+    setDraft(merged)
     setSecrets(pending)
     setConflicts(count)
     setStatus(kept || Object.keys(pending).length ? 'rebased' : 'idle')
@@ -719,8 +719,8 @@ const SettingsEditor = ({
       </p>
       {locked ? (
         <section className="settings-file-banner" role="status">
-          <strong>Managed by /data/config.json</strong>
-          <p>To change a locked value, edit the file and restart the service.</p>
+          <strong>Set in /data/config.json</strong>
+          <p>To change a locked value, edit the file and restart Mechanical Librarian.</p>
         </section>
       ) : null}
       {settled ? (
@@ -880,7 +880,7 @@ const SettingsEditor = ({
                           {...recordRow(`provider.${provider.name}.cover_enabled`)}
                           group
                           title="Cover evidence"
-                          description="Adds this source’s cover image to the covers considered for each book."
+                          description="Adds this source’s cover image to the covers considered for each work."
                         >
                           {locked ? (
                             <strong>{onOffWord(provider.cover_enabled)}</strong>

@@ -779,7 +779,7 @@ def test_a_carried_answer_says_in_history_which_choice_it_kept() -> None:
 
 
 _RESUME_FAILED = (
-    "Resume automatic handling did not finish. The fresh checks ended with failures."
+    "Resume automatic handling did not finish. The new check ended with failures."
 )
 
 
