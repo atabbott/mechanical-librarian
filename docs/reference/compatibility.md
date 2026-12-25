@@ -44,10 +44,14 @@ the two parts and the command, and
 rule for everything else.
 
 - **Absent or exact.** Each store opens only when it is absent or at its exact
-  current schema. A kept-answer store also treats an empty `0600` file, which a
-  crash before its first commit leaves, as absent. An absent store is created
+  current schema. A kept-answer store and the session database also treat an
+  empty `0600` file, which a crash before the first commit leaves, as absent.
+  An absent store is created
   fresh; in store mode the application database is created only by first-run
-  setup, on an empty `/data` volume or one that holds only kept answers. An earlier
+  setup, on an empty `/data` volume or one that holds only kept answers. The
+  application database is made under a scratch name and moved into place once
+  complete, so a start stopped meanwhile leaves only a scratch file, which the
+  next start removes. An earlier
   or later schema, an extra object, altered SQL, an unknown vocabulary member
   or a failed integrity check is refused without touching the file;
   [Upgrades](../operations/upgrades.md#rebuilding-one-store) says which
@@ -187,7 +191,7 @@ discarded and written again, so it never needs a clean rebuild.
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v13`, `review-preparation-v3`, `review-case-detail-v20`,
+`review-library-v13`, `review-preparation-v3`, `review-case-detail-v21`,
 `review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v7`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
@@ -199,7 +203,7 @@ The container serves one React bundle. Its content-derived build identity must
 match the identity packaged with the application. A missing, extra, stale,
 corrupt or source-map-bearing bundle is not served; the page shows only an
 owner rebuild message. An open page must send the exact identity in the
-`x-ml-build-identity` header on every unsafe API request. A missing or
+`x-ml-build-identity` header on every unsafe `/api/v1` request except sign-in. A missing or
 different identity is refused before any change, so a page left open across an
 upgrade must be reloaded.
 

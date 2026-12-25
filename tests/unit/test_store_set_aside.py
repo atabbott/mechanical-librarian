@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
     SQLiteCoverDownloadStore,
     open_cover_download_store,
 )
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
@@ -748,6 +749,8 @@ def test_a_held_volume_lock_shows_in_use_and_moves_nothing(
 ) -> None:
     data = _volume(tmp_path)
     _build(data, "catalogue", "earlier")
+    # A database another process may still be making.
+    _own_file(data / _UNFINISHED)
     before = _snapshot(data)
     holder = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -1233,6 +1236,140 @@ def test_a_check_copy_left_by_the_catalogue_open_is_removed(tmp_path: Path) -> N
         "private",
     ]
     assert (elsewhere / "file").read_bytes() == b"x"
+
+
+_UNFINISHED = f".metadata-report-creation-{'0a' * 16}.sqlite"
+
+
+def _own_file(path: Path) -> None:
+    path.write_bytes(b"x")
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        (_UNFINISHED,),
+        (f"{_UNFINISHED}-journal",),
+        (_UNFINISHED, f"{_UNFINISHED}-journal"),
+    ],
+    ids=["database", "journal", "both"],
+)
+def test_what_a_stopped_database_creation_left_is_removed(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    data = _volume(tmp_path)
+    for name in names:
+        _own_file(data / name)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data) == ["private"]
+
+
+def _group_readable(path: Path) -> None:
+    _own_file(path)
+    path.chmod(0o640)
+
+
+def _read_only(path: Path) -> None:
+    _own_file(path)
+    path.chmod(0o400)
+
+
+def _symbolic_link(path: Path) -> None:
+    _own_file(path.parent / "private" / "file")
+    path.symlink_to(path.parent / "private" / "file")
+
+
+def _two_links(path: Path) -> None:
+    _own_file(path)
+    os.link(path, path.parent / "private" / "file")
+
+
+def _folder(path: Path) -> None:
+    path.mkdir(mode=0o600)
+
+
+def _pipe(path: Path) -> None:
+    os.mkfifo(path, 0o600)
+
+
+@pytest.mark.parametrize(
+    ("name", "make"),
+    [
+        (_UNFINISHED, _group_readable),
+        (_UNFINISHED, _read_only),
+        (_UNFINISHED, _symbolic_link),
+        (_UNFINISHED, _two_links),
+        (_UNFINISHED, _folder),
+        (_UNFINISHED, _pipe),
+        (f"{_UNFINISHED}-journal", _group_readable),
+        (_UNFINISHED.replace("0a", "0A"), _own_file),
+        (_UNFINISHED.replace("0a0a", "0a", 1), _own_file),
+        (f"{_UNFINISHED}-wal", _own_file),
+        (f"{_UNFINISHED}\n", _own_file),
+        (f"x{_UNFINISHED}", _own_file),
+        (_UNFINISHED.replace("creation", "binding"), _own_file),
+        (_UNFINISHED.replace("creation", "recovery"), _own_file),
+        ("application.sqlite3", _own_file),
+    ],
+)
+def test_any_other_file_a_database_creation_did_not_leave_stays(
+    tmp_path: Path, name: str, make: Callable[[Path], None]
+) -> None:
+    data = _volume(tmp_path)
+    make(data / name)
+    before = (data / name).lstat()
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    after = (data / name).lstat()
+    assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+    assert sorted(os.listdir(data)) == sorted([name, "private"])
+
+
+def test_an_unfinished_database_of_another_user_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _volume(tmp_path)
+    _own_file(data / _UNFINISHED)
+    monkeypatch.setattr(os, "geteuid", lambda: data.stat().st_uid + 1)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (data / _UNFINISHED).exists()
+
+
+def test_clearing_an_unfinished_database_leaves_the_real_one_unchanged(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    _own_file(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
+def test_the_second_name_a_stopped_move_left_on_the_real_one_is_removed(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    os.link(path, data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
+def test_a_second_name_of_another_file_stays_beside_the_real_one(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    _two_links(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert sorted(os.listdir(data)) == sorted([_UNFINISHED, path.name, "private"])
 
 
 def test_the_journal_applied_copy_decides_not_the_live_file(
