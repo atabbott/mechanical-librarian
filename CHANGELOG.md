@@ -520,6 +520,12 @@ brackets are GitHub issues.
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
 
+## 0.35.0 — Library health findings (in progress)
+
+- An audiobook's Media health, in Recorded evidence and on its case, names
+  each metadata file beside the audio that was not fully used, and says why
+  (#1795).
+
 ## 0.33.0 — First library (in progress)
 
 - **Clean rebuild required** only for an install whose setup was interrupted.
@@ -1018,6 +1024,44 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- In Covers, Switched's Show menu now narrows the whole list, not only the page
+  on screen, and lists every taste profile version and fault in the tab
+  (#2383).
+- Covers offers the 25 picks only once enough works have two different covers
+  to finish them. Until then Taste profile says how many works are needed and
+  To decide shows no entry (#2384).
+- A cover you chose that is not yet written was kept when its work was read
+  again and the same picture was offered, even if the cover in Audiobookshelf
+  had changed since, for example because you uploaded another there. Its
+  write then replaced the newer cover. The choice is now kept only while
+  Audiobookshelf still holds the cover you chose it over. Otherwise the cover
+  is asked again, in Attention and under To decide in Covers, with your
+  earlier choice, and nothing is written over the newer cover. After a
+  `regenerate-derived` run the app can tell a changed cover only by its file,
+  so a new picture saved under the same file name is still kept, which #2333
+  tracks (#2332).
+- A provider retry that got an answer is no longer recorded as a failure,
+  given up for good, because the other preparation lane was busy, a rescan was
+  still finding the library's items, or the service was stopping. Recovery
+  waits for that lane, or keeps the item and finishes it later without asking
+  the provider again (#2301).
+- iTunes Search and Hardcover are now paced inside their published limits:
+  iTunes starts at most one search every 3 seconds, and Hardcover requests
+  are spaced by the fields each one holds, counted against its 60 a minute.
+  An empty 403 from iTunes is Apple's rate limit, so the lookup now waits
+  and retries instead of stopping. An iTunes lookup that stopped this way
+  before the upgrade stays stopped: press **Retry now** once (#2300).
+- An automatic cover replacement keeps the original only while there is room
+  for it. A restore point's list names only the originals its copy can still
+  put back, and a released original it holds takes no room. Put back reaches
+  the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
+  removal that failed three times is tried again once a day (#1418).
+- A screen reader now hears a Library row's library and format, such as
+  "Household ebooks · Ebook (EPUB)", in the row's name, and its link label,
+  such as "Linked, preparing", as its description. The Activity filters are
+  announced as the group "Filter activity by type", and an open Evidence
+  control is named "Hide evidence for …" to match what it shows. Nothing on
+  screen changes (#2337).
 - A cover comparison that asked no reviewer (no AI model is connected, or the
   cover is an audiobook's) now reads "Manual cover comparison" in plain text,
   not "Visual review is unavailable." in a shaded box, and Activity no longer
@@ -1035,6 +1079,9 @@ brackets are GitHub issues.
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
   as Check key does (#2142).
+- A source that asks to wait longer than a minute is no longer asked again
+  within seconds. The request stops, and recovery waits as long as the source
+  asked, up to a day, before it tries that source again (#2432).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
@@ -1071,6 +1118,8 @@ brackets are GitHub issues.
   ids under From, To or Kept. It says what you did with the cover, for
   example that you chose a proposed cover, and the day of an earlier choice it
   was kept from (#2177).
+- A cover chosen or kept in a work's History now shows its picture beside the
+  entry (#2276).
 - On a wide window, a work's link pill no longer touches the Automatic
   count above it. "Linked on Hardcover" fits on one line wherever the title
   leaves room. The title keeps its width and no field moves (#2233).
@@ -1383,6 +1432,12 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
+- The image now carries compiled Python. The running container cannot keep
+  any, so until now the server at each start, the health check every 30
+  seconds and the reader started for each ebook, audiobook and cover compiled
+  everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
+  health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
+  0.2 s. The image is about 53 MB larger (#2324).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -1475,8 +1475,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 assert insets and all(inset == [11, 11, 0] for inset in insets), insets
                 # An open Evidence panel, the card's last part, keeps the same
                 # inset on three sides.
+                # Open, the control is named "Hide evidence for …".
                 evidence_toggle = comparison.get_by_role(
-                    "button", name=re.compile(r"^Evidence for ")
+                    "button", name=re.compile(r"^(Hide evidence|Evidence) for ")
                 ).first
                 evidence_toggle.click()
                 panel = comparison.locator(".cover-choice > .choice-evidence")

@@ -4413,9 +4413,37 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v19",
+            "const": "review-case-detail-v20",
             "title": "Schema Version",
             "type": "string"
+          },
+          "sidecars_set_aside": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "collection": "#/components/schemas/_SidecarSetAside",
+                  "initials_spelling": "#/components/schemas/_SidecarSetAside",
+                  "other_book": "#/components/schemas/_SidecarSetAside",
+                  "other_edition": "#/components/schemas/_SidecarSetAside",
+                  "other_file": "#/components/schemas/_SidecarSetAside",
+                  "shared_folder": "#/components/schemas/_SidecarSetAside",
+                  "sidecars_disagree": "#/components/schemas/_SidecarsDisagree",
+                  "target_record": "#/components/schemas/_SidecarSetAside"
+                },
+                "propertyName": "code"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/_SidecarSetAside"
+                },
+                {
+                  "$ref": "#/components/schemas/_SidecarsDisagree"
+                }
+              ]
+            },
+            "maxItems": 14,
+            "title": "Sidecars Set Aside",
+            "type": "array"
           },
           "target": {
             "$ref": "#/components/schemas/_TargetIdentity"
@@ -4436,6 +4464,7 @@
           "link_pending",
           "fields",
           "media_health",
+          "sidecars_set_aside",
           "review_case_id",
           "schema_version",
           "target",
@@ -5826,6 +5855,71 @@
         "title": "_CoverRuleReason",
         "type": "object"
       },
+      "_CoverShowOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/_CoverShowReason"
+            },
+            "maxItems": 8,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "versions": {
+            "items": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reasons",
+          "versions"
+        ],
+        "title": "_CoverShowOptions",
+        "type": "object"
+      },
+      "_CoverShowReason": {
+        "additionalProperties": false,
+        "properties": {
+          "media_kind": {
+            "enum": [
+              "epub",
+              "m4b",
+              "m4a",
+              "mp3",
+              "audio",
+              "unknown"
+            ],
+            "title": "Media Kind",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "title_names_other_work",
+              "current_contradicted",
+              "unreadable",
+              "wrong_shape",
+              "below_floor",
+              "edition_language",
+              "sharper_copy",
+              "edition_preference"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_kind",
+          "reason"
+        ],
+        "title": "_CoverShowReason",
+        "type": "object"
+      },
       "_CoverStage": {
         "additionalProperties": false,
         "properties": {
@@ -6446,9 +6540,19 @@
             "title": "Query"
           },
           "schema_version": {
-            "const": "review-covers-v4",
+            "const": "review-covers-v5",
             "title": "Schema Version",
             "type": "string"
+          },
+          "show_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_CoverShowOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "view": {
             "enum": [
@@ -6469,6 +6573,7 @@
           "previous_cursor",
           "query",
           "schema_version",
+          "show_options",
           "view"
         ],
         "title": "_CoversResponse",
@@ -8252,6 +8357,18 @@
             "title": "Occurred At",
             "type": "integer"
           },
+          "picture_url": {
+            "anyOf": [
+              {
+                "pattern": "^/api/v1/covers/history-choice\\?case=review_case_[0-9a-f]{64}&consideration=cover_consideration_[0-9a-f]{64}&decision=(human|automatic)_decision_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picture Url"
+          },
           "review_case_id": {
             "title": "Review Case Id",
             "type": "string"
@@ -8264,7 +8381,8 @@
           "decision_id",
           "kind",
           "occurred_at",
-          "review_case_id"
+          "review_case_id",
+          "picture_url"
         ],
         "title": "_HistoryCoverItem",
         "type": "object"
@@ -8878,7 +8996,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-history-v10",
+            "const": "review-case-history-v11",
             "title": "Schema Version",
             "type": "string"
           }
@@ -14195,9 +14313,37 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-report-detail-v7",
+            "const": "review-report-detail-v8",
             "title": "Schema Version",
             "type": "string"
+          },
+          "sidecars_set_aside": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "collection": "#/components/schemas/_SidecarSetAside",
+                  "initials_spelling": "#/components/schemas/_SidecarSetAside",
+                  "other_book": "#/components/schemas/_SidecarSetAside",
+                  "other_edition": "#/components/schemas/_SidecarSetAside",
+                  "other_file": "#/components/schemas/_SidecarSetAside",
+                  "shared_folder": "#/components/schemas/_SidecarSetAside",
+                  "sidecars_disagree": "#/components/schemas/_SidecarsDisagree",
+                  "target_record": "#/components/schemas/_SidecarSetAside"
+                },
+                "propertyName": "code"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/_SidecarSetAside"
+                },
+                {
+                  "$ref": "#/components/schemas/_SidecarsDisagree"
+                }
+              ]
+            },
+            "maxItems": 14,
+            "title": "Sidecars Set Aside",
+            "type": "array"
           },
           "title": {
             "maxLength": 1024,
@@ -14219,6 +14365,7 @@
           "library",
           "media_kind",
           "media_health",
+          "sidecars_set_aside",
           "provider_sources",
           "provider_evidence",
           "provider_evidence_truncated",
@@ -15435,6 +15582,89 @@
           "secrets"
         ],
         "title": "_SettingsWriteRequest",
+        "type": "object"
+      },
+      "_SidecarSetAside": {
+        "additionalProperties": false,
+        "description": "Files beside the audio set aside for one reason, named in Media health.\n\nThe codes are `AudioSidecarRefusal` but `sidecars_disagree`, transcribed\nfor the strict-mode reason `_MediaHealthObservation.kind` gives;\n`tests/unit/test_review_web_read_models.py` pins the two sets equal.",
+        "properties": {
+          "code": {
+            "enum": [
+              "target_record",
+              "shared_folder",
+              "other_file",
+              "other_book",
+              "initials_spelling",
+              "collection",
+              "other_edition"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "null"
+          },
+          "files": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "field",
+          "files"
+        ],
+        "title": "_SidecarSetAside",
+        "type": "object"
+      },
+      "_SidecarsDisagree": {
+        "additionalProperties": false,
+        "description": "Files that gave different values for one field, so none was taken.",
+        "properties": {
+          "code": {
+            "const": "sidecars_disagree",
+            "title": "Code",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "asin",
+              "contributor",
+              "series",
+              "series_sequence",
+              "performance_type",
+              "language",
+              "description"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "field",
+          "files"
+        ],
+        "title": "_SidecarsDisagree",
         "type": "object"
       },
       "_SubtitleFillQualification": {
@@ -17734,7 +17964,7 @@
     },
     "/api/v1/covers": {
       "get": {
-        "description": "Read-only: one page under a Covers tab, with each tab's count: 25\nworks, or 50 under All, with cursors to the pages either side.\n\n``q`` keeps the works whose title or an author holds it. With\n``cover``, the page holds only that book, wherever it falls in the\ntab, so a link opens it without reading the pages before it.",
+        "description": "Read-only: one page under a Covers tab, with each tab's count: 25\nworks, or 50 under All, with cursors to the pages either side.\n\n``q`` keeps the works whose title or an author holds it. Under\nSwitched only, ``show`` keeps the switches made under one taste\nprofile version (``taste-<n>``) or recording one reason. With\n``cover``, the page holds only that book, wherever it falls in the\ntab, so a link opens it without reading the pages before it.",
         "operationId": "covers_api_v1_covers_get",
         "parameters": [
           {
@@ -17802,6 +18032,23 @@
                 }
               ],
               "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "show",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Show"
             }
           }
         ],
@@ -17984,6 +18231,103 @@
           }
         ],
         "summary": "Earlier Cover Choice"
+      }
+    },
+    "/api/v1/covers/history-choice": {
+      "get": {
+        "description": "Read-only: the picture of the cover a History entry chose or kept.\n\nThe request names the case, comparison and decision of one entry. The\nserver serves the cover that decision chose or kept in that\ncomparison while the case is current; anything else is not found\n(#2276).",
+        "operationId": "history_cover_choice_api_v1_covers_history_choice_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "case",
+            "required": true,
+            "schema": {
+              "maxLength": 76,
+              "title": "Case",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "consideration",
+            "required": true,
+            "schema": {
+              "maxLength": 84,
+              "title": "Consideration",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decision",
+            "required": true,
+            "schema": {
+              "maxLength": 83,
+              "title": "Decision",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "History Cover Choice"
       }
     },
     "/api/v1/covers/replaced": {

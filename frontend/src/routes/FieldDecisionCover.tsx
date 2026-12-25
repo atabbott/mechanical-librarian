@@ -725,7 +725,7 @@ function CoverCard({
           className="choice-evidence-toggle"
           aria-controls={evidenceId}
           aria-expanded={open}
-          aria-label={`Evidence for ${label}`}
+          aria-label={`${open ? 'Hide evidence' : 'Evidence'} for ${label}`}
           onClick={() => revealEvidence(evidenceKey)}
         >
           {open ? 'Hide evidence' : 'Evidence'}
@@ -805,7 +805,9 @@ function UnavailableCurrentCard({
           className="choice-evidence-toggle"
           aria-controls="cover-evidence-current-unavailable"
           aria-expanded={expandedEvidence.has('cover:current-unavailable')}
-          aria-label="Evidence for Current cover"
+          aria-label={`${
+            expandedEvidence.has('cover:current-unavailable') ? 'Hide evidence' : 'Evidence'
+          } for Current cover`}
           onClick={() => revealEvidence('cover:current-unavailable')}
         >
           {expandedEvidence.has('cover:current-unavailable') ? 'Hide evidence' : 'Evidence'}

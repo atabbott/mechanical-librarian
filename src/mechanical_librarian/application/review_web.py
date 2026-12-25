@@ -42,6 +42,7 @@ from mechanical_librarian.domain.audio_health import (
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
     AudioInspectionField,
+    AudioSidecarRefusal,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     owner_band_recordings,
@@ -170,9 +171,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v18: a cover asked again names its earlier choice's picture URL (#2154).
 # v19: a case whose report was prepared before its current book link state
 # says so in `link_pending` (#2219).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v19"]
+# v20: Media health names the files beside the audio that were set aside, and
+# why, in `sidecars_set_aside` (#1795).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v20"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v19"
+    "review-case-detail-v20"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -193,9 +196,10 @@ REVIEW_ATTENTION_SCHEMA: Final[ReviewAttentionSchemaVersion] = "review-attention
 # v8: a description value's formatted copy, and advice as it is written (#2003);
 # v9: the question check's carried decision, `settled` or applied (ADR-0108).
 # v10: a carried owner answer names the day of the choice it kept (#2039).
-ReviewCaseHistorySchemaVersion = Literal["review-case-history-v10"]
+# v11: a cover choice's entry names its picture (#2276).
+ReviewCaseHistorySchemaVersion = Literal["review-case-history-v11"]
 REVIEW_CASE_HISTORY_SCHEMA: Final[ReviewCaseHistorySchemaVersion] = (
-    "review-case-history-v10"
+    "review-case-history-v11"
 )
 
 # One book link History event; v2: a file link's identifier, source and
@@ -210,9 +214,10 @@ OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
 ReviewLibrarySchemaVersion = Literal["review-library-v13"]
 REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
 
-ReviewReportDetailSchemaVersion = Literal["review-report-detail-v7"]
+# v8: the files beside the audio that were set aside, and why (#1795).
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v8"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
-    "review-report-detail-v7"
+    "review-report-detail-v8"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -819,9 +824,13 @@ class ReviewLibraryStore(Protocol):
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
 
@@ -1934,6 +1943,46 @@ def _cover_taste_suggestion(
     }
 
 
+def history_cover_choice(
+    candidates: Iterable[Mapping[str, object]],
+    kind: object,
+    outcome: object,
+    artifact_id: object,
+    automatic_reference: str | None,
+) -> str | None:
+    """The preview digest of the cover a History entry chose or kept, or None.
+
+    History and its picture route both ask this, so an entry names a picture
+    exactly when the route serves one (#2276). An owner accept shows the
+    candidate it chose, an owner keep the cover it kept, and an automatic
+    choice (`automatic_reference` set) the candidate its decision names.
+    Every other kind, a kind its decision disagrees with, no single match, a
+    candidate with no preview and a retained original show nothing.
+    """
+    if automatic_reference is not None:
+        matches = [
+            item
+            for item in candidates
+            if kind == "selected"
+            and item.get("reference") == automatic_reference
+            and item.get("artifact_id") == artifact_id
+        ]
+    elif kind == "selected" and outcome == "accept" and type(artifact_id) is str:
+        matches = [
+            item for item in candidates if item.get("artifact_id") == artifact_id
+        ]
+    elif kind == "kept_incumbent" and outcome == "keep_current":
+        matches = [item for item in candidates if item.get("incumbent") is True]
+    else:
+        return None
+    if len(matches) != 1 or matches[0].get("candidate_kind") == "retained":
+        return None
+    preview = matches[0].get("preview_sha256")
+    return (
+        preview if type(preview) is str and _PREVIEW_DIGEST.fullmatch(preview) else None
+    )
+
+
 class InspectCurrentReviewCase:
     def __init__(
         self,
@@ -2116,6 +2165,7 @@ class InspectCurrentReviewCase:
                 # it is derived from the same retained report the fields above
                 # were read from, never from a second source.
                 "media_health": _media_health(report),
+                "sidecars_set_aside": _sidecars_set_aside(report),
                 "recording_identity_basis": recording_identity_basis(report),
                 "recording_admission_basis": recording_admission_basis(report),
                 "audiobook_review_scope": audiobook_review_scope(report),
@@ -2717,6 +2767,9 @@ class InspectCurrentReviewCase:
             ],
         ] = {}
         decisions: dict[str, dict[str, object]] = {}
+        # Each cover decision's owner outcome, artifact and automatic
+        # candidate, which pick the picture its History entry shows (#2276).
+        cover_choices: dict[str, tuple[str | None, object, str | None]] = {}
         for document in snapshot.decision_documents:
             if (
                 json.loads(document).get("schema_version")
@@ -2730,9 +2783,15 @@ class InspectCurrentReviewCase:
                 destination = automatic["destination"]
                 assert type(decision_id) is str
                 decisions[decision_id] = automatic
-                if destination == "cover":
-                    continue
                 historical_decision = parse_automatic_authority(document)
+                if destination == "cover":
+                    if type(historical_decision) is CoverAutomaticDecision:
+                        cover_choices[decision_id] = (
+                            None,
+                            historical_decision.artifact_id,
+                            historical_decision.candidate_reference,
+                        )
+                    continue
                 if (
                     historical_decision.review_case_id != case.review_case_id
                     or historical_decision.report_id != case.report_id
@@ -2797,6 +2856,12 @@ class InspectCurrentReviewCase:
             except HumanDecisionError:
                 continue
             decisions[decision.decision_id] = _decision_projection(decision)
+            if decision.destination == "cover":
+                cover_choices[decision.decision_id] = (
+                    decision.outcome,
+                    (decision.selected_value or {}).get("value"),
+                    None,
+                )
         history_items = []
         for raw in snapshot.history:
             item = dict(raw)
@@ -2838,23 +2903,9 @@ class InspectCurrentReviewCase:
                 if selected_formatted is not None:
                     item["selected_formatted"] = selected_formatted
             history_items.append(item)
-        cover_history = []
-        for raw in snapshot.cover_history:
-            item = dict(raw)
-            consideration_document = item.pop("consideration_document", None)
-            if (
-                type(consideration_document) is not str
-                or self._cover_considerations is None
-            ):
-                raise ReviewWebError("history")
-            item["consideration"] = self._cover_considerations.project_historical(
-                consideration_document
-            )
-            decision_id = item.get("decision_id")
-            item["decision"] = (
-                decisions.get(decision_id) if type(decision_id) is str else None
-            )
-            cover_history.append(item)
+        cover_history = self._cover_history(
+            review_case_id, snapshot, decisions, cover_choices
+        )
         items = sorted(
             (*history_items, *cover_history),
             key=lambda item: int(cast(int, item.get("occurred_at", 0))),
@@ -2866,6 +2917,57 @@ class InspectCurrentReviewCase:
             "review_case_id": review_case_id,
             "schema_version": REVIEW_CASE_HISTORY_SCHEMA,
         }
+
+    def _cover_history(
+        self,
+        review_case_id: str,
+        snapshot: CurrentReviewCaseSnapshot,
+        decisions: Mapping[str, dict[str, object]],
+        cover_choices: Mapping[str, tuple[str | None, object, str | None]],
+    ) -> list[dict[str, object]]:
+        """History's cover comparison entries, each with its decision and the
+        picture of the cover it chose or kept, which the History route serves
+        by the same rule (#2276)."""
+        cover_history = []
+        for raw in snapshot.cover_history:
+            item = dict(raw)
+            consideration_document = item.pop("consideration_document", None)
+            if (
+                type(consideration_document) is not str
+                or self._cover_considerations is None
+            ):
+                raise ReviewWebError("history")
+            consideration = self._cover_considerations.project_historical(
+                consideration_document
+            )
+            item["consideration"] = consideration
+            decision_id = item.get("decision_id")
+            item["decision"] = (
+                decisions.get(decision_id) if type(decision_id) is str else None
+            )
+            choice = (
+                cover_choices.get(decision_id) if type(decision_id) is str else None
+            )
+            item["picture_url"] = (
+                "/api/v1/covers/history-choice?"
+                + urlencode(
+                    {
+                        "case": review_case_id,
+                        "consideration": item.get("consideration_id"),
+                        "decision": decision_id,
+                    }
+                )
+                if choice is not None
+                and history_cover_choice(
+                    cast("list[dict[str, object]]", consideration["candidates"]),
+                    item.get("kind"),
+                    *choice,
+                )
+                is not None
+                else None
+            )
+            cover_history.append(item)
+        return cover_history
 
 
 class RecordHumanDecision:
@@ -3637,6 +3739,32 @@ def _media_health(recorded: MetadataReport) -> list[dict[str, object]]:
     return [value.to_data() for value in derive_audio_health(recorded)]
 
 
+def _sidecars_set_aside(recorded: MetadataReport) -> list[dict[str, object]]:
+    """Name the files beside the audio that were set aside, and why (#1795).
+
+    Read from the report's sidecar manifest, beside `_media_health` on both
+    surfaces: one entry per refusal in declaration order, its files in
+    manifest (name) order, and one entry per disputed field, in field order,
+    for the files that disagreed on it.  What was echoed, read as shadow, or
+    found behind a byte-order mark withheld nothing the owner has to know.
+    """
+    sidecars = () if recorded.audio is None else recorded.audio.sidecars
+    entries: list[dict[str, object]] = []
+    for code in AudioSidecarRefusal:
+        if code is AudioSidecarRefusal.SIDECARS_DISAGREE:
+            for field in AudioInspectionField:
+                files = [entry.name for entry in sidecars if field in entry.disputed]
+                if files:
+                    entries.append(
+                        {"code": code.value, "field": field.value, "files": files}
+                    )
+            continue
+        files = [entry.name for entry in sidecars if code in entry.refusals]
+        if files:
+            entries.append({"code": code.value, "field": None, "files": files})
+    return entries
+
+
 def _report_detail(
     report: dict[str, object], recorded: MetadataReport
 ) -> dict[str, object]:
@@ -3721,6 +3849,7 @@ def _report_detail(
         # retains rather than persisted, so the section exists for every report
         # already published and nothing was rebuilt to obtain it.
         "media_health": _media_health(recorded),
+        "sidecars_set_aside": _sidecars_set_aside(recorded),
         "recording_identity_basis": recording_identity_basis(recorded),
         "recording_admission_basis": recording_admission_basis(recorded),
         "audiobook_review_scope": audiobook_review_scope(recorded),
