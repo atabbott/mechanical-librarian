@@ -224,7 +224,7 @@ derived version moves and no rebuild follows.
 
 ## Amendment: a spent daily quota holds its source (#2652, #2662)
 
-Status: proposed
+Status: accepted (accepted by the owner on 2026-12-25) (#2652)
 
 When Google Books or Hardcover answers that its daily quota is spent, nothing
 looks that source up until the quota renews: not preparation, recovery or an
