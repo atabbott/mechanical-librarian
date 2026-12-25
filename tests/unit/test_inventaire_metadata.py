@@ -33,6 +33,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     work_ladder_diagnostics,
 )
+from mechanical_librarian.domain.proposal_set import _series_from_claims
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
@@ -931,6 +932,88 @@ def test_optional_label_absence_preserves_work_search_evidence() -> None:
     assert provider_result.evidence.attempt_records is not None
     assert provider_result.evidence.attempt_records[-1].outcome == "terminal"
     assert observation.diagnostics == ()
+
+
+@pytest.mark.parametrize(
+    "named",
+    (("Q301", "Q302"), ("Q301",), ("Q302",), None),
+    ids=("both", "first", "second", "labels_refused"),
+)
+def test_a_work_in_two_series_never_gives_its_number_to_the_one_it_could_name(
+    named: tuple[str, ...] | None,
+) -> None:
+    """Inventaire states one number for the work, not one for each series, so
+    the number has no owner however many of the names resolve (#2530)."""
+    names = {"Q301": "Example World", "Q302": "Example Watch"}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        uris = request.url.params.get_list("uris")
+        if request.url.path == "/api/search":
+            return httpx.Response(
+                200,
+                json={"results": [{"id": "Q100", "type": "works", "uri": "wd:Q100"}]},
+            )
+        if uris == ["wd:Q100"]:
+            entities: dict[str, object] = {
+                "wd:Q100": {
+                    "uri": "wd:Q100",
+                    "labels": {"en": "Example Book"},
+                    "claims": {
+                        "wdt:P1476": ["Example Book"],
+                        "wdt:P50": ["wd:Q42"],
+                        "wdt:P179": ["wd:Q301", "wd:Q302"],
+                        "wdt:P1545": ["8"],
+                    },
+                }
+            }
+        elif named is None:
+            return httpx.Response(404, json={"status": 404})
+        else:
+            entities = {
+                f"wd:{key}": {
+                    "uri": f"wd:{key}",
+                    "labels": {"en": name},
+                    "claims": {},
+                }
+                for key, name in (("Q42", "Ada Example"), *names.items())
+                if key == "Q42" or key in named
+            }
+        return httpx.Response(200, json={"entities": entities, "redirects": {}})
+
+    observation = (
+        _provider(httpx.MockTransport(respond))
+        .observe(
+            MetadataLookup(
+                ProviderQueryKind.WORK,
+                (_isbn(),),
+                title="Example Book",
+                authors=("Ada Example",),
+            )
+        )
+        .observation
+    )
+
+    claims = observation.candidates[0].claims
+    series = tuple(claim for claim in claims if claim.kind is ClaimKind.SERIES)
+    assert [claim.value for claim in series] == [
+        names[key] if named and key in named else None for key in ("Q301", "Q302")
+    ]
+    # No number stands beside a name, where it would read as that series' own.
+    assert [
+        (claim.state, claim.value)
+        for claim in claims
+        if claim.kind is ClaimKind.SERIES_SEQUENCE
+    ] == [(FieldState.ABSENT, None)]
+    assert (
+        _series_from_claims(
+            tuple(
+                claim
+                for claim in claims
+                if claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
+            )
+        )
+        is None
+    )
 
 
 def test_mixed_label_keys_omit_only_the_dependent_claim(

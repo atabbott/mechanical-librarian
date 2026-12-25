@@ -21,6 +21,9 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
     SQLiteProviderResponseStore,
 )
 from mechanical_librarian.adapters.providers import response_reuse
+from mechanical_librarian.adapters.providers.audnexus_metadata import (
+    AudnexusMetadataProvider,
+)
 from mechanical_librarian.adapters.providers.google_books_metadata import (
     GoogleBooksMetadataProvider,
 )
@@ -56,6 +59,7 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderIncompleteCauseRecord,
 )
 from mechanical_librarian.domain.metadata_report import ProviderStatus
+from tests.support.audiobook_providers import asin_plan, payload
 from tests.support.google_books import (
     discovery_plan,
     identifier_first_plan,
@@ -625,6 +629,123 @@ def test_a_research_asks_live_and_replaces_the_held_answer(tmp_path: Path) -> No
     assert store._connection.execute(
         "SELECT count(*),max(fetched_at_us) FROM provider_responses"
     ).fetchone() == (1, old + 7 * 86_400 * 1_000_000)
+    store.close()
+
+
+def _gone(_: httpx.Request) -> httpx.Response:
+    return httpx.Response(404, headers={"content-type": "application/json"})
+
+
+def _too_large_to_hold(_: httpx.Request) -> httpx.Response:
+    return _json({"value": "x" * 200})(_)
+
+
+@pytest.mark.parametrize("outcome", ("gone", "refused", "retried", "too_large"))
+def test_a_research_that_keeps_no_answer_removes_the_held_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """The next ordinary read asks again; it never reads what the re-search
+    found to be no longer so (#2529)."""
+    store, _ = _held(tmp_path)
+    research = ProviderResponseReuse(store, "open_library", True)
+    answers = {
+        "gone": iter([_gone]),
+        "refused": iter([_json({"value": 2})]),
+        "retried": iter([lambda _: httpx.Response(503), _json({"value": 2})]),
+        "too_large": iter([_too_large_to_hold]),
+    }[outcome]
+    session = _session(lambda request: next(answers)(request), research)
+    if outcome == "too_large":
+        monkeypatch.setattr(response_reuse, "MAX_PAYLOAD_BYTES", 64)
+    if outcome == "gone":
+        with pytest.raises(ProviderFailure):
+            _ask(session)
+    else:
+        _ask(session)
+    if outcome == "refused":
+        session.mark_response_attempt("candidate_limit_exceeded")
+    assert _rows(store) == 1
+    research.settle(True)
+    assert _rows(store) == 0
+
+    ordinary = _session(
+        _json({"value": 3}), ProviderResponseReuse(store, "open_library", False)
+    )
+    assert _ask(ordinary) == {"value": 3}
+    store.close()
+
+
+def test_a_failed_research_leaves_what_is_held(tmp_path: Path) -> None:
+    store, _ = _held(tmp_path)
+    research = ProviderResponseReuse(store, "open_library", True)
+    with pytest.raises(ProviderFailure):
+        _ask(_session(_gone, research))
+    research.settle(False)
+    assert _ask(
+        _session(_never, ProviderResponseReuse(store, "open_library", False))
+    ) == {"value": 1}
+    store.close()
+
+
+def test_a_research_removes_only_what_it_asked_for(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    kept = ProviderResponseReuse(store, "open_library", False)
+    session = _session(_json({"value": 1}), kept)
+    for query in ("replaced", "gone", "not_asked"):
+        _ask(session, query)
+    kept.settle(True)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        found = request.url.params["q"] == "replaced"
+        return (_json({"value": 2}) if found else _gone)(request)
+
+    research = ProviderResponseReuse(store, "open_library", True)
+    again = _session(answer, research, wall=_WALL + 7 * 86_400)
+    _ask(again, "replaced")
+    with pytest.raises(ProviderFailure):
+        _ask(again, "gone")
+    research.settle(True)
+
+    ordinary = _session(_never, ProviderResponseReuse(store, "open_library", False))
+    assert _ask(ordinary, "replaced") == {"value": 2}
+    assert _ask(ordinary, "not_asked") == {"value": 1}
+    assert _rows(store) == 2
+    store.close()
+
+
+def test_a_research_that_finds_the_record_gone_is_not_undone(tmp_path: Path) -> None:
+    """The same through one adapter: a removed audiobook stays unmatched."""
+    store = _store(tmp_path)
+
+    def observe(
+        handler: Callable[[httpx.Request], httpx.Response], refresh: bool
+    ) -> ProviderStatus:
+        reuse = ProviderResponseReuse(store, "audnexus", refresh)
+        provider = AudnexusMetadataProvider(
+            "audnexus",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            262_144,
+            5.0,
+            marketplaces=("us",),
+            clock=lambda: 0.0,
+            wall_clock=lambda: _WALL,
+            sleep=lambda _: None,
+            jitter=lambda: 0.0,
+            responses=reuse,
+        )
+        result = RetainingProvider(provider, reuse).observe(asin_plan())
+        return result.observation.status
+
+    def present(request: httpx.Request) -> httpx.Response:
+        chapters = request.url.path.endswith("/chapters")
+        return _json(payload("audnexus_chapters" if chapters else "audnexus_book"))(
+            request
+        )
+
+    assert observe(present, False) is ProviderStatus.CANDIDATES
+    assert observe(_never, False) is ProviderStatus.CANDIDATES
+    assert observe(_gone, True) is ProviderStatus.NO_MATCH
+    assert observe(_gone, False) is ProviderStatus.NO_MATCH
     store.close()
 
 

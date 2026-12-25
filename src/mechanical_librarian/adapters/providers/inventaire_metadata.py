@@ -1288,7 +1288,9 @@ def _add_values(
         return
     for value in values:
         text = _label_or_literal(value, labels)
-        if text is None and role != "author":
+        # An author or a series whose name did not resolve still counts, so a
+        # work by two authors or in two series never reads as having one.
+        if text is None and role != "author" and kind is not ClaimKind.SERIES:
             continue
         claims.append(
             _claim(
@@ -1307,6 +1309,57 @@ def _add_values(
                 role=role,
             )
         )
+
+
+def _add_series(
+    claims: list[ProviderClaim],
+    provider: str,
+    identity: str,
+    work: dict[str, Any],
+    local_claims: tuple[LocalClaim, ...],
+    labels: dict[str, str],
+) -> None:
+    """Add a work's series and, only where it has one, its number.
+
+    Inventaire states the number for the work, not for each series, so beside
+    several series it belongs to none of them. It is then left unstated: a
+    number after the names would read as the last one's (#2530).
+    """
+    _add_values(
+        claims,
+        provider,
+        identity,
+        work,
+        "wdt:P179",
+        ClaimKind.SERIES,
+        ClaimScope.WORK,
+        local_claims,
+        labels,
+    )
+    if len(_claim_strings(work, "wdt:P179")) > 1:
+        claims.append(
+            _claim(
+                provider,
+                identity,
+                ClaimKind.SERIES_SEQUENCE,
+                None,
+                ClaimScope.WORK,
+                local_claims,
+                len(claims),
+            )
+        )
+        return
+    _add_values(
+        claims,
+        provider,
+        identity,
+        work,
+        "wdt:P1545",
+        ClaimKind.SERIES_SEQUENCE,
+        ClaimScope.WORK,
+        local_claims,
+        labels,
+    )
 
 
 def _edition_candidate(
@@ -1367,21 +1420,7 @@ def _edition_candidate(
             labels,
         )
     if work is not None:
-        for key, kind in (
-            ("wdt:P179", ClaimKind.SERIES),
-            ("wdt:P1545", ClaimKind.SERIES_SEQUENCE),
-        ):
-            _add_values(
-                claims,
-                provider,
-                identity,
-                work,
-                key,
-                kind,
-                ClaimScope.WORK,
-                local_claims,
-                labels,
-            )
+        _add_series(claims, provider, identity, work, local_claims, labels)
     evidence = (
         ()
         if work_uri is None
@@ -1424,23 +1463,19 @@ def _work_candidate(
             len(claims),
         )
     )
-    for key, kind in (
-        ("wdt:P50", ClaimKind.CREATOR),
-        ("wdt:P179", ClaimKind.SERIES),
-        ("wdt:P1545", ClaimKind.SERIES_SEQUENCE),
-    ):
-        _add_values(
-            claims,
-            provider,
-            identity,
-            work,
-            key,
-            kind,
-            ClaimScope.WORK,
-            local_claims,
-            labels,
-            role="author" if key == "wdt:P50" else None,
-        )
+    _add_values(
+        claims,
+        provider,
+        identity,
+        work,
+        "wdt:P50",
+        ClaimKind.CREATOR,
+        ClaimScope.WORK,
+        local_claims,
+        labels,
+        role="author",
+    )
+    _add_series(claims, provider, identity, work, local_claims, labels)
     return finalize_candidate_comparisons(
         ProviderCandidate(identity, identity, tuple(claims)), local_claims, provider
     )

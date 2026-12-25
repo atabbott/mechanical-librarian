@@ -114,6 +114,8 @@ class ProviderResponseReuse:
         self._served: dict[int, str] = {}
         # The requests one of whose dispatches failed in this observation.
         self._failed: set[str] = set()
+        # The requests asked live in this observation.
+        self._asked: set[str] = set()
 
     def digest(
         self,
@@ -132,6 +134,7 @@ class ProviderResponseReuse:
     def hold(
         self, ordinal: int, digest: str, payload: bytes, fetched_at_us: int
     ) -> None:
+        self._asked.add(digest)
         if 0 < len(payload) <= MAX_PAYLOAD_BYTES:
             self._held[ordinal] = (digest, fetched_at_us, payload)
 
@@ -142,6 +145,7 @@ class ProviderResponseReuse:
         diagnostics. A held answer would be served in its place, so a retried
         request is asked again until it succeeds at once.
         """
+        self._asked.add(digest)
         self._failed.add(digest)
 
     def served(self, ordinal: int, digest: str) -> None:
@@ -160,10 +164,25 @@ class ProviderResponseReuse:
             self._store.discard(self._adapter, digest)
 
     def settle(self, clean: bool) -> None:
+        """Commit a clean observation's answers and end it.
+
+        A clean re-search also removes the answer held for each request it
+        asked but keeps no answer to, such as a record the source no longer
+        has: the next observation would read the old answer in place of what
+        the re-search found (#2529). A failed re-search replaces nothing.
+        """
         held = tuple(row for row in self._held.values() if row[0] not in self._failed)
+        gone = (
+            self._asked - {digest for digest, _, _ in held}
+            if clean and self._refresh
+            else set()
+        )
         self._held.clear()
         self._served.clear()
         self._failed.clear()
+        self._asked.clear()
+        for digest in sorted(gone):
+            self._store.discard(self._adapter, digest)
         if clean:
             self._store.commit(self._adapter, held)
 

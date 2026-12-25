@@ -225,7 +225,7 @@ class SQLiteProviderResponseStore:
                 _fault("write_failed", adapter)
 
     def discard(self, adapter: str, digest: str) -> None:
-        """Remove one held answer its adapter no longer reads."""
+        """Remove one held answer that no longer stands for its request."""
         with self._lock:
             try:
                 self._connection.execute("BEGIN IMMEDIATE")
