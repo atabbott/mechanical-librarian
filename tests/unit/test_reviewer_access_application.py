@@ -31,6 +31,9 @@ from mechanical_librarian.domain.reviewer_access import (
     ReviewerAccessDocument,
 )
 
+# OpenAI's key mark, split so that no fixture reads as a real key.
+OPENAI_MARK = "T3Blbk" + "FJ"
+
 
 @dataclass
 class _OpenRouter:
@@ -1452,9 +1455,15 @@ def test_judge_model_is_tested_selected_opened_and_cleared_on_openrouter():
     (
         ("sk-ant-api03-synthetic", "anthropic"),
         ("sk-or-v1-synthetic", "openrouter"),
-        ("sk-proj-synthetic", "openai"),
-        ("sk-synthetic", "openai"),
-        ("sk-an-synthetic", "openai"),
+        (f"sk-proj-{OPENAI_MARK}synthetic", "openai"),
+        (f"sk-svcacct-{OPENAI_MARK}synthetic", "openai"),
+        (f"sk-{OPENAI_MARK}synthetic", "openai"),
+        (f"sk-an-{OPENAI_MARK}synthetic", "openai"),
+        # Other services issue sk- keys too; without OpenAI's mark none is
+        # sent to OpenAI.
+        ("sk-synthetic", None),
+        ("sk-proj-synthetic", None),
+        ("sk-an-synthetic", None),
         ("pk-synthetic", None),
         ("SK-ant-synthetic", None),
         (" sk-ant-synthetic", None),
@@ -1464,8 +1473,8 @@ def test_judge_model_is_tested_selected_opened_and_cleared_on_openrouter():
 def test_setup_recognises_a_key_by_its_prefix_alone(
     key: str, engine: str | None
 ) -> None:
-    """Anthropic before OpenRouter before any other `sk-`; anything else is
-    refused before an adapter is built (unit 4)."""
+    """Anthropic before OpenRouter before an `sk-` key with OpenAI's mark;
+    anything else is refused before an adapter is built (unit 4)."""
     from mechanical_librarian.application.reviewer_access import recognised_engine
 
     assert recognised_engine(key) == engine
@@ -1497,7 +1506,7 @@ def test_setup_recognises_a_key_by_its_prefix_alone(
     ("key", "engine", "family", "model"),
     (
         ("sk-ant-synthetic", "anthropic", "claude_sonnet", "claude-sonnet-5-5"),
-        ("sk-proj-synthetic", "openai", "gpt_luna", "gpt-6-luna"),
+        (f"sk-proj-{OPENAI_MARK}synthetic", "openai", "gpt_luna", "gpt-6-luna"),
     ),
 )
 def test_setup_points_all_four_tasks_at_a_labs_preset_in_one_write(
