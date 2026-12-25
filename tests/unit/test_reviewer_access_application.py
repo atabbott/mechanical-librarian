@@ -2218,3 +2218,41 @@ def test_a_paused_services_check_at_the_limit_is_refused_without_taking_it() -> 
     store._connection.execute("DELETE FROM reviewer_task_requests")
     assert _ask(operations) == "{}"
     assert operations.paused_services() == ()
+
+
+def test_the_background_wake_resumes_limited_descriptions_first(
+    tmp_path: Any,
+) -> None:
+    """The wrapped wake says a resume changed something, and a resume that
+    fails never holds up the work after it; it is retried next wake."""
+    from mechanical_librarian.application.reviewer_access import (
+        resuming_after_daily_limits,
+    )
+
+    operations, _calls, now, _seen = _limited_operations(tmp_path, description=1)
+    _ask(operations, "description")
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+        _ask(operations, "description")
+    woken: list[int] = []
+    changed: list[str] = []
+
+    def wake(at: int, _changed: Callable[[], object]) -> bool:
+        woken.append(at)
+        return False
+
+    resuming = resuming_after_daily_limits(operations, wake)
+    store = cast("Any", operations._repository)
+    real = store.resume_limited_descriptions
+
+    def fault(_now: int) -> bool:
+        raise ReviewerAccessStoreError("reviewer access is unavailable")
+
+    now[0] = 4 * _DAY
+    store.resume_limited_descriptions = fault
+    assert resuming(7, lambda: changed.append("library")) is False
+    assert (woken, changed) == ([7], [])
+    store.resume_limited_descriptions = real
+    assert resuming(8, lambda: changed.append("library")) is False
+    assert (woken, changed) == ([7, 8], ["library"])
+    assert resuming(9, lambda: changed.append("library")) is False
+    assert (woken, changed) == ([7, 8, 9], ["library"])

@@ -3901,11 +3901,12 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     report, access, calls = captured[0]
     day = 20_000
     now = day * 86_400 + 500
+    clock = [now]
     limited = ReviewerAccessOperations(
         repository.reviewer_access_store(),
         openrouter_factory=access._openrouter_factory,
         description_daily_requests=1,
-        clock=lambda: now,
+        clock=lambda: clock[0],
     )
     connection = repository._connection
     connection.execute(
@@ -3956,11 +3957,14 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         ).fetchall()
 
     connection.execute("DELETE FROM description_preparation_pending")
-    assert limited.resume_after_daily_limits((day + 1) * 86_400 - 1) is False
+    clock[0] = (day + 1) * 86_400 - 1
+    assert limited.resume_after_daily_limits() is False
     assert pending() == []
-    assert limited.resume_after_daily_limits((day + 1) * 86_400) is True
+    clock[0] = (day + 1) * 86_400
+    assert limited.resume_after_daily_limits() is True
     assert pending() == ([] if refused_before_attempt else [(fresh.review_case_id, 1)])
     connection.execute("DELETE FROM description_preparation_pending")
-    assert limited.resume_after_daily_limits((day + 2) * 86_400) is False
+    clock[0] = (day + 2) * 86_400
+    assert limited.resume_after_daily_limits() is False
     assert pending() == []
     repository.close()

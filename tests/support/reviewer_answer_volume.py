@@ -173,6 +173,9 @@ class _Volume:
     now: int = 10
     # The code the reviewer's service refuses every question with, if any.
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
+    # Reviewer access's daily limits, by keyword, where a test sets them
+    # (#2773); each is 5,000 otherwise.
+    limits: dict[str, int] = field(default_factory=dict)
 
     @property
     def database(self) -> Path:
@@ -197,6 +200,7 @@ class _Volume:
                 lambda _key, model: _Reviewer(model, self.counts, refusal=self.refusal),
             ),
             clock=lambda: self.now,
+            **self.limits,
         )
         return access
 
@@ -403,11 +407,18 @@ class _Volume:
                 connection.execute("SELECT task,requests FROM reviewer_requests")
             )
 
-    def daily(self) -> list[tuple[object, ...]]:
+    def daily(self, *, limits: bool = False) -> list[tuple[object, ...]]:
+        """Each task's count per UTC day, in the ledger; with ``limits``, by
+        day, with when each limited day first refused a request and when its
+        descriptions were asked again (#2773)."""
+        columns = (
+            "task,day,requests,reached_at,resumed_at"
+            if limits
+            else "task,requests,stopped"
+        )
         with sqlite3.connect(self.database) as connection:
             return connection.execute(
-                "SELECT task,requests,stopped FROM reviewer_task_requests "
-                "ORDER BY task,day"
+                f"SELECT {columns} FROM reviewer_task_requests ORDER BY task,day"
             ).fetchall()
 
 

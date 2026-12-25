@@ -1613,9 +1613,11 @@ class ReviewerAccessOperations:
             if value.requests >= self._daily_requests[value.task]
         )
 
-    def resume_after_daily_limits(self, now: int) -> bool:
+    def resume_after_daily_limits(self) -> bool:
         """After a day the description limit refused requests on, ask once
-        more each description it left without advice; whether it did."""
+        more each description it left without advice; whether it did. Read
+        on the clock the limit was reached on."""
+        now = int(self._clock())
         return cast(
             "bool",
             self._serialized(lambda: self._repository.resume_limited_descriptions(now)),
@@ -1729,7 +1731,7 @@ def resuming_after_daily_limits(
 
     def resuming(now: int, changed: Callable[[], object] = lambda: None) -> bool:
         try:
-            if access.resume_after_daily_limits(now):
+            if access.resume_after_daily_limits():
                 changed()
         except Exception:  # noqa: BLE001 - retried at the next wake
             pass

@@ -2204,7 +2204,8 @@ def test_a_reset_step_that_fills_its_table_again_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = _copy(tmp_path / "data")
-    (row,) = _rows(path, "SELECT * FROM reviewer_task_requests")
+    # The taste build's day, the first the fixture counted.
+    row, *_ = _rows(path, "SELECT * FROM reviewer_task_requests ORDER BY rowid")
 
     def refill(connection: sqlite3.Connection) -> None:
         connection.execute(
