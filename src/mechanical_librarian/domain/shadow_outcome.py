@@ -975,6 +975,17 @@ def _decision_policy_route(
             "unsupported" if category is None else destinations[category]
         )
         policy_option = None if category is None else options[category]
+        if (
+            media_kind == "ebook"
+            and decision.destination == "title"
+            and decision.recommendation == "recommend_candidate"
+            and not decision.combination_ids
+            and policy_destination == "automatic"
+        ):
+            # None of the qualified ebook title operations covers it, and it
+            # carries no combination to write under, so the owner decides.
+            # Storage would refuse it and suspend every automatic title (#2635).
+            policy_destination = "ask"
     if media_kind == "audiobook":
         category = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
         policy_option = None if category is None else options[category]

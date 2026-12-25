@@ -933,10 +933,32 @@ def _candidate_is_eligible(
     return True
 
 
-def _preserves_target(proposal: dict[str, object], action: PolicyAction) -> bool:
-    """Whether the action selects a candidate that keeps the current value."""
-    candidate = _candidate_for_action(proposal, action)
-    return candidate is not None and candidate["assessment"] == "preserves_target"
+def _lone_title_actions(
+    catalogue: PolicyActionCatalogue,
+    proposal: dict[str, object],
+    selected: PolicyAction,
+) -> tuple[PolicyAction, ...]:
+    """What the only eligible title may do when no combination covers it.
+
+    One equal to the current title, in any letter case, is kept when the keep
+    cites the same evidence, and is otherwise the owner's choice. It is never a
+    candidate: a write needs a title that changes (#2635).
+    """
+    candidate = _candidate_for_action(proposal, selected)
+    if (
+        candidate is None
+        or candidate["assessment"] != "preserves_target"
+        or selected.combination_ids
+    ):
+        return (selected,)
+    keep = catalogue.action_for(proposal["proposal_id"], "recommend_keep_current", None)
+    if (
+        keep is None
+        or set(keep.citation_ids) != set(selected.citation_ids)
+        or keep.combination_ids
+    ):
+        return ()
+    return (keep,)
 
 
 def _eligible_actions(
@@ -1004,22 +1026,12 @@ def _eligible_actions(
                 packet, proposal, candidate, action, gated=gated
             ):
                 actions.append(action)
-    if proposal["destination"] == "title" and len(actions) == 1:
-        # The only supported title is the current one, which a source may write
-        # in other letter case. It is kept or left to the owner, and is never a
-        # candidate: a write needs a title that changes (#2635).
-        selected = actions[0]
-        if not selected.combination_ids and _preserves_target(proposal, selected):
-            keep = catalogue.action_for(
-                proposal["proposal_id"], "recommend_keep_current", None
-            )
-            actions = []
-            if (
-                keep is not None
-                and set(keep.citation_ids) == set(selected.citation_ids)
-                and not keep.combination_ids
-            ):
-                actions.append(keep)
+    if (
+        proposal["destination"] == "title"
+        and len(actions) == 1
+        and actions[0].recommendation == "recommend_candidate"
+    ):
+        return _lone_title_actions(catalogue, proposal, actions[0])
     return tuple(actions)
 
 
@@ -1190,15 +1202,17 @@ def _combination_selections(
         next(iter(selection.values())) != selected_title for selection in qualifying[1:]
     ):
         return None
-    # A combination that keeps the title cannot qualify above beside one that
-    # changes another field, because eligible actions name candidates. A
-    # supported current title still competes with the one selected, so the
-    # choice is the owner's; otherwise each reading undoes the last (#2634).
+    # A current title that would be eligible as a value still competes with the
+    # one selected, so the choice is the owner's; otherwise each reading undoes
+    # the last (#2634). No combination need cover it: a combination that only
+    # keeps the title beside unchanged fields is never formed.
     if selected_title.recommendation == "recommend_candidate":
         (title,) = proposals_by_destination[_COMBINATION_SELECTED_DESTINATION]
         if any(
-            action != selected_title and _preserves_target(title, action)
-            for action in eligible_by_proposal[selected_title.proposal_id]
+            candidate["candidate_id"] != selected_title.candidate_id
+            and candidate["assessment"] == "preserves_target"
+            and _candidate_is_eligible(packet, title, candidate, selected_title)
+            for candidate in cast("list[dict[str, object]]", title["candidates"])
         ):
             return None
     return qualifying[0], set(_COMBINATION_DESTINATIONS)

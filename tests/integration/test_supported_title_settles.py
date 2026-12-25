@@ -31,6 +31,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
@@ -80,8 +81,12 @@ def _title_decision(store: OwnerStore) -> AutomaticDecision | None:
     return None if row is None else AutomaticDecision.from_json(row[0])
 
 
-def _audiobook(current: str, *titles: str) -> MetadataReport:
-    """One recording titled `current` whose two sources state `titles`."""
+def _audiobook(current: str, *titles: str, series_held: bool = False) -> MetadataReport:
+    """One recording titled `current` whose two sources state `titles`.
+
+    Both sources state its series, which the library may already hold: with
+    nothing left to fill, no combination covers the current title.
+    """
     claims = (
         *audio_local_claims(),
         LocalClaim.create(
@@ -123,12 +128,19 @@ def _audiobook(current: str, *titles: str) -> MetadataReport:
         )
     )
     base = admitted_audiobook_report(claims)
+    held: dict[TargetDestination, str | tuple[TargetSeries, ...]] = {
+        TargetDestination.TITLE: current
+    }
+    if series_held:
+        held[TargetDestination.SERIES] = (TargetSeries("Tide Cycle", "2"),)
     return MetadataReport.create(
         target=replace(
             base.target,
             fields=tuple(
-                TargetField(field.destination, TargetFieldState.VALUE, current)
-                if field.destination is TargetDestination.TITLE
+                TargetField(
+                    field.destination, TargetFieldState.VALUE, held[field.destination]
+                )
+                if field.destination in held
                 else field
                 for field in base.target.fields
             ),
@@ -153,13 +165,14 @@ def _settled(store: OwnerStore) -> AutomaticDecision | None:
     [(BARE, LONGER), (LONGER, BARE)],
     ids=["bare_first", "longer_first"],
 )
+@pytest.mark.parametrize("series_held", [False, True], ids=["series_empty", "held"])
 def test_a_title_a_source_supports_is_not_replaced_by_another_source(
-    tmp_path: Path, titles: tuple[str, str]
+    tmp_path: Path, titles: tuple[str, str], series_held: bool
 ) -> None:
     """Either spelling could replace the other, so neither does."""
     store = _automatic_store(tmp_path, _audiobook(CURRENT, *titles))
-    for current in (CURRENT, LONGER):
-        store.publish(_audiobook(current, *titles))
+    for current in (CURRENT, LONGER, BARE):
+        store.publish(_audiobook(current, *titles, series_held=series_held))
         assert _settled(store) is None, current
     store.close()
 
@@ -189,22 +202,46 @@ def test_a_title_no_source_supports_is_replaced_once(tmp_path: Path) -> None:
     store.close()
 
 
-def test_a_title_stated_in_other_letter_case_is_kept(tmp_path: Path) -> None:
-    report = _bibliographic_report(
-        current_title="Synthetic Work",
-        local_claims=(_local_title("synthetic work"),),
-        providers=(
-            _source("current_catalogue", "edition-current", titles=("SYNTHETIC WORK",)),
-            _source(
-                "other_catalogue",
-                "edition-other",
-                titles=("Synthetic Work (Unabridged)",),
-            ),
+def _ebook(current: str, local: str, *titles: str) -> MetadataReport:
+    return _bibliographic_report(
+        current_title=current,
+        local_claims=(_local_title(local),),
+        providers=tuple(
+            _source(f"catalogue_{index}", f"edition-{index}", titles=(title,))
+            for index, title in enumerate(titles)
         ),
+    )
+
+
+def test_a_title_stated_in_other_letter_case_is_kept(tmp_path: Path) -> None:
+    report = _ebook(
+        "Synthetic Work",
+        "synthetic work",
+        "SYNTHETIC WORK",
+        "Synthetic Work (Unabridged)",
     )
     store = _automatic_store(tmp_path, report)
     store.publish(report)
     decision = _settled(store)
     assert decision is not None
     assert decision.outcome == "keep_current"
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("current", "stated"),
+    [
+        ("Synthetic Work: A Novel", "SYNTHETIC WORK: A NOVEL"),
+        ("Synthetic Work (Unabridged)", "Synthetic Work (Unabridged)"),
+    ],
+    ids=["capitals", "unabridged"],
+)
+def test_a_new_title_with_no_qualified_operation_asks(
+    tmp_path: Path, current: str, stated: str
+) -> None:
+    """It asks the owner, and automatic titles carry on for other books."""
+    report = _ebook(current, "Synthetic Work", stated, "Synthetic Work")
+    store = _automatic_store(tmp_path, report)
+    store.publish(report)
+    assert _settled(store) is None
     store.close()
