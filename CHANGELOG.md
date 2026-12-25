@@ -1045,6 +1045,21 @@ brackets are GitHub issues.
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).
+- A cover you chose that is not yet written is checked when its work is
+  read again and covers are compared. Some readings compare no covers,
+  for example when the work is kept unchanged because it was written to
+  recently. After such a reading Covers still showed Your choice, though
+  nothing had checked it, nothing was written and you were not asked. Covers
+  now does not show it as your choice while the work's current reading
+  compares no covers. The choice is kept, and the next reading that offers
+  covers checks it. A work read again while a source was still answering
+  also had its cover compared before that source finished, and that
+  comparison does not check your choice. If the source's retry then failed,
+  no new reading came, and Covers kept showing Your choice until you pressed
+  Try again on the cover. A source waiting for its next retry is not
+  answering. The first library scan that finds no source answering for
+  that work now compares its cover once more, which keeps your choice or
+  asks again. It does this once, not at every scan (#2268).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its

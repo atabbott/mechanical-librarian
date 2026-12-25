@@ -30,7 +30,10 @@
   [a chosen cover is checked on every new
   case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240)
   (#2246, #2240, accepted); [the reset step is built before its first
-  use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, accepted)
+  use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, accepted);
+  [a chosen cover on a case that takes no
+  comparison](#amendment-a-chosen-cover-on-a-case-that-takes-no-comparison-2268)
+  (#2268, accepted 2026-12-24)
 
 ## Owner answers this record rests on
 
@@ -1592,6 +1595,29 @@ upgrade-on-start decision 7.
 4. **A retry that settles an answer** names its case to the writer, which
    plans a carried answer then rather than at its next walk, and to the open
    pages that show the case.
+
+## Amendment: a chosen cover on a case that takes no comparison (#2268)
+
+Status: accepted (accepted by the owner on 2026-12-24) (#2268)
+
+A cover answer not yet written is checked at a new case's first complete
+comparison, and a case kept for a recent write or a changed pin takes no
+cover comparison (ADR-0105). On such a case nothing checked the answer, the
+old case's change closed, nothing was written and nobody was asked, while
+Covers still showed the cover as the owner's choice. This amends decision 1
+of [a chosen cover is checked on every new
+case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240).
+
+1. **The choice waits.** A case that takes no comparison neither carries
+   nor asks the cover: its check writes no row, as decision 3 there already
+   has it for a case with no current comparison. The answer and the pointer
+   stay, and the next case that offers covers checks the answer at its
+   first complete comparison, so the owner's picture is still used if that
+   comparison offers it.
+2. **Not shown as chosen.** While the work's current case has no comparison,
+   Covers does not show the cover as the owner's choice, since nothing will
+   be written from it. It shows the work as for any other work with no
+   comparison.
 
 ## Amendment: the notice names its run and keeps every list (#2195, #2232)
 
