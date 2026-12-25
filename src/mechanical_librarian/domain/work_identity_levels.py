@@ -47,13 +47,13 @@ from enum import StrEnum
 from mechanical_librarian.domain.metadata_report import creator_comparison_key
 from mechanical_librarian.domain.validation import boolean, exact_type, text
 from mechanical_librarian.domain.work_identity import (
-    _closed_equal as _closed_title_equal,
-)
-from mechanical_librarian.domain.work_identity import (
+    MARKED_SERIES_PARENTHETICAL,
     direct_work_title_election_matches,
     initials_folded_name,
-    paren_series_position,
     work_title_has_variant_marker,
+)
+from mechanical_librarian.domain.work_identity import (
+    _closed_equal as _closed_title_equal,
 )
 
 
@@ -248,8 +248,9 @@ _SERIES_NAMED = re.compile(
 # Words that say how many volumes a parenthetical holds: a name with one of them
 # is read as a collection, because a false join is worse than a missed one.
 _VOLUME_COUNT_WORDS = frozenset(
-    "boxset bundle set to thru through one two three four five six seven eight nine "
-    "ten i ii iii iv v vi vii viii ix x".split()
+    "bind boxset boxsets bundle compendium entire set slipcase to thru through "
+    "one two three four five six seven eight nine ten "
+    "i ii iii iv v vi vii viii ix x".split()
 )
 _COLLECTION_RANGE = re.compile(
     r"[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}"
@@ -257,25 +258,26 @@ _COLLECTION_RANGE = re.compile(
 _TITLE_WORD = re.compile(r"\w+")
 
 
-def _names_one_series(name: str) -> bool:
+def _without_one_series(parenthetical: re.Match[str]) -> str:
+    """Drop "(Example Trilogy, #1)", which names a volume's series (#2545)."""
+    name = parenthetical["series"]
     words = _TITLE_WORD.findall(name.casefold())
-    return (
+    names_one = (
         _SERIES_NAMED.fullmatch(name) is not None
         and sum(word in _COLLECTION_WORDS for word in words) == 1
         and _VOLUME_COUNT_WORDS.isdisjoint(words)
     )
+    return " " if names_one else parenthetical[0]
 
 
 def _collection_marked(title: str) -> bool:
     if _COLLECTION_RANGE.search(title) is not None:
         return True
-    positioned = paren_series_position(title)
-    # A title that states one position in a series is that volume, though the
-    # series is named with one collection word (#2545).
-    if positioned is not None and _names_one_series(positioned[1]):
-        title = positioned[0]
+    volume = MARKED_SERIES_PARENTHETICAL.sub(
+        _without_one_series, " ".join(title.split())
+    )
     return any(
-        word in _COLLECTION_WORDS for word in _TITLE_WORD.findall(title.casefold())
+        word in _COLLECTION_WORDS for word in _TITLE_WORD.findall(volume.casefold())
     )
 
 

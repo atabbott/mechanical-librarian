@@ -613,11 +613,11 @@ _PAREN_SERIES_POSITION = re.compile(
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?(?P<sequence>\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
-# A title, single-spaced, whose last parenthetical ends in one marked position:
-# "Title (Saga, #3)".
-_MARKED_PAREN_POSITION = re.compile(
-    r"(?P<title>.*[^ ]) ?\((?P<series>[^()\d]*[^()\d ,])(?:, ?| )"
-    rf"(?:{_SERIES_WORD}|#) ?\d+(?:\.\d+)?\)",
+# A parenthetical that gives one marked position in a named series, "(Saga, #3)".
+# The marker is required, because "(Saga Trilogy, 1979)" states a year (#2545).
+MARKED_SERIES_PARENTHETICAL = re.compile(
+    r"\((?P<series>[^()\d]*[^()\d\s,])(?:,\s?|\s)"
+    rf"(?:{_SERIES_WORD}|#)\s?\d+(?:\.\d+)?\s?\)",
     re.IGNORECASE,
 )
 # A leading position token: "3. Title", "Book 2: Title", "#4 - Title".  At
@@ -1804,16 +1804,6 @@ def series_label_segment(segment: str) -> bool:
     )
 
 
-def paren_series_position(title: str) -> tuple[str, str] | None:
-    """A title and the series its trailing "(Saga, #1)" gives one position in.
-
-    None unless a marker names the number, because "(Saga Trilogy, 1979)" states
-    a year, and None for a series name that holds a digit (#2545).
-    """
-    matched = _MARKED_PAREN_POSITION.fullmatch(" ".join(title.split()))
-    return None if matched is None else (matched["title"], matched["series"])
-
-
 def series_label_name(segment: str) -> str:
     """The series name a trailing-position label carries, by the same grammar
     `series_label_segment` reads: "Saga" from "Saga, Book IV", "Saga Vol. 2",
@@ -2514,6 +2504,7 @@ def _year(value: str) -> bool:
 
 
 __all__ = [
+    "MARKED_SERIES_PARENTHETICAL",
     "BAND_TITLE_PRODUCTIONS",
     "HARDCOVER_AUTHOR_STRINGS",
     "HARDCOVER_TITLE_SPELLINGS",
@@ -2543,7 +2534,6 @@ __all__ = [
     "initials_folded_name",
     "narrowing_work_query",
     "replay_provider_work_identity_admission",
-    "paren_series_position",
     "series_label_segment",
     "work_dispatch_lineage_from_data",
     "work_query_ladder",

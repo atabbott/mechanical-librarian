@@ -113,7 +113,13 @@ def test_an_omnibus_beside_one_of_its_volumes_is_not_a_group() -> None:
 def test_a_volume_naming_its_series_position_joins_its_plain_title() -> None:
     """#2545: "Trilogy" and "Books" name the series, not a collection."""
     for decorated in ("Dune (Dune Trilogy, #1)", "Dune (The Books of Dune, #1)"):
-        assert _items(ANY, _copy("a", title=decorated), _copy("b")) == [["a", "b"]]
+        copies = (
+            _copy("a", title=decorated),
+            _copy("b"),
+            _copy("c", title=f"{decorated} (Unabridged)"),
+        )
+        assert _items(ANY, *copies[:2]) == [["a", "b"]]
+        assert _items(ANY, copies[0], copies[2]) == [["a", "c"]]
 
 
 def test_one_title_stored_in_two_unicode_forms_is_one_group() -> None:
