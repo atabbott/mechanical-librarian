@@ -243,7 +243,7 @@ as Kindle file metadata:
 - an ASIN (113 or 504) only in an ASIN's shape; no lane reads it.
 
 A value that holds a control character, a line break included, is dropped
-whole, as it is from an EPUB.
+whole.
 
 The report's `local.kindle` section names the record each claim was read
 from. It also records whether the file declares encryption, its format
