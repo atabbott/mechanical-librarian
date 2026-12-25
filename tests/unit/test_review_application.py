@@ -33,6 +33,7 @@ from mechanical_librarian.application.owner_settings import (
     OwnerSettingsRepository,
 )
 from mechanical_librarian.application.review_application import (
+    CaseDetailView,
     ReviewApplication,
     ReviewApplicationError,
     compose_review_application,
@@ -48,6 +49,7 @@ from mechanical_librarian.application.review_web import (
     REVIEW_ATTENTION_SCHEMA,
     REVIEW_CASE_DETAIL_SCHEMA,
     REVIEW_LIBRARY_SCHEMA,
+    InspectCurrentReviewCase,
     RecordHumanDecision,
     ReviewWebError,
 )
@@ -61,6 +63,10 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web import create_review_app
 from mechanical_librarian.interfaces.web.app import _PreparationResponse
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    set_aside_sidecars,
+)
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakeReviewRepository
 
@@ -157,6 +163,20 @@ def test_named_case_operation_returns_bounded_view(
     assert view.review_case_id == repository.case.review_case_id
     assert view.current
     assert view.to_data()["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
+
+
+def test_case_detail_carries_the_files_set_aside_through_the_view() -> None:
+    """The composition root's view keeps Media health's set-aside list (#1795)."""
+    report = admitted_audiobook_report(sidecars=set_aside_sidecars())
+    store = FakeReviewRepository(
+        ReviewCase.create(evaluate_report(report), report), report
+    )
+    detail = InspectCurrentReviewCase(store).run(store.case.review_case_id)
+
+    view = CaseDetailView.from_data(detail)
+
+    assert view.sidecars_set_aside
+    assert view.to_data()["sidecars_set_aside"] == detail["sidecars_set_aside"]
 
 
 def test_named_browse_operations_return_bounded_views(

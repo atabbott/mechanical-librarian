@@ -52,6 +52,7 @@ from mechanical_librarian.domain.metadata_report import (
     lane_dispatch_outcome,
     report_content_address,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES
 from mechanical_librarian.domain.proposal_set import (
     POLICY_VERSION,
 )
@@ -375,10 +376,41 @@ def retained_report_as_current(document: str) -> MetadataReport:
     return MetadataReport.from_json(canonical_json(data))
 
 
+# Every producer before #2252 derived no offer rule.
+_OFFER_RULE_FACT_STEPS = (
+    (",has_owner_decision_actions,offer_rule) ", ",has_owner_decision_actions) "),
+    (
+        ","
+        + persistence_schema._offer_rule_sql(
+            "NEW.document",
+            "json_extract(" + persistence_schema._LIVE_ALTERNATIVES_SQL + ")",
+        ),
+        "",
+    ),
+)
+PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
+    persistence_schema._REVIEW_CASE_FIELD_FACTS_INSERT_SQL
+)
+for _now, _then in _OFFER_RULE_FACT_STEPS:
+    assert PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.count(_now) == 1, _now
+    PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
+        PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(_now, _then)
+    )
+assert "offer_rule" not in PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL
+PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL = (
+    persistence_schema._REVIEW_CASE_FIELD_FACTS_SQL.replace(
+        "offer_rule TEXT CHECK(offer_rule IS NULL OR offer_rule IN ("
+        + ",".join(f"'{rule}'" for rule in OFFER_RULES)
+        + ")), ",
+        "",
+    )
+)
+assert "offer_rule" not in PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL
+
 # Every producer before #1310 queued a choice its policy settles and a
 # single-source choice, so its review-case field-fact trigger lacks both clauses.
 PRE_1310_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
-    persistence_schema._REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(
+    PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(
         "AND NOT "
         + persistence_schema._policy_settles_choice_sql("NEW.proposal_set_id")
         + " ",
@@ -818,7 +850,28 @@ _RECORD_ANSWER_STEPS = (
         "",
     ),
 )
+# Nor did an offer rule keep a field's choice, its abstention or a subtitle's
+# combination review from asking (#2252).
+_OFFER_RULE_ATTENTION_STEPS = (
+    (
+        "(result.unresolved_choice=1 AND "
+        + review_sql._NO_OFFER_RULE_SQL
+        + " AND NOT ",
+        "(result.unresolved_choice=1 AND NOT ",
+    ),
+    (
+        review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL,
+        "result.manual_bibliographic_attention=1",
+    ),
+    (
+        review_sql._SHADOW_ABSTENTION_SQL,
+        review_sql._SHADOW_ABSTENTION_SQL.removeprefix(
+            "(" + review_sql._NO_OFFER_RULE_SQL + " AND "
+        )[:-1],
+    ),
+)
 _RECORD_ATTENTION_STEPS = (
+    *_OFFER_RULE_ATTENTION_STEPS,
     # Nor did a cover the cover check asked again keep the case's own choice
     # from settling it (#2289).
     (
@@ -869,9 +922,53 @@ _DESCRIPTION_GUARD_STEP = (
 )
 
 
+# Nor did a field fact's offer rule refresh Attention, for it had none, or
+# the outcome set that says why Automatic abstained (#2252).
+_OFFER_RULE_GUARD_STEPS = (
+    (",offer_rule ON review_case_field_facts", " ON review_case_field_facts"),
+    (" OR OLD.offer_rule IS NOT NEW.offer_rule COLLATE BINARY", ""),
+    (",outcome_set_id ON shadow_outcome_field_facts", " ON shadow_outcome_field_facts"),
+    (" OR OLD.outcome_set_id IS NOT NEW.outcome_set_id COLLATE BINARY", ""),
+)
+
+
+def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
+    """Field facts without their offer rule again, and every trigger that
+    derived or watched it as it read before (#2252)."""
+    kept = []
+    for name, sql in connection.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name"
+    ).fetchall():
+        then = sql
+        for now, before in (
+            *_OFFER_RULE_FACT_STEPS,
+            *_OFFER_RULE_ATTENTION_STEPS,
+            *_OFFER_RULE_GUARD_STEPS,
+        ):
+            then = then.replace(now, before)
+        if then != sql:
+            kept.append((name, then))
+    for name, _ in kept:
+        connection.execute("DROP TRIGGER " + name)
+    connection.execute("ALTER TABLE review_case_field_facts DROP COLUMN offer_rule")
+    for _, sql in kept:
+        connection.execute(sql)
+    assert connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='review_case_field_facts'"
+    ).fetchone() == (PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL,)
+    assert not connection.execute(
+        "SELECT name FROM sqlite_schema WHERE instr(sql,'offer_rule')>0 "
+        "OR instr(sql,'OLD.outcome_set_id')>0"
+    ).fetchall()
+
+
 def pre_2038_record_attention_sql(sql: str) -> str:
     """Attention SQL as producers before #2038 wrote it over manual holds."""
-    for now, then in (*_RECORD_ATTENTION_STEPS, _DESCRIPTION_GUARD_STEP):
+    for now, then in (
+        *_RECORD_ATTENTION_STEPS,
+        _DESCRIPTION_GUARD_STEP,
+        *_OFFER_RULE_GUARD_STEPS,
+    ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql
     return sql
@@ -886,9 +983,9 @@ assert all(
     >= 1
     for now, _ in _RECORD_ATTENTION_STEPS
 )
-assert any(
-    _DESCRIPTION_GUARD_STEP[0] in sql
-    for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS
+assert all(
+    any(step[0] in sql for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS)
+    for step in (_DESCRIPTION_GUARD_STEP, *_OFFER_RULE_GUARD_STEPS)
 )
 _PRE_2038_ATTENTION_CLEAR_SQL = pre_2038_record_attention_sql(
     review_sql._REVIEW_FIELD_ATTENTION_CLEAR_SQL
@@ -1252,7 +1349,7 @@ _KEPT_COVER_SQL = " AND NOT " + review_sql._VERIFIED_CURRENT_COVER_SQL
 # Nor did they split a cover the measured rules hold or suggest (#1363): a
 # manually ready comparison asked unless its current cover was kept.
 MEASURED_COVER_ATTENTION_SQL = PRE_1346_REVIEW_FIELD_ATTENTION_REASON_SQL.partition(
-    "OR " + review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL
+    "OR result.manual_bibliographic_attention=1"
 )[0]
 MANUAL_READY_COVER_ATTENTION_SQL = (
     "result.has_owner_decision_actions=1 AND (result.unresolved_choice=1 "

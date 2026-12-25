@@ -82,6 +82,8 @@ _PARENTS = {
     ),
     "cover_considerations": (("current_cover_considerations", "consideration_id"),),
     "automatic_cover_selections": (("automatic_cover_pointers", "selection_id"),),
+    # Why Automatic abstained, which an offer rule answers or not (#2252).
+    "shadow_decision_outcomes": (("shadow_outcome_field_facts", "outcome_set_id"),),
 }
 # A parent whose child's validation, not a foreign key, names it: the case's
 # chosen description names a decision of one half (#2038).
@@ -312,7 +314,7 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         "field fact insert",
         (("review_case_field_facts", "insert"),),
         lambda: run(
-            "INSERT INTO review_case_field_facts VALUES(?,?,?,?,?)", saved["field"]
+            "INSERT INTO review_case_field_facts VALUES(?,?,?,?,?,?)", saved["field"]
         ),
     )
     quiet = _quiet(connection, "isbn")

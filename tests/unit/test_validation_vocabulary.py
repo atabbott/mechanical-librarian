@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
 import pytest
 
 from mechanical_librarian.domain.validation import (
     boolean,
+    boolean_constants_hold_booleans,
     bounded_integer,
     bounded_utf8_text,
     closed_document,
@@ -17,6 +19,7 @@ from mechanical_librarian.domain.validation import (
     one_of,
     optional,
     prefixed_hex_identity,
+    shows_visible_character,
     text,
     tuple_of,
 )
@@ -57,6 +60,50 @@ def test_boolean_rejects_the_integers_that_equal_it() -> None:
 def test_text_rejects_a_string_subclass() -> None:
     assert text("")
     assert not text(_Text("value"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        " \t\n\u00a0\u2028\u3000",
+        "\x00\x7f",
+        "\u200b\u200c\u200d\u2060\ufeff\u00ad\u180e",
+        "\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0",
+        "\u180b\ufe0f\U000e0100",
+        "\u2800",
+        "\U000e0041",
+        "\u2065\U000e0000",
+        _Text("visible"),
+        None,
+    ],
+    ids=[
+        "empty",
+        "whitespace",
+        "controls",
+        "format",
+        "fillers",
+        "variation_selectors",
+        "braille_blank",
+        "tag_character",
+        "reserved",
+        "subclass",
+        "not_text",
+    ],
+)
+def test_shows_visible_character_refuses_text_that_shows_nothing(
+    value: object,
+) -> None:
+    assert not shows_visible_character(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["A story.", "\u200bx\u200b", "\u00e9", "\u2801"],
+    ids=["words", "one_among_zero_width", "accented", "braille_dot"],
+)
+def test_shows_visible_character_accepts_one_visible_character(value: str) -> None:
+    assert shows_visible_character(value)
 
 
 def test_nonempty_text_requires_exact_text_with_content() -> None:
@@ -355,3 +402,44 @@ def test_optional_accepts_none_or_whatever_its_check_accepts() -> None:
     assert maybe_text("value")
     assert not maybe_text(_Text("value"))
     assert not maybe_text(0)
+
+
+_CONSTANTS: dict[str, object] = {
+    "on": Literal[True],
+    "off": Literal[False],
+    "level": Literal[1],
+    "mixed": Literal[True, 1],
+    "unhashable": Literal[[1]],
+    "plain": bool,
+}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"on": True, "off": False}, True),
+        ({}, True),
+        ({"level": 1, "mixed": 1, "unhashable": 1, "plain": 1}, True),
+        ({"on": 1}, False),
+        ({"off": 0.0}, False),
+        ({"off": None}, False),
+        (["on", 1], True),
+        ("text", True),
+    ],
+    ids=[
+        "booleans",
+        "absent",
+        "other_annotations",
+        "one",
+        "zero_point_zero",
+        "none",
+        "not_a_mapping",
+        "text",
+    ],
+)
+def test_boolean_constants_hold_booleans_only_where_the_annotation_is_one(
+    value: object, expected: bool
+) -> None:
+    """Only a single-boolean ``Literal`` is checked, by exact type; any other
+    annotation, absent field or non-mapping is left to the model."""
+    assert boolean_constants_hold_booleans(_CONSTANTS, value) is expected

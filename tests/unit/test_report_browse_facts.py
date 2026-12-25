@@ -979,6 +979,11 @@ def test_connection_without_casefold_writes_and_validates_nothing(
         connection.close()
     unfolded = sqlite3.connect(database)
     try:
+        # The field facts' offer rule is read too (#2252); the fold alone is
+        # missing here.
+        unfolded.create_function(
+            "ml_offer_rule", 5, schema._offer_rule, deterministic=True
+        )
         # Facts are validated through the registered function only.
         with pytest.raises(sqlite3.OperationalError, match="ml_casefold"):
             schema._validate_schema(unfolded)
@@ -1510,6 +1515,7 @@ def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
         ("ml_pin_fingerprint", 2, schema._pin_fingerprint),
         ("ml_name_form_key", 1, schema._name_form_key),
         ("ml_name_form_digest", 1, schema._name_form_digest),
+        ("ml_offer_rule", 5, schema._offer_rule),
     ):
         if name != function:
             connection.create_function(name, arity, call, deterministic=True)

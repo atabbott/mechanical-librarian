@@ -89,6 +89,7 @@ from mechanical_librarian.application.review_covers import (
     cover_calibration,
     cover_page,
     earlier_choice_preview,
+    history_choice_preview,
     replaced_cover_preview,
 )
 from mechanical_librarian.application.review_pipeline import (
@@ -290,6 +291,8 @@ class CaseDetailView:
     # than inside one: no target field states it, and nothing here is a
     # proposal or a decision.
     media_health: tuple[dict[str, object], ...]
+    # The files beside the audio that were set aside, and why (#1795).
+    sidecars_set_aside: tuple[dict[str, object], ...]
     review_case_id: str
     schema_version: str
     target: dict[str, object]
@@ -319,6 +322,10 @@ class CaseDetailView:
                 dict(item)
                 for item in cast("list[dict[str, object]]", value["media_health"])
             ),
+            tuple(
+                dict(item)
+                for item in cast("list[dict[str, object]]", value["sidecars_set_aside"])
+            ),
             str(value["review_case_id"]),
             str(value["schema_version"]),
             dict(cast("dict[str, object]", value["target"])),
@@ -341,6 +348,7 @@ class CaseDetailView:
             "current": self.current,
             "fields": [dict(item) for item in self.fields],
             "media_health": [dict(item) for item in self.media_health],
+            "sidecars_set_aside": [dict(item) for item in self.sidecars_set_aside],
             "review_case_id": self.review_case_id,
             "schema_version": self.schema_version,
             "target": dict(self.target),
@@ -1942,15 +1950,18 @@ class ReviewApplication:
         cursor: str | None,
         cover: str | None = None,
         query: str | None = None,
+        show: str | None = None,
         check_active: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         """Read one page of a Covers tab, or one book under it (#1633), with
-        an optional title or author search (#2194)."""
+        an optional title or author search (#2194) and Switched's Show
+        (#2383)."""
         store = self._cover_store
         if store is None:
             raise ReviewWebError("unavailable")
         return self._browse_serialized(
-            lambda: cover_page(store, view, cursor, cover, query=query), check_active
+            lambda: cover_page(store, view, cursor, cover, query=query, show=show),
+            check_active,
         )
 
     def cover_calibration(
@@ -1987,6 +1998,24 @@ class ReviewApplication:
 
         def read() -> bytes:
             digest = earlier_choice_preview(store, review_case)
+            try:
+                return cover_considerations.retained_preview(digest)
+            except CoverConsiderationError as error:
+                raise ReviewWebError("unavailable") from error
+
+        return self.serialized(read)
+
+    def history_cover_choice(
+        self, review_case: str, consideration: str, decision: str
+    ) -> bytes:
+        """Read the preview of the cover a History entry chose or kept."""
+        store = self._cover_store
+        cover_considerations = self._cover_considerations
+        if store is None or cover_considerations is None:
+            raise ReviewWebError("unavailable")
+
+        def read() -> bytes:
+            digest = history_choice_preview(store, review_case, consideration, decision)
             try:
                 return cover_considerations.retained_preview(digest)
             except CoverConsiderationError as error:
@@ -2543,6 +2572,7 @@ class ReviewApplication:
             notice.writes_kept_for_readback,
             notice.added_destinations,
             restore_point_kept,
+            notice.reset,
         )
 
     def _preparation_running(self) -> bool:

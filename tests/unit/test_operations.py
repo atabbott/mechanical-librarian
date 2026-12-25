@@ -17,10 +17,13 @@ from mechanical_librarian.adapters.operational_evidence import (
     LocalTimingStore,
     SupportBundle,
 )
-from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
 from mechanical_librarian.adapters.persistence.cover_downloads import (
     open_cover_download_store,
+)
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.provider_recovery import (
@@ -72,7 +75,8 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
 from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
-from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
+from mechanical_librarian.interfaces.web.upgrade_waiting import ResetPending, Waiting
+from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import rewrite
 from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
 from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
@@ -575,6 +579,12 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
         in dockerfile
     )
     assert "uv sync --frozen --no-dev --no-editable" in dockerfile
+    # The read-only, unprivileged container cannot write bytecode, so the
+    # image carries it for the application and the standard library (#2324).
+    assert dockerfile.count("-m compileall -q -f") == 2
+    assert dockerfile.count("--invalidation-mode unchecked-hash") == 2
+    assert "/opt/mechanical-librarian/lib" in dockerfile
+    assert 'sysconfig.get_path("stdlib")' in dockerfile
     assert dockerfile.count("EXPOSE ") == 1
     assert "read_only: true" in compose
     assert "init: true" in compose
@@ -1628,3 +1638,81 @@ def test_an_unread_item_incident_carries_its_closed_code(code: str) -> None:
             incident()
     else:
         assert incident().to_data()["code"] == code
+
+
+_COVER_TASTE = ("cover_taste_profile_versions", "cover_taste_builds")
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "left"])
+def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    confirmed: bool,
+) -> None:
+    """A pending reset serves its page (#2156). The digest the page hands
+    back buys one more attempt, which resets, migrates and serves; a page
+    that stops without one ends the start with nothing changed."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    shutil.copyfile(_LEDGERS / f"v{schema.LEDGER_FORMAT_VERSION}.sqlite3", database)
+    database.chmod(0o600)
+    digest = database.read_bytes()
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=_COVER_TASTE,
+            reset_words=("the test shelf and its labels",),
+        ),
+        current=current + 1,
+    )
+    pages: list[object] = []
+
+    def page(*arguments: object) -> str | None:
+        (waiting,) = arguments[3:]
+        pages.append(waiting)
+        assert type(waiting) is ResetPending
+        return waiting.digest if confirmed else None
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        open_repository(database, create=True, recover_stale_bindings=True).close()
+
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server", side_effect=server) as serve,
+        patch.object(container, "serve_upgrade_waiting", side_effect=page),
+    ):
+        container.main([])
+    (pending,) = pages
+    assert type(pending) is ResetPending
+    assert pending.words == ("the test shelf and its labels",)
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    waiting = {"event": "upgrade_waiting", "reason": "reset"}
+    if not confirmed:
+        serve.assert_not_called()
+        assert database.read_bytes() == digest
+        assert events == [waiting]
+        return
+    assert serve.call_args.kwargs == {"first_boot_mode": FirstBootMode.NORMAL}
+    assert events == [
+        waiting,
+        {"event": "derived_regeneration", "outcome": "started"},
+        {"event": "derived_regeneration", "outcome": "regenerated"},
+    ]
+    connection = sqlite3.connect(database)
+    try:
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchone() == (current + 1,)
+        for table in _COVER_TASTE:
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (
+                0,
+            )
+    finally:
+        connection.close()

@@ -393,6 +393,30 @@ def test_a_throttled_request_honours_retry_after_and_retries() -> None:
     assert 2 == len(attempts)
 
 
+def test_a_long_retry_after_is_recorded_without_short_retries() -> None:
+    # A wait of an hour ends the request: it is not asked again after the
+    # session's short backoff, and the hour is kept for recovery (#2432).
+    delays: list[float] = []
+    attempts: list[httpx.URL] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url)
+        return _json({"message": "slow down"}, 429, **{"retry-after": "3600"})
+
+    result = _provider(handle, delays=delays).observe(asin_plan())
+
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    assert [] == delays
+    assert 1 == len(attempts)
+    records = result.evidence.attempt_records
+    assert records is not None
+    assert ("http_429", 3_600.0, "exhausted") == (
+        records[-1].category,
+        records[-1].delay_seconds,
+        records[-1].outcome,
+    )
+
+
 def test_a_search_lane_contacts_only_the_first_configured_marketplace() -> None:
     seen, handle = _recorder(default=_json(payload("audible_search")))
     observation = (

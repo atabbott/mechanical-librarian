@@ -92,6 +92,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_DEFERRED_SQL,
     _FIELD_EFFECT_READY_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
+    _READING_REPLACED_EFFECT_SQL,
     _STOPPED_WRITE_WAITING_SQL,
     _resume_offer_sql,
 )
@@ -1051,7 +1052,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             make_failed_preparation_work_due(self._connection, *item)
             # A scan that already completed with the book still failed, as
             # when its discovery ran before this mark, runs again so the
-            # Resume is tried or fails on it (#2198).
+            # Resume is tried or fails on it (#2198). Its time moves past the
+            # close, as any reopen's does, so the finished cycle is history
+            # even within the second the scan closed.
             if scan[0] == "completed_with_failures" or (
                 scan[0] == "completed"
                 and self._connection.execute(
@@ -1063,7 +1066,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 requeued = self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
-                    "requested_at=?,updated_at=MAX(?,?),"
+                    "requested_at=?,updated_at=MAX(?,?,updated_at+(updated_at<9223372036854775807)),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 WHERE scan_id=? "
                     "AND state=?",
@@ -1286,7 +1289,8 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
     @local_operation
     def field_effect_deferred(self, plan_id: str) -> bool:
         """Whether this ready effect waits for its authority to return, or one
-        being read back waits for its work's book link to be read (#2246)."""
+        being read back waits for its work's book link to be read (#2246) or
+        for the work's new report to be admitted (#2325)."""
         try:
             return (
                 self._connection.execute(
@@ -1294,9 +1298,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     + _FIELD_EFFECT_READY_STATES_SQL
                     + " AND "
                     + _FIELD_EFFECT_DEFERRED_SQL
-                    + " OR state='reconciling' AND "
+                    + " OR state='reconciling' AND ("
                     + _LINK_UNREAD_EFFECT_SQL
-                    + ")",
+                    + " OR "
+                    + _READING_REPLACED_EFFECT_SQL
+                    + "))",
                     (plan_id,),
                 ).fetchone()
                 is not None

@@ -1,11 +1,11 @@
 """Switch covers by taste: lane 1's switching steps and the preview read
 (#1372 PR 5, K4, K6, K7).
 
-Each wake first revokes unwritten taste switches nothing stands behind any
-more, then tries to admit `choose` verdicts as automatic decisions, at most
-one admitted per wake. Nothing runs before the taste identity has its
-record, so until #1418 records a qualification every verdict stays a
-suggestion.
+Each wake of lane 1 first revokes unwritten taste switches nothing stands
+behind any more, before any build; after the build step it tries to admit
+`choose` verdicts as automatic decisions, at most one admitted per wake.
+Nothing runs before the taste identity has its record, so until #1418
+records a qualification every verdict stays a suggestion.
 
 The preview reads what the judge already stored under the version in use:
 at most 100 checked covers, oldest verdict first, stopping at the fifth
@@ -95,7 +95,8 @@ class CoverTasteSwitchingRepository(Protocol):
 
 
 class CoverTasteSwitching:
-    """Retire, then admit, at most one action per wake."""
+    """Lane 1's two switching steps: `retire` runs first on every wake and
+    `admit` after the build step, each taking at most one action."""
 
     def __init__(self, repository: Callable[[], CoverTasteSwitchingRepository]) -> None:
         self._repository = repository
@@ -103,13 +104,19 @@ class CoverTasteSwitching:
         self._after = (-1, -1)
         self._idle_until = 0
 
-    def wake(self, now: int) -> bool:
-        """Return whether a switch was revoked or admitted."""
+    def retire(self, now: int) -> bool:
+        """Revoke up to `RETIRE_LIMIT` unwritten switches nothing stands behind
+        any more; return whether any was revoked. Lane 1 runs this first on
+        every wake, before a build (K6, #2382)."""
+        if taste_replacement_record() is None:
+            return False
+        return bool(self._repository().retire_switches(now, RETIRE_LIMIT))
+
+    def admit(self, now: int) -> bool:
+        """Try to admit one `choose` verdict; return whether one was admitted."""
         if taste_replacement_record() is None:
             return False
         repository = self._repository()
-        if repository.retire_switches(now, RETIRE_LIMIT):
-            return True
         if not repository.taste_switching() or now < self._idle_until:
             return False
         candidates = repository.switch_candidates(self._after, _ADMIT_BATCH)

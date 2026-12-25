@@ -38,6 +38,9 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
     narrator_cast_disjoint,
 )
+from mechanical_librarian.domain.automatic_decision import (
+    audiobook_title_subtitle_bundle,
+)
 from mechanical_librarian.domain.epub_inspection import DateEvent
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
@@ -1126,12 +1129,100 @@ def test_unlaned_chapter_support_requires_actual_local_asin_references(
         (["Example Narrator"], ["EXAMPLE NARRATOR"], "normalize"),
         (["Example Narrator"], ["Example Narrator", "Another Narrator"], "add"),
         (["Different Narrator"], ["Example Narrator"], "replace"),
+        (
+            ["Example Narrator", "Other Narrator"],
+            ["Example Narrator", "Another Narrator"],
+            "replace",
+        ),
     ],
 )
 def test_narrator_qualification_names_actual_effect(current, desired, operation):
     assert identity_for_effect(
         "narrators", "contributor_names", "canonical", current, desired
     ) == ("contributor_names:canonical:audiobook_narrators_" + operation)
+
+
+_KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
+
+
+@pytest.mark.parametrize(
+    "destination,category,option,current,desired,identity",
+    (
+        ("tags", "tags", "add", ["A"], ["A", "B"], "tags:add:audiobook_tags_add"),
+        ("tags", "tags", "add", ["A", "X"], ["A", "B"], None),
+        (
+            "tags",
+            "tags",
+            "replace",
+            ["A", "X"],
+            ["A", "B"],
+            "tags:replace:audiobook_tags_replace",
+        ),
+        (
+            "genres",
+            "genres",
+            "add",
+            ["Fantasy", "Mystery"],
+            ["Fantasy", "Horror"],
+            None,
+        ),
+        (
+            "series",
+            "series",
+            "add_qualified",
+            [_KEPT_SERIES, {"name": "Other Cycle", "sequence": "2"}],
+            [_KEPT_SERIES, {"name": "Another Cycle", "sequence": "3"}],
+            None,
+        ),
+        (
+            "isbn",
+            "isbn_form",
+            "prefer_isbn13",
+            "0306406152",
+            "9780306406157",
+            "isbn_form:prefer_isbn13:audiobook_isbn_normalize",
+        ),
+        (
+            "isbn",
+            "isbn_form",
+            "prefer_isbn13",
+            "0306406152",
+            "9781861972712",
+            "isbn_form:prefer_isbn13:audiobook_isbn_replace",
+        ),
+        (
+            "explicit",
+            "explicit",
+            "adult_product",
+            None,
+            True,
+            "explicit:adult_product:audiobook_explicit_fill",
+        ),
+        ("explicit", "explicit", "adult_product", None, "yes", None),
+        ("explicit", "explicit", "adult_product", False, 1, None),
+    ),
+    ids=(
+        "tags-add-keeps-every-member",
+        "tags-add-drops-a-member",
+        "tags-replace-drops-a-member",
+        "genres-add-drops-a-member",
+        "series-add-drops-a-member",
+        "isbn-same-book",
+        "isbn-another-book",
+        "explicit-boolean",
+        "explicit-text",
+        "explicit-number",
+    ),
+)
+def test_qualification_names_the_effect_on_the_retained_value(
+    destination, category, option, current, desired, identity
+):
+    """An add keeps every current member, an ISBN normalizes only within one
+    book, and an explicit flag is a boolean; anything else is the replace or
+    the refusal it really is."""
+    assert (
+        identity_for_effect(destination, category, option, current, desired) == identity
+    )
 
 
 def test_rich_effect_reconstruction_rejects_fill_identity_for_replacement():
@@ -1274,6 +1365,7 @@ def test_asserted_asin_work_fields_do_not_require_matching_current_title_or_auth
         ("2025", "full_date", True),
         ("2025-02", "full_date", True),
         ("2025-02-30", "full_date", False),
+        ("2025-02-03T10:00:00Z", "full_date", False),
         (None, "full_date", False),
     ),
 )
@@ -1298,6 +1390,8 @@ def test_audio_date_qualification_retains_supported_precision(source, option, el
         ("en-Latn", "eng", "replace"),
         ("en-US", "en-GB", "replace"),
         ("fr", "english", "replace"),
+        # Two names no language table recognizes are not one language.
+        ("Elvish", "Dothraki", "replace"),
         # "French" names the class "fr" names (#1314).
         ("French", "fr", "normalize"),
     ),
@@ -2499,6 +2593,16 @@ def test_a_paired_layout_carries_the_stripped_series_label_to_its_subtitle(split
         )
         assert outcomes["subtitle"].combination_ids == title.combination_ids
         assert _routing(title) == _REPLACED_TITLE
+        assert audiobook_title_subtitle_bundle((title, outcomes["subtitle"]))
+        # A subtitle split from another combination never joins the pair.
+        other = ("bibliographic_combination_" + "0" * 64,)
+        moved = {**outcomes["subtitle"]._identity_data(), "combination_ids": [*other]}
+        elsewhere = replace(
+            outcomes["subtitle"],
+            outcome_id="shadow_outcome_" + shadow_outcome._digest(moved),
+            combination_ids=other,
+        )
+        assert audiobook_title_subtitle_bundle((title, elsewhere)) is None
     else:
         assert _routing(title) == ("ask", "manual", "title_and_subtitle")
 

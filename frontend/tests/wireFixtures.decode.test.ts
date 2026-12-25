@@ -71,10 +71,10 @@ describe('captured wire fixtures', () => {
   // (#2056), the duplicates read (#1342), the restore point read (#2164),
   // the upgrade notice after a start set work aside (#2155), the three
   // reads of covers beside a close link (#2220), the two reads of covers
-  // while a recording is not admitted (#2239) and the three Names reads
-  // (#1522).
+  // while a recording is not admitted (#2239), the upgrade notice after a
+  // confirmed reset (#2156) and the three Names reads (#1522).
   it('has a capture for every operation 2a-i records', () => {
-    expect(Object.keys(captures)).toHaveLength(44)
+    expect(Object.keys(captures)).toHaveLength(45)
   })
 
   it.each(Object.entries(captures))('%s decodes by operation and status', (_file, wire) => {
