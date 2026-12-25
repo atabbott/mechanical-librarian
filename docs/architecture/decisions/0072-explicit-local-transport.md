@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-09-09
 - Issue: #844
+- Supersedes: the HTTPS-only browser, cookie and HSTS provisions of ADR-0030,
+  the TLS-only listener and readiness provisions of ADR-0038, and the required
+  bootstrap TLS fields of ADR-0058
 
 ## Context
 
@@ -91,3 +94,23 @@ write-plan export, which streams an attachment, refuses a request another site
 starts.
 Configuration and stored schemas are unchanged; the write-plan export's API
 now declares its `403 origin`.
+
+## Amendment: the health routes are outside the Host check (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "exact Host is checked on every request" and "exact Origin on every
+unsafe one" in the amendment for #2109, and the Decision's rule that bad Host
+and forwarding fields fail closed.
+
+Requests to `/health/live`, `/health/ready` and `/health/owner` skip the Host
+check, including its scheme and forwarding-field rules, and the Origin check;
+no unsafe method is served there. The first two were already outside both when
+this record was written; `/health/owner` joined them with
+[ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md). Each answers
+one of a few fixed words and needs no session, so the container's own probe and
+a monitor carry no credential. The exemption is decided on the path the router
+dispatches on, never on a path rebuilt from the `Host` header. The upgrade
+waiting page exempts the same three paths. First-run setup exempts only
+`/health/ready`, the one health route it serves. Requests to every other path
+are checked as stated.

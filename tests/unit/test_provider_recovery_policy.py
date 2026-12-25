@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import cast
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from mechanical_librarian.application.provider_recovery_policy import (
     provider_recovery_decision,
@@ -205,4 +208,35 @@ def test_each_failure_takes_only_the_retry_after_of_its_own_kind() -> None:
         ),
         now=0,
         retry_after_remaining=holds(transient=86_400),
+    )
+
+
+@pytest.mark.parametrize(
+    ("category", "retryable", "held", "expected"),
+    (
+        (FailureCategory.QUOTA_RATE_LIMIT, None, 90_000, ("quota_exhausted", 90_000)),
+        (FailureCategory.QUOTA_RATE_LIMIT, None, None, ("rate_limited", None)),
+        (FailureCategory.QUOTA_RATE_LIMIT, None, 90_001, ("rate_limited", None)),
+        # A source that answered keeps the wait its own answer earns.
+        (FailureCategory.QUOTA_RATE_LIMIT, False, 600, ("rate_limited", None)),
+        (FailureCategory.QUOTA_RATE_LIMIT, True, 600, ("rate_limited", None)),
+        (FailureCategory.BURST_THROTTLE, False, 600, ("burst_throttled", 60)),
+    ),
+    ids=("held", "no-hold", "past-a-day", "429", "exhausted-429", "burst"),
+)
+def test_only_a_lookup_the_quota_hold_stopped_waits_for_the_daily_reset(
+    category: FailureCategory,
+    retryable: bool | None,
+    held: int | None,
+    expected: tuple[str, int | None],
+) -> None:
+    observation = _limited("hardcover", category)
+    observation = replace(
+        observation,
+        diagnostics=(replace(observation.diagnostics[0], retryable=retryable),),
+    )
+    assert expected == provider_recovery_decision(
+        observation,
+        now=0,
+        retry_after_remaining=lambda kind: held if kind == "quota_exhausted" else None,
     )

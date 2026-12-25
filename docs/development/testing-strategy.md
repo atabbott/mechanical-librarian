@@ -144,12 +144,14 @@ is given `--test-timeout-seconds`. On expiry it writes one
 nonzero, even if the test catches `BaseException`. It is a deadlock backstop,
 not a performance measurement.
 
-Directory `fcntl.flock` behaves differently on macOS and Linux. The persistence
-adapters use `fcntl` only on Linux, and Linux-only lock and permission tests
-skip elsewhere, so a macOS run gives no Linux coverage of them.
-`open_repository` takes a non-blocking exclusive lock and refuses a second
-repository in the same parent directory. In tests, use separate directories or
-close the first repository before opening another.
+Directory `fcntl.flock` behaves differently on macOS and Linux. The database
+binding locks a database's parent directory only on Linux, and Linux-only lock
+and permission tests skip elsewhere, so a macOS run gives no Linux coverage of
+them. `store_set_aside.py`, which the container runs at start, locks the data
+volume with no platform check. On Linux, `open_repository` takes a non-blocking
+exclusive lock and refuses a second repository in the same parent directory. In
+tests, use separate directories or close the first repository before opening
+another.
 
 ### Slow tier
 
@@ -192,14 +194,14 @@ paths, SQL, credentials or request values.
 
 Every pull-request head runs `fast-source`, `fast-source-2` to `fast-source-4`,
 `exact-installed`, `protected-browser`, `container-image`,
-`container-lifecycle` and `dependency-audit`. All but `container-lifecycle`
-are required checks; `protected-browser` stands for the three browser shard
-jobs. Pull requests also run `dependency-review`, which checks the licences of
-the dependencies they add or change
-([automated scanning](dependencies.md#automated-scanning)); it is not a
-required check until the owner adds it to the ruleset. The workflow also runs
-on every push to `main`, so two green pull requests cannot break `main`
-together unnoticed. Each job that checks out the tree checks out
+`container-lifecycle` and `dependency-audit`. All are required checks;
+`protected-browser` stands for the three browser shard jobs. Pull requests also
+run `dependency-review`, which checks the licences of the dependencies they add
+or change ([automated scanning](dependencies.md#automated-scanning)); it is a
+required check too, as are the `Analyze` checks of CodeQL's default setup,
+which are not part of this workflow. The workflow also runs on every push to
+`main`, so two green pull requests cannot break `main` together unnoticed. Each
+job that checks out the tree checks out
 `github.event.pull_request.head.sha || github.sha`; a newer head cancels only
 pull-request runs.
 
@@ -258,9 +260,10 @@ reports every failed identifier and each traceback, within byte bounds that
 exact-artifact qualifier keeps only a bounded tail of a child tier's streams,
 so the full list is on the runner's standard output. No path or value reaches
 an evidence record: a failing command's output appears only in a redacted
-narrative on standard output, and the `test-tier-result-v1`,
-`test-tier-stall-v1` and `test-tier-timeout-v1` lines have standard error to
-themselves.
+narrative on standard output, and a failing tier's `test-tier-result-v1` line
+and the `test-tier-stall-v1` and `test-tier-timeout-v1` lines have standard
+error to themselves. A passing tier prints its `test-tier-result-v1` line to
+standard output.
 
 ## Coverage and test value
 
@@ -452,11 +455,12 @@ import ends its link.
 operator batch: a directory outside the repository holding 6 to 8 `*.epub`
 files, or the run fails `operator_corpus_invalid`. The aggregate
 `audiobookshelf-field-effect-v6` receipt holds the source SHA, image digests,
-field outcomes, the installed lifecycle summary, the outcome for each of seven
-synthetic descriptions, the owner-value steps, the going-back summary, the
-link phase's observations, the import's among them (`installed_owner_link`) and, with a batch,
-`operator_corpus: true` and each image's `operator_cases`. It never holds
-credentials, tokens, source metadata
+field outcomes, the installed lifecycle summary, the outcome for each synthetic
+description in the script's `DESCRIPTION_LANDINGS` and
+`FORMATTED_DESCRIPTION_LANDINGS`, the owner-value steps, the going-back
+summary, the link phase's observations, the import's among them
+(`installed_owner_link`) and, with a batch, `operator_corpus: true` and each
+image's `operator_cases`. It never holds credentials, tokens, source metadata
 or image bytes.
 
 The container lifecycle (`scripts/qualify_container_lifecycle.py`) runs in

@@ -65,6 +65,7 @@ from tests.support.audiobook_reports import (
     asserted_asin_report,
     manual_audiobook_observation,
     recorded_dispatch,
+    synthetic_audiobook_product_lookup_report,
 )
 from tests.support.audiobook_reports import (
     synthetic_audiobook_isbn_reason_report as _isbn_source_report,
@@ -947,6 +948,33 @@ def test_actual_asin_work_lane_refuses_corrupt_identity_inputs_and_membership(
     )
     with pytest.raises(d.ReportValueError, match=message):
         replace(observation, lanes=(replace(observation.lanes[0], **changes),))
+
+
+def test_an_audiobook_isbn_is_elected_as_its_recordings_association():
+    """An elected audiobook ISBN names the recording it came with, never a
+    verified ebook manifestation."""
+    report = synthetic_audiobook_product_lookup_report(
+        (
+            {
+                "runtimeLengthMin": 970,
+                "asin": "B000000001",
+                "title": "Synthetic Journey",
+                "authors": [{"name": "Example Author"}],
+                "narrators": [{"name": "Example Narrator"}],
+                "isbn": "9781250077004",
+            },
+        ),
+        recording_runtime="58200.000",
+    )
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination.value == "isbn"
+    )
+
+    assert result.outcome.value == "propose_change"
+    assert result.reasons == ("recording_associated_isbn",)
+    assert [value.value.value for value in result.alternatives] == ["9781250077004"]
 
 
 @pytest.mark.parametrize("mode", ("automatic", "ignore"))

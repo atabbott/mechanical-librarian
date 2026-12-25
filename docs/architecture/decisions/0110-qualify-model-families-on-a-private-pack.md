@@ -156,3 +156,11 @@ change stops it.
 A pass is evidence for a future backend under
 [future reviewer backends](../../product/future-reviewer-backends.md). It
 gives the product no local reviewer.
+
+## Amendment note: a deferred item edited in place (2026-12-15)
+
+This note records history and changes nothing. #2236 edited one item under
+"Neutral or deferred". The item says the pack does not replace ADR-0099's bar
+for automatic description writes; #2236 added "(ADR-0115 replaces that bar; the
+pack still gates no write.)". The owner accepted ADR-0115 on 2026-12-15. No
+decision was edited.
