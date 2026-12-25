@@ -1436,6 +1436,9 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .diagnostic-entry { min-width:0; padding:1.15rem 0; border-bottom:1px solid var(--line); }
 .diagnostic-entry:first-child { padding-top:0; }
 .diagnostic-entry:last-child { border-bottom:0; }
+/* A History cover choice: the cover's picture at its start, its text beside it (#2276). */
+.history-cover-entry { display:grid; grid-template-columns:4rem minmax(0,1fr); align-items:start; gap:.75rem; }
+.history-cover-picture { width:4rem; }
 /* The Recording match under a field keeps the gap the field's own sections keep (#2012). */
 .recording-match { margin-top:24px; }.recording-match > h3 { margin:0 0 .35rem; }.recording-match > h3 + .diagnostic-entry { padding-top:0; }.recording-match > .diagnostic-entry:last-child { padding-bottom:0; }
 .diagnostic-entry h3,.diagnostic-entry p { max-width:100%; margin:.2rem 0; overflow-wrap:anywhere; }
