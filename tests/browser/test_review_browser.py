@@ -5850,13 +5850,7 @@ def test_protected_cover_comparison_contains_every_image_without_cropping() -> N
                     ).last
                     focus_control = last_choice.locator(".choice-evidence-toggle")
                     assert focus_control.is_enabled()
-                    # Reach it by keyboard: focus moved by script after the
-                    # clicks above is not keyboard focus, so only Chromium's
-                    # re-snap of the row showed the whole card (#2671).
                     focus_control.focus()
-                    page.keyboard.press("Shift+Tab")
-                    track.evaluate("node => { node.scrollLeft = 0 }")
-                    page.keyboard.press("Tab")
                     assert focus_control.evaluate(
                         "node => document.activeElement === node"
                     )

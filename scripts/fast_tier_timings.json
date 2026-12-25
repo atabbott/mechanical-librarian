@@ -66,7 +66,6 @@
   "tests/integration/test_readme_demo.py": 41.4,
   "tests/integration/test_regenerate_derived_owner_state.py": 31.2,
   "tests/integration/test_regeneration_notice.py": 26.6,
-  "tests/integration/test_request_races.py": 230.0,
   "tests/integration/test_restore_point_delete_kill.py": 6.4,
   "tests/integration/test_review_case_lifecycle.py": 49.0,
   "tests/integration/test_reviewer_answer_reuse.py": 21.9,
