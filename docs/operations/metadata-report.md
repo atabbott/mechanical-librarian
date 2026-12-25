@@ -518,7 +518,8 @@ fetch time of the held answer that served it, or now when it goes live.
   through its admitted recording, with no ISBN. Other dates stay visible as
   incompatible.
 - Title and creator links record one comparison method: exact; normalized
-  (NFC, case, whitespace, soft hyphens, joiners); typographic punctuation
+  (NFC, case, whitespace, and the spelling marks: soft hyphens, joiners,
+  direction marks); typographic punctuation
   (non-breaking spaces, curly quotes, en and em dashes); or single-author
   `Family, Given` inversion. Links never strip diacritics.
 - A provider title or subtitle made only of those marks, or with another

@@ -381,7 +381,12 @@ an XML or container parser.
 
 **Text.** Every value entering a report passes the shared projection grammar:
 forbidden code points, private paths and credentials are refused, never
-repaired. Comparison never strips diacritics or uses fuzzy distance.
+repaired. Comparison never strips diacritics or uses fuzzy distance. Titles
+and names alone admit
+[ADR-0018](decisions/0018-closed-title-creator-comparison.md)'s eight spelling
+marks, folded in every comparison and shown isolated; paths and descriptions
+refuse its direction marks, and overrides, embeddings and isolates are refused
+everywhere.
 ADR-0096's creator predicates fold dotted initials ("R.F." and "R. F."
 agree), only in a name whose dotted tokens are letters and that keeps a token
 of two or more letters. Letter count and order count, no NFKC,
