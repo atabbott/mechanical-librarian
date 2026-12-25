@@ -9,10 +9,12 @@ import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
 from mechanical_librarian.adapters.persistence.review_scans import (
     SQLiteReviewScanRepository,
 )
@@ -399,15 +401,9 @@ def _settings(
     return OwnerSettingsDocument.model_validate(document)
 
 
-def test_book_matching_waits_for_a_library_added_back_while_paused(
-    tmp_path: Path,
-) -> None:
-    """Book matching's check, made at every save, once reopened the old scan
-    of a library added back while paused, beside the addition waiting for
-    Resume, which the next start refused. It now waits for Resume, which
-    checks that library's books (#2569)."""
+def _prepared_case(path: Path) -> tuple[Any, OwnerSettingsStore]:
+    """A store whose one book of "ebooks" is prepared to a review case."""
 
-    path = tmp_path / "application.sqlite3"
     repository, store = _seed_full_store(path, ("ebooks",))
     report = _report()
     repository.publish(report, lambda: True)
@@ -443,6 +439,19 @@ def test_book_matching_waits_for_a_library_added_back_while_paused(
         else:
             repository.fail_review_pipeline_action(action, "failed", False, at)
         at += 2
+    return repository, store
+
+
+def test_book_matching_waits_for_a_library_added_back_while_paused(
+    tmp_path: Path,
+) -> None:
+    """Book matching's check, made at every save, once reopened the old scan
+    of a library added back while paused, beside the addition waiting for
+    Resume, which the next start refused. It now waits for Resume, which
+    checks that library's books (#2569)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository, store = _prepared_case(path)
     other = "title_and_creator"
     store.write(_settings(2, ("ebooks", "history"), other), 1, (), accepted_at=100)
     store.write(_settings(3, ("history",), other), 2, (), accepted_at=101)
@@ -459,6 +468,93 @@ def test_book_matching_waits_for_a_library_added_back_while_paused(
         ),
         105,
     )
+    assert repository._connection.execute(work).fetchone() == ("projection", "queued")
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+_HISTORY = (("primary", "history", "library-2", "f" * 64),)
+_BOTH = (("primary", "ebooks", "library-1", "f" * 64), *_HISTORY)
+_SCAN = "SELECT state FROM review_preparation_scans WHERE library_name='ebooks'"
+
+
+def test_book_matching_leaves_a_removed_library_alone(tmp_path: Path) -> None:
+    """A Book matching change saved while a library is removed once reopened
+    that library's closed scan, which stayed open until preparation
+    recovered after the save. Adding the library back while paused before
+    then was refused as a conflict. The check now leaves libraries Settings no longer lists, and
+    Resume checks the one added back (#2657)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository, store = _prepared_case(path)
+    store.write(
+        _settings(2, ("ebooks", "history"), "identifier"), 1, (), accepted_at=100
+    )
+    store.write(_settings(3, ("history",), "identifier"), 2, (), accepted_at=101)
+    repository.recover_review_pipeline(_HISTORY)
+    store.write(_settings(4, ("history",), "title_and_creator"), 3, (), accepted_at=102)
+    assert repository._connection.execute(_SCAN).fetchone() == ("completed",)
+    repository.set_review_pipeline_paused(True, 103)
+    store.write(
+        _settings(5, ("ebooks", "history"), "title_and_creator"), 4, (), accepted_at=104
+    )
+    _reopened(path)
+    repository.resume_review_pipeline(_BOTH, 105)
+    work = "SELECT stage,state FROM review_preparation_work WHERE item_id='item-1'"
+    assert repository._connection.execute(work).fetchone() == ("projection", "queued")
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def test_aligning_book_matching_leaves_a_removed_library_alone(tmp_path: Path) -> None:
+    """A start aligns Book matching before preparation recovers, so it too
+    leaves a library the configuration no longer lists (#2657)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository, store = _prepared_case(path)
+    store.write(
+        _settings(2, ("ebooks", "history"), "identifier"), 1, (), accepted_at=100
+    )
+    store.write(_settings(3, ("history",), "identifier"), 2, (), accepted_at=101)
+    repository.recover_review_pipeline(_HISTORY)
+    repository.align_book_matching(
+        "title_and_creator", 102, libraries=(("primary", "history"),)
+    )
+    assert repository._connection.execute(_SCAN).fetchone() == ("completed",)
+    repository.align_book_matching(
+        "title_and_creator", 103, libraries=(("primary", "ebooks"),)
+    )
+    assert repository._connection.execute(_SCAN).fetchone() == ("processing",)
+    repository.close()
+
+
+def test_a_library_added_back_unpaused_is_checked_when_the_save_takes_effect(
+    tmp_path: Path,
+) -> None:
+    """Added back while preparation runs, before preparation recovered after
+    the matching save, the library's addition was refused in the same way.
+    The generation the re-adding save starts now enrolls it and checks its
+    books against Book matching (#2657)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository, store = _prepared_case(path)
+    store.write(
+        _settings(2, ("ebooks", "history"), "identifier"), 1, (), accepted_at=100
+    )
+    store.write(_settings(3, ("history",), "identifier"), 2, (), accepted_at=101)
+    repository.recover_review_pipeline(_HISTORY)
+    store.write(_settings(4, ("history",), "title_and_creator"), 3, (), accepted_at=102)
+    store.write(
+        _settings(5, ("ebooks", "history"), "title_and_creator"), 4, (), accepted_at=103
+    )
+    work = "SELECT stage,state FROM review_preparation_work WHERE item_id='item-1'"
+    assert repository._connection.execute(work).fetchone() == ("complete", "complete")
+    # The re-adding save's generation as it starts: align, recover, drain.
+    repository.align_book_matching(
+        "title_and_creator", 104, libraries=tuple(pair[:2] for pair in _BOTH)
+    )
+    repository.recover_review_pipeline(_BOTH)
+    repository.drain_library_additions(_BOTH, 105)
     assert repository._connection.execute(work).fetchone() == ("projection", "queued")
     repository.close()
     open_repository(path, create=False).close()

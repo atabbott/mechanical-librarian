@@ -1195,6 +1195,8 @@ def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -
     (
         ("Seán Example", "Sean Example", True),
         ("Seán Example", "SEAN EXAMPLE", True),
+        ("Seán  Example", "Sean Example", True),
+        ("Seán\u00a0Example", "Sean Example", True),
         ("Séan Example", "Seán Example", True),
         ("Zoë Sample", "Zoe Sample", True),
         ("Sean Example", "Seán Example", False),

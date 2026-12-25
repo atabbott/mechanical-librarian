@@ -2606,7 +2606,12 @@ def _compose_review_generation(
                 reviewer_access,
             ),
             align_book_matching=partial(
-                repository.align_book_matching, review.work_identity.value
+                repository.align_book_matching,
+                review.work_identity.value,
+                libraries=tuple(
+                    (library.connection, library.name)
+                    for library in configuration.libraries
+                ),
             ),
             settings_activation=None if activation is None else activation.activate,
             first_boot=first_boot,
