@@ -1375,10 +1375,14 @@ class ContinuousGuardedApplication:
         except FieldEffectError as error:
             # A later answer for the field replaced this decision while it was
             # read and checked: its plan's record refuses it and nothing plans
-            # (#2663, #2664). One still pending fails as before.
-            if error.code == "authority" and self._withdrawn(decision):
-                return False
-            raise
+            # (#2663, #2664). One still pending is named, as a decision that
+            # cannot bind is, so the queue behind it still moves.
+            if error.code != "authority":
+                raise
+            if not self._withdrawn(decision):
+                self._failed_decision = (decision.decision_id, "authority")
+                self._set_last_failure("authority")
+            return False
         if operation is None:
             return False
         if (
