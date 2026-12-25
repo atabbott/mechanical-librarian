@@ -2313,9 +2313,14 @@ class ReviewApplication:
         application = self._field_application
         if operation == "status":
             return self.serialized(lambda: application.status(plan_id).to_data())
-        if operation == "apply":
-            return application.apply(plan_id).to_data()
-        return application.reconcile(plan_id).to_data()
+        with (
+            application.write_turn()
+            if isinstance(application, ContinuousGuardedApplication)
+            else nullcontext()
+        ):
+            if operation == "apply":
+                return application.apply(plan_id).to_data()
+            return application.reconcile(plan_id).to_data()
 
     def _set_field_effect_paused(self, paused: bool) -> None:
         if self._field_application is None:
