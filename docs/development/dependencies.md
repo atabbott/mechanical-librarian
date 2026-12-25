@@ -131,12 +131,14 @@ use synthetic credentials, disposable databases and loopback HTTPS.
   build its wheel, with no network from any gate command. `setuptools` is the
   build backend and produces the shipped artifact, so review its updates as
   build changes.
-- **Playwright** drives the browser tier: `tests/browser/` launches the pinned
-  release's own headless Chromium, the only third-party binary a gate starts.
-  `scripts/verify_playwright_browser.py` records its tree digest and, before
-  launch, refuses an unsupported platform or an unreadable, absent, empty or
-  symlinked payload. The browser reaches only loopback review servers built
-  from synthetic fixtures and gets no apply port.
+- **Playwright** drives the two browser tiers. `tests/browser/` launches the
+  pinned release's own headless Chromium, the only third-party binary a
+  required browser check starts; `tests/engines/` launches its Firefox and
+  WebKit builds in a check that is not required.
+  `scripts/verify_playwright_browser.py` records Chromium's tree digest and,
+  before launch, refuses an unsupported platform or an unreadable, absent,
+  empty or symlinked payload. Every page a test opens is served over loopback
+  from synthetic fixtures, never from a real library.
 - **Coverage** (Apache-2.0) measures line and branch execution for the
   test-value audit in [testing strategy](testing-strategy.md). Only a
   maintainer runs it, by hand. Its `.pth` hook traces subprocesses only when
