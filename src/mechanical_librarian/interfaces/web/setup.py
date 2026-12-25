@@ -668,10 +668,17 @@ def create_setup_app(
 
         @app.get("/api/setup/libraries")
         def discover_libraries(
+            request: Request,
             expected_revision: int,
             ml_session: str | None = Cookie(default=None),
         ) -> dict[str, object]:
             authorize_read(ml_session)
+            # This read asks Audiobookshelf for its libraries. The setup page
+            # fetches it from itself; the Lax session cookie (#2109) would let
+            # a navigation from another site start that request too.
+            fetch_site = request.headers.get("sec-fetch-site")
+            if fetch_site is not None and fetch_site != "same-origin":
+                raise HTTPException(403, {"error": "origin"})
             try:
                 values = journey.discover(expected_revision)
             except SetupJourneyError as error:

@@ -16,6 +16,7 @@ database rows, pointers or artifact files to force a store open.
 | --- | --- | --- |
 | Application database | `/data/application.sqlite3` | Reports, proposals, decisions, policy, consent, write history. In store mode also owner settings and secrets. |
 | Cover artifact store | `/data/artifacts/` | Must match the database. Files are named by the SHA-256 of their content. |
+| Kept cover originals | `/data/private/retained-covers/` | The original of a cover an automatic switch replaced, kept while you can put it back. Restore it from the same backup as the application database; Put back needs these files. Each is named by the SHA-256 of its content, then `.retained`. |
 | Provider-recovery database | `/data/private/provider-recovery.sqlite` | Restore it from the same backup as the application database. Startup refuses a recovery store whose generation is newer than the configuration. |
 | Provider-response database | `/data/private/provider-responses.sqlite` | Optional. Losing it means providers are asked again. Holds provider answers that name your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Reviewer-answer database | `/data/private/reviewer-answers.sqlite` | Optional. Losing it means the reviewer is asked again, and paid again. Holds rewritten descriptions of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
@@ -23,7 +24,7 @@ database rows, pointers or artifact files to force a store open.
 | Activity-facts file | `/data/private/activity-facts.sqlite` | Needs no backup. A restored copy is checked like any other, or discarded and written again from the application database while Activity answers as before. Holds what Activity shows of your books, so keep it as private as the rest. |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed then, which are kept while it is. See [the restore point](upgrades.md#the-restore-point). |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
 | Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
@@ -42,20 +43,25 @@ Where each store's schema and recovery rules are defined is in
 3. Verify the copy:
    - run `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on the copied
      application database;
-   - list every cover digest the copied database references, and check that
-     each one is present in the copied `artifacts/` as a regular file, not a
-     symlink, whose SHA-256 equals its name. Do not print or log the files'
-     contents.
+   - list the cover digests the copied database's reports reference, and
+     check that each one is present in the copied `artifacts/` as a regular
+     file, not a symlink, whose SHA-256 equals its name. Do not print or log
+     the files' contents.
 
    ```sql
    SELECT substr(artifact_id, 7) FROM metadata_report_cover_references
-    WHERE artifact_id IS NOT NULL
+    WHERE artifact_id IS NOT NULL AND source_id NOT LIKE 'retained_%'
    UNION
    SELECT preview_digest FROM metadata_report_cover_references
     WHERE preview_digest IS NOT NULL;
    ```
 
-   A missing or mismatched file means the backup is incomplete. Checking only
+   A missing or mismatched file means the backup is incomplete. The query
+   leaves out the originals kept for Put back, which are in
+   `private/retained-covers`, not `artifacts/`. The database also references
+   the covers that your own cover choices still in use and waiting cover
+   writes need. This query does not look for those, so a copy that passes can
+   still lack one of them. Checking only
    the files that happen to be present proves nothing, because an empty
    directory passes. Do not discard the original volume on the strength of an
    incomplete backup.
@@ -77,7 +83,8 @@ of them is a way to export credentials.
 ## Restoring
 
 1. Stop the container.
-2. Restore the application database and artifact store from the same backup.
+2. Restore the application database, the artifact store and the kept cover
+   originals (`private/retained-covers/`) from the same backup.
    Never pair a database with another backup's or another install's
    artifacts: on start the runtime deletes artifacts the database does not
    reference, apart from the files a kept restore point lists.
@@ -176,10 +183,11 @@ response, for a while. Suspensions survive restart.
   library or item access, or a timeout, dropped connection, `5xx`, `408` or
   `429` answer during a guarded read or write. A later successful capability
   check clears it, and retried plans proceed.
-- **Destination suspension.** A permission failure, an incompatible field
-  shape, or an unexpected write response. Other destinations stay eligible. A
-  fresh successful capability check clears it if it disproves the cause, and
-  the writes that stopped on it are tried again on the next pass.
+- **Destination suspension.** A permission failure or an incompatible field
+  shape. Other destinations stay eligible. A fresh successful capability check
+  clears it if it disproves the cause. After a restored permission, the writes
+  that stopped on it are tried again on the next pass; after a field shape
+  that works again, they keep the wait they already had.
 - **`unexpected_effect_behavior`.** Any other non-success response, or an HTTP
   protocol error. A capability check never clears it. It lifts an hour after
   the last such response, and each later hold on the same field lasts twice as
@@ -189,8 +197,8 @@ response, for a while. Suspensions survive restart.
   stops after its retries, and is then tried again like any stopped write. A `413` to the read of the item or cover before
   it is an unexpected response like any other and holds the field.
 
-A write that stops for any of these reasons, after its retries or after its
-third lost connection, is tried again an hour later, then twice as long after
+A write that stops for any of these reasons, after its retries or on its
+fourth lost connection, is tried again an hour later, then twice as long after
 each further stop, up to once a day. After 12 tries it waits for you: Activity
 offers Try again and `/health/owner` answers `needs_owner`. Covers and
 descriptions whose formatting can't be written are not tried again; a failed
@@ -203,7 +211,13 @@ and excluded destination, and the server refuses the consent if a fresh probe
 no longer matches what you saw.
 
 Problems that block the runtime itself (permissions, disk space, a read-only
-filesystem) show as degraded status in [observability](observability.md). Fix
+filesystem) have no status of their own. Depending on what they stop, the
+[operational status](observability.md#operational-status) answers `503`
+`operations_unavailable`, preparation shows
+[Preparation stopped](observability.md#preparation-stopped), or a start shows
+the [waiting page](upgrades.md#the-waiting-page) or is refused. Fix
 the cause and restart. A cleanup that has failed three times shows in neither
-status nor `/health/owner`, and a restart does not try it again. Do not edit
-the database or recovery files to get past either.
+status nor `/health/owner`, and a restart does not try it again. One kind is
+tried again once a day: removing the kept original of an automatically
+replaced cover. Do not edit the database or recovery files to get past
+either.

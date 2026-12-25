@@ -1032,6 +1032,31 @@ def test_rate_limit_without_recovery_window_is_terminal() -> None:
     assert calls == 1
 
 
+def test_a_long_retry_after_is_recorded_though_the_429_is_not_retried() -> None:
+    # An hour's wait stays terminal for the request, but the hour is recorded
+    # so recovery can wait that long instead of its default (#2432).
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            429, headers={"retry-after": "3600"}, json={"status": 429}
+        )
+
+    result = _provider(httpx.MockTransport(respond)).observe(_lookup())
+
+    assert result.observation.status is ProviderStatus.RATE_LIMITED
+    assert calls == 1
+    records = result.evidence.attempt_records
+    assert records is not None
+    assert ("http_429", 3_600.0, "terminal") == (
+        records[-1].category,
+        records[-1].delay_seconds,
+        records[-1].outcome,
+    )
+
+
 @pytest.mark.parametrize(
     ("status_code", "expected"),
     ((302, ProviderStatus.UNAVAILABLE), (404, ProviderStatus.NO_MATCH)),

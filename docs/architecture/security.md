@@ -163,12 +163,10 @@ no credential: Setup's Start sets `ml_first_review`, cleared when the first
 review guide closes; Covers' walkthrough sets `ml_covers_intro=seen`, and its
 Hide `ml_covers_picks=hidden`.
 
-A description's formatting is read in the browser without handing markup
-to the page: a strict reader rebuilds a closed set of tags (bold, italic,
-underline, strikethrough, paragraphs, breaks and lists) as React elements
-with no attributes, and drops any other tag, keeping its words. A refused
-element, an event handler, a link, a comment, unbalanced or over-deep
-markup, or an over-bound value leaves the description shown as written
+Description formatting never reaches the page as markup: a strict reader
+rebuilds bold, italic, underline, strikethrough, paragraphs, breaks and lists
+as attribute-free React elements and keeps other tags' words; anything
+refused shows the description as written
 ([ADR-0106](decisions/0106-show-description-formatting.md)).
 
 ### Responses and caching
@@ -189,9 +187,10 @@ The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
 support bundles or reviewer input. `GET /api/v1/updates` streams
 invalidation, never state: each frame is a sequence, a topic and an optional
-case identity, and the session is re-checked throughout. Only an
-authenticated shell names its stream position, non-secret, granting
-nothing: `after` only picks exact replay or resync.
+case identity, and the session is re-checked throughout. A start whose
+`Sec-Fetch-Site` is present and not `same-origin` is refused, as is Setup's
+library discovery. `after`, a non-secret stream position, only picks exact
+replay or resync.
 
 ### Settings API
 
@@ -479,14 +478,18 @@ credentials, and accepts one bounded description with a closed disposition
 ([AI trust boundary](ai-boundary.md#where-models-are-used),
 [configuration](../reference/configuration.md#description-advice)). An
 attempt is durable before transport; after a crash only an explicit retry
-calls again.
+calls again. Hostile source text can steer a rewrite that Automatic, switched
+on, writes unread.
 
 ## Decision and write authority
 
 Only these project authority, and only into the guarded effect pipeline: an
 owner `accept` or `owner_entered`, an owner `keep_current` as a corrective
-write back to the case target, or a sealed qualified automatic decision
-(`candidate`). Proposals, previews, advice and policy dispositions cannot
+write back to the case target, a sealed qualified automatic decision
+(`candidate`), or, with its switch on, a ready rewrite from the description
+adviser the owner chose
+([ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
+Proposals, previews, other advice and policy dispositions cannot
 ([ADR-0037](decisions/0037-origin-neutral-guarded-field-effects.md),
 [ADR-0071](decisions/0071-book-media-guarded-application.md)). Which values a
 field may take, and when automation may decide, is in
@@ -703,11 +706,11 @@ admitted documents, never credentials, and grant no authority. Browse, detail
 and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
 ([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity's
-facts sit in an owner-only file, checked against digests and source rows
+owner-only facts file is checked against digests and source rows
 ([activity reads](sqlite-topology.md#activity-reads)); an out-of-band edit
-may show briefly, but Activity feeds no write. Library, Attention and Activity
-each read one snapshot and fail closed on a malformed row; consent grants and
-claims read the writable store afresh.
+may show briefly but feeds no write. Library, Attention and Activity each
+read one snapshot and fail closed on a malformed row; consent grants and
+claims reread the writable store.
 
 ### Diagnostics and support
 

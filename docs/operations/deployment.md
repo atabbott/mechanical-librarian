@@ -14,8 +14,10 @@ the threat model is in [security](../architecture/security.md).
 
 ## Requirements
 
-- Docker Engine 25 or newer and Docker Compose v2.20 or newer. The health
-  checks use `start_interval`, which needs those versions.
+- Docker Engine 25 or newer and Docker Compose v2.24.4 or newer. The health
+  checks use `start_interval`, which needs Docker Engine 25. Changing the
+  published port uses `ports: !override` in `compose.override.yaml`, which
+  needs Compose v2.24.4.
 - An Audiobookshelf server and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
 
@@ -116,11 +118,19 @@ behind them are in
 HTTP sends passwords, session cookies and metadata unencrypted. Use it only on
 a network you control, or over a VPN. Never expose it to the internet.
 
-To reach it from your LAN, override the port binding and set the matching
-origin. For a host at `192.0.2.10` (replace with your address):
+To reach it from your LAN, replace the port binding in `compose.override.yaml`
+and set the matching `canonical_origin`. For a host at `192.0.2.10` (replace
+with your address), the origin is `http://192.0.2.10:8080` and the override is:
 
-- port: `192.0.2.10:8080:8443`
-- `canonical_origin`: `http://192.0.2.10:8080`
+```yaml
+services:
+  mechanical-librarian:
+    ports: !override
+      - "192.0.2.10:8080:8443"
+```
+
+`!override` needs Docker Compose 2.24.4 or later. Without it, Compose adds the
+entry as a second binding and keeps the supplied one.
 
 The browser's "not secure" indicator is accurate for HTTP; there is nothing to
 bypass.
@@ -446,8 +456,10 @@ when an upgrade cannot go ahead. Given `regenerate-derived`, with or without
 `--retire-pending`, it runs that offline command on the stopped volume
 instead ([upgrades](upgrades.md#reading-the-report-first)); any other
 argument exits 2 with a usage line before anything is opened. The image also installs the
-`mechanical-librarian` command with these subcommands, which use the same
-configuration and data paths:
+`mechanical-librarian` command, at
+`/opt/mechanical-librarian/bin/mechanical-librarian`, with these subcommands.
+Each needs `--config` with the path of a configuration file, and the data
+paths it works on as options:
 
 | Command | Purpose |
 | --- | --- |
@@ -458,7 +470,9 @@ configuration and data paths:
 | `provider-recovery` | Run one provider recovery claim ([provider recovery](provider-recovery.md)) |
 
 They use the same application services as the browser and bypass no consent or
-write check. Catalogue, report and batch tools are not installed; they are
+write check. An install set up in the browser has no configuration file, so
+`policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+are for file mode. Catalogue, report and batch tools are not installed; they are
 contributor tools described in the
 [contributor workbench](../development/contributor-workbench.md).
 

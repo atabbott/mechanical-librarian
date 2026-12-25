@@ -179,13 +179,19 @@ When an automatic switch replaces a cover that was already there, that
 original is also kept so it can be put back (#1363). The plan's recovery copy
 must hash to the plan's own pre-value; it is bound to the plan in an
 append-only record and then kept under its SHA-256 in an owner-only
-`retained-covers` directory beside the recovery directory. The directory holds
-at most 2,000 originals or 2 GiB. When it is full, nothing older is dropped:
-a switch that would need room is suggested instead, and a write that races to
-a full store stops and writes nothing. If the write ends any way
-other than verified, or a newer switch pushes it off the list of the most
-recent 1,000 switches, a persisted, retryable obligation removes the copy,
-queued in the same transaction as that change. A retained original is never
+`retained-covers` directory beside the recovery directory. A switch needs
+room in the directory: fewer than 2,000 originals and under 2 GiB, counting
+originals that can still be put back, writes in progress and removals that ran
+out of attempts. Without room, nothing older is dropped: the switch is
+suggested instead. The directory itself refuses a write past 4,000 originals
+or 4 GiB, and that write stops and writes nothing. The list of automatic
+switches keeps the originals of the most recent 1,000, within 1.5 GiB, newest
+first. If the write ends any way other than verified, or a newer switch pushes
+it past either limit, a persisted obligation removes the copy, queued in the
+same transaction as that change. A removal that fails three times in a row is
+tried again once a day. While a restore point is kept, it holds back only the
+originals its copy can still put back, and a released original it holds takes
+no room. A retained original is never
 exported, logged, offered as a download or sent to a reviewer, and its path
 appears nowhere. While a copy is retained, the owner sees the replaced cover's
 stored preview in Covers and on the book page and can put it back, which
