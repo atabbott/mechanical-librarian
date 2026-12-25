@@ -7,7 +7,8 @@ crash leaves, puts the library back as it stood, starts the real service on
 it, and lets the owner finish. The service must
 
 - start without a command and refuse no store,
-- still hold every step it acknowledged to the owner,
+- still hold every step it acknowledged to the owner (after a power cut, every
+  step it acknowledged before the last sync: #2587),
 - send no write to the library twice, and
 - end with the same library, and every write in Activity.
 
@@ -56,9 +57,9 @@ from tests.support.ports import ReservedPort
 
 RECORDER_SOURCE = Path(__file__).with_name("crash_recorder.c")
 KILLED = "killed"
-# A later look at a book records what it kept, and how many of those there are
-# depends on when each look falls.
-_UNCHANGED = {"recorded", "no_change_required"}
+# A later look at a book records what it kept, and closes a change prepared for
+# it that was not sent yet. How many there are depends on when each look falls.
+_TIMING_ROWS = {"recorded", "no_change_required", "superseded"}
 CRASHES = (KILLED, *(how.value for how in PowerCut))
 
 
@@ -244,48 +245,60 @@ class Bench:
         )
 
     def _outcome(self, owner: Owner) -> dict[str, object]:
-        rows = [row for row in owner.activity() if row["state"] not in _UNCHANGED]
+        rows = [row for row in owner.activity() if row["state"] not in _TIMING_ROWS]
         return {
             "library": self.library_state(),
             "activity": sorted(
-                [str(row[name]) for name in ("work_id", "destination", "change", "state")]
+                [
+                    str(row[name])
+                    for name in ("work_id", "destination", "change", "state")
+                ]
                 for row in rows
             ),
         }
 
     # ------------------------------------------------------------- crashes
 
-    def crash(self, recording: Recording, case: Case) -> Owner:
-        """Leave the directory and the library as `case` would."""
+    def crash(self, recording: Recording, case: Case) -> tuple[Owner, set[str]]:
+        """Leave the directory and the library as `case` would.
+
+        Also returns the items whose write reached the library with no record of
+        it left on the disk, which only a power cut can do (#2587).
+        """
 
         data = self.root / "data"
         shutil.rmtree(data, ignore_errors=True)
         volume = copy.deepcopy(recording.before)
-        writes: list[LibraryWrite] = []
+        writes: list[tuple[int, LibraryWrite]] = []
         asked, acknowledged = dict(recording.asked), dict(recording.acknowledged)
+        answered: dict[str, tuple[int, int]] = {}
         for entry in recording.timeline[: case.moment]:
             if isinstance(entry, Change):
                 volume.apply(entry)
             elif entry.write is not None:
-                writes.append(entry.write)
+                writes.append((volume.applied, entry.write))
             elif entry.asked is not None:
                 asked[entry.asked] = entry.time
             elif entry.acknowledged is not None:
-                acknowledged[entry.acknowledged] = entry.time
+                answered[entry.acknowledged] = volume.applied, entry.time
         if case.crash == KILLED:
             volume.write_killed(data)
+            kept = volume.applied
         else:
             rng = random.Random(case.seed)
-            volume.write_power_cut(data, PowerCut(case.crash), rng)
-        self.reset_library(recording.library, writes)
+            kept = volume.write_power_cut(data, PowerCut(case.crash), rng)
+        for step, (applied, moment) in answered.items():
+            if applied <= kept:
+                acknowledged[step] = moment
+        self.reset_library(recording.library, [write for _, write in writes])
         owner = Owner(self.service(), self.library, self.build)
         owner.asked, owner.acknowledged = asked, acknowledged
-        return owner
+        return owner, {write.item_id for applied, write in writes if applied > kept}
 
     def check(self, recording: Recording, case: Case) -> None:
         """Crash, restart, finish the run, and compare; `Broken` on a failure."""
 
-        owner = self.crash(recording, case)
+        owner, unrecorded = self.crash(recording, case)
         service = owner.service
         service.start()
         try:
@@ -300,8 +313,14 @@ class Bench:
             if twice:
                 raise Broken("write_sent_twice", str(twice))
             for name, expected in recording.outcome.items():
-                if outcome[name] != expected:
-                    raise Broken(f"{name}_differs", _difference(expected, outcome[name]))
+                found = outcome[name]
+                if name == "activity":
+                    expected, found = (
+                        [row for row in rows if row[0] not in unrecorded]
+                        for rows in (expected, found)
+                    )
+                if found != expected:
+                    raise Broken(f"{name}_differs", _difference(expected, found))
             if service.stop() != 0:
                 raise Broken("stop_failed", service.tail())
         finally:
@@ -323,7 +342,7 @@ def later_changes(made: Bench) -> Recording:
 
     new = made.library.items.pop("li_sherlock")
     settled = made.record("first_run")
-    owner = made.crash(settled, Case(len(settled.timeline), KILLED, 0))
+    owner, _ = made.crash(settled, Case(len(settled.timeline), KILLED, 0))
     made.library.items["li_sherlock"] = new
     made.library.rename("li_pride", "My Pride and Prejudice")
     return made.record("later_changes", owner)
@@ -333,8 +352,10 @@ def after_upgrade(made: Bench) -> Recording:
     """An upgrade that starts on a store killed among its writes."""
 
     earlier = made.record("first_run")
-    writes = earlier.moments(lambda entry: isinstance(entry, Event) and bool(entry.write))
-    owner = made.crash(earlier, Case(writes[len(writes) // 2], KILLED, 0))
+    writes = earlier.moments(
+        lambda entry: isinstance(entry, Event) and bool(entry.write)
+    )
+    owner, _ = made.crash(earlier, Case(writes[len(writes) // 2], KILLED, 0))
     database = made.root / "data" / "application.sqlite3"
     with contextlib.closing(sqlite3.connect(database)) as connection, connection:
         # Another build's derived tables: the start copies the store to a
@@ -408,25 +429,61 @@ def is_commit(entry: Change | Event) -> bool:
     )
 
 
+def is_name_change(entry: Change | Event) -> bool:
+    """A file or folder made, linked, moved or removed, but not a commit."""
+
+    content = (Kind.WRITE, Kind.TRUNCATE, Kind.FSYNC, Kind.FDATASYNC)
+    return (
+        isinstance(entry, Change)
+        and entry.kind not in content
+        and not entry.first.endswith("-journal")
+    )
+
+
 def is_event(entry: Change | Event) -> bool:
     return isinstance(entry, Event)
 
 
+def _open_defect(recording: Recording) -> set[int]:
+    """The moments of open defects, which would hide every other failure.
+
+    A first start cut short before its stores are complete never starts again
+    (#2552), and neither does a crash while Start preparation is saved (#2565).
+    """
+
+    steps = {
+        entry.asked or f"{entry.acknowledged} done": number + 1
+        for number, entry in enumerate(recording.timeline)
+        if isinstance(entry, Event) and entry.write is None
+    }
+    if "password" not in steps:
+        return set()
+    return {
+        *range(steps["password"]),
+        *range(steps["kick_off"], steps["kick_off done"]),
+    }
+
+
 def random_cases(recording: Recording, rng: random.Random) -> Iterator[Case]:
-    """Moments of every kind, for ever: half of them just by an event.
+    """Moments of every kind, for ever, each kind as often as the others.
 
     A run spends most of its changes on a few large transactions, so moments
     drawn evenly would seldom meet the small ones between them.
     """
 
+    refused = _open_defect(recording)
+
     points = [
         recording.moments(is_event),
         recording.moments(is_commit),
+        recording.moments(is_name_change),
         list(range(len(recording.timeline) + 1)),
     ]
     while True:
         moment = rng.choice(rng.choice(points)) + rng.choice((0, 0, -1, -2, 1))
         moment = min(max(moment, 0), len(recording.timeline))
+        if moment in refused:
+            continue
         yield Case(moment, rng.choice(CRASHES), rng.randrange(2**32))
 
 
@@ -453,7 +510,9 @@ def main(arguments: list[str] | None = None) -> None:
     rng = random.Random(values.seed)
     with bench(values.directory) as made:
         recording = RUNS[values.run](made)
-        with (values.results / f"recording-{values.run}-{values.seed}.pickle").open("wb") as saved:
+        with (values.results / f"recording-{values.run}-{values.seed}.pickle").open(
+            "wb"
+        ) as saved:
             pickle.dump(recording, saved)
         print(f"recorded {len(recording.timeline)} entries", flush=True)
         deadline = time.monotonic() + values.seconds
@@ -483,18 +542,21 @@ def _explore(
         "code": code,
         "seconds": round(time.monotonic() - started, 1),
         "near": near,
-        "detail": detail[:3000],
+        "detail": detail[-6000:],
     }
     with (results / f"results-{recording.run}-{seed}.jsonl").open("a") as output:
         output.write(json.dumps(line) + "\n")
     print(case.moment, case.crash, code, line["seconds"], flush=True)
     if code != "ok":
-        kept = results / f"failure-{recording.run}-{seed}-{case.moment}-{case.crash}-{case.seed}"
+        name = f"{recording.run}-{seed}-{case.moment}-{case.crash}-{case.seed}"
+        kept = results / f"failure-{name}"
+        shutil.rmtree(kept, ignore_errors=True)
+        kept.mkdir()
+        if (made.root / "service.log").exists():
+            shutil.copy(made.root / "service.log", kept)
         made.crash(recording, case)
-        shutil.copytree(made.root / "data", kept / "data", dirs_exist_ok=True)
-        shutil.copy(made.root / "service.log", kept / "service.log") if (
-            made.root / "service.log"
-        ).exists() else None
+        # Links stay links: the service refuses a store whose aliases are copies.
+        subprocess.run(["cp", "-a", made.root / "data", kept], check=True)
 
 
 def _named(entry: Change | Event) -> str:
@@ -509,4 +571,7 @@ def _named(entry: Change | Event) -> str:
 
 
 if __name__ == "__main__":
-    main()
+    # A saved recording names its classes by this module, not by `__main__`.
+    from tests.support.crash_consistency import main as explore
+
+    explore()

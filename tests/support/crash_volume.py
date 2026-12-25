@@ -10,8 +10,8 @@ can be written out again as a directory:
 - `power_cut`: the host stopped too. File content lasts up to the file's last
   sync, and names, sizes and removals up to the last sync of anything, in the
   order they were made. This is what ext4 promises with its default ordered
-  journal. Later changes may each be there or not, and the caller's random
-  source chooses among the outcomes the file system allows.
+  journal. Later changes may be there or not, and the caller's random source
+  chooses among the outcomes the file system allows.
 """
 
 from __future__ import annotations
@@ -158,7 +158,9 @@ class PowerCut(enum.StrEnum):
 
     ALL_LOST = "all_lost"  # everything since the last sync
     PREFIX = "prefix"  # everything after one moment since the last sync
-    SCATTERED = "scattered"  # each unsynced block of content on its own
+    # As PREFIX, but the blocks a file already had are written back in any order.
+    # What a file grew by still appears in order, as its size does.
+    SCATTERED = "scattered"
 
 
 class Volume:
@@ -175,7 +177,8 @@ class Volume:
             node = self._inodes.get(information.st_ino)
             if node is None:
                 node = _Node(
-                    directory, bytearray() if directory else bytearray(path.read_bytes())
+                    directory,
+                    bytearray() if directory else bytearray(path.read_bytes()),
                 )
                 self._inodes[information.st_ino] = node
             name = "" if path == root else str(path.relative_to(root))
@@ -240,8 +243,13 @@ class Volume:
 
         def content(node: _Node) -> bytearray:
             result = bytearray(node.synced)
+            held = len(result)
             for number, change in node.pending:
-                if change.kind is Kind.WRITE and how is PowerCut.SCATTERED:
+                if (
+                    how is PowerCut.SCATTERED
+                    and change.kind is Kind.WRITE
+                    and change.offset + len(change.data) <= held
+                ):
                     _place_some(result, change, rng)
                 elif number <= kept:
                     _write_change(result, change)

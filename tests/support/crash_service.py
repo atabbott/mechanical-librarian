@@ -200,7 +200,7 @@ class Service:
         return " ".join(page.text.split("<main", 1)[-1].split())[:600]
 
     def tail(self) -> str:
-        return "\n".join(self.log.read_text(errors="replace").splitlines()[-12:])
+        return "\n".join(self.log.read_text(errors="replace").splitlines()[-60:])
 
     def stop(self) -> int:
         """Stop it the way a container stops; returns the exit status."""
@@ -300,7 +300,9 @@ class Owner:
     def _get(self, path: str) -> dict[str, object]:
         response = self.client.get(path)
         if response.status_code != 200:
-            raise Broken("read_refused", f"{path} {response.status_code} {response.text}")
+            raise Broken(
+                "read_refused", f"{path} {response.status_code} {response.text}"
+            )
         value = response.json()
         assert type(value) is dict
         return value
@@ -418,9 +420,7 @@ class Owner:
         self.client.headers["x-csrf-token"] = answer.json()["csrf_token"]
         self.signed_in = True
 
-    def _until(
-        self, what: str, ready: Callable[[], bool], seconds: float = 60
-    ) -> None:
+    def _until(self, what: str, ready: Callable[[], bool], seconds: float = 60) -> None:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if ready():
@@ -523,24 +523,29 @@ class Owner:
         self._done("written")
 
     def activity(self) -> list[dict[str, object]]:
-        """Every row Activity shows."""
+        """Every row Activity shows, once each.
 
-        rows: list[dict[str, object]] = []
+        A row that arrives between two pages moves the last one onto the next.
+        """
+
+        rows: dict[str, dict[str, object]] = {}
         page = 1
         while True:
             state = self._get(f"/api/v1/activity?page={page}&page_size=100")
             events, ledger = state["events"], state["ledger"]
             assert type(events) is list
             assert type(ledger) is dict
-            rows += events
+            rows.update({row["event_id"]: row for row in events})
             if page >= ledger["page_count"]:
-                return rows
+                return list(rows.values())
             page += 1
 
     def _post(self, path: str, body: dict[str, object] | None = None) -> None:
         answer = self.client.post(path, json=body)
         if answer.status_code not in (200, 202, 204):
-            raise Broken("request_refused", f"{path} {answer.status_code} {answer.text}")
+            raise Broken(
+                "request_refused", f"{path} {answer.status_code} {answer.text}"
+            )
 
     def pause_writes(self) -> None:
         self.sign_in()
@@ -557,24 +562,29 @@ class Owner:
         self._done("resumed")
 
     def change_settings(self) -> None:
-        document = self._get("/api/v1/settings")["document"]
-        assert type(document) is dict
         name = "library_polling_interval_seconds"
-        if document["server"][name] != POLLING_SECONDS:
+
+        def changed() -> bool:
+            document = self._get("/api/v1/settings")["document"]
+            assert type(document) is dict
+            if document["server"][name] == POLLING_SECONDS:
+                return True
             self._doing("settings")
             document["server"][name] = POLLING_SECONDS
             revision = document["revision"]
             document["revision"] = revision + 1
-            answer = self.client.patch(
-                "/api/v1/settings",
-                json={
-                    "expected_revision": revision,
-                    "document": document,
-                    "secrets": [],
-                },
-            )
-            if answer.status_code != 200:
+            body = {
+                "expected_revision": revision,
+                "document": document,
+                "secrets": [],
+            }
+            answer = self.client.patch("/api/v1/settings", json=body)
+            if answer.status_code not in (200, 503):
                 raise Broken("settings_refused", answer.text)
+            # A busy database answers 503, and the page offers Save again.
+            return answer.status_code == 200
+
+        self._until("settings", changed)
         self._done("settings")
 
     def change_password(self) -> None:
@@ -674,7 +684,7 @@ def decision_payload(field: dict[str, object], outcome: str) -> dict[str, object
         (candidate,) = [
             row
             for row in consideration["candidates"]
-            if row["artifact_id"] == payload["selected_value"]["value"]  # type: ignore[index]  # reason: built just above
+            if row["artifact_id"] == payload["selected_value"]["value"]
         ]
         payload["consideration_id"] = consideration["consideration_id"]
         payload["cover_confirmation"] = {
