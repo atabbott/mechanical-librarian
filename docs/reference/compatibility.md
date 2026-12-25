@@ -126,7 +126,7 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v90` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v91` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
 | `fixed-conservative-v58` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v7` | The work-identity comparison |
@@ -170,6 +170,7 @@ refused.
 | `catalogue-v6` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
+| `kindle-inspection-v1` | The isolated AZW3 and MOBI header inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
 | `cold-start-report-v11` | The read-only [cold-start report](../operations/cold-start-report.md) |
 | `settled-library-report-v1` | The read-only [settled-library report](../operations/settled-library-report.md) |

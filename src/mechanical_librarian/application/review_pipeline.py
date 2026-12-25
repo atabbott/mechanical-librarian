@@ -24,6 +24,7 @@ from mechanical_librarian.application.operations import (
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.epub_inspection import EpubInspectionOutcome
+from mechanical_librarian.domain.kindle_inspection import KindleInspectionOutcome
 from mechanical_librarian.domain.metadata_report import ProviderStatus
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 
@@ -47,6 +48,7 @@ __all__ = [
     "audio_inspection_failure_code",
     "preparation_failure_reference",
     "inspection_failure_code",
+    "kindle_inspection_failure_code",
 ]
 
 
@@ -543,6 +545,30 @@ def inspection_failure_code(outcome: EpubInspectionOutcome) -> str:
         # A busy machine runs out of time on a file it reads another day, so
         # replacing the file is not the remedy (#2573).
         EpubInspectionOutcome.TIMEOUT,
+    }:
+        return "internal_failure"
+    raise ReviewPipelineError("state")
+
+
+def kindle_inspection_failure_code(outcome: KindleInspectionOutcome) -> str:
+    """Name a Kindle header outcome in the EPUB's owner-facing vocabulary (#751)."""
+    if outcome is KindleInspectionOutcome.SUCCESS:
+        return "success"
+    if outcome in {
+        KindleInspectionOutcome.UNSTABLE_SOURCE,
+        KindleInspectionOutcome.UNAVAILABLE_SOURCE,
+    }:
+        return "unreadable_media"
+    if outcome in {
+        KindleInspectionOutcome.MALFORMED,
+        KindleInspectionOutcome.RESOURCE_LIMIT,
+        KindleInspectionOutcome.TIMEOUT,
+        KindleInspectionOutcome.CANCELLATION,
+    }:
+        return "parser_refused"
+    if outcome in {
+        KindleInspectionOutcome.CHILD_FAILURE,
+        KindleInspectionOutcome.INTERNAL_FAILURE,
     }:
         return "internal_failure"
     raise ReviewPipelineError("state")

@@ -23,6 +23,9 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_audio import (
 from mechanical_librarian.adapters.evidence_extractors.isolated_epub import (
     IsolatedEpubInspector,
 )
+from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
+    IsolatedKindleInspector,
+)
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
@@ -1076,6 +1079,7 @@ def run_metadata_report_loaded(
         target=target,
         inspector=IsolatedEpubInspector(artifacts),
         audio_inspector=IsolatedAudioInspector(),
+        kindle_inspector=IsolatedKindleInspector(),
         repository_factory=repository_factory,
         providers=tuple(bindings),
         connection=connection,

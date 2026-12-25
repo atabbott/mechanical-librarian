@@ -704,6 +704,16 @@ brackets are GitHub issues.
 
 ## 0.33.0 — First library (in progress)
 
+- **Derived regeneration required.** AZW3 and MOBI ebooks are now prepared.
+  Only the file's header is read: its title, authors, publisher, description,
+  ISBN, publication date and language, never its text, images or cover.
+  Review shows these values as Kindle file metadata. The book is searched for
+  by the title and authors Audiobookshelf has and, when the header's differ,
+  by the header's too. The header's ISBN is shown but is not searched for on
+  its own. Every change to these books waits for you until the qualification
+  that covers them has been run (#1482). A file whose header cannot be read
+  is listed as Media too complex to read, or as Unreadable media if it could
+  not be opened or it changed while it was read (#751).
 - Activity's Waiting for permission, and the prepared changes the permission
   offer counts, no longer include an automatic field choice decided under
   rules that a newer version has since changed. Permission never writes one.

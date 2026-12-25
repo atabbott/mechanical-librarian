@@ -134,6 +134,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # Activity's change numbers: triggers stamp each changed row of a table
     # that changes in place, so a refresh reads only those rows (#2756).
     45: ("c777d7da01cfeffb021bbff907f46291547e113f31573fd9c9da8ac07f08d7ef", 2756),
+    # AZW3 and MOBI ebooks are read from their own header (#751;
+    # metadata-report-v91).
+    46: ("b1a53dd99a5655d0d6c4a71672d7259133a385303391f76cb35750d014e522ff", 751),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -168,6 +171,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
         (_APPLICATION + "cover_observation", "OUTPUT_SCHEMA_VERSION"),
         (_DOMAIN + "shadow_review", "PACKET_SCHEMA"),
         (_DOMAIN + "epub_inspection", "EPUB_INSPECTION_SCHEMA"),
+        (_DOMAIN + "kindle_inspection", "KINDLE_INSPECTION_SCHEMA"),
         (_DOMAIN + "cover_qualification", "COVER_ELECTION_QUALIFICATION_SCHEMA"),
     }
 )

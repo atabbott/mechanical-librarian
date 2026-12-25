@@ -194,6 +194,8 @@ export const choiceRequestReasons: ReadonlySet<string> = new Set<MaterialCompari
 // A report's file format, as the owner calls the item.
 export const mediaKindLabels = {
   epub: 'Ebook (EPUB)',
+  azw3: 'Ebook (AZW3)',
+  mobi: 'Ebook (MOBI)',
   m4b: 'Audiobook (M4B)',
   m4a: 'Audiobook (M4A)',
   mp3: 'Audiobook (MP3)',
@@ -371,6 +373,7 @@ export const claimBasisLabels = {
   sidecar: 'Sidecar file',
   path: 'Folder and file name',
   prior_admission: 'Earlier matched edition',
+  kindle_header: 'Kindle file metadata',
 } satisfies Record<ClaimBasis, string>
 
 export const fieldStateLabels = {

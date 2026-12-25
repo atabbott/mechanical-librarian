@@ -323,6 +323,22 @@ and URIs never become ISBNs. A declared cover that `encryption.xml` lists is
 refused `unsupported_format` before any byte is read, and no member
 name reaches a report.
 
+**AZW3 and MOBI.** The same child, under the same limits and confinement,
+reads only the file's header through the passed descriptor
+([ADR-0011](decisions/0011-isolated-epub-inspector.md), Amendment 1). It
+reads the 78-byte database header, the record table and record 0, never a
+text record, an image or the KF8 boundary record, and it decompresses and
+decrypts nothing. The type must be `BOOKMOBI`, the MOBI and EXTH markers must
+match, and every offset and length is checked against the bytes read. The
+bounds are at most 65,535 records, a record 0 of at most 256 KiB, 512 EXTH
+records, 16,384 characters a value, 16 values a kind and 262,144 decoded
+characters a header. Text is decoded strictly, as code page 1252 or UTF-8
+only. A value that cannot be decoded, is over-long or holds a control
+character is dropped whole. Decoded text past the header's bound, or a report
+past the child's 1 MiB, is a resource limit. Any malformed file is one closed
+refusal carrying no value. The parent digests the file before and after the
+read, so a replaced file is refused.
+
 When neither the EPUB 3 `cover-image` nor the legacy `meta name="cover"` is
 valid, the child tries three cover fallbacks in a fixed order: a legacy meta
 naming a non-image item, a guide `cover` reference, and `cover-image` on a

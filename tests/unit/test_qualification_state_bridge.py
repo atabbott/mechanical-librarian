@@ -99,6 +99,8 @@ def _v26_document(
     data.pop("carried_records")
     # v26 predates the EPUB cover recovery (#1357).
     data["local"].pop("cover_recovery")
+    # v26 predates the Kindle header section (#751).
+    data["local"].pop("kindle")
     data["schema_version"] = "metadata-report-v26"
     data["comparison_version"] = "closed-title-creator-publication-v4"
     for field in data["target"]["fields"]:

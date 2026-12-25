@@ -560,7 +560,9 @@ _TargetDestination: TypeAlias = Literal[
     "tags",
     "cover",
 ]
-_MediaKind: TypeAlias = Literal["epub", "m4b", "m4a", "mp3", "audio", "unknown"]
+_MediaKind: TypeAlias = Literal[
+    "epub", "azw3", "mobi", "m4b", "m4a", "mp3", "audio", "unknown"
+]
 _SuspensionReason: TypeAlias = Literal[
     "connection_unavailable",
     "insufficient_permission",
@@ -2667,6 +2669,7 @@ class _ReportEvidence(_ClosedModel):
         "sidecar",
         "path",
         "prior_admission",
+        "kindle_header",
     ]
     excerpt: str = Field(max_length=1024)
     kind: Literal[

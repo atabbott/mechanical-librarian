@@ -72,12 +72,14 @@ from mechanical_librarian.application.review_pipeline import (
     _log_storage_failure,
     audio_inspection_failure_code,
     inspection_failure_code,
+    kindle_inspection_failure_code,
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.epub_inspection import EpubInspectionOutcome
+from mechanical_librarian.domain.kindle_inspection import KindleInspectionOutcome
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     MetadataReport,
@@ -385,6 +387,10 @@ class ReviewPipelineStages:
             if type(error.outcome) is EpubInspectionOutcome:
                 raise ReviewPipelineError(
                     inspection_failure_code(error.outcome)
+                ) from error
+            if type(error.outcome) is KindleInspectionOutcome:
+                raise ReviewPipelineError(
+                    kindle_inspection_failure_code(error.outcome)
                 ) from error
             if type(error.outcome) is AudioInspectionOutcome:
                 # A composed item that stopped on one track says which one:

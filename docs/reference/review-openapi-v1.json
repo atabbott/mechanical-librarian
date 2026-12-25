@@ -3815,6 +3815,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -5913,6 +5915,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -6452,6 +6456,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -10029,6 +10035,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -14798,6 +14806,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -14967,7 +14977,8 @@
               "embedded_tag",
               "sidecar",
               "path",
-              "prior_admission"
+              "prior_admission",
+              "kindle_header"
             ],
             "title": "Basis",
             "type": "string"
@@ -16638,6 +16649,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -16888,6 +16901,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",

@@ -299,7 +299,9 @@ def retained_report_as_current(document: str) -> MetadataReport:
     report's `owner_link`: null here, since a v49 item had no owner link
     (#1477). v83 added each description's `formatted` copy: null here, since
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
-    empty here, since a v49 report carried no matched record (#1353).
+    empty here, since a v49 report carried no matched record (#1353). v90
+    added a Kindle file's header section and its field source: null and
+    absent here, since a v49 report is an EPUB's (#751).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -312,6 +314,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
     data["owner_link"] = None
     data["carried_records"] = []
     data["local"]["cover_recovery"] = None
+    data["local"]["kindle"] = None
     for cover in data["covers"]:
         cover["final_host"] = (
             CoverFinalHost.COVERS_OPEN_LIBRARY.value
@@ -371,6 +374,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
                     "state": "absent" if result["kind"] == "asin" else "unsupported",
                 }
             )
+            result["sources"].append({"source": "kindle_header", "state": "absent"})
     data.pop("report_id")
     data["report_id"] = report_content_address(data)
     return MetadataReport.from_json(canonical_json(data))
