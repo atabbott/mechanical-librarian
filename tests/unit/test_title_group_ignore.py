@@ -9,11 +9,22 @@ nothing and reaches neither the owner nor the reviewer.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.domain.metadata_report import TargetDestination
+from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    _automatic_decision_value,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetDestination,
+)
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalSet,
@@ -21,12 +32,16 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
+from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
-from tests.support.decision_books import Decided, decide, generated_book
+from tests.support.audiobook_reports import publish_audiobook_preview
+from tests.support.decision_books import Decided, decide, generated_book, report_for
 
 # Books whose title was decided or written differently between Ask me and
-# Ignore on Series before #2722 (audiobook 67 wrote another title).
-SERIES_BOOKS = (("audiobook", 4), ("audiobook", 67), ("ebook", 15))
+# Ignore on Series before #2722 (audiobook 67 wrote another title). On
+# audiobook 242 the title's manual outcome comes only from the withheld
+# series (shadow_review.py, decision_manual).
+SERIES_BOOKS = (("audiobook", 4), ("audiobook", 67), ("audiobook", 242), ("ebook", 15))
 
 
 def _decided(media: str, seed: int, field: str, setting: str) -> Decided:
@@ -142,3 +157,57 @@ def test_a_withheld_result_must_stand_for_an_ignored_field() -> None:
             media_kind=proposal.media_kind,
             policy_withheld=proposal.policy_withheld,
         )
+
+
+def test_an_automatic_title_beside_an_ignored_series_projects(
+    tmp_path: Path,
+) -> None:
+    """The field-effect check cites the title's combination from the results
+    the decision was made on, withheld series included, so an automatic
+    title decision beside an ignored series still projects (#2722)."""
+    builtin = dict(MetadataPolicyProfile.builtin().destinations)
+    automatic = tuple(key for key, value in builtin.items() if value == "automatic")
+    destinations = {
+        **{key: value for key, value in builtin.items() if key not in automatic},
+        "series": "ignore",
+        "subtitle": "ask",
+    }
+    report = report_for(generated_book(14, "ebook"))
+    with closing(open_repository(tmp_path / "application.sqlite3")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository, report, automatic, selected_destinations=destinations
+        )
+        assert case_id is not None
+        repository.persist_shadow_outcome(case_id, 4)
+        connection = repository._connection
+        case = ReviewCase.from_json(
+            connection.execute(
+                "SELECT document FROM review_cases WHERE review_case_id=?",
+                (case_id,),
+            ).fetchone()[0]
+        )
+        proposal = ProposalSet.from_json(case.proposal_document)
+        stored = MetadataReport.from_json(
+            connection.execute(
+                "SELECT document FROM metadata_reports WHERE report_id=?",
+                (case.report_id,),
+            ).fetchone()[0]
+        )
+        row = connection.execute(
+            "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=?",
+            (case_id,),
+        ).fetchone()
+        outcome = ShadowOutcomeSet.from_json(row[0]) if row else None
+        titles = [
+            decision
+            for (document,) in connection.execute(
+                "SELECT document FROM automatic_decisions WHERE review_case_id=?",
+                (case_id,),
+            )
+            if (decision := AutomaticDecision.from_json(document)).destination
+            == "title"
+        ]
+    assert proposal.policy_withheld
+    assert titles
+    for decision in titles:
+        _automatic_decision_value(decision, case, stored, proposal, outcome)

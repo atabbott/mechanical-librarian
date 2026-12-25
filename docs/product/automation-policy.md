@@ -40,11 +40,12 @@ chosen, and one of these settings:
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
-  `policy_ignored`, with no Attention row and no automatic decision. Your choice
-  there that is not yet written is still written while Audiobookshelf holds
-  the value you saw. A title, subtitle or series choice waits while another
-  of the three is asked again. The title is decided as if Subtitle or
-  Series were on Ask me.
+  `policy_ignored`, with no Attention row and no automatic decision. Your
+  accepted or typed choice there, not yet written, is still written while
+  Audiobookshelf holds the value you saw, except a chosen cover or a
+  description you wrote yourself. A title, subtitle or series choice waits
+  while another of the three, still offered, has an unwritten choice. The
+  title is decided as if Subtitle or Series were on Ask me.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 
