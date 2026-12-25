@@ -65,6 +65,8 @@ DEVELOPMENT_VARIABLES: Final = frozenset(
         "ML_GENERATED_DTO_PATH",
         "ML_OPENAPI_PATH",
         "ML_PROBE_TOKEN",
+        "ML_RACE_ORDERS",
+        "ML_RACE_SEEDS",
         "ML_REACT_ASSET_DIR",
         "ML_SCREENSHOT_DIR",
         "ML_VISUAL_CAPTURE_DIR",
