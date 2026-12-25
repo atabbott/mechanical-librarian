@@ -34,6 +34,7 @@ __all__ = [
     "ReviewPipelineClaimContention",
     "ReviewPipelineDraining",
     "ReviewSuccessorAwaitingDiscovery",
+    "ReviewSuccessorAwaitingTarget",
     "ReviewSuccessorHeld",
     "ReviewPipelineError",
     "ReviewPipelineGuardContention",
@@ -175,6 +176,17 @@ class ReviewSuccessorAwaitingDiscovery(ReviewSuccessorHeld):
 
     def __init__(self) -> None:
         super().__init__("discovering")
+
+
+class ReviewSuccessorAwaitingTarget(ReviewSuccessorHeld):
+    """A staged successor's target connection is paused (#2336).
+
+    A paused connection returns claimed work to the stage it reached, so the
+    successor waits for that connection to answer again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("paused")
 
 
 class ReviewPipelineStartContention(ReviewPipelineError):
@@ -520,7 +532,6 @@ def inspection_failure_code(outcome: EpubInspectionOutcome) -> str:
         EpubInspectionOutcome.INVALID_REFERENCE,
         EpubInspectionOutcome.MALFORMED,
         EpubInspectionOutcome.RESOURCE_LIMIT,
-        EpubInspectionOutcome.TIMEOUT,
         EpubInspectionOutcome.CANCELLATION,
     }:
         return "parser_refused"
@@ -529,6 +540,9 @@ def inspection_failure_code(outcome: EpubInspectionOutcome) -> str:
         EpubInspectionOutcome.INVALID_CONFIGURATION,
         EpubInspectionOutcome.CHILD_FAILURE,
         EpubInspectionOutcome.INTERNAL_FAILURE,
+        # A busy machine runs out of time on a file it reads another day, so
+        # replacing the file is not the remedy (#2573).
+        EpubInspectionOutcome.TIMEOUT,
     }:
         return "internal_failure"
     raise ReviewPipelineError("state")
@@ -557,7 +571,6 @@ def audio_inspection_failure_code(outcome: AudioInspectionOutcome) -> str:
         AudioInspectionOutcome.MALFORMED,
         AudioInspectionOutcome.PROBE_FAILURE,
         AudioInspectionOutcome.RESOURCE_LIMIT,
-        AudioInspectionOutcome.TIMEOUT,
         AudioInspectionOutcome.CANCELLATION,
     }:
         return "parser_refused"
@@ -565,6 +578,8 @@ def audio_inspection_failure_code(outcome: AudioInspectionOutcome) -> str:
         AudioInspectionOutcome.INVALID_CONFIGURATION,
         AudioInspectionOutcome.CHILD_FAILURE,
         AudioInspectionOutcome.INTERNAL_FAILURE,
+        # As for an EPUB: the machine, not the file (#2573).
+        AudioInspectionOutcome.TIMEOUT,
     }:
         return "internal_failure"
     raise ReviewPipelineError("state")
@@ -802,6 +817,7 @@ class ReviewPipelineRepository(Protocol):
     def provider_retry_work_id(self, report_id: str) -> str: ...
     def provider_retry_complete(self, report_id: str) -> bool: ...
     def provider_retry_awaits_discovery(self, work_id: str) -> bool: ...
+    def provider_retry_awaits_target(self, work_id: str) -> bool: ...
     def completed_provider_retry_successor(
         self, source_report_id: str
     ) -> str | None: ...
@@ -1547,9 +1563,10 @@ class ReviewPreparationPipeline:
         unclaimed, or claim the staged work itself, since the ordinary claim
         takes it in discovery order. Neither is a failure: the work is claimed
         again here, or the other lane is waited for while it settles the work
-        (#2301). Raises ``ReviewSuccessorHeld`` when claims stop first, or
-        while the scan it joined is still being discovered, so the staged
-        work is left for a later attempt.
+        (#2301). Raises ``ReviewSuccessorHeld`` when claims stop first, while
+        the scan it joined is still being discovered, or while its target
+        connection is paused (#2336), so the staged work is left for a later
+        attempt.
         """
         if not callable(heartbeat):
             raise ReviewPipelineError("state")
@@ -1612,6 +1629,10 @@ class ReviewPreparationPipeline:
                     heartbeat()
                 if repository.provider_retry_complete(report_id):
                     return True
+                if repository.provider_retry_awaits_target(work_id):
+                    # The guard put the claim back; the next would go the same
+                    # way until the connection answers.
+                    raise ReviewSuccessorAwaitingTarget()
         except Exception as error:
             owned = self._owned()
             if owned is not None and not self._owner_requires_recovery():
@@ -1712,16 +1733,19 @@ class ReviewPreparationPipeline:
                 _log_unread_items(action, entries)
                 return None
             if action.stage == "extraction":
-                output_id, checkpoint_committed = self._extract(
-                    repository, action, claim_next
-                )
-                if checkpoint_committed:
+                try:
+                    output_id, checkpoint_committed = self._extract(
+                        repository, action, claim_next
+                    )
+                finally:
                     # A work can end with its report: nothing identified it, or
                     # a scheduled search changed nothing. No later stage says
-                    # so, so this does, as an admission with no case would.
+                    # so, so this does, as an admission with no case would,
+                    # even when what followed the commit failed (#2349).
                     if repository.take_extraction_ended():
                         self._announce("preparation", None)
                         self._announce("library", None)
+                if checkpoint_committed:
                     successor = self._owned()
                     if successor is not None:
                         self._cooperative_wait()

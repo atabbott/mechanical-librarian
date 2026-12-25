@@ -34,6 +34,8 @@ brackets are GitHub issues.
   it fresh. A fresh recovery database loses pending provider retries, and a
   fresh session database every browser's sign-in. A catalogue left mid-write by
   a crash opens with the write undone, instead of refusing every start (#2202).
+- An ebook evidence batch whose creation was killed at its last step can be
+  run, instead of being refused every time (#2539).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
@@ -1079,6 +1081,27 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Import identifiers in Settings, Libraries now works when the workspace is
+  opened over plain HTTP at a network address. There, in every browser,
+  Preview always ended with "This page couldn't be shown. Try again." The
+  preview, the link and withdrawing an import now work. HTTPS and localhost
+  were not affected (#2589).
+- In Safari, choosing another field of the open work no longer moves the
+  page up. It moved about 300 px on a phone, so the field tabs and the
+  choices jumped away. The page now stays where it was, as it does in Chrome
+  and Firefox (#2590).
+- Three layouts in Safari now match Chrome and Firefox. Cover cards in a
+  cover comparison are level at 1025 px and wider, where they had uneven
+  heights with empty space above Evidence. The "Switching by taste" link in
+  Policy, Curation is its normal height, where it was about 200 px tall.
+  Activity's Details button fits its row at 761 to about 829 px wide, where
+  it was cut off at the card's edge (#2591).
+- In Safari, a page now opens after one of its files fails to download once,
+  for example while the container restarts behind a reverse proxy. The
+  automatic reload never asked for that file again, and the page said
+  "Reloading did not help. Check that the Mechanical Librarian service is
+  running, then reload." The reload now asks for the page's files afresh.
+  Pages load as fast as before (#2596).
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
@@ -1105,6 +1128,16 @@ brackets are GitHub issues.
   ("no applicable evidence"), and one whose archive has a file name holding
   a control or text-direction character is refused as a malformed package
   ("parser refused"). Folder entries are not affected (#2439).
+- A book whose reading helper the machine stopped, for example for lack of
+  memory, or that ran out of time on a busy machine, is no longer reported as
+  "The file is too complex for Mechanical Librarian to read." with the advice
+  to replace the file. It now reads "Preparation stopped before the review
+  was ready." and says to scan the library again (#2573).
+- An open page now shows that a book's preparation ended with its report, as
+  when no source matched it, even if the read that follows the save fails.
+  Before, the page showed the old state until the next Library update or
+  until its tab was shown again. When the save itself fails, the page is not
+  told the preparation ended (#2349).
 - **Derived regeneration required.** Four kinds of book content are handled
   instead of ending the book as "internal failure" or "unknown": a
   contributor keeps every role, up to all ten, joined with "+" and shown on
@@ -1210,6 +1243,11 @@ brackets are GitHub issues.
   preparation or, on an install that has prepared before, leaves the app
   reporting its database as unavailable or incompatible at the next start.
   The added library now waits until preparation is resumed (#2471).
+- Settings no longer saves an Audiobookshelf endpoint that has no `http://`
+  or `https://`, or names no host, such as `192.168.1.10:13378` or `http://`.
+  It refuses the save and nothing is saved. Before, the first was answered as
+  settings being unavailable, and `http://` alone was saved. An endpoint
+  saved before this check does not block saving other settings (#2576).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1230,6 +1268,19 @@ brackets are GitHub issues.
   still finding the library's items, or the service was stopping. Recovery
   waits for that lane, or keeps the item and finishes it later without asking
   the provider again (#2301).
+- A provider retry that got an answer is kept, and finished without asking
+  again, while the Audiobookshelf connection is paused (#2336). One whose work
+  changed while its answer was being saved ends as out of date, not as a
+  failure (#2316). A Not matched work no longer says it will be checked again
+  once its retries are given up (#2343).
+- A write stopped because the Audiobookshelf account lacked permission for a
+  field goes ahead within about ten minutes of the permission being given. One
+  that has stopped trying goes ahead at once on Try again. Before, either
+  waited for the field's next change (#2454).
+- The support bundle keeps its preparation failures however many other
+  problems are listed. Before, a long list could leave them out (#2540).
+- When the database cannot be read, the support preview and export say the
+  bundle is unavailable instead of failing with a server error (#2542).
 - iTunes Search and Hardcover are now paced inside their published limits:
   iTunes starts at most one search every 3 seconds, and Hardcover requests
   are spaced by the fields each one holds, counted against its 60 a minute.
@@ -1469,6 +1520,20 @@ brackets are GitHub issues.
   title or author has extra spaces, or another kind of space, when you type it
   with single spaces. This holds in Works, Covers and Attention. Titles and
   authors still show as written (#2238).
+- **Derived regeneration required.** Search now finds a title or author whose
+  letters are stored in the other Unicode form from the one you type, as
+  titles taken from macOS file names often are. `istanbul` also finds
+  `İstanbul`, and `KIZIL` finds `Kızıl`. This holds in Library, Covers,
+  Activity and Duplicates. Other accents still count: `Rauber` does not
+  find `Räuber` (#2556).
+- A title ending in an ISBN is now compared without it after a tab or any
+  other space too. One like "The FortISBN 978..." is left whole: t, n, r, f
+  or v before "ISBN" was taken as a separator (#2667).
+- Hebrew and Arabic titles, authors and offered values now show their
+  punctuation and numbers on the correct side. A title ending in "?" showed
+  the mark before its first word, and one starting with a number showed the
+  number after its last. Search boxes, Find this book and the box for your
+  own value take the direction of what you type (#2558).
 - When a later upgrade runs before you dismiss the upgrade notice, the notice
   keeps listing what the earlier one set aside. It now says a copy of the
   database from before the latest upgrade is kept, and only while the restore
@@ -1911,6 +1976,11 @@ brackets are GitHub issues.
   only the counts it states, and opening Library no longer discards the count
   kept from the last time. After any other saved change it still counts again
   (#2517).
+- **Derived regeneration required.** A library title stored with separate
+  accent characters, or with a doubled space, no longer stops that book's report when a source answers with
+  several recordings of it (#2636). A stray space or line end around a value
+  from a source no longer discards the value, so it can support or dispute
+  what is written (#2637).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

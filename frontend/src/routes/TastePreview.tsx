@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
@@ -9,7 +10,7 @@ import { coverCommand, coverField, failureOf, staleCopy, submitCover } from '../
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 import type { Failure } from '../coverDecision'
 import type { ReviewField } from '../fieldDecision'
-import { coverFaultLabel, mediaKindLabels } from '../labels'
+import { coverFaultLabel, isolated, mediaKindLabels } from '../labels'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, useReviewContext } from '../router'
@@ -127,9 +128,15 @@ function PreviewItem({ item, onAnswered }: { item: Item; onAnswered: () => Promi
         <Frame cover={item.new} caption="New" alt="New cover" />
       </div>
       <div className="taste-preview-text">
-        <strong id={titleId}>{item.title}</strong>
+        <strong id={titleId}>
+          <bdi>{item.title}</bdi>
+        </strong>
         <small>
-          {[item.authors.join(', '), mediaKindLabels[item.media_kind]].filter(Boolean).join(' · ')}
+          <Isolates
+            text={[isolated(item.authors.join(', ')), mediaKindLabels[item.media_kind]]
+              .filter(Boolean)
+              .join(' · ')}
+          />
         </small>
         {fault === null ? null : (
           <p>

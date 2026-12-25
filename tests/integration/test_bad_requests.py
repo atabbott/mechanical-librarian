@@ -100,8 +100,6 @@ _NOT_SERVED = {
 # Server errors for what is the request's own fault, each with its issue. Take
 # the line out with the fix.
 _KNOWN = {
-    # #2578
-    "GET /api/v1/metadata-policy/preview-mode/leave-preview": 500,
     # #2579
     "POST /api/v1/metadata-policy/transitions/{transition_id}/acknowledge": 503,
     "POST /api/v1/review-cases/{review_case_id}/fields/{destination}"

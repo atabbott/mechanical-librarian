@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import httpx
 import pytest
@@ -1398,6 +1399,76 @@ def _ladder_report(observation: Any, title: str, authors: tuple[str, ...]):
         providers=(observation,),
         audio=single_track_audio_facts(),
     )
+
+
+@pytest.mark.parametrize("products", [1, 2], ids=["one_product", "two_products"])
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "The Caf\u00e9 at Low Tide: A Novel",
+        "The Cafe\u0301 at Low Tide: A Novel",
+        "The Caf\u00e9 at Low  Tide: A Novel",
+    ],
+    ids=["composed", "decomposed", "double_space"],
+)
+def test_a_report_is_built_whichever_way_the_library_stores_the_title(
+    stored: str, products: int
+) -> None:
+    """The report replays its searches in the form they were asked in (#2636)."""
+    authors = ("Corin Halloway",)
+    page = _search_page(*[0] * products)
+    for index, product in enumerate(page["products"]):
+        product["title"] = "The Caf\u00e9 at Low Tide: A Novel"
+        product["asin"] = f"B0EXAMPL{index}{index}"
+    _, handle = _recorder(default=_json(page))
+    observation = _observed(handle, _audiobook_work_plan(stored, authors)).observation
+    assert products == len(
+        (*observation.candidates, *observation.recording_lookup_candidates)
+    )
+    report = _ladder_report(observation, stored, authors)
+    assert report.target.current_title == stored
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
+@pytest.mark.parametrize("title", [None, ""], ids=["null", "empty"])
+def test_a_report_without_a_title_keeps_an_author_no_search_could_name(
+    title: str | None,
+) -> None:
+    """An author with an invisible joiner is stored, not searched for (#2636)."""
+    state = d.TargetFieldState.MISSING if title is None else d.TargetFieldState.EMPTY
+    fields = tuple(
+        d.TargetField(d.TargetDestination.TITLE, state)
+        if field.destination is d.TargetDestination.TITLE
+        else field
+        for field in audio_target("Any", ("Ali\u200cReza Amini",)).fields
+    )
+    report = MetadataReport.create(
+        target=d.TargetFacts("primary", "audio", "item-1", fields),
+        file=d.FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=(),
+        local_reasons=("target_metadata_title",),
+        providers=(),
+        audio=single_track_audio_facts(),
+    )
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_a_title_carrying_an_accented_series_replays_in_either_form(
+    form: Literal["NFC", "NFD"],
+) -> None:
+    """The recorded series suffix names the composed form a search used (#2636)."""
+    stored = unicodedata.normalize(form, "Low Tide: Caf\u00e9 Cycle, Book 2")
+    page = _work_page("Low Tide")
+    page["products"][0].pop("subtitle", None)
+    page["products"][0]["series"] = [
+        {"asin": "B0EXAMPLS1", "title": "Caf\u00e9 Cycle", "sequence": "2"}
+    ]
+    _, handle = _recorder(default=_json(page))
+    observation = _observed(handle, _audiobook_work_plan(stored)).observation
+    assert observation.lanes[0].transformation_lineage is not None
+    report = _ladder_report(observation, stored, ("Corin Halloway",))
+    assert MetadataReport.from_json(report.to_json()) == report
 
 
 def test_a_refused_rung_continues_to_the_rung_that_admits() -> None:

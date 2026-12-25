@@ -55,12 +55,17 @@ def _comparison_title(value: str) -> str:
     not checked again; a value of nothing else compares as empty. Text without
     them reads exactly as before.
     """
-    folded = "".join(
-        character for character in value if unicodedata.category(character) != "Cf"
-    )
+    folded = without_format_characters(value)
     if folded == value:
         return normalize_title(value).casefold()
     return " ".join(unicodedata.normalize("NFC", folded).split()).casefold()
+
+
+def without_format_characters(value: str) -> str:
+    """Drop the characters that show nothing on their own (#2359)."""
+    return "".join(
+        character for character in value if unicodedata.category(character) != "Cf"
+    )
 
 
 # A closed boilerplate heading a synopsis may open with, alone on its first
