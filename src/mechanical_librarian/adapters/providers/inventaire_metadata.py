@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    claim_text,
     stated_description,
     trimmed_text,
 )
@@ -1243,13 +1244,13 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(
-            trimmed_text(value), "provider evidence value", maximum
-        )
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             text = normalize_date_value(text)[0]
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -1372,9 +1373,10 @@ def _edition_candidate(
     if work is not None and _entity_uri(work) != work_uri:
         raise ValueError("provider work relation is inconsistent")
     claims: list[ProviderClaim] = []
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for value in sorted(
         {
-            _normalized_isbn(value)
+            _compact_isbn(value)
             for value in (
                 *_claim_strings(edition, "wdt:P212"),
                 *_claim_strings(edition, "wdt:P957"),
@@ -1473,13 +1475,10 @@ def _work_candidate(
     )
 
 
-def _normalized_isbn(value: str) -> str:
-    compact = "".join(
+def _compact_isbn(value: str) -> str:
+    return "".join(
         character for character in value if character.isdigit() or character in "Xx"
     ).upper()
-    if isbn_family(compact) is None:
-        raise ValueError("provider ISBN is malformed")
-    return compact
 
 
 def _cover_descriptor(

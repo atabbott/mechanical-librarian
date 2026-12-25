@@ -28,10 +28,9 @@ A failure sets the next attempt, on the first report and on every retry:
 A wait the source asks for replaces the step it falls in, shorter or longer,
 and the attempt that follows still uses one of the item's five tries.
 `Retry-After` may be a number of seconds or a date; a date is rounded up to
-the next whole second. A 503 counts only when it asks for more than a minute,
-and a rate-limit response from Google Books or Open Library never sets the
-wait this way: Google's burst and daily limits keep their own rows, and an
-Open Library 429 takes the schedule.
+the next whole second. A 503 counts only when it asks for more than a minute.
+Google Books' burst and daily limits keep their own rows, whatever wait the
+response names.
 
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every
@@ -211,9 +210,9 @@ other provider closes as `stale` without a request.
 - A lookup the adapter itself failed is recorded as `adapter_fault` and is not
   retried: it fails the same way each time. A provider that could not be
   reached is still retried.
-- An iTunes Search lookup that returns more than five candidates is final;
-  the adapter does not truncate or repeat the query. An audiobook's iTunes
-  lookup is never retried, whatever it returned.
+- An ebook's iTunes Search lookup that returns more than five candidates is
+  final; the adapter does not truncate or repeat the query. An audiobook's
+  keeps the first five that match and is never retried, whatever it returned.
 - A construction or dispatch error during a retry publishes nothing; only the
   provider's final `http_429` response can set the retry delay.
 

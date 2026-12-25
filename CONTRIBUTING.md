@@ -168,7 +168,7 @@ one, so the table can be checked against the workflow.
 
 | Check | Enforced by | Command or job |
 | --- | --- | --- |
-| Lockfile currency | gate | `uv lock --check`, in all four qualification jobs |
+| Lockfile currency | gate | `uv lock --check`, in all five qualification jobs |
 | Python formatting | gate | `uv run ruff format --check src tests scripts` in `fast-source` |
 | Python lint | gate | `uv run ruff check src tests scripts` in `fast-source` |
 | Python typing | gate | `uv run mypy src tests scripts` in `fast-source` |
@@ -176,7 +176,7 @@ one, so the table can be checked against the workflow.
 | Every direct Python dependency in `pyproject.toml` carries an authority grant, and no grant outlives its dependency | gate | `scripts/verify_dependency_authority.py` in `fast-source` |
 | Frontend typing, lint, formatting and Vitest suite | gate | `npm run typecheck`, `npm run lint`, `npm test`; `npm run lint` is what fails on unformatted source |
 | Frontend licence inventory and dependency advisories | gate | `npm run licenses`, `scripts/verify_npm_advisories.py` (npm audit through the advisory acceptance register) |
-| The exact Node and npm toolchain, checked in `fast-source` and each browser shard; wheel builds in other jobs refuse other versions through `scripts/build_frontend.py` | gate | `test "$(node --version)"` and `test "$(npm --version)"` in `fast-source` and each browser shard |
+| The exact Node and npm toolchain, checked in `fast-source`, each browser shard and `other-engines`; wheel builds in other jobs refuse other versions through `scripts/build_frontend.py` | gate | `test "$(node --version)"` and `test "$(npm --version)"` in `fast-source`, each browser shard and `other-engines` |
 | DTO generation is deterministic | gate | `cmp "$RUNNER_TEMP/a/review-api.d.ts"` in `fast-source` |
 | Decoder generation is deterministic | gate | `cmp "$RUNNER_TEMP/a/review-api-response.d.ts"` and `cmp "$RUNNER_TEMP/a/review-decoders.ts"` in `fast-source` |
 | The asset build is reproducible | gate | `diff -r "$RUNNER_TEMP/frontend-build-a"` in `fast-source` |
@@ -189,6 +189,7 @@ one, so the table can be checked against the workflow.
 | The Chromium payload is well formed, its digest is recorded, and it starts on the runner's own libraries | gate | `scripts/verify_playwright_browser.py` in each browser shard |
 | Browser tier against that recorded payload, split across three shard jobs | gate | `scripts/run_test_tier.py browser --shard` in each browser shard |
 | The required `protected-browser` check passes only when every browser shard passed | gate | `test "$SHARDS" = success` |
+| Setup, the main journeys and the faults fixed so far, in Playwright's Firefox and WebKit. The ruleset does not require it, so a failure is reported and does not block a merge | gate | `scripts/run_test_tier.py other-engines` in `other-engines` |
 | The shipped container image builds from the exact revision, restoring unchanged layers from the Actions cache, which only a push to `main` writes | gate | `docker/build-push-action` with `tags: mechanical-librarian:gate`, `cache-from: type=gha`, and `cache-to` set to `type=gha,mode=max` only when `github.event_name == 'push'`, in `container-image` |
 | The probe tier runs the image's own pinned binary, never the runner's | gate | `docker create mechanical-librarian:gate`, `docker cp`, `docker rm`, `sudo install -m 0755 "$RUNNER_TEMP/ffprobe" /usr/local/bin/ffprobe`, the `FFMPEG_VERSION` readback with `ffprobe -version`, and the removal of `/usr/bin/ffprobe`, in `container-image` |
 | Real-probe execution over generated media | gate | `scripts/run_test_tier.py probe` in `container-image` |
@@ -235,7 +236,7 @@ The remaining maintainer-manual checks stay out of the gate for these reasons:
   evaluator and its public synthetic input are tested in the fast tier.
 - The fresh-install check qualifies a release candidate's image and bundle,
   so it runs once per candidate, not per pull request; the `container-lifecycle`
-  job already starts and sets up each revision's image. It needs root, a free
+  job already starts and sets up each revision's image. It needs a free
   `127.0.0.1:8080`, Docker's containerd image store and a pull of the pinned
   Audiobookshelf image. The bundle and the check's own logic are tested in the
   fast tier.

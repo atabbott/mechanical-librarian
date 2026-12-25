@@ -4461,11 +4461,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             }
             # A stopped write tried again on its own once its wait has passed
             # waits to retry, as its row's note says; one that nothing may
-            # try, or that stopped trying, does not (#2245). Its rounds are read
-            # before its currentness: the owner-action count reads the rounds
-            # of every write stopped on a retried failure, so a damaged history
-            # refuses the consent read, which leaves that count out, too
-            # (#2517).
+            # try, or that stopped trying, does not (#2245), nor does one that
+            # waits for its work to be prepared again (#2346). Its rounds are
+            # read before its currentness: the owner-action count reads the
+            # rounds of every write stopped on a retried failure, so a damaged
+            # history refuses the consent read, which leaves that count out,
+            # too (#2517).
             retry_waiting = self._connection.execute(
                 "SELECT count(*) FROM field_effects effect WHERE "
                 + _RETRIED_STALE_SQL
@@ -4476,7 +4477,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _RETRY_ROOM_SQL
                 + " AND NOT "
-                + _STOPPED_WRITE_WAITING_SQL,
+                + _STOPPED_WRITE_WAITING_SQL
+                + " AND NOT "
+                + _READING_REPLACED_EFFECT_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
             owner_action = (
@@ -5970,6 +5973,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         posture is not Automatic; a planned owner write waits while its case
         waits for its Book matching check (#1355); any unsent write waits
         while its case has not read the work's current book link (#2246); an
+        automatic one waits while its work's newer reading is not prepared
+        (#2346); an
         automatic choice an owner hold keeps unwritten waits for Resume
         (ADR-0085); a stopped write is tried again, or stopped trying and
         waits for Try again, and a stopped cover waits to be chosen again,
@@ -6118,15 +6123,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 notes.update((event_id, "held_back") for event_id in planned)
         if unsent:
             # A row names its plan or one of the plan's events; the note holds
-            # while the plan is ready and its case waits for the check, or for
-            # its work to be read with the current link. The link's note wins
-            # over the others: the next read replaces the case they are about.
+            # while the plan is ready and its case waits for the check, for its
+            # work to be read with the current link, or for the work's newer
+            # reading to be prepared (#2346). The link's note wins over the
+            # others: the next read replaces the case they are about.
             rows = self._connection.execute(
                 "SELECT candidate.event_id,CASE WHEN "
                 + _LINK_UNREAD_EFFECT_SQL
                 + " THEN 'waiting_for_link' WHEN "
                 + _UNRECONCILED_OWNER_EFFECT_SQL
-                + " THEN 'waiting_for_check' END FROM (SELECT value AS event_id "
+                + " THEN 'waiting_for_check' WHEN "
+                + _READING_REPLACED_EFFECT_SQL
+                + " THEN 'waiting_for_preparation' END "
+                "FROM (SELECT value AS event_id "
                 "FROM json_each(?)) candidate JOIN field_effects effect "
                 "ON effect.plan_id=COALESCE((SELECT recorded.plan_id "
                 "FROM field_effect_events recorded "
@@ -6135,7 +6144,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "AND json_valid(effect.document)",
                 (json.dumps(list(unsent)),),
             ).fetchall()
-            notes.update((row[0], row[1]) for row in rows if row[1] is not None)
+            # While Automatic is off nothing here is written until the owner
+            # turns it on, so that note stays over preparation's (#2346).
+            notes.update(
+                (row[0], row[1])
+                for row in rows
+                if row[1] is not None
+                and not (row[1] == "waiting_for_preparation" and row[0] in notes)
+            )
         if automatic:
             rows = self._connection.execute(
                 _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
@@ -6146,7 +6162,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # waits for the owner's Try again, and a stopped cover that it
             # waits to be chosen again, while its decision and case are
             # current (#2245). The book link's note wins, as it does on an
-            # unsent write: the next read replaces the case (#2246).
+            # unsent write: the next read replaces the case (#2246). A write
+            # that would be tried again waits for preparation instead while
+            # its work's newer reading is not prepared (#2346).
             rows = self._connection.execute(
                 "SELECT candidate.event_id,"
                 + _RETRY_ROUNDS_SQL
@@ -6156,6 +6174,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _RETRY_ROOM_SQL
                 + ","
                 + _LINK_UNREAD_EFFECT_SQL
+                + ","
+                + _READING_REPLACED_EFFECT_SQL
                 + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
@@ -6186,6 +6206,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     if not row[4]
                     else "retry_stopped"
                     if row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                    else "waiting_for_preparation"
+                    if row[6]
                     else "retry_waiting",
                 )
                 for row in rows

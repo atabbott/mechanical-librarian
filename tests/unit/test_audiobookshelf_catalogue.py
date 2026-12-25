@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
+import ssl
 import tempfile
 import threading
 from collections.abc import Callable
@@ -48,6 +50,11 @@ from mechanical_librarian.application.review_pipeline import (
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
 from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
 from mechanical_librarian.domain.metadata_report import ProviderStatus, canonical_json
+from mechanical_librarian.infrastructure.security.credentials import (
+    target_client_token,
+)
+from tests.support.loopback import answering
+from tests.support.tls import synthetic_tls_identity
 
 
 def _library(
@@ -326,6 +333,55 @@ def test_transport_connection_classifications_are_preserved(
     with pytest.raises(TargetConnectionError) as raised:
         reader.read_library("primary", _library(), 10)
     assert raised.value.code == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    (
+        # A certificate no authority signed, and a server that speaks no TLS:
+        # time fixes neither, so both wait for the owner (ADR-0055).
+        ("untrusted", "tls"),
+        ("no-tls", "tls"),
+        # A connection dropped in the handshake, as a restarting proxy does,
+        # is a dropped connection and is checked again by itself.
+        ("dropped", "unavailable"),
+    ),
+)
+def test_a_real_handshake_failure_names_its_connection_condition(
+    tmp_path: Path, answer: str, code: str
+) -> None:
+    """The HTTP client re-raises a certificate error without a cause, so a
+    declared cause in a test hid that a refused certificate read as no answer
+    (#2716)."""
+
+    def untrusted(connection: socket.socket) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(*synthetic_tls_identity(tmp_path))
+        context.wrap_socket(connection, server_side=True).close()
+
+    def no_tls(connection: socket.socket) -> None:
+        connection.recv(16_384)
+        connection.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+    def dropped(connection: socket.socket) -> None:
+        connection.recv(16_384)
+
+    answers = {"untrusted": untrusted, "no-tls": no_tls, "dropped": dropped}
+    with answering(answers[answer]) as port:
+        reader = AudiobookshelfCatalogueReader(
+            client_factory=lambda _: target_client_token(
+                f"https://127.0.0.1:{port}", "secret-value", 5
+            ),
+            mounts={},
+            maximum_bytes=65_536,
+            timeout_seconds=5,
+        )
+        with pytest.raises(TargetConnectionError) as probed:
+            reader.probe_connection("primary", (_library(),))
+        with pytest.raises(TargetConnectionError) as read:
+            reader.read_library("primary", _library(), 10)
+    assert (probed.value.code, read.value.code) == (code, code)
 
 
 def test_malformed_top_level_catalogue_remains_a_catalogue_failure() -> None:

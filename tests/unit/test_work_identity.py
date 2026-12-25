@@ -285,6 +285,7 @@ def test_closed_rule_table_has_one_independent_row_per_family() -> None:
     } == {
         WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         WorkTitleTransformationFamily.INITIALS_FOLD,
         WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION,
     }
@@ -833,6 +834,7 @@ def test_constituent_families_stay_query_only_in_the_rule_table() -> None:
     assert admitting == {
         WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         WorkTitleTransformationFamily.FILENAME_AUTHOR_TITLE_PREFIX,
         WorkTitleTransformationFamily.FILENAME_UNDERSCORES,
         WorkTitleTransformationFamily.LATIN_COMBINING_MARKS,

@@ -1905,7 +1905,7 @@ def test_a_store_root_hands_what_it_validated_to_its_activity_readers(
         patch.object(
             composition, "load_configuration_file", side_effect=FileNotFoundError
         ),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(
             composition,
             "open_review_tls_identity",
