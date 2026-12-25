@@ -192,18 +192,23 @@ const SetAsideWork = ({
     item.title === null
       ? upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
       : `${isolated(item.title)}${upgradeNoticeCopy.workField(field)}`
+  // One run inside the row's flex box, so a title in an element of its own
+  // wraps with the words after it (#2558).
+  const line = (
+    <span>
+      <Isolates text={text} />
+    </span>
+  )
   return (
     <li {...focusable}>
       {item.review_case_id === null ? (
-        <span>
-          <Isolates text={text} />
-        </span>
+        <span>{line}</span>
       ) : (
         <Link
           to="/library"
           search={{ ...bookSearch(item.review_case_id), field: item.destination }}
         >
-          <Isolates text={text} />
+          {line}
         </Link>
       )}
     </li>
