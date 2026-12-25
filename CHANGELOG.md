@@ -589,7 +589,7 @@ brackets are GitHub issues.
   each other. When the titles matched only once something was removed or
   ignored, such as a series name in brackets, it says what. A Title choice
   that removes that series name when the case offers no Series choice says so,
-  and says whether Series already has the name (#1300).
+  and says whether Series already has the name (#1300, #2746).
 
 ## 0.33.0 — First library (in progress)
 
