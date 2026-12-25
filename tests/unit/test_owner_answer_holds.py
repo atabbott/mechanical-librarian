@@ -303,6 +303,7 @@ def test_genres_chosen_after_an_automatic_change_stay(tmp_path: Path) -> None:
 
 
 # Kept green from the audit: a pause stops a write Automatic had decided.
+# It waits, unclaimed, rather than holding other writes back (#2338).
 def test_a_pause_refuses_a_write_already_decided(tmp_path: Path) -> None:
     store, report, _ = _store(tmp_path)
     store.publish(report)
@@ -312,7 +313,8 @@ def test_a_pause_refuses_a_write_already_decided(tmp_path: Path) -> None:
     store.repository.pause_automatic_safety(True, store.clock())
     with pytest.raises(GuardedApplicationError) as refused:
         store.service.apply(operation.plan.plan_id)
-    assert refused.value.args[0] == "authority"
+    assert refused.value.args[0] == "deferred"
+    assert store.repository.get_field_effect(operation.plan.plan_id).state == "planned"
     assert store.patches == []
     store.close()
 

@@ -1233,7 +1233,8 @@
     "link_pending": null,
     "media_health": [],
     "review_case_id": "review_case_78061c2eb515acce026b378e3535f2adfb3f206eeb6f0f871457584d5fedcaa0",
-    "schema_version": "review-case-detail-v19",
+    "schema_version": "review-case-detail-v20",
+    "sidecars_set_aside": [],
     "target": {
       "authors": ["Example Author"],
       "connection": "primary",

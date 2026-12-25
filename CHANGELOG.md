@@ -520,6 +520,12 @@ brackets are GitHub issues.
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
 
+## 0.35.0 — Library health findings (in progress)
+
+- An audiobook's Media health, in Recorded evidence and on its case, names
+  each metadata file beside the audio that was not fully used, and says why
+  (#1795).
+
 ## 0.33.0 — First library (in progress)
 
 - **Clean rebuild required** only for an install whose setup was interrupted.
@@ -1024,6 +1030,15 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- In Covers, Switched's Show menu now narrows the whole list, not only the page
+  on screen, and lists every taste profile version and fault in the tab
+  (#2383).
+- Covers offers the 25 picks only once enough works have two different covers
+  to finish them. Until then Taste profile says how many works are needed and
+  To decide shows no entry (#2384).
+- Automatically apply ready description advice no longer writes adviser text
+  with nothing visible in it, which could leave a description blank. You can
+  still choose that text yourself (#2347).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1034,6 +1049,11 @@ brackets are GitHub issues.
   `regenerate-derived` run the app can tell a changed cover only by its file,
   so a new picture saved under the same file name is still kept, which #2333
   tracks (#2332).
+- A change Automatic decided from an earlier reading of a work is no longer
+  written once the work has been read again. It waits until preparation
+  finishes with the new reading, and Automatic then decides the field from
+  that. Before, it could still be written in between, or for as long as a
+  failed preparation was not tried again (#2325).
 - A provider retry that got an answer is no longer recorded as a failure,
   given up for good, because the other preparation lane was busy, a rescan was
   still finding the library's items, or the service was stopping. Recovery
@@ -1050,6 +1070,27 @@ brackets are GitHub issues.
   put back, and a released original it holds takes no room. Put back reaches
   the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
   removal that failed three times is tried again once a day (#1418).
+- A screen reader now hears a Library row's library and format, such as
+  "Household ebooks · Ebook (EPUB)", in the row's name, and its link label,
+  such as "Linked, preparing", as its description. The Activity filters are
+  announced as the group "Filter activity by type", and an open Evidence
+  control is named "Hide evidence for …" to match what it shows. Nothing on
+  screen changes (#2337).
+- A cover comparison that asked no reviewer (no AI model is connected, or the
+  cover is an audiobook's) now reads "Manual cover comparison" in plain text,
+  not "Visual review is unavailable." in a shaded box, and Activity no longer
+  lists "Cover advice unavailable" for it. A reviewer that could not answer
+  still shows the warning. An audiobook's cover no longer offers
+  "Retry visual review": audiobook covers are never reviewed visually (#2320).
+- A question whose sources disagree no longer also says "No value was chosen
+  for you, and no more specific reason is known." The field's note "The
+  sources disagree. Choose the value yourself" says it once. A current value
+  that no source confirms now gives its reason: "No source confirms the
+  current value, so changing it is left to you." (#2321).
+- Resuming preparation now reads every work whose book link changed while
+  preparation was paused: a work you linked, a link you changed or withdrew,
+  and links from an imported identifiers file. Such a work waited, with no
+  new options to choose, until the next library scan (#2259).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -1059,6 +1100,11 @@ brackets are GitHub issues.
 - A source that asks to wait longer than a minute is no longer asked again
   within seconds. The request stops, and recovery waits as long as the source
   asked, up to a day, before it tries that source again (#2432).
+- A value you accepted is now written while automatic decisions are paused or
+  suspended, even when an automatic write was already queued. That write used
+  to be tried first and refused, and nothing behind it went out. It now waits
+  until Automatic is resumed or recovered, holds no other write back, and is
+  not counted among the writes Activity shows as ready (#2338).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
@@ -1095,6 +1141,8 @@ brackets are GitHub issues.
   ids under From, To or Kept. It says what you did with the cover, for
   example that you chose a proposed cover, and the day of an earlier choice it
   was kept from (#2177).
+- A cover chosen or kept in a work's History now shows its picture beside the
+  entry (#2276).
 - On a wide window, a work's link pill no longer touches the Automatic
   count above it. "Linked on Hardcover" fits on one line wherever the title
   leaves room. The title keeps its width and no field moves (#2233).

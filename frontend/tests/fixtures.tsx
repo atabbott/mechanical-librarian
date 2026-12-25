@@ -141,6 +141,7 @@ export const detail: CaseDetailView = {
   authors: [],
   comparisonNotices: [],
   mediaHealth: [],
+  sidecarsSetAside: [],
   writesConsented: false,
   fields: [
     {
@@ -453,7 +454,8 @@ export const createHttp = (): ReviewHttp => ({
     page: 1,
     previous_cursor: null,
     query: null,
-    schema_version: 'review-covers-v4' as const,
+    schema_version: 'review-covers-v5' as const,
+    show_options: view === 'switched' ? { reasons: [], versions: [] } : null,
     view,
   })),
   getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({

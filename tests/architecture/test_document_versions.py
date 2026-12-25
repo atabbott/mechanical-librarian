@@ -94,7 +94,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_covers",
         "REVIEW_COVERS_SCHEMA",
-        "review-covers-v4",
+        "review-covers-v5",
     ),
     (
         "mechanical_librarian.application.review_covers",
@@ -129,7 +129,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_CASE_DETAIL_SCHEMA",
-        "review-case-detail-v19",
+        "review-case-detail-v20",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -144,7 +144,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_CASE_HISTORY_SCHEMA",
-        "review-case-history-v10",
+        "review-case-history-v11",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -189,7 +189,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_REPORT_DETAIL_SCHEMA",
-        "review-report-detail-v7",
+        "review-report-detail-v8",
     ),
     (
         "mechanical_librarian.domain.shadow_review_actions",
