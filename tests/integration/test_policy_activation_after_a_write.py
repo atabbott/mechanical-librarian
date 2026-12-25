@@ -41,12 +41,12 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.integration.test_leaving_automatic_posture import _read
-from tests.integration.test_policy_activation_waiting_writes import _changed_policy
 from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Held as _Held
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import applier as _applier
+from tests.support.prepared_library import changed_policy as _changed_policy
 from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
 
