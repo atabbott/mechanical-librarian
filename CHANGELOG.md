@@ -1077,6 +1077,11 @@ brackets are GitHub issues.
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
+- An answer you replace within a moment of saving it is no longer written to
+  Audiobookshelf. Before, if you changed an answer while Mechanical Librarian
+  was checking that field before writing it, the earlier answer could still be
+  written. An automatic write you answer over in that moment is dropped too,
+  so Activity no longer counts it as retrying (#2663, #2664).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
