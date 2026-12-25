@@ -239,16 +239,19 @@ keep the stored value.
 The translation veto still applies to every ebook and to every translator a
 source gives as a structured role. On an audiobook, a translator read from the
 candidate's author list does not veto when all of these hold: at least one
-author remains; the remaining authors match the complete local author set;
-the recording is inside the tight runtime band; the narrators agree; and where
-both sides state a language, the languages agree. Every other veto still
-refuses. A listed translator does not veto a recording that the ASIN in its
-own files identifies, which compares no authors, so a recording matched that
-way today stays matched. A listed translator also does not veto where the
-product would have matched before this amendment, with the translator
-counted as an author, on every matching path. A local credit that names the
-translator without a suffix still refuses. Initial qualification, retry
-successors, persisted readback and ProposalSet replay read the one predicate. A
-stored author whom an audiobook listing credits as translator is never proposed
-for removal. The comparison policy stays `-v6`; the report schema advances to
+author remains; the remaining authors match the complete local author set; the
+recording is inside the tight runtime band; the narrators agree; and where both
+sides state a language, the languages agree. Every other veto still refuses.
+The lift applies only on Audible's title search, and only where reading the
+translator as an author, as before this amendment, matches no recording. An
+ASIN lookup at Audnexus or AudioSilo reads a listed translator as an author, as
+before. A listed translator does not veto a recording that the ASIN in its own
+files identifies, which compares no authors, so a recording matched that way
+today stays matched. A listed translator also does not veto where the product
+would have matched before this amendment, with the translator counted as an
+author, on every matching path. A local credit that names the translator
+without a suffix still refuses. Initial qualification, retry successors,
+persisted readback and ProposalSet replay read the one predicate. A stored
+author whom an audiobook listing credits as translator is never proposed for
+removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.

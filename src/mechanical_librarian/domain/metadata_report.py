@@ -4237,29 +4237,17 @@ def provider_candidate_exact_work_identity_admission(
     local_authors: tuple[str, ...],
     *,
     audiobook: bool = False,
-    translation_lifted: bool = False,
 ) -> WorkIdentityAdmission:
     """Admit one candidate against the exact target work without dispatch replay.
 
-    `translation_lifted` is set only on an audiobook's ASIN lane work check
-    where `listed_translation_admissible` admitted the product (#1878). The
-    local authors are read against the product as in
-    `provider_candidate_work_identity_admission`: an earlier build's reading
-    first (`listed_exact_reading_admission`), then the narrowed one.
+    On an audiobook, a product listing a translator among its authors is read
+    as an earlier build read it, the translator one more author
+    (`listed_exact_reading_admission`), and never with the lift (#1878).
     """
     if audiobook and _listed_translators(candidate):
-        admission = listed_exact_reading_admission(
-            candidate, local_title, local_authors
-        )
-        if admission.admitted:
-            return admission
-        local_authors = listed_translation_local_authors(candidate, local_authors)
+        return listed_exact_reading_admission(candidate, local_title, local_authors)
     return _exact_work_identity_reading(
-        candidate,
-        local_title,
-        local_authors,
-        audiobook=audiobook,
-        lifted=audiobook and translation_lifted,
+        candidate, local_title, local_authors, audiobook=audiobook
     )
 
 
@@ -4280,13 +4268,10 @@ def _exact_work_identity_reading(
     local_authors: tuple[str, ...],
     *,
     audiobook: bool,
-    lifted: bool = False,
     as_listed: bool = False,
 ) -> WorkIdentityAdmission:
     """One reading of `provider_candidate_exact_work_identity_admission`."""
-    claims = _provider_candidate_work_identity_claims(
-        candidate, lifted=lifted, as_listed=as_listed
-    )
+    claims = _provider_candidate_work_identity_claims(candidate, as_listed=as_listed)
     if claims is None:
         return WorkIdentityAdmission(False)
     title, authors, work_identity, variant_excluded = claims
@@ -7481,7 +7466,6 @@ class MetadataReport:
         # Imported here: the corroboration module imports this one.
         from mechanical_librarian.domain.audiobook_corroboration import (
             asin_lane_admission_basis_replays,
-            asin_lane_lifts,
         )
 
         is_audio = self.audio is not None
@@ -7548,7 +7532,6 @@ class MetadataReport:
                             and link_claim.reference in lane.input_references
                             else None
                         ),
-                        lifts=asin_lane_lifts(provider, self),
                     ):
                         raise ReportValueError(
                             "provider admission basis does not replay"

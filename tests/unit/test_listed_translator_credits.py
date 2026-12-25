@@ -3,8 +3,9 @@
 Audible and Audnexus give a translator inside a product's authors, the role
 after the name: "Name — Translator". These cases prove the closed suffix table,
 the adapters' translator claims and their readback, the one predicate that
-lifts the translation veto for a listed translator on an audiobook, the paths
-that read it, the local drop against a listing naming the same translator,
+lifts the translation veto for a listed translator on Audible's title search
+alone, the paths that read it, that every ASIN lane reads a listed translator
+as an author as main did, the local drop against a listing naming the same translator,
 the stored-author keep rule, and that nothing main c95cf4e matched is lost
 (settlement 12): a recording its own ASIN names, stored authors naming the
 listed credits, and the corroborated rule. Every title, name and identifier
@@ -27,6 +28,9 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
 from mechanical_librarian.adapters.providers import audible_catalog_metadata
 from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
     AudibleCatalogMetadataProvider,
+)
+from mechanical_librarian.adapters.providers.audiosilo_metadata import (
+    AudioSiloMetadataProvider,
 )
 from mechanical_librarian.adapters.providers.audnexus_metadata import (
     AUDNEXUS_BOOKS_URL,
@@ -597,22 +601,23 @@ def test_audnexus_projects_a_listed_translator_as_a_translator_claim() -> None:
     )
 
 
-def test_a_fed_asin_lane_keeps_a_listed_translation_and_replays_it() -> None:
-    plan = _fed_plan(_fed_claims())
+@pytest.mark.parametrize("narrator", (_ILSA, None))
+def test_a_fed_asin_lane_reads_a_listed_translator_as_main_does(
+    narrator: str | None,
+) -> None:
+    # An ASIN lane never lifts (#1878 as decided): it reads the listed
+    # translator as one more author, as main did, so the stored author alone
+    # does not name the listing's work and the product is not kept, with or
+    # without agreeing narrators. The gain given up: fix rounds 1-5 kept it
+    # here with agreeing narrators.
+    plan = _fed_plan(_fed_claims(narrator=narrator))
     observation = _audnexus_observation(plan, _book())
 
-    assert _kept(observation)
+    assert not _kept(observation)
     report = _report(plan, observation, (_CORIN,), title=_EMBER, asin=_NEXUS_ASIN)
     (provider,) = report.providers
     (candidate,) = provider.candidates
-    assert p.provider_candidate_represents_target_work(report, provider, candidate)
-
-
-def test_a_fed_asin_lane_still_demotes_an_unagreeing_translation() -> None:
-    # The recording credits no narrator, so the narrators cannot agree.
-    plan = _fed_plan(_fed_claims(narrator=None))
-
-    assert not _kept(_audnexus_observation(plan, _book()))
+    assert not p.provider_candidate_represents_target_work(report, provider, candidate)
 
 
 # -- T4: band admission, readback and the proposal set -----------------------
@@ -1614,7 +1619,10 @@ def test_a_stored_author_the_listing_credits_as_translator_is_kept() -> None:
 # -- T10: a carried ASIN ------------------------------------------------------
 
 
-def test_a_carried_asin_reverifies_a_listed_translation() -> None:
+def test_a_carried_asin_lane_reads_a_listed_translator_as_main_does() -> None:
+    # The carried lane re-verifies through the corroborated rule, which reads
+    # the listed translator as one more author, as main did, and main kept
+    # this recording so (fix round 6, probe f8). No lift is involved.
     claims = (
         *_claims(title=_EMBER, narrator=_ILSA),
         _local(
@@ -1640,7 +1648,7 @@ def test_a_carried_asin_reverifies_a_listed_translation() -> None:
     )
 
 
-# -- T14: an ASIN lane fed beside the search's match --------------------------
+# -- T14: an ASIN lane reads a listed translator as main does -----------------
 
 _X = "B000000011"
 _Y = "B000000012"
@@ -1806,7 +1814,7 @@ def test_a_fed_asin_lane_never_lifts_beside_a_recording_another_lane_kept() -> N
     # refuses Y under another title, so Y is fed beside X as a hint. Main
     # keeps X on its lane and keeps the ASIN; read alone, Y's lane lifted
     # its translator aside and the ASIN became unresolved_choice. Every lane
-    # of the feed is read as main read it first, so X stands alone.
+    # of the feed is read as main read it, so X stands alone.
     retold = _product(asin=_Y, authors=(_AUTHOR, _CREDIT), title="Plain Work Retold")
     report = _searched_then_fed((retold,), asserted=_X)
 
@@ -1817,12 +1825,124 @@ def test_a_fed_asin_lane_never_lifts_beside_a_recording_another_lane_kept() -> N
     )
 
 
-def test_an_asserted_asin_lane_still_lifts_where_the_search_matched_nothing() -> None:
-    # The gain kept: the search answers nothing, so the asserted lane reads
-    # Y with its listed translator set aside, and the report replays it.
+def test_an_asserted_asin_lane_reads_a_listed_translator_as_main_does() -> None:
+    # The search answers nothing, and the asserted lane still reads Y's
+    # listed translator as an author, as main did: Y is not the target's
+    # work and the ASIN is ineligible. The gain given up: fix round 5 kept Y
+    # here with its translator set aside.
     report = _searched_then_fed((), asserted=_Y)
 
-    assert _fed_outcome(report)[:2] == (("012",), (("012", "target"),))
+    assert _fed_outcome(report) == ((), (("012", None),), ("ineligible", ()))
+
+
+def _silo_answer(asin: str, authors: tuple[str, ...]) -> tuple[Any, Any]:
+    """AudioSilo's lookup and work documents for one recording of `asin`."""
+    work = copy.deepcopy(payload("audiosilo_work"))
+    recording = work["recordings"][0]
+    recording.update(
+        id=f"recording-{asin[-3:]}",
+        narrators=[{"id": "nell-reader", "name": _NARRATOR}],
+        runtime_min=970,
+        asin=[{"region": "us", "asin": asin}],
+        purchase_links=[],
+    )
+    credited = [
+        {"id": f"author-{index}", "name": name} for index, name in enumerate(authors)
+    ]
+    work.update(title=_TITLE, authors=credited, recordings=[recording])
+    lookup = copy.deepcopy(payload("audiosilo_lookup"))
+    lookup["work"].update(title=_TITLE, authors=credited)
+    lookup["recording_id"] = recording["id"]
+    return lookup, work
+
+
+def _audiosilo_books(
+    plan: m.MetadataDiscoveryPlan, asin: str, authors: tuple[str, ...]
+) -> d.ProviderObservation:
+    lookup, work = _silo_answer(asin, authors)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/chapters"):
+            return _json(payload("audiosilo_chapters"))
+        if request.url.path.endswith("/lookup"):
+            if request.url.params.get("asin") != asin:
+                return httpx.Response(404, json={"message": "not found"})
+            return _json(lookup)
+        return _json(work)
+
+    provider = AudioSiloMetadataProvider(
+        "audiosilo",
+        httpx.Client(transport=httpx.MockTransport(handle)),
+        262_144,
+        5.0,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_700_000_000.0,
+        sleep=lambda _value: None,
+        jitter=lambda: 0.0,
+    )
+    try:
+        return m.observe_provider("audiosilo", "audiosilo", provider, plan).observation
+    finally:
+        provider._client.close()
+
+
+def test_two_fed_sources_answering_apart_keep_main_asin() -> None:
+    # Fix round 5's open item 2, constructed in fix round 6 (probe f8). The
+    # target asserts X and the search refuses Y under another title, so both
+    # are fed to AudioSilo and Audnexus. AudioSilo answers X alone, listing
+    # the author; Audnexus answers Y alone, its translator inside its
+    # authors. Main keeps X at AudioSilo and keeps the ASIN; at b66417b
+    # Audnexus, whose own lanes kept nothing, lifted Y and the ASIN became
+    # unresolved_choice (competing_evidence). Both lanes now read as main.
+    retold = _product(asin=_Y, authors=(_AUTHOR, _CREDIT), title="Plain Work Retold")
+    claims = (
+        *_claims(),
+        _local(
+            ClaimKind.ASIN, _X, 9, basis="target_metadata", scope=ClaimScope.EDITION
+        ),
+    )
+    plan = _plan(claims, asin=_X)
+    audible = _paged(plan, ((retold,),))
+    feed = m.audiobook_asin_feed_plan(_snapshot(asin=_X), plan, (audible,))
+    assert feed is not None
+    silo = _audiosilo_books(feed, _X, (_AUTHOR,))
+    nexus = _audnexus_books(feed, {_Y: _nexus_book(_Y, (_AUTHOR, _CREDIT))})
+    report = MetadataReport.create(
+        target=d.TargetFacts("primary", "audio", "item-1", _fields(asin=_X)),
+        file=d.FileFacts(0, "a" * 64, _DIGEST, "m4b"),
+        local_claims=plan.local_claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=(audible, silo, nexus),
+        audio=plan.audio,
+    )
+    back = MetadataReport.from_json(report.to_json())
+    assert back == report
+
+    def kept(provider: str) -> tuple[tuple[str, str | None], ...]:
+        observation = next(
+            value for value in back.providers if value.provider == provider
+        )
+        return tuple(
+            (member.edition_identity[-3:], member.admission_basis)
+            for lane in observation.lanes
+            for member in lane.candidates
+        )
+
+    assert (kept("audiosilo"), kept("audnexus")) == (
+        (("011", "target"),),
+        (("012", None),),
+    )
+    nexus_back = next(value for value in back.providers if value.provider == "audnexus")
+    assert not any(
+        p.provider_candidate_represents_target_work(back, nexus_back, candidate)
+        for candidate in nexus_back.candidates
+    )
+    result = next(
+        value
+        for value in evaluate_report(back).results
+        if value.destination is TargetDestination.ASIN
+    )
+    assert result.outcome.value == "keep"
 
 
 # -- T11: a retry successor ---------------------------------------------------

@@ -46,7 +46,7 @@ from mechanical_librarian.application.metadata_report import (
     ProviderLaneResult,
     ProviderResult,
     provider_observation,
-    qualify_asin_lanes,
+    qualify_provider_lane,
 )
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -253,29 +253,24 @@ class AudnexusMetadataProvider(SchemaRejections):
         for lane in lanes:
             ledger.register_detail(_lane_asin(lane))
         self._session.ledger = ledger
-        answered: list[tuple[MetadataLookup, ProviderObservation]] = []
+        results: list[ProviderLaneResult] = []
         with provider_client_lifetime(self._client):
             for lane in lanes:
                 lookup = _lane_lookup(lane, plan)
-                answered.append(
-                    (lookup, self._resolve(ledger, lane, lookup, deadline=deadline))
+                physical = self._resolve(ledger, lane, lookup, deadline=deadline)
+                qualified = qualify_provider_lane(physical, lookup)
+                observation = qualified.observation
+                results.append(
+                    ProviderLaneResult(
+                        lane,
+                        observation.status,
+                        observation.candidates,
+                        observation.accessed_at,
+                        recording_lookup_candidates=observation.recording_lookup_candidates,
+                        refused_products=observation.refused_products,
+                        admission_bases=qualified.admission_bases,
+                    )
                 )
-        results: list[ProviderLaneResult] = []
-        for lane, qualified in zip(
-            lanes, qualify_asin_lanes(tuple(answered)), strict=True
-        ):
-            observation = qualified.observation
-            results.append(
-                ProviderLaneResult(
-                    lane,
-                    observation.status,
-                    observation.candidates,
-                    observation.accessed_at,
-                    recording_lookup_candidates=observation.recording_lookup_candidates,
-                    refused_products=observation.refused_products,
-                    admission_bases=qualified.admission_bases,
-                )
-            )
         return provider_observation(
             self._name,
             tuple(results),
@@ -436,7 +431,6 @@ def _lane_lookup(
         echoed_languages=plan.echoed_languages,
         echoed_narrators=plan.echoed_narrators,
         requested_asin=lane.canonical_asin,
-        asin_lift=plan.asin_lift,
     )
 
 
