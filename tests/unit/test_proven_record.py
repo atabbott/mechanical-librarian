@@ -17,6 +17,7 @@ from mechanical_librarian.application.metadata_report import (
     metadata_discovery_plan,
     provider_observation,
 )
+from mechanical_librarian.domain import proven_record as proven_record_module
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionPreferences,
@@ -59,6 +60,7 @@ from mechanical_librarian.domain.proven_record import (
     OWNER_LINK_ONLY,
     REFUSAL_PRECEDENCE,
     first_refusal,
+    proof_records,
     proven_record_refusal,
 )
 from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
@@ -677,10 +679,22 @@ def test_a_part_of_a_book_refuses_every_field(where: str, text: str) -> None:
         ("Part-Time Spies", True),
         ("A Part\u2011Time Life", True),
         ("Real Tigers Part Two", False),
+        ("Real Tigers Part-Two", False),
+        ("Real Tigers Part-II", False),
+        ("Real Tigers Part\u2011Third", False),
         ("Real Tigers Part-2", False),
         ("Real Tigers, Part 2", False),
     ),
-    ids=("part_time", "part_time_nb_hyphen", "part_two", "part_2_hyphen", "part_2"),
+    ids=(
+        "part_time",
+        "part_time_nb_hyphen",
+        "part_two",
+        "part_two_hyphen",
+        "part_roman_hyphen",
+        "part_ordinal_nb_hyphen",
+        "part_2_hyphen",
+        "part_2",
+    ),
 )
 def test_part_heading_a_hyphenated_word_names_no_part(title: str, filled: bool) -> None:
     report = _ebook(_candidate("catalogue", title=title), title=title)
@@ -895,6 +909,144 @@ def test_several_series_never_prove_through_a_book_matching_level() -> None:
         )
         == "target_work_applicability_unproved"
     )
+
+
+def _second_series(provider: str, identity: str = "edition-1") -> ProviderCandidate:
+    """A record stating `_SERIES` and a second series, so the list has two."""
+    candidate = _candidate(provider, identity)
+    extra = (
+        _claim(
+            provider,
+            identity,
+            ClaimKind.SERIES,
+            "Second Series",
+            scope=ClaimScope.WORK,
+            order=22,
+        ),
+        _claim(
+            provider,
+            identity,
+            ClaimKind.SERIES_SEQUENCE,
+            "1",
+            scope=ClaimScope.WORK,
+            order=23,
+        ),
+    )
+    return replace(candidate, claims=(*candidate.claims, *extra))
+
+
+def _two_proven(*, several: bool = False) -> MetadataReport:
+    """Two records, each kept by its own lookup by the book's ISBN."""
+    report = _ebook(_second_series("catalogue") if several else _candidate("catalogue"))
+    lane = metadata_discovery_plan(
+        TargetSnapshot("ebook", _TITLE, (), fields=report.target.fields),
+        report.local_claims[:2],
+    ).lanes[0]
+    record = _second_series("hardcover-b") if several else _candidate("hardcover-b")
+    second = provider_observation(
+        "hardcover-b",
+        (ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (record,)),),
+        authority="hardcover",
+    )
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            sorted((*report.providers, second), key=lambda value: value.provider)
+        ),
+    )
+
+
+def _reached_through_link(monkeypatch: pytest.MonkeyPatch, *providers: str) -> None:
+    """Mark these providers' records as reached only through the owner's link.
+
+    The synthetic builders cannot stand a link beside a record proven by the
+    book's own title: while a link stands, records are compared with its
+    anchor, so such a record contradicts it. In a real report the mix comes
+    from the link's own lanes (#1477). Only `proven_record` reads the stub.
+    """
+
+    def reached(
+        report: MetadataReport,
+        provider: ProviderObservation,
+        candidate: ProviderCandidate,
+    ) -> str | None:
+        return "owner_link_anchor" if provider.provider in providers else None
+
+    monkeypatch.setattr(proven_record_module, "owner_link_reached", reached)
+
+
+@pytest.mark.parametrize("several", (False, True), ids=("one_series", "several"))
+def test_a_record_proven_by_itself_settles_beside_one_the_link_reached(
+    monkeypatch: pytest.MonkeyPatch, several: bool
+) -> None:
+    """Delta review of review 1's fix: a mixed proof is a proof, as on main.
+
+    With a list of several series every record must prove the book; one only
+    the link reached still counts beside one that proves it by itself. Before
+    the fix, such a list was left to the link gate citing only the link's
+    record, so it was withheld where main admits it.
+    """
+    report = _two_proven(several=several)
+    records = tuple(
+        (provider, candidate)
+        for provider in report.providers
+        for candidate in provider.candidates
+    )
+    offered = (
+        (TargetSeries(*_SERIES), TargetSeries("Second Series", "1"))
+        if several
+        else (TargetSeries(*_SERIES),)
+    )
+
+    _reached_through_link(monkeypatch, "hardcover-b")
+    assert (
+        proven_record_refusal(report, records, "series", offered=offered, every=several)
+        is None
+    )
+    assert proof_records(report, records, every=several) == records
+    assert proof_records(report, records, every=several, link_only=True) == (
+        records[1],
+    )
+
+    _reached_through_link(monkeypatch, "catalogue", "hardcover-b")
+    assert (
+        proven_record_refusal(report, records, "series", offered=offered, every=several)
+        == OWNER_LINK_ONLY
+    )
+
+
+@pytest.mark.parametrize("several", (False, True), ids=("one_series", "several"))
+def test_a_proven_record_beside_one_the_link_reached_still_fills(
+    monkeypatch: pytest.MonkeyPatch, several: bool
+) -> None:
+    """The fill cites both records, so the link gate does not withhold it."""
+    report = _two_proven(several=several)
+    _reached_through_link(monkeypatch, "hardcover-b")
+    cited = {
+        provider.provider: {claim.reference for claim in candidate.claims}
+        for provider in report.providers
+        for candidate in provider.candidates
+    }
+
+    fields = _rich_fields(report)
+
+    names = ("series",) if several else tuple(fields)
+    for name in names:
+        field = fields[name]
+        assert field.outcome == "projected", name
+        references = set(field.source_evidence_references)
+        assert references & cited["catalogue"], name
+        assert references & cited["hardcover-b"], name
+        assert not owner_link_only(
+            report,
+            field.source_evidence_references,
+            _DESTINATIONS[name],
+            field.desired_value,
+            field.current_value,
+        ), name
 
 
 def _populated(case: str) -> MetadataReport:

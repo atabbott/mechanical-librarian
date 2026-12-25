@@ -94,9 +94,10 @@ a value cites may fill it automatically.
    too. Rule 2 of #1311 (#2250) widens the title and creator comparison inside
    this one predicate (`record_proves_book`) and changes nothing else here.
    A record that reached the report only through the owner's link or its
-   anchor (`owner_link_reached`, #1477) proves nothing by itself. A value only
-   such records prove cites only them, so the owner-link gate withholds it
-   with its would-admit note and offers it, as before. The adviser still
+   anchor (`owner_link_reached`, #1477) proves nothing by itself, but beside a
+   record that proves the book it counts as proven, and the fill cites both.
+   A value only such records prove cites only them, so the owner-link gate
+   withholds it with its would-admit note and offers it, as before. The adviser still
    reads its text, because advice beside such a record is never applied
    automatically.
 3. A failed lookup the value depends on abstains, as it did for series.
@@ -112,15 +113,17 @@ a value cites may fill it automatically.
      record's authors.
 5. A list of several series keeps this ADR's every-record rule, with the
    strict proof and never a Book matching level's admission, until #987
-   decides how several series are written. A field that holds a value keeps
-   the rules above unchanged, and so do tags.
+   decides how several series are written. Item 2's link rule applies to it
+   as to one series. A field that holds a value keeps the rules above
+   unchanged, and so do tags.
 
 The refusals in item 4 are read from closed word lists and roles. A translator
 or adapter role counts at any scope, and so does a translation statement. That
 is wider than the work-identity veto, which reads WORK-scope roles only: an
 English edition of a translated novel that names its translator loses an empty
 fill. This is by choice, since it fails closed. "Part" heading a hyphenated
-word ("Part-Time") is not a part. A case none of the lists names is not
+word ("Part-Time") is not a part, unless that word is a number word or a
+roman numeral ("Part-Two", "Part-II"). A case none of the lists names is not
 detected, and the PR says so.
 
 This is not a would-admit relaxation of the scalar engine's abstention gate

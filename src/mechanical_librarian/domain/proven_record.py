@@ -80,10 +80,19 @@ _PROVIDER_FAILURE_KINDS: Final = frozenset(
 )
 # The closed words a title, subtitle or edition statement names part of a
 # book by: a prologue, an excerpt, a sample or one part (#1311).
-# "Part" heading a hyphenated compound ("Part-Time") names no part; "Part 2"
-# and "Part-2" do.
+# "Part" heading a hyphenated compound ("Part-Time") names no part; "Part 2",
+# "Part-2", "Part-Two" and "Part-II" do: a number word or a roman numeral
+# after the hyphen still names one.
+_NUMBER_WORD: Final = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    r"|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty"
+    r"|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth"
+    r"|m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})(?<=[ivxlcdm]))"
+    r"\b"
+)
 _PART_OF_BOOK: Final = re.compile(
-    r"\b(?:prologue|excerpts?|samples?|sampler|part(?![-\u2010\u2011][^\W\d_]))\b",
+    r"\b(?:prologue|excerpts?|samples?|sampler"
+    rf"|part(?![-\u2010\u2011](?!{_NUMBER_WORD})[^\W\d_]))\b",
     re.IGNORECASE,
 )
 # The closed words a record's own title or subtitle names a translation or an
@@ -273,8 +282,9 @@ def proven_record_refusal(
     ``records`` are the provider records the value's alternative cites.
     ``offered`` is a series value's memberships. ``every`` keeps main's rule
     that every record is proven, strictly, for a list of several series
-    (#987). A record only the owner's link reached proves nothing by itself;
-    where only such records prove the value, the answer is `OWNER_LINK_ONLY`.
+    (#987). A record only the owner's link reached proves nothing by itself:
+    beside one that does, it still counts as proven, and where only such
+    records prove the value, the answer is `OWNER_LINK_ONLY`.
     """
     held = tuple(dict.fromkeys(records))
     if not held:
@@ -321,10 +331,11 @@ def proven_record_refusal(
         if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
     proofs = tuple(_proof(report, record, level, every) for record in held)
-    settled = all if every else any
-    if settled(proof == "proven" for proof in proofs):
+    if every and None in proofs:
+        return "target_work_applicability_unproved"
+    if "proven" in proofs:
         return None
-    if settled(proof is not None for proof in proofs):
+    if "link" in proofs:
         return OWNER_LINK_ONLY
     return "target_work_applicability_unproved"
 
