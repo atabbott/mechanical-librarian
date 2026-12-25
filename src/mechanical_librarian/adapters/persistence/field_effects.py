@@ -1657,9 +1657,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             # its field replaced it: that answer closed the plans it found, and
             # this one did not exist yet. It records nothing, so no authority
             # is made current for a decision that decides nothing, and no
-            # replaced answer is ever written (#2663, #2664).
+            # replaced answer is ever written (#2663, #2664). A subtitle
+            # companion is left to the bundle check below, as the pending read
+            # leaves it to that check.
             if (
-                self._connection.execute(
+                member is operation.plan
+                and self._connection.execute(
                     _REPLACED_DECISION_SQL, (member.authority.decision_id,) * 2
                 ).fetchone()
                 is not None
