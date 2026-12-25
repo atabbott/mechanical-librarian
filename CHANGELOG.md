@@ -1656,6 +1656,11 @@ brackets are GitHub issues.
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
+- On a large library, Library no longer recounts every prepared change each
+  time it is opened. The check for write permission that it waits for reads
+  only the counts it states, and opening Library no longer discards the count
+  kept from the last time. After any other saved change it still counts again
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

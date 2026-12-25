@@ -1613,10 +1613,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     @local_operation
     def record_library_visit(self, listing: ListingPositions | None, now: int) -> bool:
         transaction = self._transaction("record_library_visit")
+        binding = self._binding
+        stored = "SELECT * FROM library_visit"
         try:
             transaction.begin()
+            before = None if binding is None else binding.committed_state()
+            held = self._connection.execute(stored).fetchall()
+            # This may write `library_visit` alone: Activity keeps its counts
+            # across this commit, and they never read that table (#2517).
             moved = record_library_visit(self._connection, listing, now)
-            transaction.commit()
+            # A visit that leaves its row as it was does not move the file, so
+            # a commit just after it could pass for the visit's own.
+            changed = self._connection.execute(stored).fetchall() != held
+            transaction.commit(
+                after_commit=(lambda: binding.record_library_visit(before))
+                if binding is not None and changed
+                else None
+            )
             return moved
         except BaseException as error:
             transaction.rollback()
