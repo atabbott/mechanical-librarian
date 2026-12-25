@@ -100,11 +100,12 @@ the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
 The Activity reader and the shadow preview use their own settings, described
 below.
 
-Connections register SQL functions: `ml_casefold` folds search and browse
-keys, `ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
-`ml_name_form_digest` key a name form, `ml_cover_consideration_current`
-decides cover currentness and `ml_pin_fingerprint` fingerprints a pin. A
-report insert needs the first four.
+Connections register SQL functions: `ml_casefold` folds the case, spacing and
+Unicode form of search and browse keys and reads Turkish `İ` and `ı` as `i`,
+`ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
+`ml_name_form_digest` key a name form, `ml_cover_consideration_current` decides
+cover currentness and `ml_pin_fingerprint` fingerprints a pin. A report insert
+needs the first four.
 
 ### Opening and file binding
 

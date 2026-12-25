@@ -1244,15 +1244,6 @@ def normalize_title(value: str) -> str:
     return normalized
 
 
-def searched_name(value: str) -> str:
-    """One stored author in the form a search asks for it (#2636).
-
-    `normalize_title`'s form without its refusals: the library may store a
-    name no search could ask for, and its report is still built.
-    """
-    return " ".join(unicodedata.normalize("NFC", comparison_author(value)).split())
-
-
 SOFT_HYPHEN = "\u00ad"
 
 
@@ -1268,6 +1259,15 @@ def normalize_file_title(value: str) -> str | None:
         return normalize_title(value.replace(SOFT_HYPHEN, ""))
     except ReportValueError:
         return None
+
+
+def searched_name(value: str) -> str:
+    """One stored author in the form a search asks for it (#2636).
+
+    `normalize_title`'s form without its refusals: the library may store a
+    name no search could ask for, and its report is still built.
+    """
+    return " ".join(unicodedata.normalize("NFC", comparison_author(value)).split())
 
 
 def normalize_date_value(value: str) -> tuple[str, DatePrecision]:

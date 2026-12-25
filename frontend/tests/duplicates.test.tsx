@@ -770,6 +770,33 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
     expect(within(await list()).getAllByRole('checkbox')).toHaveLength(25)
   })
 
+  it.each([
+    ['Die Räuber'.normalize('NFD'), 'räuber'.normalize('NFC')],
+    ['Die Räuber'.normalize('NFC'), 'RÄUBER'.normalize('NFD')],
+    ['İstanbul', 'istanbul'],
+    ['Kızıl', 'KIZIL'],
+  ])('finds %s by typing %s (#2556)', async (title, typed) => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          groups: [...many, group('typed', title, { members: [member('typed')] })],
+        }),
+      ),
+    )
+    const column = await side()
+    await user.type(
+      within(column).getByRole('searchbox', { name: 'Search title or author' }),
+      typed,
+    )
+    await waitFor(() =>
+      expect(within(column).getAllByRole('checkbox', { name: /^Select (?!this)/u })).toHaveLength(
+        1,
+      ),
+    )
+    expect(within(column).getByRole('checkbox', { name: `Select ${title}` })).toBeVisible()
+  })
+
   it('keeps focus in the search box when a search hides the open group and lets it back', async () => {
     const user = userEvent.setup()
     open(

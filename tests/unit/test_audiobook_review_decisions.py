@@ -2441,6 +2441,11 @@ _SERIES_STRIP: dict[str, Any] = {
         ("Saltmarsh\u00a0-\u00a0Book 1", "Saltmarsh", (), "Book 1"),
         ("01  -  Saltmarsh", "Saltmarsh", (), "01"),
         ("Salt_marsh: Book 1", "Salt_marsh", (), "Book 1"),
+        # A format character shows nothing, so it neither hides the title it
+        # sits in nor stops the comparison early (#2515).
+        ("Ti\u2060tle (Saga)", "Title", ("Saga",), "Saga"),
+        ("Title (Saga)", "Ti\u2060tle", ("Saga",), "Saga"),
+        ("\u200b" * 40 + "Title: Saga", "Title", ("Saga",), "Saga"),
     ),
 )
 def test_title_strip_series_label_reads_exactly_one_removed_segment(
