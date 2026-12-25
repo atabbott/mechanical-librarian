@@ -534,10 +534,11 @@ def test_a_publication_year_is_the_current_date_the_pipeline_compares() -> None:
 def test_a_title_conflict_is_left_to_the_owner_with_no_value(
     setting: str, changed: bool
 ) -> None:
-    """Review asks the owner to settle conflicting titles; Ignore does not."""
+    """Review asks the owner to settle conflicting titles; Ignore does not.
+
+    One source each: two stating the current title would keep it (#2250)."""
     report = isbn_title_report(
-        current="Example Title",
-        titles=("Example Title", "Example Title", "Other Work"),
+        current="Example Title", titles=("Example Title", "Other Work")
     )
     title = _rows(_draft(destinations={"title_layout": setting}), report)["title"]
 

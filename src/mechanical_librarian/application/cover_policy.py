@@ -44,7 +44,6 @@ from mechanical_librarian.domain.field_outcomes import (
     language_canonical_name,
     language_outcomes_compatible,
 )
-from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.human_decision import identity_contradicts
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
@@ -58,6 +57,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from mechanical_librarian.domain.written_form import titles_written_alike
 
 if TYPE_CHECKING:
     from .configuration import ReviewWebConfiguration
@@ -760,7 +760,9 @@ def _title_differs(
     """Whether the provider records the sources bind to all title another book.
 
     A source binds to a provider candidate as identity classification binds it;
-    a candidate with no bound titled record does not differ (#1363 Q5).
+    a candidate with no bound titled record does not differ (#1363 Q5). A title
+    written alike with a record's, or one decoration away from it, does not
+    differ either.
     """
     if type(target_title) is not str:
         return False
@@ -783,8 +785,10 @@ def _title_differs(
                 title = _record_title(record)
                 if title is not None:
                     titles.append(title)
+    # The shared written-form comparison: a title one decoration away from a
+    # record's names the same work (#2250).
     return bool(titles) and not any(
-        values_match(TargetDestination.TITLE, target_title, title) for title in titles
+        titles_written_alike(target_title, title) for title in titles
     )
 
 

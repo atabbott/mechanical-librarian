@@ -305,6 +305,12 @@ Ebook automatic title replacement has three qualified operations:
   already plain, it is kept and nothing is written
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
 
+The [written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)
+decide an ebook title these leave asking only over how it is written: it is
+kept, or takes the sources' agreed or tidied title. Without ISBN records only
+spelling or one decoration changes, and series text goes only when the book
+keeps the series. Edition names, the book's heading and audiobook titles stay.
+
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
 ([ADR-0079](../architecture/decisions/0079-supported-title-preservation-and-recovery.md)).
@@ -312,7 +318,8 @@ When the only eligible title equals the current one, it is kept this way only
 if both cite the same evidence and neither is part of a combination.
 
 When the ISBN and title explicitly conflict on something material, the title
-stays your choice even if a proposed value equals the current title. Automatic
+stays your choice even if a proposed value equals the current title, unless
+two or more sources state the current title and outnumber every other. Automatic
 records the conflict without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
@@ -333,6 +340,11 @@ written only when two independent sources agree on one exact form and the
 local form is the only dissent. Only the contributor-display qualification
 record qualifies it, and ordinary `contributor_names:canonical` gains nothing
 from that record.
+
+On both media, author lists that differ only in how names are written name
+the same people. The current spelling is kept, and only a `Last, First` name
+is turned round as two sources write it, accents kept
+([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
@@ -515,7 +527,9 @@ Unreadable means Audiobookshelf had no image for the cover or the image could
 not be decoded. When Audiobookshelf did not return the cover this time, it is
 kept until the next scan. A title that names a different book from most covers
 holds the cover until the title is settled, and so does a current cover whose
-own source names a different book, until you choose. Size alone never replaces
+own source names a different book, until you choose. A title written
+differently from a source's, or one decoration away, is the same book
+([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)). Size alone never replaces
 a readable cover that has no fault. You can keep a current cover Mechanical
 Librarian could not read, whichever of these happened, and like any cover you
 kept it is never replaced automatically.

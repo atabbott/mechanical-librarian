@@ -509,6 +509,46 @@ def test_a_taste_switch_names_its_profile_version_and_no_rule() -> None:
     assert list(facts)[-1] == "Taste profile"
 
 
+_TITLE_RULE_NAMES = (
+    ("replace_target:provider_consensus_noise", "Use the title sources agree on"),
+    ("replace_target:decoration_tidy", "Remove extra text"),
+    (
+        "replace_target:isbn_creator_supported",
+        "Use the title the ISBN and author support",
+    ),
+)
+
+
+@pytest.mark.parametrize(("option", "name"), _TITLE_RULE_NAMES)
+def test_an_automatic_title_rule_is_named_in_the_owners_words(
+    option: str, name: str
+) -> None:
+    # These rules write a title without a Policy option of their own, so no
+    # Policy name covers them; each has a plain one and the internal name
+    # never shows (#2250).
+    report = _titled("Saga 05 - The Farthest Shore")
+    event = _project(
+        _event(
+            event_type="metadata",
+            origin="automatic_policy",
+            state="candidate",
+            record={
+                "source_kind": "automatic_decision",
+                "target_fingerprint": report.target.fingerprint,
+                "outcome": "candidate",
+                "selected_value": {"kind": "text", "value": "The Farthest Shore"},
+                "policy_category": "title",
+                "policy_option": option,
+                "policy_generation": 4,
+            },
+        ),
+        report,
+    )
+
+    assert policy_option_label(option, "title") == name
+    assert _facts(event)["Policy option"] == f"Title: {name}"
+
+
 def test_an_automatic_keep_shows_the_unchanged_value_on_both_sides() -> None:
     report = _titled("The Farthest Shore")
     event = _project(

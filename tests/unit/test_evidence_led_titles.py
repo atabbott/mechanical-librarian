@@ -353,15 +353,6 @@ def test_supported_title_is_independent_and_retains_alternatives(options):
 @pytest.mark.parametrize(
     "options",
     [
-        *(
-            {"current": "Example Title", "titles": titles, "subtitle": subtitle}
-            for titles in (
-                ("Example Title", "Example Title", "Other Work"),
-                ("Other Work", "Example Title", "Example Title"),
-                ("Example Title", "Other Work", "Example Title"),
-            )
-            for subtitle in (None, "A Subtitle")
-        ),
         {"author": "Different Author"},
         {"second_work": True},
         {"titles": ("Example Title", "Other Work")},
@@ -402,7 +393,15 @@ def test_material_conflict_cannot_gain_title_authority(options):
     assert len(result.alternatives) >= 2
     if "titles" in options:
         assert result.outcome.value == "unresolved_choice"
-        assert result.reasons == ("isbn_title_material_conflict",)
+        # The default current title is the records' title with a series
+        # prefix; the third record names another title, so the written-form
+        # tidy asks and names that dissent (#2250).
+        assert result.reasons == (
+            ("decoration_equivalence_provider_dissent", "isbn_title_material_conflict")
+            if options["titles"] == ("Example Title", "Example Title", "Other Work")
+            and "current" not in options
+            else ("isbn_title_material_conflict",)
+        )
         assert set(options["titles"]) <= {a.value.value for a in result.alternatives}
     packet = ShadowReviewPacket.create(
         ReviewCase.create(proposal, report), proposal, report
@@ -426,6 +425,43 @@ def test_material_conflict_cannot_gain_title_authority(options):
         if p["destination"] == "title"
         for c in p["candidates"]
     )
+
+
+@pytest.mark.parametrize(
+    "titles",
+    (
+        ("Example Title", "Example Title", "Other Work"),
+        ("Other Work", "Example Title", "Example Title"),
+        ("Example Title", "Other Work", "Example Title"),
+    ),
+)
+@pytest.mark.parametrize("subtitle", (None, "A Subtitle"))
+def test_current_title_two_sources_state_is_kept_against_another(titles, subtitle):
+    """Two sources stating the current title outnumber a third (#2250 rule 2).
+
+    The other work never gains authority: the title is kept, with no write.
+    """
+    report = MetadataReport.from_json(
+        isbn_title_report(
+            current="Example Title", titles=titles, subtitle=subtitle
+        ).to_json()
+    )
+    proposal = evaluate_report(report)
+    result = next(r for r in proposal.results if r.destination.value == "title")
+    assert (result.outcome.value, result.reasons) == (
+        "keep",
+        ("current_title_most_stated",),
+    )
+    assert result.selected_alternative_id is None
+    assert [a.value.value for a in result.alternatives] == ["Example Title"]
+    packet = ShadowReviewPacket.create(
+        ReviewCase.create(proposal, report), proposal, report
+    )
+    decision = next(
+        d for d in decide_shadow_packet(packet).decisions if d.destination == "title"
+    )
+    assert decision.recommendation != "recommend_candidate"
+    assert decision.candidate_id is None
 
 
 def test_forged_title_reference_is_rejected_by_report_parser():

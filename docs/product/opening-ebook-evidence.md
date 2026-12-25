@@ -85,7 +85,11 @@ anthology and navigation structure are recorded as facts about the file's
 structure. They are never used as the title or to say which work the file is.
 They never change the chosen title or your choices.
 
-Coming early does not make a chapter heading the book's title.
+Coming early does not make a chapter heading the book's title. A heading
+that only names a front-matter page, such as "Copyright" or "Contents", is
+never read as the title; the
+[fixed list](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)
+is rule 1 of the written-form rules.
 The author role comes only from a whole attribution line, such as "By" or
 "Author:" and the names. A package creator with no stated role keeps no role.
 Supported MARC relators map to the fixed roles, and a contributor keeps all

@@ -1293,7 +1293,9 @@ def _server(
         )
 
         report = isbn_title_report(
-            titles=("Example Title", "Example Title", "Another Work")
+            # One source each: a title two sources state over a third is kept
+            # by the written-form rules (#2250), so the conflict is even.
+            titles=("Example Title", "Another Work")
             if isbn_title_fixture == "conflict"
             else ("Example Title",),
             failed=isbn_title_fixture == "unavailable",

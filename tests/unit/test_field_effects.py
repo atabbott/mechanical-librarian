@@ -70,6 +70,7 @@ from mechanical_librarian.application.write_plan import inline_row, plan_reason
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
+    F19A_QUALIFICATION_MANIFEST_SHA256,
     AutomaticDecision,
     AutomaticSafetyState,
     audiobook_title_subtitle_bundle,
@@ -1490,6 +1491,48 @@ def test_a_plan_file_holds_no_transaction_while_it_sends(
         "truncated": False,
         "unreadable": 0,
     }
+
+
+@pytest.mark.parametrize(
+    ("option", "reason"),
+    (
+        (
+            "replace_target:provider_consensus_noise",
+            "Title: Use the title sources agree on",
+        ),
+        ("replace_target:decoration_tidy", "Title: Remove extra text"),
+        (
+            "replace_target:isbn_creator_supported",
+            "Title: Use the title the ISBN and author support",
+        ),
+    ),
+)
+def test_an_automatic_title_rule_is_planned_under_a_plain_name(
+    option: str, reason: str
+) -> None:
+    # The write plan names the rule in the owner's words, never by its
+    # internal option name (#2250).
+    decision = AutomaticDecision.create(
+        review_case_id="review_case_" + "a" * 64,
+        report_id="report_" + "b" * 64,
+        proposal_set_id="proposal_set_" + "c" * 64,
+        proposal_id="review_proposal_" + "d" * 64,
+        destination="title",
+        target_fingerprint="e" * 64,
+        outcome="candidate",
+        candidate_id="alternative_" + "f" * 64,
+        resolved_policy_id="resolved_policy_" + "0" * 64,
+        policy_generation=1,
+        policy_category="title",
+        policy_option=option,
+        rule_id="shadow_rule_" + "1" * 64,
+        qualification_manifest_sha256=F19A_QUALIFICATION_MANIFEST_SHA256,
+        source_outcome_id="shadow_outcome_" + "3" * 64,
+        occurred_at=1,
+        bundle_id=None,
+    )
+
+    assert plan_reason(decision) == reason
 
 
 def test_an_automatic_decision_is_planned_under_its_policy_setting(
