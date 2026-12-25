@@ -1263,6 +1263,14 @@ class PolicyNotebook:
             return self.shadow_state()
         except MetadataPolicyApplicationError:
             raise
+        except PolicyContentionError as error:
+            # Leaving Automatic reactivates the policy, which an activation
+            # still being applied refuses; nothing changed (#2715).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "shadow posture is unavailable"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "shadow posture is unavailable"

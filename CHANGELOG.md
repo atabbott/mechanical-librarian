@@ -159,6 +159,9 @@ brackets are GitHub issues.
   The new comparison now chooses again, where the cover used to go to Attention.
   A cover already being written is left as it is. A book already sent there
   returns when its covers are next compared (#2329).
+- Entering Preview mode while an earlier policy change is still being applied
+  now says that the update is still running and to try again once it finishes.
+  It used to say that no answer came back, although nothing had changed (#2715).
 
 ## 0.39.0 — Owner trust (in progress)
 

@@ -23224,7 +23224,7 @@
                 }
               }
             },
-            "description": "Browser build mismatch"
+            "description": "Conflict"
           },
           "422": {
             "content": {
