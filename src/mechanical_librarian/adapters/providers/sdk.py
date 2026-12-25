@@ -31,11 +31,12 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     bounded_attempt_elapsed,
-    bounded_retry_after,
+    retry_after_seconds,
     transient_transport_failure,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -385,7 +386,10 @@ class BoundedProviderSession:
                 if (
                     can_retry
                     and delay is not None
-                    and not self._delay_fits(delay, deadline=deadline)
+                    and (
+                        delay > IN_REQUEST_RETRY_AFTER_SECONDS
+                        or not self._delay_fits(delay, deadline=deadline)
+                    )
                 ):
                     can_retry = False
                 if not can_retry or delay is None:
@@ -395,6 +399,28 @@ class BoundedProviderSession:
                         delay=delay,
                         outcome=("exhausted" if error.retryable else "terminal"),
                     )
+                    # A source that asks to be left alone for a while is not
+                    # asked again within this request; recovery reads the hold
+                    # to schedule its next try. A 429's hold is for a rate
+                    # limit and a 503's for an unavailable source, so neither
+                    # sets the schedule of the other's failure. Only the
+                    # source's own Retry-After is held, never the backoff. A
+                    # 503's wait short enough to retry within the request is
+                    # not held, so recovery keeps its own schedule for it.
+                    kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
+                        error.category
+                    )
+                    if (
+                        self._pacer is not None
+                        and kind is not None
+                        and error.retry_after is not None
+                        and (
+                            error.retry_after > IN_REQUEST_RETRY_AFTER_SECONDS
+                            if kind == "transient"
+                            else error.retry_after >= 1
+                        )
+                    ):
+                        self._pacer.note_retry_after(error.retry_after, kind=kind)
                     raise
                 try:
                     self._clocks.sleep(delay)
@@ -637,7 +663,7 @@ class BoundedProviderSession:
                 ProviderStatus.UNAVAILABLE,
                 category="http_503",
                 retryable=True,
-                retry_after=bounded_retry_after(
+                retry_after=retry_after_seconds(
                     response.headers.get("retry-after"),
                     now=now,
                 ),
