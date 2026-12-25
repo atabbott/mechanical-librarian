@@ -634,7 +634,13 @@ def support_preparation_incidents(
     snapshot: dict[str, object], runtime_incidents: tuple[Incident, ...] = ()
 ) -> dict[str, object]:
     """Keep runtime restart incidents distinct from durable terminal evidence."""
-    incidents = (runtime_incidents + operational_incidents(snapshot))[:MAX_INCIDENTS]
+    # Kept before the cut: other incidents, one per work for a conflict, would
+    # otherwise fill the limit and leave the preparation evidence out (#2540).
+    incidents = [
+        incident
+        for incident in runtime_incidents + _aggregate(snapshot.get("signals", ()))
+        if incident.diagnostic_reference is not None
+    ][:MAX_INCIDENTS]
     return {
         "incidents": [
             {
@@ -653,7 +659,6 @@ def support_preparation_incidents(
                 ),
             }
             for incident in incidents
-            if incident.diagnostic_reference is not None
         ],
         "schema_version": "support-preparation-incidents-v1",
     }
