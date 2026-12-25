@@ -1981,3 +1981,51 @@ def test_a_failing_step_question_counts_as_no_step(
     )
     assert os.listdir(folder) == []
     assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]
+
+
+def test_a_restamp_that_cannot_renew_a_copy_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy the renewal could not renew raises, so its caller deletes
+    nothing (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    (folder / f"catalogue-{STAMP}").mkdir(mode=0o700)
+
+    def refused(descriptor: int, mode: int) -> None:
+        raise PermissionError(errno.EPERM, "refused")
+
+    monkeypatch.setattr(store_set_aside.os, "fchmod", refused)
+    with pytest.raises(PermissionError):
+        _restamp(data)
+
+
+def test_a_start_whose_renewal_fails_deletes_no_old_copy(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start that sees a clock step but cannot renew the copies set aside
+    earlier keeps every one and goes on to the server (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    arrived = copy.lstat().st_ctime
+
+    def refused(descriptor: int, mode: int) -> None:
+        raise PermissionError(errno.EPERM, "refused")
+
+    monkeypatch.setattr(store_set_aside.os, "fchmod", refused)
+
+    assert (
+        set_aside_stores(
+            data, clock=lambda: arrived + 30 * DAY, clock_stepped=lambda: True
+        )
+        is None
+    )
+
+    assert os.listdir(folder) == [copy.name]
+    assert _events(capsys) == []

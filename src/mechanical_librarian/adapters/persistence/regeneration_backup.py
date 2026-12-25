@@ -396,16 +396,24 @@ def restamp_restore_point(
     is set to the mode it has, so its contents, mode and modification time,
     and so the restore point's revision, are unchanged. A file whose
     status-change time is already now or later, as after the clock stepped
-    back, is left as it is, so a renewal never moves the day earlier. An
-    unsafe or unreadable folder, or a file that is not a regular file of
-    ours, is left as it is too."""
+    back, is left as it is, so a renewal never moves the day earlier. No
+    folder, or an unsafe one, which the delete refuses too, is left as it
+    is. Any other failure raises, so the caller deletes nothing."""
     now = clock()
+    try:
+        entry = os.stat(
+            BACKUP_DIRECTORY, dir_fd=parent_descriptor, follow_symlinks=False
+        )
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(entry.st_mode):
+        return
     try:
         with _opened_folder(parent_descriptor) as directory:
             copies, lists = _held(directory)
             for name in (*copies, *sorted(lists)):
                 _restamp(directory, name, now)
-    except (OSError, RegenerationRefusal):
+    except (FileNotFoundError, RegenerationRefusal):
         return
 
 
@@ -414,18 +422,14 @@ def _restamp(directory: int, name: str, now: float) -> None:
         descriptor = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
         )
-    except OSError:
+    except FileNotFoundError:
         return
     try:
         information = os.fstat(descriptor)
-        if (
-            stat.S_ISREG(information.st_mode)
-            and information.st_uid == os.geteuid()
-            and information.st_ctime < now
-        ):
+        if not stat.S_ISREG(information.st_mode) or information.st_uid != os.geteuid():
+            raise RegenerationRefusal(Refusal.BACKUP_UNSAFE)
+        if information.st_ctime < now:
             os.fchmod(descriptor, stat.S_IMODE(information.st_mode))
-    except OSError:
-        return
     finally:
         os.close(descriptor)
 

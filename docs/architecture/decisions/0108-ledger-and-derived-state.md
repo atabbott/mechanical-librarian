@@ -2131,8 +2131,9 @@ the copy was deleted at once.
    each set-aside folder to the permissions it already has. That renews the
    status-change time and nothing else, so each counts 30 days from then. A
    start that sees such a step renews the set-aside folders the same way
-   before it deletes any. The comparison, the renewal and the delete run in one
-   hold of the application's admission and gate. A check whose renewal fails deletes
+   before it deletes any, and deletes none when that renewal fails. The
+   comparison, the renewal and the delete run in one hold of the
+   application's admission and gate. A check whose renewal fails deletes
    nothing, and the next check renews first.
 4. A renewal never moves a time earlier: a copy or folder whose status-change
    time is already ahead of the clock is left as it is. A clock that ran

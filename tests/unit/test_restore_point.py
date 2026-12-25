@@ -1031,6 +1031,23 @@ def test_a_restamp_counts_the_day_from_now_and_keeps_the_revision(
     assert _deletes_at(root) == _seconds(after.st_ctime_ns) + _DAYS
 
 
+def test_a_restamp_that_cannot_renew_a_copy_raises(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy the renewal could not renew raises, so the check that asked
+    deletes nothing and renews again first (#2769)."""
+    folder = _seed(root, "empty_folder")
+    _copy(folder, 0, _LONG_AGO)
+    _list(folder, 0, taken_at=_LONG_AGO)
+
+    def refused(descriptor: int, mode: int) -> None:
+        raise PermissionError(errno.EPERM, "refused")
+
+    monkeypatch.setattr(regeneration_backup.os, "fchmod", refused)
+    with _parent(root) as parent, pytest.raises(PermissionError):
+        restamp_restore_point(parent)
+
+
 def test_a_restamp_never_moves_the_day_earlier(root: Path, tmp_path: Path) -> None:
     """After the clock stepped back, a copy whose arrival is already later
     than now keeps it, so its day never comes sooner (#2769)."""
