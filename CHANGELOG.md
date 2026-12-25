@@ -155,6 +155,10 @@ brackets are GitHub issues.
   chosen for you, and no more specific reason is known." A cover, and a title,
   subtitle or series not settled together, keeps its own words with no line
   above them (#2326).
+- When Audiobookshelf's certificate is refused, or its address answers without
+  TLS, preparation now says the secure connection failed and waits for you. It
+  said Audiobookshelf did not answer and kept checking by itself. A connection
+  that drops during the handshake is still checked again by itself (#2716).
 
 ## 0.39.0 — Owner trust (in progress)
 
