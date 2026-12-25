@@ -1134,6 +1134,12 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Pressing Tab just after typing a Library search now keeps focus on the
+  control you moved to. Library used to move focus to its header when the
+  search was applied, about 150 ms later, so your next key went there
+  instead. The same holds after Clear search, in Library or the Attention
+  queue, and after closing Attention with its toggle. Opening Attention
+  still moves focus to the queue's heading (#2287).
 - Resuming preparation now reads every work whose book link changed while
   preparation was paused: a work you linked, a link you changed or withdrew,
   and links from an imported identifiers file. Such a work waited, with no

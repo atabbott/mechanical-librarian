@@ -291,6 +291,7 @@ export default function LibraryPage({
     changeAttentionSearch,
     submitSearch,
     expectAutomaticSelection,
+    searchRequestedFromRef,
   } = useLibrarySearchNavigation({ urlQuery, searchIdentity, navigate, revealWorkspace })
   const selectedReviewCaseId = search.preview ?? ''
   const [selectedWork, keepWork] = useOpenedWork(search.work, currentWorks)
@@ -650,7 +651,7 @@ export default function LibraryPage({
   })
   const staleCoverNotice = staleCover.notice
   const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.attention ?? ''}:${search.preparation ?? ''}`
-  useRouteReadyFocus(routeIdentity, true)
+  useRouteReadyFocus(routeIdentity, true, searchRequestedFromRef)
   // Where focus was when the address chose a run: the page itself on arrival,
   // or the control that chose it.
   const preparationChosenFrom = useRef<Element | null>(null)
