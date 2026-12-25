@@ -179,19 +179,55 @@ def test_a_census_refuses_an_answer_table_without_a_compared_column(
 def test_the_candidate_answer_is_found_by_its_own_rows() -> None:
     before = _census(human_decisions=["a"], human_decision_events=["x"])
     upgraded = _census(
-        human_decisions=["a", "candidate"],
-        human_decision_events=["x", "candidate-event"],
+        human_decisions=["a", "candidate", "carried-by-start"],
+        human_decision_events=["x", "candidate-event", "carry-event"],
         ledger_meta=["regenerated"],
     )
+    # Only the owner's own answer is "recorded"; a start's carry is not.
+    upgraded["ledger"]["human_decisions"]["recorded_digests"] = ["a", "candidate"]
+    upgraded["ledger"]["human_decision_events"]["recorded_digests"] = [
+        "x",
+        "candidate-event",
+    ]
     gone = _census(human_decisions=["a", "carried"], human_decision_events=["x"])
     kept = _census(human_decisions=["a", "candidate"], human_decision_events=["x"])
-    added = drill.rows_added(before, upgraded, drill.DECISION_TABLES)
+    added = drill.rows_added(
+        before, upgraded, drill.DECISION_TABLES, owner_recorded=True
+    )
     assert set(added) == {
         ("human_decisions", "candidate"),
         ("human_decision_events", "candidate-event"),
     }
     assert not drill.rows_added(before, gone, drill.DECISION_TABLES) & added
     assert drill.rows_added(before, kept, drill.DECISION_TABLES) & added
+    # A start that only carried answers records none of the owner's own.
+    carried_only = _census(
+        human_decisions=["a", "carried-by-start"],
+        human_decision_events=["x", "carry-event"],
+    )
+    carried_only["ledger"]["human_decisions"]["recorded_digests"] = ["a"]
+    carried_only["ledger"]["human_decision_events"]["recorded_digests"] = ["x"]
+    assert not drill.rows_added(
+        before, carried_only, drill.DECISION_TABLES, owner_recorded=True
+    )
+
+
+def test_the_census_separates_recorded_from_carried_decisions(tmp_path: Path) -> None:
+    value = drill.census(_volume(tmp_path), frozenset(LEDGER_TABLES))
+    connection = sqlite3.connect(FIXTURE)
+    try:
+        recorded, carried = (
+            connection.execute(
+                "SELECT count(*) FROM human_decision_events WHERE kind=?", (kind,)
+            ).fetchone()[0]
+            for kind in ("human_decision_recorded", "human_decision_carried")
+        )
+    finally:
+        connection.close()
+    events = value["ledger"]["human_decision_events"]
+    assert carried > 0
+    assert len(events["recorded_digests"]) == recorded
+    assert set(events["recorded_digests"]) < set(events["row_digests"])
 
 
 def test_a_duplicated_row_is_counted_as_a_row() -> None:
@@ -213,15 +249,20 @@ def test_every_brief_item_needs_a_row() -> None:
     assert drill.missing_required(_census(**tables)) == ["consents", "written covers"]
 
 
-def _cover_store(data: Path, references: list[tuple[str | None, str | None]]) -> None:
+def _cover_store(
+    data: Path,
+    references: list[tuple[str | None, str | None]],
+    source: str = "openlibrary",
+) -> None:
     connection = sqlite3.connect(data / "application.sqlite3")
     try:
         connection.execute(
-            "CREATE TABLE metadata_report_cover_references"
-            "(artifact_id TEXT, preview_digest TEXT)"
+            "CREATE TABLE IF NOT EXISTS metadata_report_cover_references"
+            "(source_id TEXT, artifact_id TEXT, preview_digest TEXT)"
         )
         connection.executemany(
-            "INSERT INTO metadata_report_cover_references VALUES (?, ?)", references
+            "INSERT INTO metadata_report_cover_references VALUES (?, ?, ?)",
+            [(source, *reference) for reference in references],
         )
         connection.commit()
     finally:
@@ -247,12 +288,26 @@ def test_backup_check_finds_each_missing_or_damaged_cover(tmp_path: Path) -> Non
             ("cover_" + absent, None),
         ],
     )
+    # A kept original is in private/retained-covers, so the page's query
+    # leaves its artifact out; only its preview must be in artifacts/.
+    _cover_store(data, [("cover_" + absent, preview)], source="retained_openlibrary")
+    retained = data / "private" / "retained-covers"
+    retained.mkdir(parents=True)
+    (retained / (hashlib.sha256(b"kept").hexdigest() + ".retained")).write_bytes(
+        b"kept"
+    )
     assert drill.verify_backup(data) == {
         "integrity_ok": True,
         "foreign_keys_ok": True,
         "cover_references": 5,
         "cover_references_missing": 3,
+        "retained_covers_mismatched": 0,
     }
+    (retained / (hashlib.sha256(b"other").hexdigest() + ".retained")).write_bytes(
+        b"not its digest"
+    )
+    assert drill.verify_backup(data)["retained_covers_mismatched"] == 1
+    assert drill.census(data, frozenset())["retained_covers"]["mismatched"] == 1
 
 
 def test_an_empty_artifact_store_does_not_pass_for_a_store_with_covers(

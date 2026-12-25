@@ -48,9 +48,9 @@ tables stay separate is recorded in
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
   also moves every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-response,
-  provider-recovery and catalogue databases are created `0600` and must be
-  owned by the runtime user. The application and catalogue databases refuse a parent directory
+- **Owner-only files.** The application, session, provider-response and
+  catalogue databases are created `0600` and must be owned by the runtime
+  user. Provider-recovery is created `0600` too. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and

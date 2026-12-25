@@ -13,18 +13,20 @@ Two cases, each on fresh volumes:
 ``backup-restore`` (always). The candidate is set up through first run and
 used: it prepares the library, the owner answers fields (a value and a cover
 accepted, written to Audiobookshelf and read back, one field kept as it is and
-one pinned), grants write consent, and pauses both writes and preparation. Every file the build left in
-``/data`` must be owner-only. The drill then follows
-``docs/operations/backups-and-recovery.md`` step by step: a graceful stop, a
-copy of the complete ``/data`` volume preserving ownership and modes, and the
-copy verified as the page says (integrity and foreign-key checks, and every
-cover digest the database names present as a regular file whose SHA-256 is
-its name). It records a census of the ledger (ADR-0108: every ledger table's
-row count and a digest of its rows, never a value), destroys the volume,
-restores the copy into a new one, starts the candidate and checks that every
-ledger row came back unchanged, that the owner's password, pauses, pin,
-written value and written cover hold, and that preparation, once resumed, prepares the library
-again.
+one pinned), grants write consent, and pauses both writes and preparation.
+Every file the build left in ``/data`` must be owner-only. The drill then
+follows ``docs/operations/backups-and-recovery.md`` for the ``/data`` volume:
+a graceful stop, a copy of the complete volume preserving ownership and modes,
+and the copy verified as the page says (integrity and foreign-key checks, every
+cover digest the page's query names present as a regular file whose SHA-256 is
+its name, and each kept original in ``private/retained-covers`` named by its
+own). The deploy-side files stay in their own volume, untouched. It records a
+census of the ledger (ADR-0108: every ledger table's row count and a digest of
+its rows, never a value), destroys the volume, restores the copy into a new
+one, starts the candidate and checks, through the API, that every ledger row
+came back, that the owner's password, both pauses, write permission and pin
+hold, and that preparation, once resumed, scans the library again without
+losing a report.
 
 ``upgrade-rollback`` (with ``--previous-source-sha``). The previous build is
 set up and used the same way, then the candidate is started on its volume.
@@ -36,8 +38,10 @@ provider-recovery database out, put the copy in place of the database, remove
 the copies' file lists, and start the previous build. Every ledger row from
 before the upgrade must come back, and the answer given on the candidate must
 be gone. An answer a start carries to a later case of the same field counts
-as kept (``ANSWER_COLUMNS``). The two revisions must differ in ``DERIVED_VERSION`` or
-``LEDGER_FORMAT_VERSION``, or there is no regeneration to roll back.
+as kept (``ANSWER_COLUMNS``), and the candidate's answer is found by the rows
+an owner's answer records, not carried ones (``OWNER_RECORDED``). The two
+revisions must differ in ``DERIVED_VERSION`` or ``LEDGER_FORMAT_VERSION``, or
+there is no regeneration to roll back.
 
 The verdict is one JSON document (``backup-restore-drill-v1``) on stdout and,
 with ``--output``, in a new owner-only file: per case, the steps that passed,
@@ -144,6 +148,14 @@ COUNTER_COLUMNS: Final = {"owner_answer_ordinal": "ordinal"}
 # Where an owner's decision is recorded, append-only: the rollback case looks
 # here for the answer given on the candidate.
 DECISION_TABLES: Final = ("human_decisions", "human_decision_events")
+# The rows of those tables an owner's own answer records, as against a start
+# carrying an earlier answer to a later case (``human_decision_carried``).
+OWNER_RECORDED: Final = {
+    "human_decisions": ("carried_from", "carried_from IS NULL"),
+    "human_decision_events": ("kind", "kind = 'human_decision_recorded'"),
+}
+# Kept cover originals: `<sha256 of content>.retained` (backups page table).
+RETAINED_SUFFIX: Final = ".retained"
 # A synthetic, generated library: titles and people are invented.
 BOOKS: Final = (
     ("drill-one", "Synthetic Drill One", "Ada Synthetic", "en"),
@@ -248,6 +260,21 @@ def census(data: Path, ledger_tables: frozenset[str]) -> dict[str, object]:
                         _row_digest(row)
                         for row in connection.execute(f"SELECT {columns} FROM {quoted}")
                     )
+                if table in OWNER_RECORDED:
+                    column, condition = OWNER_RECORDED[table]
+                    if column not in {
+                        name
+                        for (_, name, *_) in connection.execute(
+                            f"PRAGMA table_info({quoted})"
+                        )
+                    }:
+                        raise DrillError("census_invalid")
+                    ledger[table]["recorded_digests"] = sorted(
+                        _row_digest(row)
+                        for row in connection.execute(
+                            f"SELECT * FROM {quoted} WHERE {condition}"
+                        )
+                    )
                 if table in COUNTER_COLUMNS:
                     counter = connection.execute(
                         f'SELECT max("{COUNTER_COLUMNS[table]}") FROM {quoted}'
@@ -265,15 +292,10 @@ def census(data: Path, ledger_tables: frozenset[str]) -> dict[str, object]:
         )
     finally:
         connection.close()
-    artifacts = data / "artifacts"
-    names = sorted(os.listdir(artifacts)) if artifacts.is_dir() else []
-    mismatched = 0
-    for name in names:
-        path = artifacts / name
-        if not stat.S_ISREG(path.lstat().st_mode) or (
-            hashlib.sha256(path.read_bytes()).hexdigest() != name
-        ):
-            mismatched += 1
+    names, mismatched = _content_named(data / "artifacts", "")
+    retained, retained_mismatched = _content_named(
+        data / "private" / "retained-covers", RETAINED_SUFFIX
+    )
     restore_point = data / "regeneration-backup"
     copies = (
         sorted(path.name for path in restore_point.glob("epoch-*.sqlite3"))
@@ -311,6 +333,11 @@ def census(data: Path, ledger_tables: frozenset[str]) -> dict[str, object]:
             "digest": hashlib.sha256("".join(names).encode()).hexdigest(),
             "mismatched": mismatched,
         },
+        "retained_covers": {
+            "files": len(retained),
+            "digest": hashlib.sha256("".join(retained).encode()).hexdigest(),
+            "mismatched": retained_mismatched,
+        },
         "restore_point_copies": len(copies),
         "stores": stores,
         "not_owner_only": len(not_owner_only),
@@ -321,11 +348,26 @@ def census(data: Path, ledger_tables: frozenset[str]) -> dict[str, object]:
 # The query the backup page gives for the cover digests a backup must hold.
 _COVER_REFERENCES_SQL: Final = """
 SELECT substr(artifact_id, 7) FROM metadata_report_cover_references
- WHERE artifact_id IS NOT NULL
+ WHERE artifact_id IS NOT NULL AND source_id NOT LIKE 'retained_%'
 UNION
 SELECT preview_digest FROM metadata_report_cover_references
  WHERE preview_digest IS NOT NULL
 """
+
+
+def _content_named(directory: Path, suffix: str) -> tuple[list[str], int]:
+    """The file names in ``directory`` and how many are not named by the
+    SHA-256 of their content plus ``suffix`` (a symlink or other non-file
+    counts as not)."""
+    names = sorted(os.listdir(directory)) if directory.is_dir() else []
+    mismatched = 0
+    for name in names:
+        path = directory / name
+        if not stat.S_ISREG(path.lstat().st_mode) or (
+            hashlib.sha256(path.read_bytes()).hexdigest() + suffix != name
+        ):
+            mismatched += 1
+    return names, mismatched
 
 
 def verify_backup(data: Path) -> dict[str, object]:
@@ -334,7 +376,10 @@ def verify_backup(data: Path) -> dict[str, object]:
     ``PRAGMA integrity_check`` and ``PRAGMA foreign_key_check`` on the copied
     application database, and every cover digest it references present in the
     copied ``artifacts/`` as a regular file, not a symlink, whose SHA-256 is
-    its name. File contents are hashed, never printed.
+    its name. The originals kept for Put back are in
+    ``private/retained-covers``, which the page's query leaves out; each must
+    be named by its content's SHA-256 plus ``.retained``, as the page's table
+    says. File contents are hashed, never printed.
     """
     database = data / "application.sqlite3"
     connection = sqlite3.connect(f"file:{database}?mode=ro&immutable=1", uri=True)
@@ -373,6 +418,9 @@ def verify_backup(data: Path) -> dict[str, object]:
         "foreign_keys_ok": foreign == [],
         "cover_references": len(referenced),
         "cover_references_missing": missing,
+        "retained_covers_mismatched": _content_named(
+            data / "private" / "retained-covers", RETAINED_SUFFIX
+        )[1],
     }
 
 
@@ -457,13 +505,21 @@ def ledger_kept(before: dict[str, object], after: dict[str, object]) -> list[str
 
 
 def rows_added(
-    before: dict[str, object], after: dict[str, object], tables: Sequence[str]
+    before: dict[str, object],
+    after: dict[str, object],
+    tables: Sequence[str],
+    *,
+    owner_recorded: bool = False,
 ) -> Counter[tuple[str, str]]:
-    """The whole rows of ``tables`` that ``after`` holds and ``before`` does not."""
+    """The whole rows of ``tables`` that ``after`` holds and ``before`` does not.
+
+    With ``owner_recorded``, only the rows an owner's own answer recorded
+    (``OWNER_RECORDED``) count on the ``after`` side, not carried ones.
+    """
     first, second = _ledger(before), _ledger(after)
 
-    def rows(entry: object) -> Counter[str]:
-        digests = entry.get("row_digests") if type(entry) is dict else None
+    def rows(entry: object, key: str = "row_digests") -> Counter[str]:
+        digests = entry.get(key) if type(entry) is dict else None
         return Counter(
             value
             for value in (digests if type(digests) is list else ())
@@ -475,7 +531,11 @@ def rows_added(
             (table, digest): count
             for table in tables
             for digest, count in (
-                rows(second.get(table)) - rows(first.get(table))
+                rows(
+                    second.get(table),
+                    "recorded_digests" if owner_recorded else "row_digests",
+                )
+                - rows(first.get(table))
             ).items()
         }
     )
@@ -1645,19 +1705,35 @@ def _use(owner: _Owner, service: _Service) -> _Use:
     return use
 
 
-def _held_after_restore(owner: _Owner, use: _Use, service: _Service) -> dict[str, bool]:
-    """The owner's state after a restore, through the API and Audiobookshelf."""
+def _consented(activity: dict[str, object]) -> list[str]:
+    capabilities = activity.get("capabilities")
+    return sorted(
+        str(destination.get("destination"))
+        for capability in (capabilities if type(capabilities) is list else [])
+        if type(capability) is dict and type(capability.get("destinations")) is list
+        for destination in capability["destinations"]
+        if type(destination) is dict and destination.get("consented") is True
+    )
+
+
+def _held_after_restore(owner: _Owner, use: _Use) -> dict[str, bool]:
+    """The owner's state after a restore, read back through the product's API.
+
+    Audiobookshelf is not read here: a restore never changes it, so it could
+    not show whether the restore worked.
+    """
     preparation = _preparation(owner)
+    status, activity = owner.request("GET", "/api/v1/activity")
+    activity = _mapping(activity, "activity_unavailable")
+    if status != 200:
+        raise DrillError("activity_unavailable")
     pinned = _case_field(owner, _current_case(owner, use.pinned[0]), use.pinned[1])
     pin = pinned.get("pin")
     return {
         "preparation_paused": preparation.get("paused") is True,
+        "writes_paused": activity.get("paused") is True,
+        "write_permission_kept": _consented(activity) == sorted(use.consented),
         "pin_in_force": type(pin) is dict and pin.get("state") == "in_force",
-        "written_value_kept": _abs_metadata(service, use.written_item).get(
-            use.written_destination
-        )
-        == use.written_value,
-        "written_cover_kept": _abs_cover(service, use.cover_item) == use.cover_digest,
     }
 
 
@@ -1780,12 +1856,15 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
             verified["integrity_ok"]
             and verified["foreign_keys_ok"]
             and verified["cover_references_missing"] == 0
+            and verified["retained_covers_mismatched"] == 0
         ):
             raise DrillError("backup_verification_failed")
         copied = _inside_volume(image, backup, "census")
         if (
             ledger_equal(before, copied)
             or copied["modes_digest"] != before["modes_digest"]
+            or copied["artifacts"] != before["artifacts"]
+            or copied["retained_covers"] != before["retained_covers"]
         ):
             raise DrillError("backup_differs_from_volume")
         case.passed("backup_taken_and_verified")
@@ -1797,6 +1876,7 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         if (
             ledger_equal(before, restored)
             or restored["artifacts"] != before["artifacts"]
+            or restored["retained_covers"] != before["retained_covers"]
             or restored["modes_digest"] != before["modes_digest"]
         ):
             raise DrillError("restore_differs_from_backup")
@@ -1809,7 +1889,7 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         owner = _Owner(port)
         owner.login()
         case.passed("backup_password_signs_in")
-        held = _held_after_restore(owner, use, service)
+        held = _held_after_restore(owner, use)
         case.facts["owner_state_after_restore"] = held
         if not all(held.values()):
             raise DrillError("owner_state_lost")
@@ -1842,6 +1922,14 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         case.passed("prepared_again")
         _stop_product(resources, name)
         after = _inside_volume(image, restored_volume, "census")
+        # Preparing again must not lose a report the backup held.
+        held_reports, reports_now = before["reports"], after["reports"]
+        if (
+            type(held_reports) is not int
+            or type(reports_now) is not int
+            or reports_now < held_reports
+        ):
+            raise DrillError("reports_lost_after_restore")
         case.facts.update(
             {
                 "ledger": ledger_summary(before),
@@ -1947,7 +2035,7 @@ def _rollback(
         case.passed("previous_build_ready")
         owner = _Owner(port)
         owner.login()
-        held = _held_after_restore(owner, use, service)
+        held = _held_after_restore(owner, use)
         case.facts["owner_state_after_rollback"] = held
         if not all(held.values()):
             raise DrillError("owner_state_lost")
@@ -1958,7 +2046,7 @@ def _rollback(
         if lost:
             raise DrillError("ledger_rows_lost_after_rollback")
         case.passed("every_ledger_row_kept")
-        added = rows_added(before, upgraded, DECISION_TABLES)
+        added = rows_added(before, upgraded, DECISION_TABLES, owner_recorded=True)
         if not added:
             raise DrillError("candidate_answer_not_recorded")
         if rows_added(before, after, DECISION_TABLES) & added:
