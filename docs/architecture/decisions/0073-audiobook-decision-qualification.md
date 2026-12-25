@@ -181,7 +181,7 @@ safely reinterpret predecessor stores. Empty predecessor stores also refuse.
 
 ## Amendment: invalid ISBN or ASIN (#2429, #2452)
 
-Status: accepted (accepted by the owner on 2026-12-25 (#2429))
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
 
 - Now: "Valid-ASIN supersession is distinct from replacing an invalid
   incumbent."

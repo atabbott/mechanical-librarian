@@ -71,7 +71,7 @@ change.
 
 ## Amendment: invalid ISBN or ASIN (#2429, #2452)
 
-Status: accepted (accepted by the owner on 2026-12-25 (#2429))
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
 
 - Now: "The ISBN is not a placeholder: a repeated digit, the counting sequence,
   or an ISBN-13 outside the 978 and 979 prefixes."

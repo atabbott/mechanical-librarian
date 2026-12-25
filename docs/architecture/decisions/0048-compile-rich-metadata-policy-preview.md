@@ -87,7 +87,7 @@ the response stays authenticated and private, no-store.
 
 ## Amendment: invalid ISBN or ASIN (#2429, #2452)
 
-Status: accepted (accepted by the owner on 2026-12-25 (#2429))
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
 
 - Now: "Missing, null, and empty targets share the empty path; unusable target
   states and ambiguous or insufficient evidence produce a typed abstention."
