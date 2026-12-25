@@ -36,6 +36,8 @@ brackets are GitHub issues.
   a crash opens with the write undone, instead of refusing every start (#2202).
 - An ebook evidence batch whose creation was killed at its last step can be
   run, instead of being refused every time (#2539).
+- Activity keeps the row of every cover you chose, kept or left across an
+  upgrade. The rows earlier upgrades dropped come back (#2649).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
