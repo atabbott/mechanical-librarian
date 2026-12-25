@@ -63,11 +63,10 @@ RECORDER_SOURCE = Path(__file__).with_name("crash_recorder.c")
 KILLED = "killed"
 # A book is prepared again when its turn comes round while a case runs. That
 # records again what stayed and the cover the owner chose, and closes changes
-# prepared but not sent. So more of these rows are no failure. Of the first
-# two, none may be missing, save what only a second look at a book writes: that
-# a value stayed.
-_REPEATED_ROWS = {"recorded", "selected"}
-_TIMING_ROWS = {"no_change_required", "superseded", "stale"}
+# prepared but not sent. So more of these rows are no failure, but none of the
+# first set may be missing.
+_REPEATED_ROWS = {"recorded", "no_change_required", "selected"}
+_TIMING_ROWS = {"superseded", "stale"}
 CRASHES = (KILLED, *(how.value for how in PowerCut))
 
 
@@ -311,6 +310,8 @@ class Bench:
             )
             for row in owner.activity()
         ]
+        # Only a second look finds that a value the service wrote has stayed.
+        written = {row[:2] for state, row in rows if state == "verified"}
         return Outcome(
             self.library_state(),
             sorted(
@@ -319,7 +320,8 @@ class Bench:
             frozenset(
                 row
                 for state, row in rows
-                if state in _REPEATED_ROWS and not row[2].startswith("Kept ")
+                if state in _REPEATED_ROWS
+                and not (row[2].startswith("Kept ") and row[:2] in written)
             ),
         )
 
@@ -441,7 +443,8 @@ def after_upgrade(made: Bench) -> Recording:
         connection.execute("UPDATE ledger_meta SET derived_version=derived_version+1")
     # Activity's automatic decisions are made again with the derived tables, and
     # only for fields that still need one.
-    expected = replace(earlier.outcome, repeated=frozenset())
+    kept = frozenset(row for row in earlier.outcome.repeated if row[3] != "recorded")
+    expected = replace(earlier.outcome, repeated=kept)
     return made.record("after_upgrade", owner, expected)
 
 
