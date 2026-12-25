@@ -333,7 +333,13 @@ class RaceService:
                     self.stopped_short.append(str(error))
 
     def run_preparation(self) -> None:
-        """Every preparation step now due, as the first lane takes them."""
+        """Every preparation step now due.
+
+        As in the lanes' own loop, one lane takes the start steps while the
+        other waits for them. A failure the loop would record is raised. The
+        recovery wake and the owner-requested checks, which the loop also
+        runs, stay closed.
+        """
         lane = self.application._preparation
         assert lane is not None
         admission = lane._pipeline._operation_admission
@@ -343,9 +349,15 @@ class RaceService:
             admission.classify("background"),
         ):
             if taken and lane._dormant_start:
-                lane._dormant_start = False
-                lane._finish_start_steps()
-            if taken:
+                with lane._startup_lock:
+                    if lane._dormant_start:
+                        try:
+                            lane._finish_start_steps()
+                            if not lane._stop.is_set():
+                                lane._schedule_due()
+                        finally:
+                            lane._dormant_start = False
+            if taken and not lane._stop.is_set():
                 lane._schedule_due()
                 while lane._pipeline.run_next():
                     lane._schedule_due()
@@ -407,5 +419,6 @@ class PreparedLibrary:
         )
         self.library.items = copy.deepcopy(self._items)
         self.library.covers = dict(self._covers)
+        self.library.forget_edits()
         self.library.writes.clear()
         return RaceService(copy_to, self.library, self.origin, self.media)

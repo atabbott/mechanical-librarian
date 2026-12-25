@@ -366,6 +366,10 @@ class FakeAudiobookshelf:
         with self._lock:
             self._edits[item_id] = title
 
+    def forget_edits(self) -> None:
+        with self._lock:
+            self._edits.clear()
+
     def read_item(self, item_id: str) -> bytes | None:
         with self._lock:
             item = self.items.get(item_id)

@@ -2,8 +2,9 @@
 
 One actor runs at a time. It hands over only at a scheduling point: before it
 takes a product lock, before it is admitted to the database, or before a call
-it marks itself. Database work happens whole between two points, so a run
-visits exactly the orders the transactions of the real service can commit in.
+it marks itself. Database work happens whole between two points, so runs cover
+every order the transactions of the real service can commit in. They cover some
+it cannot, too: the priority of owner requests for the database is not modelled.
 
 A schedule is a list of steps, `("a", 3)` for "let a pass three points" and
 `("b", None)` for "let b finish". The same schedule gives the same run. An
@@ -145,18 +146,14 @@ class Interleaver:
     def point(self, name: str, label: str) -> None:
         """Hand over if the schedule says so, then go on once chosen again."""
         with self._condition:
-            if self._abandoned:
-                return
-            actor = self._actors[name]
-            self._park(actor, None)
+            self._park(self._actors[name], None)
             self._trace.append((name, label))
             self._spend(name)
 
     def block(self, name: str, free: Callable[[], bool]) -> None:
         """Step aside until `free`, which another actor's release makes true."""
         with self._condition:
-            if not self._abandoned:
-                self._park(self._actors[name], free)
+            self._park(self._actors[name], free)
 
     def wait_for_others(self, name: str) -> None:
         """Step aside until some other actor has moved on."""
@@ -173,6 +170,7 @@ class Interleaver:
                 self._hand_over()
 
     def _park(self, actor: _Actor, free: Callable[[], bool] | None) -> None:
+        self._end_if_abandoned()
         actor.free = free
         actor.parked = True
         actor.stalled = False
@@ -180,8 +178,13 @@ class Interleaver:
         if self._running in (None, actor.name):
             self._hand_over(actor.name)
         self._condition.wait_for(lambda: self._running == actor.name or self._abandoned)
+        self._end_if_abandoned()
         actor.parked = False
         actor.free = None
+
+    def _end_if_abandoned(self) -> None:
+        if self._abandoned:
+            raise DeadlockError("the run was given up")
 
     def _spend(self, name: str) -> None:
         if self._left and self._left[0][0] == name:
