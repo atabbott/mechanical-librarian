@@ -2598,6 +2598,63 @@ _ATTENTION_FACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+# Activity's change numbers (ADR-0117, #2108): each row of a table the
+# Activity facts store would otherwise read whole is stamped, on every insert
+# and update, with the next number of this derived table, which is never
+# deleted from, so a refresh reads only the rows stamped since its last read.
+# Deletes and replacements fire no stamp; the store's count check finds them.
+# A WITHOUT ROWID table is stamped by its primary key, and only on insert: its
+# updates and deletes are refused.
+CHANGE_NUMBERS_SQL = (
+    "CREATE TABLE change_numbers (change_number INTEGER PRIMARY KEY NOT NULL, "
+    "source TEXT NOT NULL, row NOT NULL, UNIQUE(source,row))"
+)
+CHANGE_NUMBERS_NO_DELETE_SQL = (
+    "CREATE TRIGGER change_numbers_no_delete BEFORE DELETE ON change_numbers "
+    "BEGIN SELECT RAISE(ABORT, 'change numbers are kept'); END"
+)
+CHANGE_NUMBERED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "field_effect_no_changes": ("decision_id", ("insert",)),
+    "field_effects": ("rowid", ("insert", "update")),
+    "description_advice_attempts": ("rowid", ("insert", "update")),
+    "metadata_policy_transitions": ("rowid", ("insert", "update")),
+    "metadata_policy_resolutions": ("rowid", ("insert", "update")),
+    "current_cover_considerations": ("rowid", ("insert", "update")),
+}
+
+
+def _change_number_trigger_sql(table: str, operation: str, row: str) -> str:
+    return (
+        f"CREATE TRIGGER {table}_change_number_{operation} AFTER "
+        f"{operation.upper()} ON {table} BEGIN INSERT INTO change_numbers"
+        "(change_number,source,row) VALUES((SELECT coalesce(max(change_number),0)+1 "
+        f"FROM change_numbers),'{table}',NEW.{row}) ON CONFLICT(source,row) "
+        "DO UPDATE SET change_number=excluded.change_number; END"
+    )
+
+
+# Table -> trigger name -> statement.
+CHANGE_NUMBER_TRIGGERS: dict[str, dict[str, str]] = {
+    table: {
+        f"{table}_change_number_{operation}": _change_number_trigger_sql(
+            table, operation, row
+        )
+        for operation in operations
+    }
+    for table, (row, operations) in CHANGE_NUMBERED.items()
+}
+_CHANGE_NUMBER_OBJECTS: tuple[tuple[str, str, str | None], ...] = (
+    ("table", "change_numbers", CHANGE_NUMBERS_SQL),
+    ("index", "sqlite_autoindex_change_numbers_1", None),
+    ("trigger", "change_numbers_no_delete", CHANGE_NUMBERS_NO_DELETE_SQL),
+    *(
+        ("trigger", name, sql)
+        for triggers in CHANGE_NUMBER_TRIGGERS.values()
+        for name, sql in triggers.items()
+    ),
+)
+
+
 def _create_attention_facts(connection: sqlite3.Connection) -> None:
     """Create #1232's objects and derive every fact from the current rows.
 
@@ -2621,7 +2678,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 10
-DERIVED_VERSION = 44
+DERIVED_VERSION = 45
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2982,6 +3039,10 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_LINKS_IMPORT_INDEX_SQL)
     connection.execute(_CURRENT_OWNER_LINKS_SQL)
     connection.execute(REVIEWER_REQUESTS_SQL)
+    # After every seed row, so a fresh schema stamps none (#2108).
+    for _kind, _name, created in _CHANGE_NUMBER_OBJECTS:
+        if created is not None:
+            connection.execute(created)
     _create_ledger_state(connection)
     connection.commit()
 
@@ -3660,7 +3721,9 @@ LEDGER_VIEWS = frozenset({"current_owner_links"})
 # --- The build's partition and startup's ledger check (ADR-0108, #2040) ------
 _Object = tuple[str, str, str, str | None]  # type, name, owning table, sql
 _DERIVED_ON_LEDGER = frozenset(
-    name for kind, name, _ in _ATTENTION_FACT_OBJECTS if kind == "trigger"
+    name
+    for kind, name, _ in (*_ATTENTION_FACT_OBJECTS, *_CHANGE_NUMBER_OBJECTS)
+    if kind == "trigger"
 )
 
 
@@ -4037,6 +4100,7 @@ def _expected_schema_objects() -> list[tuple[str, str, str | None]]:
             *_question_check_objects(),
             ("table", "reviewer_requests", REVIEWER_REQUESTS_SQL),
             ("index", "sqlite_autoindex_reviewer_requests_1", None),
+            *_CHANGE_NUMBER_OBJECTS,
         )
     )
 

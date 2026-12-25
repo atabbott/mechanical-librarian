@@ -656,11 +656,21 @@ brackets are GitHub issues.
   several times, now once where it can. With 50,000 writes waiting on a test
   library of 10,000 works, the count took 0.9 to 1.0 s, now 0.6 to 0.7 s. Counts
   and which write goes next are the same, and no rebuild is needed (#2709).
+- **Derived regeneration required.** After a saved change, Activity checks again
+  only what changed, not every write, policy change, cover consideration and
+  description attempt: about 75 milliseconds instead of about 1 second at
+  10,000 works. Pages, counts and search results are the same. A change outside
+  the product is still found by the background check. The start regenerates on
+  its own; you run nothing (#2756).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
   logs `store_set_aside` and starts it fresh. What it held is asked for or
   downloaded again (#2244).
+- A restore point and a set-aside folder are kept 30 days from the later of
+  when they were made and when they reached the volume, and from a forward jump
+  of the clock the server sees, so a clock that was behind no longer deletes
+  them early (#2769).
 
 ## 0.36.0 — Standing owner instructions (in progress)
 

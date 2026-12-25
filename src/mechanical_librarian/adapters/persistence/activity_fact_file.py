@@ -34,7 +34,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 
 # The file's own format; a build that changes the tables below changes it,
 # and the build digest changes with any build anyway.
-FORMAT = 1
+FORMAT = 2
 _REFUSED = "activity fact file is unavailable or incompatible"
 # Ledger binding: the application database's `ledger_meta` row, without its
 # singleton column. A file made from another binding is discarded.
@@ -80,6 +80,12 @@ _TABLES_SQL = (
     "PRIMARY KEY(source,key,kind,identity)) STRICT, WITHOUT ROWID",
     "CREATE TABLE marks ("
     "source TEXT NOT NULL PRIMARY KEY, max_rowid INTEGER NOT NULL, "
+    "row_count INTEGER NOT NULL) STRICT, WITHOUT ROWID",
+    # A table read from the application database's change numbers: the
+    # highest number and the table's row count at its last read (#2108). Kept
+    # apart from `marks`, so neither is ever read as the other.
+    "CREATE TABLE change_marks ("
+    "source TEXT NOT NULL PRIMARY KEY, change_number INTEGER NOT NULL, "
     "row_count INTEGER NOT NULL) STRICT, WITHOUT ROWID",
     # A pending candidate's fact is absent; `grouping` orders the steps that
     # project them so one review case's candidates are projected together.

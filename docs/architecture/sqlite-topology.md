@@ -161,7 +161,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Canonical immutable documents | Insert only; triggers refuse `UPDATE` and `DELETE` | `metadata_reports`, `metadata_report_cover_references`, `proposal_sets`, `level_proposal_sets`, `review_cases`, `review_case_level_offers`, `metadata_policy_drafts`, `description_advice_candidates`, `cover_taste_profile_versions`, `cover_taste_verdicts` |
 | Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events`, `owner_library_edits`, `owner_links`, `identifier_imports`, `identifier_import_events`, `retained_cover_bindings`, `retained_cover_listings`, `derived_regenerations`, `regeneration_set_aside`, `regeneration_notice_dismissals` |
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
-| Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
+| Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `change_numbers`, `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules, marks and counters | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control`, `carry_outcomes`, `cover_automatic_held`, `cover_taste_builds`, `cover_taste_judgements`, `retained_cover_removals`, `reviewer_requests`, `reviewer_task_requests` |
 | Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_hold_steps`, `field_effect_authorities`, `field_effect_consents`, `field_effect_consent_libraries`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `ledger_meta`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
 
@@ -413,11 +413,12 @@ rendered from. It grants no authority and feeds no write.
   each request first takes about a quarter second of those steps. That
   query reads the history's keys unsorted and keeps only those of the page it
   shows, so it needs no temporary space however long the history (#2613).
-- Mutable tables are re-witnessed whole at each changed revision.
-  Insert-only tables (whose triggers refuse update and delete) record
-  `max(rowid)` and `count(*)`, and a refresh reads only rows above that mark;
-  a lower mark, a reused key or an unexplained count re-witnesses the table.
-- Each read re-verifies the next 256 insert-only rows in a rolling sweep,
+- A refresh reads only changes: an insert-only table (whose triggers
+  refuse update and delete) above its `max(rowid)` and `count(*)` mark, and a
+  table that changes in place where triggers stamped it in the derived
+  `change_numbers`. A lower mark or number, a reused key, a missing trigger or
+  an unexplained count re-witnesses the table whole.
+- Each read re-verifies the next 256 witnessed rows in a rolling sweep,
   finding an in-place edit that keeps mark and count; a clean step also
   renders the next 16 events its witnesses or order rows name again, so an
   event changed or removed in the file is found.
@@ -439,9 +440,6 @@ rendered from. It grants no authority and feeds no write.
 - Schema drift or a disabled store falls back to the canonical query: short
   keys ranked, counted and ordered, then full rows for one page, or 64 keys at
   a time in a search.
-
-Trigger classification reads the live schema with `pragma_table_list`
-(SQLite 3.37 or later).
 
 Activity also keeps its last prepared counts, its status (consents, counts of
 writes by state, writes to retry, cleanups, suspensions; #2440) and the
