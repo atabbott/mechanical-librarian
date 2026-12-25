@@ -54,6 +54,10 @@ _READERS: dict[str, str] = {
     "domain/audiobook_corroboration.py::candidate_narrator_disjoint": "refusal",
     "domain/audiobook_corroboration.py::_corroborated_distance": "recording_signal",
     "domain/audiobook_corroboration.py::band_first_candidate": "recording_signal",
+    # Reads the recording's narrators beside the target's own (#1878).
+    "domain/audiobook_corroboration.py::listed_translation_admissible": (
+        "recording_signal"
+    ),
     "domain/metadata_report.py::recording_variant_conflict": "refusal",
     "domain/metadata_report.py::local_identifier_asins": "asin_by_basis",
     "domain/metadata_report.py::_validate_sidecar_claims": "invariant",

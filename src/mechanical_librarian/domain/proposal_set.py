@@ -103,6 +103,7 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
     field_evidence_providers,
     isbn_family,
+    listed_credit_authors,
     manifestation_publication_compatible,
     manifestation_publication_contradicted,
     normalize_date_value,
@@ -152,7 +153,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v54"
+POLICY_VERSION = "fixed-conservative-v55"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -3263,10 +3264,12 @@ def _provider_consensus_contributor_display_election(
 def provider_candidate_supports_complete_narrators(
     candidate: ProviderCandidate, evidence_references: tuple[str, ...]
 ) -> bool:
-    """Bind the selected ensemble to every retained, correctly attributed credit."""
-    credits = tuple(
-        claim for claim in candidate.claims if claim.kind is ClaimKind.CONTRIBUTOR
-    )
+    """Bind the selected ensemble to every retained, correctly attributed credit.
+
+    A translator the source listed inside its authors is no credit of the
+    cast (#1878).
+    """
+    credits = _cast_credits(candidate)
     return bool(credits) and all(
         claim.state is FieldState.VALID
         and claim.role == "narrator"
@@ -3275,6 +3278,15 @@ def provider_candidate_supports_complete_narrators(
         not in {"full cast", "full-cast", "various narrators"}
         and claim.reference in evidence_references
         for claim in credits
+    )
+
+
+def _cast_credits(candidate: ProviderCandidate) -> tuple[ProviderClaim, ...]:
+    """Every contributor credit but a translator listed among the authors."""
+    return tuple(
+        claim
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CONTRIBUTOR and claim.listed_credit is None
     )
 
 
@@ -3338,11 +3350,7 @@ def narrator_candidate_set_agrees(
     ):
         return False
     casts = [
-        tuple(
-            claim.value
-            for claim in candidate.claims
-            if claim.kind is ClaimKind.CONTRIBUTOR
-        )
+        tuple(claim.value for claim in _cast_credits(candidate))
         for candidate in plausible
     ]
     return all(
@@ -4012,7 +4020,12 @@ def _complete_provider_creator_set(
         or any(
             claim.kind is ClaimKind.CONTRIBUTOR
             and claim.scope is ClaimScope.WORK
-            and not (allow_narrators and claim.role == "narrator")
+            # A recording's narrators, and a translator its source listed
+            # inside its authors (#1878), name no author.
+            and not (
+                allow_narrators
+                and (claim.role == "narrator" or claim.listed_credit is not None)
+            )
             for claim in candidate.claims
         )
         or len({creator_comparison_key(claim.value or "") for claim in creators})
@@ -4162,6 +4175,7 @@ def _target_backed_lookup_contains(
                     corroboration=_asserted_lane_corroboration(report, provider, lane),
                     library_languages=report.library_languages,
                     echoed_languages=_echoed_languages(report),
+                    narrators=_asserted_lane_narrators(report, provider, lane),
                 )
                 and lane.identity
                 == discovery_lane_identity(
@@ -4223,6 +4237,7 @@ def _candidate_set_replays_work_qualification(
     corroboration: RecordingCorroboration | None = None,
     library_languages: tuple[str, ...] = (),
     echoed_languages: tuple[str, ...] = (),
+    narrators: tuple[str, ...] = (),
 ) -> bool:
     """Replay one unambiguous WORK candidate set before granting authority."""
     candidates_by_identity = {value.identity: value for value in provider.candidates}
@@ -4245,6 +4260,7 @@ def _candidate_set_replays_work_qualification(
         leading_number=corroboration is not None,
         library_languages=library_languages,
         echoed_languages=echoed_languages,
+        narrators=narrators,
     )
     return (
         admission.admitted
@@ -4296,6 +4312,23 @@ def _asserted_lane_corroboration(
         if provider.authority == CORROBORATED_RULE_AUTHORITY
         and _asserted_lane_band_claims(report, provider, lane) is not None
         else None
+    )
+
+
+def _asserted_lane_narrators(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    lane: ProviderLaneObservation,
+) -> tuple[str, ...]:
+    """Read the target narrators a listed translation replays against (#1878).
+
+    Beside the band claims alone, exactly as report construction and report
+    validation pass them.
+    """
+    return (
+        recording_corroboration(report.target.fields).narrators
+        if _asserted_lane_band_claims(report, provider, lane) is not None
+        else ()
     )
 
 
@@ -4455,6 +4488,7 @@ def provider_candidate_represents_target_work(
                 leading_number=corroboration is not None,
                 library_languages=report.library_languages,
                 echoed_languages=_echoed_languages(report),
+                narrators=_asserted_lane_narrators(report, provider, lane),
             )
             lineage_matches = admission.transformation == lane.transformation_lineage
         else:
@@ -4611,8 +4645,10 @@ class LevelIdentityInputs:
     The target is the report's stored title and AUTHORS, never a query
     spelling. The record is its single valid work title (``None`` unless it
     states exactly one) and its valid work author creators in raw order,
-    each once. The level seam reads exactly these, so an offline replay
-    reads the same inputs through this one function.
+    each once; on an audiobook, a translator its source listed among the
+    authors is one of them, as listed (#1878). The level seam reads exactly
+    these, so an offline replay reads the same inputs through this one
+    function.
     """
 
     target_title: str | None
@@ -4632,6 +4668,10 @@ def level_identity_inputs(
     (#1477, ADR-0104 decision 5).
     """
     titles = _level_work_claims(candidate, ClaimKind.TITLE)
+    # On an audiobook a translator the source listed among the authors is
+    # one more creator, as before #1878, so a wider level admits exactly
+    # what it admitted then.
+    listed = listed_credit_authors(candidate) if report.audio is not None else ()
     link = report.owner_link
     target_title, target_authors = (
         (report.target.current_title, _target_stored_authors(report))
@@ -4644,7 +4684,9 @@ def level_identity_inputs(
         target_title,
         target_authors,
         titles[0] if len(titles) == 1 else None,
-        tuple(dict.fromkeys(_level_work_claims(candidate, ClaimKind.CREATOR))),
+        tuple(
+            dict.fromkeys(listed or _level_work_claims(candidate, ClaimKind.CREATOR))
+        ),
     )
 
 
@@ -4722,6 +4764,8 @@ def level_contradiction(
             target_authors,
             fold_initials=True,
             partial_authors=wide,
+            as_listed=report.audio is not None
+            and bool(listed_credit_authors(candidate)),
         )
         is WorkIdentityContradiction.EXPLICIT
     ):
@@ -4848,7 +4892,10 @@ def provider_candidate_level_admission(
     The target is the report's stored title and AUTHORS, never a query
     spelling, so an item with no stored author gets no level admission and an
     inverted query-only creator form never reaches the predicate (#1380). The
-    record is its single valid work title and its valid work author creators.
+    record is its single valid work title and its valid work author creators;
+    on an audiobook a translator its source listed among the authors is one
+    more creator and vetoes nothing, as before #1878, so a level admits
+    exactly what it admitted then.
     S6's set rule runs over every retained set holding the candidate: a work
     identity with a vetoed sibling is refused, and when candidates of more
     than one work identity meet the level in one set, none is admitted. A
@@ -4865,13 +4912,18 @@ def provider_candidate_level_admission(
     ):
         return LevelAdmissionRecord(None, "truncated")
     key = _level_work_key(candidate)
+    # A translator listed among an audiobook's authors is one more creator
+    # here (`level_identity_inputs`), so it vetoes nothing (#1878).
+    lifted = report.audio is not None
     for members in _level_candidate_sets(provider, candidate):
         vetoed = {
             _level_work_key(value)
             for value in members
-            if _provider_candidate_has_work_identity_veto(value)
+            if _provider_candidate_has_work_identity_veto(value, lifted=lifted)
         }
-        if key in vetoed or _provider_candidate_has_work_identity_veto(candidate):
+        if key in vetoed or _provider_candidate_has_work_identity_veto(
+            candidate, lifted=lifted
+        ):
             return LevelAdmissionRecord(None, "refused")
         meeting = {
             _level_work_key(value)
@@ -6257,6 +6309,162 @@ def _field_policy_conflicts(
     )
 
 
+def _series_in_current_order(
+    destination: TargetDestination,
+    target: TargetField,
+    proposal_value: ProposalValue,
+    proposal_values: tuple[ProposalValue, ...],
+) -> tuple[ProposalValue, bool]:
+    """The series alternative in the current order, and whether it moved."""
+    if (
+        destination is TargetDestination.SERIES
+        and target.state is TargetFieldState.VALUE
+        and type(target.value) is tuple
+        and _series_memberships(target.value)
+        == _series_memberships(proposal_value.value)
+    ):
+        # A list that holds the current memberships in another order
+        # names the same series, so it is offered in the current order,
+        # each membership as a source spells it: a source that reorders
+        # its list between reads never reopens a written series (#2364).
+        # Every grouped list is put in that order before one is taken, so
+        # which source reordered never decides the spelling. A membership
+        # takes its own spelling first and otherwise the least equivalent
+        # one left, so two spellings of one series never swap places.
+        current_series = cast("tuple[TargetSeries, ...]", target.value)
+        in_current_order: list[ProposalValue] = []
+        for listed in proposal_values:
+            offered = list(cast("tuple[TargetSeries, ...]", listed.value))
+            ordered: list[TargetSeries | None] = [None] * len(current_series)
+            for index, current in enumerate(current_series):
+                if current in offered:
+                    offered.remove(current)
+                    ordered[index] = current
+            for index, current in enumerate(current_series):
+                if ordered[index] is None:
+                    match = min(
+                        (
+                            item
+                            for item in offered
+                            if _series_order((item,)) == _series_order((current,))
+                        ),
+                        key=lambda item: (item.name, item.sequence or ""),
+                    )
+                    offered.remove(match)
+                    ordered[index] = match
+            in_current_order.append(
+                ProposalValue(
+                    ProposalValueKind.SERIES,
+                    tuple(item for item in ordered if item is not None),
+                )
+            )
+        reordered = min(
+            in_current_order, key=lambda listed: canonical_json(listed.to_data())
+        )
+        return reordered, reordered != proposal_value
+    return proposal_value, False
+
+
+def _respelled_people(
+    destination: TargetDestination,
+    target: TargetField,
+    proposal_value: ProposalValue,
+    values: list[_Observed],
+    report: MetadataReport,
+) -> tuple[ProposalValue, bool]:
+    """The value one authors or narrators alternative states, and whether it
+    was respelled to the target's own: a stored listed translator kept
+    (#1878), an incumbent spelling (#1283), a recording's order (#1252) or a
+    producer-credited author's stored credit (#1880).
+    """
+    respelled = False
+    kept = _stored_translators_kept(destination, target, proposal_value, values, report)
+    if kept is not None:
+        proposal_value = kept
+        respelled = True
+    if (
+        destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
+        and target.state is TargetFieldState.VALUE
+        and type(target.value) is tuple
+        and type(proposal_value.value) is tuple
+    ):
+        # A candidate that only strips a current member's marks names the
+        # same people less exactly, so it states the current spelling and
+        # preserves it. Any other candidate keeps its own value; one that
+        # strips a mark is never automatic (#1283).
+        spellings = _value(
+            destination,
+            _incumbent_spellings(
+                cast("tuple[str, ...]", target.value),
+                cast("tuple[str, ...]", proposal_value.value),
+            ),
+        )
+        if spellings != proposal_value and (
+            _matches(destination, target.value, spellings)
+            or (
+                report.audio is not None
+                and destination is TargetDestination.AUTHORS
+                and creator_list_reordered(target.value, spellings.value)
+            )
+        ):
+            proposal_value = spellings
+            respelled = True
+    if (
+        report.audio is not None
+        and destination is TargetDestination.AUTHORS
+        and target.state is TargetFieldState.VALUE
+        and creator_list_reordered(target.value, proposal_value.value)
+    ):
+        # A recording's authors in another order name the same people, so
+        # the alternative states the target's own order and preserves it
+        # rather than adding to it; an ebook's order stays a difference
+        # (#1252). It is then one alternative with any source that names
+        # them in that order (#2074).
+        proposal_value = _value(
+            destination, tuple(cast("tuple[str, ...]", target.value))
+        )
+        respelled = True
+    if (
+        destination is TargetDestination.AUTHORS
+        and target.state is TargetFieldState.VALUE
+        and type(target.value) is tuple
+        and all(type(value) is str for value in target.value)
+        and type(proposal_value.value) is tuple
+        and (
+            folded := tuple(
+                comparison_author(value)
+                for value in cast("tuple[str, ...]", target.value)
+            )
+        )
+        != target.value
+        and (
+            folded_spellings := _value(
+                destination,
+                _incumbent_spellings(
+                    folded, cast("tuple[str, ...]", proposal_value.value)
+                ),
+            )
+        )
+        is not None
+        and (
+            _matches(destination, folded, folded_spellings)
+            or (
+                report.audio is not None
+                and creator_list_reordered(folded, folded_spellings.value)
+            )
+        )
+    ):
+        # Admission compares a producer-credited author by the name
+        # before the suffix, but the record keeps the stored credit: a
+        # candidate naming only that name states the stored value and
+        # preserves it, so no write strips the suffix (#1880).
+        proposal_value = _value(
+            destination, tuple(cast("tuple[str, ...]", target.value))
+        )
+        respelled = True
+    return proposal_value, respelled
+
+
 def _alternatives(
     destination: TargetDestination,
     target: TargetField,
@@ -6351,134 +6559,13 @@ def _alternatives(
                     canonical_json(value.to_data()),
                 ),
             )
-        respelled = False
-        if (
-            destination is TargetDestination.SERIES
-            and target.state is TargetFieldState.VALUE
-            and type(target.value) is tuple
-            and _series_memberships(target.value)
-            == _series_memberships(proposal_value.value)
-        ):
-            # A list that holds the current memberships in another order
-            # names the same series, so it is offered in the current order,
-            # each membership as a source spells it: a source that reorders
-            # its list between reads never reopens a written series (#2364).
-            # Every grouped list is put in that order before one is taken, so
-            # which source reordered never decides the spelling. A membership
-            # takes its own spelling first and otherwise the least equivalent
-            # one left, so two spellings of one series never swap places.
-            current_series = cast("tuple[TargetSeries, ...]", target.value)
-            in_current_order: list[ProposalValue] = []
-            for listed in proposal_values:
-                offered = list(cast("tuple[TargetSeries, ...]", listed.value))
-                ordered: list[TargetSeries | None] = [None] * len(current_series)
-                for index, current in enumerate(current_series):
-                    if current in offered:
-                        offered.remove(current)
-                        ordered[index] = current
-                for index, current in enumerate(current_series):
-                    if ordered[index] is None:
-                        match = min(
-                            (
-                                item
-                                for item in offered
-                                if _series_order((item,)) == _series_order((current,))
-                            ),
-                            key=lambda item: (item.name, item.sequence or ""),
-                        )
-                        offered.remove(match)
-                        ordered[index] = match
-                in_current_order.append(
-                    ProposalValue(
-                        ProposalValueKind.SERIES,
-                        tuple(item for item in ordered if item is not None),
-                    )
-                )
-            reordered = min(
-                in_current_order, key=lambda listed: canonical_json(listed.to_data())
-            )
-            respelled = reordered != proposal_value
-            proposal_value = reordered
-        if (
-            destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
-            and target.state is TargetFieldState.VALUE
-            and type(target.value) is tuple
-            and type(proposal_value.value) is tuple
-        ):
-            # A candidate that only strips a current member's marks names the
-            # same people less exactly, so it states the current spelling and
-            # preserves it. Any other candidate keeps its own value; one that
-            # strips a mark is never automatic (#1283).
-            spellings = _value(
-                destination,
-                _incumbent_spellings(
-                    cast("tuple[str, ...]", target.value),
-                    cast("tuple[str, ...]", proposal_value.value),
-                ),
-            )
-            if spellings != proposal_value and (
-                _matches(destination, target.value, spellings)
-                or (
-                    report.audio is not None
-                    and destination is TargetDestination.AUTHORS
-                    and creator_list_reordered(target.value, spellings.value)
-                )
-            ):
-                proposal_value = spellings
-                respelled = True
-        if (
-            report.audio is not None
-            and destination is TargetDestination.AUTHORS
-            and target.state is TargetFieldState.VALUE
-            and creator_list_reordered(target.value, proposal_value.value)
-        ):
-            # A recording's authors in another order name the same people, so
-            # the alternative states the target's own order and preserves it
-            # rather than adding to it; an ebook's order stays a difference
-            # (#1252). It is then one alternative with any source that names
-            # them in that order (#2074).
-            proposal_value = _value(
-                destination, tuple(cast("tuple[str, ...]", target.value))
-            )
-            respelled = True
-        if (
-            destination is TargetDestination.AUTHORS
-            and target.state is TargetFieldState.VALUE
-            and type(target.value) is tuple
-            and all(type(value) is str for value in target.value)
-            and type(proposal_value.value) is tuple
-            and (
-                folded := tuple(
-                    comparison_author(value)
-                    for value in cast("tuple[str, ...]", target.value)
-                )
-            )
-            != target.value
-            and (
-                folded_spellings := _value(
-                    destination,
-                    _incumbent_spellings(
-                        folded, cast("tuple[str, ...]", proposal_value.value)
-                    ),
-                )
-            )
-            is not None
-            and (
-                _matches(destination, folded, folded_spellings)
-                or (
-                    report.audio is not None
-                    and creator_list_reordered(folded, folded_spellings.value)
-                )
-            )
-        ):
-            # Admission compares a producer-credited author by the name
-            # before the suffix, but the record keeps the stored credit: a
-            # candidate naming only that name states the stored value and
-            # preserves it, so no write strips the suffix (#1880).
-            proposal_value = _value(
-                destination, tuple(cast("tuple[str, ...]", target.value))
-            )
-            respelled = True
+        proposal_value, respelled = _series_in_current_order(
+            destination, target, proposal_value, proposal_values
+        )
+        proposal_value, people_respelled = _respelled_people(
+            destination, target, proposal_value, values, report
+        )
+        respelled = respelled or people_respelled
         if (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str
@@ -6540,6 +6627,65 @@ def _alternatives(
         for proposal_value, assessment, values in combined
     ]
     return tuple(sorted(alternatives, key=lambda value: value.alternative_id))
+
+
+def _name_words(value: str) -> frozenset[str]:
+    """The words of one creator name, compared as creator names are."""
+    return frozenset(re.findall(r"\w+", creator_comparison_key(value)))
+
+
+def _stored_translators_kept(
+    destination: TargetDestination,
+    target: TargetField,
+    proposal_value: ProposalValue,
+    values: list[_Observed],
+    report: MetadataReport,
+) -> ProposalValue | None:
+    """The authors alternative with every stored listed translator kept (#1878).
+
+    Audible and Audnexus list a translator inside a product's authors, and
+    that credit is a translator claim, not an author. A stored author whom
+    the products behind one alternative credit that way, and whom the
+    alternative does not name, is added back after its authors in stored
+    order, so the alternative never removes them (accepted 2026-12-24);
+    `None` when none is. A stored author is that translator when it holds
+    every word of the translator's name, whatever else it says: "Name -
+    translator", "Name (Translator)" or an inverted "Surname, Given" all
+    stay. Keeping is the safe side, so a wider match only keeps more.
+    """
+    if (
+        destination is not TargetDestination.AUTHORS
+        or report.audio is None
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not tuple
+        or not all(type(value) is str for value in target.value)
+        or type(proposal_value.value) is not tuple
+    ):
+        return None
+    references = {reference for value in values for reference in value.references}
+    translators = {
+        _name_words(claim.value)
+        for provider in report.providers
+        for candidate in provider.candidates
+        if any(claim.reference in references for claim in candidate.claims)
+        for claim in candidate.claims
+        if claim.listed_credit is not None and claim.value is not None
+    }
+    named = {
+        creator_comparison_key(value)
+        for value in cast("tuple[str, ...]", proposal_value.value)
+    }
+    missing = tuple(
+        value
+        for value in cast("tuple[str, ...]", target.value)
+        if any(words and words <= _name_words(value) for words in translators)
+        and creator_comparison_key(value) not in named
+    )
+    if not missing:
+        return None
+    return _value(
+        destination, (*cast("tuple[str, ...]", proposal_value.value), *missing)
+    )
 
 
 def _entry_key(value: ProposalValue, values: list[_Observed]) -> tuple[object, ...]:
