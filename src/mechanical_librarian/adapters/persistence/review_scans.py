@@ -654,6 +654,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             raise MetadataReportError(
                 "review preparation persistence failed"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def review_pipeline_paused(self) -> bool:

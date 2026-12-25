@@ -42,6 +42,7 @@ from mechanical_librarian.application.metadata_policy import PolicyContentionErr
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -386,16 +387,16 @@ def test_an_earlier_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
 
 def test_an_altered_ledger_object_refuses_with_its_own_line(tmp_path: Path) -> None:
     """Refused before anything else, as startup refuses it (S1 precedence),
-    but in the command's own words (copy R10), never startup's internal
-    text."""
+    in the command's own words (copy R10), which a start prints too for the
+    same case (#2379)."""
     path = _fresh(tmp_path / "data")
     rewrite(path, "ALTER TABLE owner_links ADD COLUMN planted TEXT")
-    with pytest.raises(MetadataReportError) as startup:
+    with pytest.raises(LedgerAltered) as startup:
         open_repository(path, create=False)
     _, lines, outcome = _refuses_unchanged(path)
     assert outcome.refusal is regeneration.Refusal.LEDGER_ALTERED
     assert lines == [cli.REFUSALS[regeneration.Refusal.LEDGER_ALTERED]]
-    assert str(startup.value) not in lines[0]
+    assert lines == [str(startup.value)]
 
 
 def test_a_ledger_row_its_check_refuses_is_not_admitted(tmp_path: Path) -> None:
@@ -1986,6 +1987,9 @@ class _Session:
         assert inspection is self.inspection
         self.written.append(f"regenerate retire_pending={retire_pending}")
 
+    def rebuilt_at_start(self) -> bool:
+        return False
+
     def close(self) -> None:
         pass
 
@@ -1994,7 +1998,8 @@ class _Store:
     def __init__(self, session: _Session) -> None:
         self.session = session
 
-    def admit(self) -> _Session:
+    def admit(self, *, refused: bool = False) -> _Session:
+        assert refused is False
         return self.session
 
 

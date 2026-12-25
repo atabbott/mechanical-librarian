@@ -11,6 +11,10 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    ProviderRecoveryStoreError,
+    SQLiteProviderRecoveryStore,
+)
 from mechanical_librarian.application.configuration import (
     ConfigurationError,
     ReviewWebConfiguration,
@@ -140,6 +144,60 @@ def test_activity_composition_does_not_change_installed_state() -> None:
         configuration.select.assert_not_called()
         capabilities.assert_not_called()
         target_client.assert_not_called()
+
+
+def _activity_configuration(root: Path) -> SimpleNamespace:
+    return SimpleNamespace(
+        libraries=(SimpleNamespace(connection="abs", name="books"),),
+        review=ReviewWebConfiguration(
+            canonical_origin="http://127.0.0.1:8080",
+            owner_password_hash_file=str(root / "owner.hash"),
+            graceful_shutdown_seconds=5,
+        ),
+    )
+
+
+def test_activity_opens_the_recovery_store_read_only(tmp_path: Path) -> None:
+    """review-activity composes no recovery-writer authority (ADR-0050):
+    it opens the provider-recovery store read-only, as cover-review does
+    (#2380)."""
+    database = tmp_path / "application.sqlite3"
+    open_repository(database).close()
+    (tmp_path / "private").mkdir(mode=0o700)
+    recovery = tmp_path / "private" / "provider-recovery.sqlite"
+    SQLiteProviderRecoveryStore.open(recovery).close()
+    before = recovery.read_bytes()
+    opened = Mock(wraps=SQLiteProviderRecoveryStore.open)
+    with (
+        patch(
+            "mechanical_librarian.bootstrap.composition.load_configuration_file",
+            return_value=_activity_configuration(tmp_path),
+        ),
+        patch.object(SQLiteProviderRecoveryStore, "open", opened),
+    ):
+        activity = run_review_activity(tmp_path / "config.json", database)
+    assert CONTINUOUS_FIELD_ACTIVITY_SCHEMA == activity["schema_version"]
+    opened.assert_called_once_with(recovery, read_only=True)
+    assert recovery.read_bytes() == before
+
+
+def test_activity_creates_no_tables_in_an_empty_recovery_file(tmp_path: Path) -> None:
+    """Opened read-write, the store would make its tables in a file that
+    holds none; read-only, the file is left as it is (#2380)."""
+    database = tmp_path / "application.sqlite3"
+    open_repository(database).close()
+    (tmp_path / "private").mkdir(mode=0o700)
+    recovery = tmp_path / "private" / "provider-recovery.sqlite"
+    recovery.write_bytes(b"")
+    with (
+        patch(
+            "mechanical_librarian.bootstrap.composition.load_configuration_file",
+            return_value=_activity_configuration(tmp_path),
+        ),
+        pytest.raises(ProviderRecoveryStoreError),
+    ):
+        run_review_activity(tmp_path / "config.json", database)
+    assert recovery.read_bytes() == b""
 
 
 def test_activity_exposes_guarded_and_recovery_states_from_shared_projection() -> None:

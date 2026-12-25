@@ -69,7 +69,7 @@ Version = tuple[object, int]
 # A changed revision re-verifies this many previously admitted append-only rows
 # (ADR-0082, #1200); a new generation's start-up check reads every row.
 _REVERIFY_ROWS = 256
-# Each sweep advance also renders this many stored facts again (ADR-0117).
+# Each sweep advance also renders this many candidates again (ADR-0117).
 _RERENDER_FACTS = 16
 # The start-up check reads at most this many source rows in one read
 # transaction, and regroups as many pending candidates in one step.
@@ -1656,30 +1656,44 @@ class ActivityFactStore:
         swept: Cursor,
         cursor: Cursor,
     ) -> ActivityFactStatus:
-        """Move the clean sweep on, and render its next stored facts again.
+        """Move the clean sweep on, and render its next candidates again.
 
         A stored fact whose document, search text or order key differs from
         what this snapshot renders is replaced, so a fact changed in the file
         outside the product is found within one lap (ADR-0117, decision 3).
+        The lap walks every candidate a witness names as well as every order
+        row, so a fact whose order row is gone is stored again too: the pages
+        and counts read from the order rows alone cannot show it missing.
         """
         with self._held() as db:
             if self._version != version:
                 raise _Lost
             after = self._facts_after
-            select = (
-                "SELECT o.kind,o.identity,"
-                + _FACT_COLUMNS
-                + _FACT_JOIN
-                + ("" if after is None else " WHERE (o.kind,o.identity)>(?,?)")
-                + " ORDER BY o.kind,o.identity LIMIT ?"
-            )
-            rows = db.execute(
-                select,
-                (_RERENDER_FACTS,) if after is None else (*after, _RERENDER_FACTS),
-            ).fetchall()
-            stored = {
-                (_text(row[0]), _text(row[1])): _stored_fact(row[2:]) for row in rows
-            }
+            where = "" if after is None else " WHERE (kind,identity)>(?,?)"
+            rows: set[tuple[object, object]] = set()
+            for table in ("facts_order", "witness_candidates"):
+                rows.update(
+                    db.execute(
+                        f"SELECT DISTINCT kind,identity FROM {table}{where} "
+                        "ORDER BY kind,identity LIMIT ?",
+                        (*(after or ()), _RERENDER_FACTS),
+                    )
+                )
+            keys = sorted(
+                (_blob(_text(kind)), _blob(_text(identity))) for kind, identity in rows
+            )[:_RERENDER_FACTS]
+            stored: dict[Candidate, ActivityFact | None] = {}
+            for key in keys:
+                row = db.execute(
+                    "SELECT "
+                    + _FACT_COLUMNS
+                    + _FACT_JOIN
+                    + " WHERE o.kind=? AND o.identity=?",
+                    key,
+                ).fetchone()
+                stored[_text(key[0]), _text(key[1])] = (
+                    None if row is None else _stored_fact(row)
+                )
         rendered = project(set(stored)) if stored else {}
         differing = {
             candidate
@@ -1701,9 +1715,7 @@ class ActivityFactStore:
                 if self._cursor == swept:
                     self._cursor = cursor
                 self._facts_after = (
-                    (rows[-1][0], rows[-1][1])
-                    if rows and len(rows) == _RERENDER_FACTS
-                    else None
+                    keys[-1] if keys and len(keys) == _RERENDER_FACTS else None
                 )
         return self._status(borrower, True, version)
 
