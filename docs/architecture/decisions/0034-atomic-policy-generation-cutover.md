@@ -5,6 +5,9 @@
 Accepted for F09p #477. Amendment 1 (a work written since its report is read
 again) was accepted by the owner on 2026-12-07.
 
+Amended by [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26:
+the transition header, with its settled counts, is ledger state).
+
 ## Context
 
 Activating a reviewed policy must change current queue authority without ever
@@ -103,3 +106,20 @@ only: a re-read with changed authors or title can ask providers again. A
 re-read report is a new report, so the work gets a new proposal set and a new
 case, starting a new episode; holds carry by work (ADR-0085). Nothing in the
 schema, persisted documents or versions changes.
+
+## Amendment 2: a new activation replaces a finished notice (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "A following activation is blocked while the current transition is
+processing or retains unacknowledged failures". Only a transition that is
+still processing blocks a following activation. One that finished, with or
+without failures, does not. The new activation marks it acknowledged, so its
+notice ends without the owner dismissing it. Its items and times stay as
+recorded, and the history stays in Activity.
+
+This has been so since #1374 (2026-10-24). The record changes because issue
+#1369 asked that an activation that completes with failures never block a
+later preview or activation, and the old rule would hold up every later change
+of policy until the owner dismissed the notice. No owner decision was found on
+record before 2026-12-24.

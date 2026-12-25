@@ -317,6 +317,8 @@ def test_the_consent_read_counts_every_waiting_state(
     assert len(names) == 5
     for name in names:
         with monkeypatch.context() as patched:
+            # The reader keeps its status per stamp (#2440): read it afresh.
+            patched.setattr(repository._field_effect_activity, "_pending_reads", {})
             patched.setattr(
                 field_effect_activity,
                 "_FIELD_EFFECT_WAITING_STATES_SQL",

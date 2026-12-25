@@ -5,7 +5,9 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
-- Amended by: ADR-0117 (the facts live in their own file; no memory bound)
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
+  2026-11-26: Activity reads ledger copies); ADR-0117 (the facts live in their
+  own file; no memory bound)
 
 ## Context
 

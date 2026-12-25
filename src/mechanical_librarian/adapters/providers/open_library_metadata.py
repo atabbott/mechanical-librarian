@@ -2364,7 +2364,7 @@ def _optional_string_list(
             members.add(text if positional else item, text)
         except (ValueError, EvidenceValueError):
             continue
-    return tuple(members.values)
+    return members.values
 
 
 def _leading_strings(value: object) -> tuple[str, ...]:
@@ -2484,7 +2484,7 @@ def _by_statement_projection(value: object) -> tuple[tuple[str, ...], int]:
             members.add(member, _text(member))
         except (ValueError, EvidenceValueError):
             rejected += 1
-    return tuple(members.values), rejected
+    return members.values, rejected
 
 
 def _by_statement_values(value: object) -> tuple[str, ...]:

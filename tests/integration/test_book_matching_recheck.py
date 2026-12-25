@@ -58,7 +58,9 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
-from tests.support.owner_settings import owner_settings_document as _document
+from tests.support.owner_settings_stores import (
+    owner_settings_document as _document,
+)
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import prepared as _prepared

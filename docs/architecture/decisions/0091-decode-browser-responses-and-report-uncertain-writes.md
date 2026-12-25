@@ -281,3 +281,17 @@ exercise.
   is decoded with no per-operation gate, every policy command is typed by its
   operation, and each read or command takes its answer's type from the
   operation its path names.
+
+## Amendment note: where the current list of checks is (2026-12-24)
+
+This note changes no decision. The list under "Mapper checks the schema cannot
+state (X)" was written before #2096 removed the Codex reviewer. Seven of its
+checks went with it: `check:reviewerStatus.codex-reason`,
+`check:reviewerStatus.codex-model-presence`,
+`check:reviewerStatus.codex-model`, X40, X41, X42 and X47. The list also omits
+some hand-written checks that are in the code now.
+
+The code holds the current checks. They are in `frontend/src/api/http.ts`,
+apart from P-X4, which the Policy page makes. The ones the decoder comparison
+exercises are the rows of `CROSS_FIELD` in
+`frontend/tests/decoderDifferential.test.ts`.

@@ -47,6 +47,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
+    _identity_refused_set_admitted,
     canonical_json,
     default_target_fields,
     finalize_candidate_comparisons,
@@ -639,3 +640,30 @@ def test_identity_refused_count_must_match_rung_diagnostics(
     ].identity_refused_new == ("volume-1",)
     with pytest.raises(ReportValueError, match="do not match their lanes"):
         _observation(lanes, retained, truncated)
+
+
+@pytest.mark.parametrize(
+    ("stored", "admitted"),
+    (("Low Tide (Unabridged)", True), ("Low Tide\u00a0(Unabridged)", False)),
+)
+def test_a_refused_set_is_read_against_the_title_as_stored(
+    stored: str, admitted: bool
+) -> None:
+    """The live qualifier read the stored title too, so a wider reading here
+    would drop answers it refused (#2636)."""
+    fields = tuple(
+        TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, (AUTHOR,))
+        if field.destination is TargetDestination.AUTHORS
+        else field
+        for field in default_target_fields(stored)
+    )
+    refused = replace(
+        _answer(status=ProviderStatus.NO_MATCH),
+        identity_refused_candidates=(
+            _candidate("volume-1", title="Low Tide", author=AUTHOR, work="work-1"),
+        ),
+    )
+
+    assert admitted is _identity_refused_set_admitted(
+        refused, TargetFacts("primary", "audiobooks", "item-1", fields), True
+    )

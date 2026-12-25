@@ -329,11 +329,14 @@ _OWNER_ACTION_COUNT_SQL = (
     + _STOPPED_FOR_OWNER_SQL
     + " AND "
     + _STOPPED_WRITE_COMPANION_CURRENT_SQL
-    + ")) "
-    # Only configured libraries' stops ask the owner, as status and the owner
-    # word count them (#2208): a removed library's rows stay in the store,
-    # and nothing there can be chosen again (#2604).
-    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    + "))"
+)
+# Only configured libraries' stops ask the owner, as status and the owner word
+# count them (#2208): a removed library's rows stay in the store, and nothing
+# there can be chosen again (#2604). A NULL counts every library's.
+_CONFIGURED_OWNER_ACTION_COUNT_SQL = (
+    _OWNER_ACTION_COUNT_SQL
+    + " AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
     "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
     "AND json_extract(configured.value,'$[1]')=effect.library_name))"
 )
@@ -2218,8 +2221,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # Set, under the page cache lock, while a pending refresh may abandon
         # its read for bounded catch-up and a retry (#1225).
         self._activity_fact_retry = False
-        # A configured reader's pending counts, readiness example and count of
-        # stopped writes to retry, each with the stamp it was read at (#1223).
+        # A configured reader's pending counts, readiness example and Activity
+        # status, each with the stamp it was read at (#1223, #2440).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
@@ -4350,6 +4353,29 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ):
             raise FieldEffectError("invalid_limit")
         configured_json = _configured_libraries(configured)
+        if include_events:
+            return self._activity_status(limit, True, waiting_only, configured_json)
+        # Every Activity request reads the status, and on a long history its
+        # counts take most of what a page costs, so a configured reader keeps
+        # it per exact stamp as it keeps the pending counts: it reads no clock
+        # and nothing outside this connection's file (#2440). Each caller gets
+        # its own copy to change. The configured libraries are part of the
+        # key: they choose which stopped writes ask the owner (#2604).
+        return deepcopy(
+            self._pending_read(
+                ("status:waiting" if waiting_only else "status")
+                + f":{configured_json}",
+                lambda: self._activity_status(1, False, waiting_only, configured_json),
+            )
+        )
+
+    def _activity_status(
+        self,
+        limit: int,
+        include_events: bool,
+        waiting_only: bool,
+        configured_json: str | None,
+    ) -> dict[str, object]:
         try:
             consent_rows = self._connection.execute(
                 "SELECT c.consent_id,c.updated_at,c.document,s.generation,"
@@ -4451,28 +4477,26 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # of every write stopped on a retried failure, so a damaged history
             # refuses the consent read, which leaves that count out, too
             # (#2517).
-            retry_waiting = self._pending_read(
-                "retry",
-                lambda: self._connection.execute(
-                    "SELECT count(*) FROM field_effects effect WHERE "
-                    + _RETRIED_STALE_SQL
-                    + " AND "
-                    + _RETRY_ROUNDS_SQL
-                    + "<? AND "
-                    + _STOPPED_WRITE_CURRENT_SQL
-                    + " AND "
-                    + _RETRY_ROOM_SQL
-                    + " AND NOT "
-                    + _STOPPED_WRITE_WAITING_SQL,
-                    (FIELD_EFFECT_RETRY_ROUNDS,),
-                ).fetchone()[0],
-            )
+            retry_waiting = self._connection.execute(
+                "SELECT count(*) FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _RETRY_ROUNDS_SQL
+                + "<? AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROOM_SQL
+                + " AND NOT "
+                + _STOPPED_WRITE_WAITING_SQL,
+                (FIELD_EFFECT_RETRY_ROUNDS,),
+            ).fetchone()[0]
             owner_action = (
                 {}
                 if waiting_only
                 else {
                     "owner_action_required": self._connection.execute(
-                        _OWNER_ACTION_COUNT_SQL, (configured_json, configured_json)
+                        _CONFIGURED_OWNER_ACTION_COUNT_SQL,
+                        (configured_json, configured_json),
                     ).fetchone()[0]
                 }
             )
