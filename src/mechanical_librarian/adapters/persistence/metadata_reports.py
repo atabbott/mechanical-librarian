@@ -3150,10 +3150,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._decisions.get_review_case_history(review_case_id, limit)
 
     @local_operation
-    def preview_shadow_packet(self, review_case_id: str) -> ShadowReviewPacket:
-        """Project the exact provider-independent packet without durable state."""
+    def preview_shadow_packet(
+        self, review_case_id: str, *, include_policy_ignored: bool = False
+    ) -> ShadowReviewPacket:
+        """Project the exact provider-independent packet without durable state.
+
+        The decision preview reads it with ignored fields included, as the
+        stored decision does, so an ignored subtitle or series leaves the
+        title decided as on Ask me (#2722).
+        """
         try:
-            return self._shadow_packet(review_case_id)
+            return self._shadow_packet(
+                review_case_id, include_policy_ignored=include_policy_ignored
+            )
         except MetadataReportError:
             raise
         except (
@@ -3164,8 +3173,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             raise MetadataReportError("shadow review preview failed") from error
 
     @local_operation
-    def _shadow_packet(self, review_case_id: str) -> ShadowReviewPacket:
-        return self._shadow_packet_source(review_case_id)[1]
+    def _shadow_packet(
+        self, review_case_id: str, *, include_policy_ignored: bool = False
+    ) -> ShadowReviewPacket:
+        return self._shadow_packet_source(
+            review_case_id, include_policy_ignored=include_policy_ignored
+        )[1]
 
     @local_operation
     def _shadow_packet_source(
@@ -3806,7 +3819,9 @@ class SQLiteShadowPreviewRepository:
         self._require_current()
         return value
 
-    def preview_shadow_packet(self, review_case_id: str) -> ShadowReviewPacket:
+    def preview_shadow_packet(
+        self, review_case_id: str, *, include_policy_ignored: bool = False
+    ) -> ShadowReviewPacket:
         if self._closed:
             raise MetadataReportError("database is unavailable")
         self._require_current()
@@ -3815,7 +3830,9 @@ class SQLiteShadowPreviewRepository:
         )
         try:
             transaction.begin()
-            packet = self._reader._shadow_packet(review_case_id)
+            packet = self._reader._shadow_packet(
+                review_case_id, include_policy_ignored=include_policy_ignored
+            )
             transaction.commit()
             self._require_current()
             return packet

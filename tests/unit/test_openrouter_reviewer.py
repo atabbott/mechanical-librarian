@@ -667,6 +667,27 @@ _CANARY = "private provider canary"
         ),
         (401, {"error": {"message": _CANARY}}, "invalid_key"),
         (403, {"error": {"message": _CANARY}}, "invalid_key"),
+        # A spent budget is a 403 that names it; any other 403 is not one.
+        *(
+            (
+                403,
+                {
+                    "error": {
+                        "code": 403,
+                        "message": _CANARY,
+                        "metadata": {"limit_source": source},
+                    }
+                },
+                expected,
+            )
+            for source, expected in (
+                ("openrouter_guardrail_budget", "spend_limit_reached"),
+                ("openrouter_workspace_budget", "spend_limit_reached"),
+                ("openrouter_key_limit", "spend_limit_reached"),
+                (_CANARY, "invalid_key"),
+                (None, "invalid_key"),
+            )
+        ),
         (429, {"error": {"message": _CANARY}}, "rate_limited"),
         (502, {"error": {"message": _CANARY}}, "transport"),
     ),

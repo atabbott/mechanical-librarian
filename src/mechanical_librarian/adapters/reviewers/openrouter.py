@@ -63,11 +63,14 @@ _MAX_CATALOGUE_ENTRY = 65_536
 # the provider envelope.
 _MAX_CHAT_RESPONSE = 1_048_576
 _MAX_ERROR_RESPONSE = 8_192
-# A 402's documented `limit_source`: the account's credit, the key's own
-# limit the owner set, or an in-flight budget that frees up (#2279).
+# The documented `limit_source` of a 402 or 403: the account's credit, a limit
+# or budget set on the key or workspace, or an in-flight budget that frees up
+# (#2279).
 _LIMIT_SOURCES: dict[str, OpenRouterFailure] = {
     "openrouter_credits": "quota_exhausted",
     "openrouter_key_limit": "spend_limit_reached",
+    "openrouter_guardrail_budget": "spend_limit_reached",
+    "openrouter_workspace_budget": "spend_limit_reached",
     "openrouter_in_flight_budget": "rate_limited",
 }
 # One taste build sends up to 100 images and asks for up to 4,096 tokens, so
@@ -483,15 +486,12 @@ def _refusal(status_code: int, body: bytes) -> OpenRouterFailure | None:
     metadata = None if error is None else error.get("metadata")
     if type(metadata) is not dict:
         metadata = {}
-    if status_code == 402:
-        # Which limit the request reached (#2279); a 402 that names none is
-        # the account's credit.
+    if status_code in {402, 403}:
+        # Which limit the request reached (#2279). A 402 that names none is the
+        # account's credit; such a 403 is not about money.
         source = metadata.get("limit_source")
-        return (
-            _LIMIT_SOURCES.get(source, "quota_exhausted")
-            if type(source) is str
-            else "quota_exhausted"
-        )
+        limit = _LIMIT_SOURCES.get(source) if type(source) is str else None
+        return "quota_exhausted" if limit is None and status_code == 402 else limit
     message = None if error is None else error.get("message")
     if type(message) is not str:
         return None
