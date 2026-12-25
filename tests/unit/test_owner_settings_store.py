@@ -39,38 +39,8 @@ from mechanical_librarian.domain.reviewer_access import (
     ReviewerAccessDocument,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.owner_settings import owner_settings_document as _document
 from tests.support.review_cases import record_terminal_work
-
-
-def _document(revision: int = 1) -> OwnerSettingsDocument:
-    return OwnerSettingsDocument.model_validate(
-        {
-            "schema_version": OWNER_SETTINGS_SCHEMA,
-            "revision": revision,
-            "connections": [
-                {"name": "primary", "endpoint": "https://library.example.invalid"}
-            ],
-            "providers": [
-                {"name": "books", "adapter": "google_books", "enabled": True},
-                {
-                    "name": "open",
-                    "adapter": "open_library",
-                    "enabled": True,
-                    "contact_email": "owner@example.invalid",
-                },
-            ],
-            "libraries": [
-                {
-                    "name": "ebooks",
-                    "connection": "primary",
-                    "library_id": "library-1",
-                    "media_kind": "ebook",
-                    "provider_connections": ["books", "open"],
-                    "mount": "books",
-                }
-            ],
-        }
-    )
 
 
 def test_owner_settings_predecessors_are_rejected_and_clean_v4_restarts(

@@ -1999,6 +1999,10 @@ brackets are GitHub issues.
   several recordings of it (#2636). A stray space or line end around a value
   from a source no longer discards the value, so it can support or dispute
   what is written (#2637).
+- On a large library, Library and Settings no longer count again how far Book
+  matching has come each time they are opened. The count is kept until another
+  change is saved; recording that Library was opened does not discard it
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

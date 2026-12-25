@@ -140,7 +140,6 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
     cover_answer_due,
-    matching_check_counts,
     request_cover_comparison,
     request_matching_check,
 )
@@ -430,7 +429,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
         )
         self._owner_settings = OwnerSettingsStore(
-            connection, self._setup_serialization_lock, book_matching=True
+            connection,
+            self._setup_serialization_lock,
+            binding=binding,
+            book_matching=True,
         )
         self._reviewer_access = ReviewerAccessStore(
             connection, self._setup_serialization_lock
@@ -1653,8 +1655,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             transaction.begin()
             before = None if binding is None else binding.committed_state()
             held = self._connection.execute(stored).fetchall()
-            # This may write `library_visit` alone: Activity keeps its counts
-            # across this commit, and they never read that table (#2517).
+            # This may write `library_visit` alone: Activity and settings keep
+            # their counts across this commit, and never read it (#2517).
             moved = record_library_visit(self._connection, listing, now)
             # A visit that leaves its row as it was does not move the file, so
             # a commit just after it could pass for the visit's own.
@@ -2464,18 +2466,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
         self._decisions.require_reconciled_case(review_case_id, refused_at)
 
+    @local_operation
     def matching_check(self, work_identity_level: str) -> MatchingCheck:
         """How far current works follow ``work_identity_level`` (Policy's counts).
 
         File mode reads it here; a store reads it with its settings (#1355).
         """
         try:
-            current, checking, failed = matching_check_counts(
-                self._connection, work_identity_level
-            )
+            return self._owner_settings.matching_check(work_identity_level)
         except sqlite3.Error as error:
             raise MetadataReportError("matching check is unavailable") from error
-        return MatchingCheck(current_works=current, checking=checking, failed=failed)
 
     def _persisted_shadow_packet_source(
         self,
