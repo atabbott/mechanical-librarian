@@ -19,12 +19,10 @@ from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticSafetyState,
 )
-from mechanical_librarian.domain.metadata_policy import (
-    MetadataPolicyProfile,
-    resolve_policy,
-)
+from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
+    ClaimScope,
     LocalClaim,
     MetadataReport,
     ProviderObservation,
@@ -42,8 +40,13 @@ from tests.support.audiobook_reports import (
     recorded_dispatch,
 )
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
-from tests.unit.test_shadow_decision import _local_title
+from tests.support.proposal_evidence import (
+    _claim,
+    _fields,
+    _provider,
+    _report,
+    consensus_local_title,
+)
 
 ASIN = "B0SYNE7P1K"
 BARE = "Ember Tide Protocol"
@@ -58,19 +61,7 @@ def _automatic_store(root: Path, report: MetadataReport) -> OwnerStore:
     profile = MetadataPolicyProfile.create(
         "Titles", dict(builtin.options), dict(builtin.destinations)
     )
-    library = report.target.library
-    resolved = store.resolved = resolve_policy(profile, library)
-    repository = store.repository
-    repository.enter_shadow_preview(1, ())
-    repository.create_metadata_policy_draft(profile.canonical_json)
-    repository.activate_metadata_policy(
-        profile.policy_id,
-        builtin.policy_id,
-        ((library, resolved.resolved_id, resolved.canonical_json),),
-        2,
-        expected_active_generation=1,
-    )
-    repository.activate_qualified_automatic(3)
+    store.activate(profile, report.target.library)
     return store
 
 
@@ -230,11 +221,23 @@ def test_a_title_no_source_supports_is_replaced_once(tmp_path: Path) -> None:
 
 
 def _ebook(current: str | None, local: str, *titles: str) -> MetadataReport:
-    return _bibliographic_report(
-        current_title=current,
-        local_claims=(_local_title(local),),
+    return _report(
+        fields=_fields(
+            current,
+            subtitle=TargetField(TargetDestination.SUBTITLE, TargetFieldState.MISSING),
+            series=TargetField(TargetDestination.SERIES, TargetFieldState.MISSING),
+        ),
+        local_claims=(consensus_local_title(local),),
         providers=tuple(
-            _source(f"catalogue_{index}", f"edition-{index}", titles=(title,))
+            _provider(
+                name := f"catalogue_{index}",
+                "edition",
+                (
+                    _claim(
+                        name, "edition", ClaimKind.TITLE, title, scope=ClaimScope.WORK
+                    ),
+                ),
+            )
             for index, title in enumerate(titles)
         ),
     )

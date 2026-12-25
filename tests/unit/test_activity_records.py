@@ -8,8 +8,9 @@ reading the current catalogue fails here rather than in a screenshot.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 
@@ -47,6 +48,7 @@ from mechanical_librarian.domain.readable_activity import (
     set_change,
     value_text,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 
 _LONG = "An unbounded synthetic description. " * 40
 
@@ -1810,6 +1812,26 @@ def test_a_description_write_shows_each_value_with_its_own_copy() -> None:
         None,
     )
     assert "<" not in searched and "qualified description" in searched
+
+
+@pytest.mark.parametrize("stored_form", ["NFC", "NFD"])
+def test_the_searched_words_take_the_form_a_typed_search_takes(
+    stored_form: Literal["NFC", "NFD"],
+) -> None:
+    """#2556: a value is searched in one Unicode form, however it is stored."""
+    searched = activity_search_text(
+        _event(
+            destination="title",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": None,
+                "desired_value": unicodedata.normalize(stored_form, "Die Räuber"),
+            },
+        ),
+        None,
+    )
+    assert search_fold("RÄUBER") in searched
+    assert "rauber" not in searched
 
 
 def test_a_value_with_no_copy_or_another_field_carries_none() -> None:
