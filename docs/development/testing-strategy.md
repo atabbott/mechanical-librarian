@@ -440,3 +440,12 @@ back an upgrade as the operations pages say. It compares ledger censuses
 (counts and digests, never values) and prints one `backup-restore-drill-v1`
 verdict. `tests/unit/test_backup_restore_drill.py` covers its census,
 comparison and backup check in the fast tier.
+
+The upgrade rehearsal (`scripts/upgrade_rehearsal.py`) is maintainer-manual
+too and uses the drill's library, containers and census. It starts the
+candidate on an earlier build's volume twice over: once stopped with writes and
+preparation paused, and once killed while Audiobookshelf had applied a write
+but not answered it. A recorder between the two notes every change sent to
+Audiobookshelf, so the `upgrade-rehearsal-v1` verdict covers what an upgrade
+writes as well as what it keeps. `tests/unit/test_upgrade_rehearsal.py` covers
+its checks and the recorder's reading of a write in the fast tier.

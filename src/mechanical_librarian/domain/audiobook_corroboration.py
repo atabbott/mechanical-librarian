@@ -81,11 +81,11 @@ from mechanical_librarian.domain.metadata_report import (
     provider_candidate_identity_title_claims,
     recording_corroboration,
     recording_variant_conflict,
+    searched_name,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     closed_author_multiset_equal,
-    comparison_author,
     work_title_extends,
     work_title_related,
 )
@@ -1271,9 +1271,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     fields = {field.destination: field for field in report.target.fields}
     authors_value = fields[TargetDestination.AUTHORS].value
     authors = (
-        tuple(
-            comparison_author(value) for value in cast("tuple[str, ...]", authors_value)
-        )
+        tuple(searched_name(value) for value in cast("tuple[str, ...]", authors_value))
         if type(authors_value) is tuple
         else ()
     )

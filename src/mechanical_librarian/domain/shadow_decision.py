@@ -1204,8 +1204,9 @@ def _combination_selections(
         return None
     # A current title that would be eligible as a value still competes with the
     # one selected, so the choice is the owner's; otherwise each reading undoes
-    # the last (#2634). No combination need cover it: a combination that only
-    # keeps the title beside unchanged fields is never formed.
+    # the last (#2634). No combination need cover it, nor any action of its own:
+    # a combination that only keeps the title beside unchanged fields is never
+    # formed, and its evidence is judged under the selected title's action.
     if selected_title.recommendation == "recommend_candidate":
         (title,) = proposals_by_destination[_COMBINATION_SELECTED_DESTINATION]
         if any(

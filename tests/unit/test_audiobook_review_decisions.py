@@ -1175,6 +1175,14 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
             None,
         ),
         (
+            "series",
+            "series",
+            "add_qualified",
+            [{"name": "Cycle d'E\u0301te\u0301", "sequence": "2"}],
+            [{"name": "Cycle d'Été", "sequence": "2"}, _KEPT_SERIES],
+            "series:add_qualified:audiobook_series_add",
+        ),
+        (
             "isbn",
             "isbn_form",
             "prefer_isbn13",
@@ -1264,6 +1272,7 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "tags-replace-drops-a-member",
         "genres-add-drops-a-member",
         "series-add-drops-a-member",
+        "series-add-beside-separate-accents",
         "isbn-same-book",
         "isbn-another-book",
         "explicit-boolean",

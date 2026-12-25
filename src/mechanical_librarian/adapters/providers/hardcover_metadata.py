@@ -3248,18 +3248,19 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
 
 def _contributions_once(contributions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Contributions, with one that only blank space repeats counted once (#2637)."""
-    seen = StatedMembers[tuple[object, ...]]()
-    kept: list[dict[str, Any]] = []
-    for item in contributions:
+    members = StatedMembers[tuple[object, ...]]()
+    for index, item in enumerate(contributions):
         author = item["author"]
-        if type(author) is dict:
+        name = author.get("name") if type(author) is dict else None
+        stated = (item["contribution"], name)
+        if all(type(value) is str for value in stated):
             who = repr(author.get("id"))
-            stated = (item["contribution"], who, author.get("name"))
-            read = (trimmed_text(stated[0]), who, trimmed_text(stated[2]))
-            if all(type(value) is str for value in read) and not seen.add(stated, read):
-                continue
-        kept.append(item)
-    return kept
+            read = tuple(trimmed_text(value) for value in stated)
+            members.add((who, *stated), (who, *read))
+        else:
+            # Nothing readable repeats another, so it is a member of its own.
+            members.add((index,), (index,))
+    return [contributions[index] for index in members.positions]
 
 
 def _contributions(

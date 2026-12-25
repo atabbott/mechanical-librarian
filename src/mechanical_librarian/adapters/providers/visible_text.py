@@ -617,24 +617,33 @@ def trimmed_text(value: object) -> object:
 class StatedMembers[Member: Hashable]:
     """One stated list's members, each counted once however it is spaced.
 
-    A member that repeats another once the blank space around either is
-    dropped is that member again. A repeat with no blank space around either
-    is kept, as stated.
+    A member stated more than once is one member when the blank space or accent
+    form of any statement of it had to be read. When every statement is already
+    in the form read, each repeat is kept, as stated. The order they are stated
+    in changes neither.
     """
 
     def __init__(self) -> None:
-        self.values: list[Member] = []
-        self._spaced: set[Member] = set()
+        self._read: list[Member] = []
+        self._respelt: set[Member] = set()
 
-    def add(self, stated: object, read: Member) -> bool:
-        """Keep one member as read, and say whether it is a new one."""
-        spaced = stated != read
-        new = read not in self.values or not (spaced or read in self._spaced)
-        if new:
-            self.values.append(read)
-        if spaced:
-            self._spaced.add(read)
-        return new
+    def add(self, stated: object, read: Member) -> None:
+        self._read.append(read)
+        if stated != read:
+            self._respelt.add(read)
+
+    @property
+    def positions(self) -> tuple[int, ...]:
+        """Where each member that counts was added."""
+        return tuple(
+            index
+            for index, member in enumerate(self._read)
+            if member not in self._respelt or self._read.index(member) == index
+        )
+
+    @property
+    def values(self) -> tuple[Member, ...]:
+        return tuple(self._read[index] for index in self.positions)
 
 
 __all__ = [

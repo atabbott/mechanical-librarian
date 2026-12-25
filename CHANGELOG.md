@@ -1753,6 +1753,30 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- **Derived regeneration required.** Three kinds of title and number now match
+  as they should. "Example (Example Trilogy, #1)" is read as that volume, not
+  as the whole trilogy, in Duplicates, Book matching and the sidecar check
+  (#2545). A curly apostrophe after an accented letter matches however the
+  accent is stored (#2543). Duplicates counts an ISBN-10 and its ISBN-13 as
+  one ISBN, so such copies are the same edition (#2544).
+- When a new search finds that a source no longer has a record, the answer held
+  from before is removed. Until now it was kept, and the next ordinary reading
+  of the book used it again and brought the record's values back (#2529).
+- An Inventaire work listed in more than one series no longer has its number
+  given to one of them. Inventaire doesn't say which series the number counts
+  in, so the number is left out and no series is proposed from it. The names
+  still help to match the book (#2530).
+- One Audiobookshelf item whose details hold broken text, such as half of an
+  emoji, no longer stops the scan of its whole library. Its broken values are
+  left out, and it needs attention if its title, an author, a file or its
+  folder is broken. A field that now holds a value Mechanical Librarian can't
+  write is treated as changed, not as a write with an unknown outcome (#2582).
+- A redirect to an address that can't be used is now an ordinary failed answer
+  from a source, a reviewer or Audiobookshelf, and a source that gave one is
+  tried again. Until now it ended in an unexpected error (#2583).
+- An OpenAI, Anthropic or OpenRouter reply that is nested too deeply, has a
+  part of no named type or holds broken text is recorded as a reply that could
+  not be used, instead of as a fault or an unavailable reviewer (#2584).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
@@ -1776,6 +1800,22 @@ brackets are GitHub issues.
   It now builds the list once and reads only the cover writes. On a synthetic
   library of 10,000 works, reading each of these tabs took about a third of
   the time or less. What they show is unchanged (#2493).
+- **Derived regeneration required.** A title replacement that deletes a series
+  label now asks you when the label is in a language other than English. Until
+  now only English labels such as "Book 3" and "Vol. 2" counted, so "Salzwiese
+  (Marschsaga, Band 3)" could become "Salzwiese" automatically when nothing
+  else kept the series. A volume word with a number now counts ("Band 3",
+  "Tome 3", "Libro 3", "Книга 3", "3. kötet"), and so does a counted volume
+  ("第3巻", "제3권"). This only asks you more often: nothing new is matched or
+  written (#2557).
+- **Derived regeneration required.** An ebook whose title carries a bracketed
+  volume in a language other than English is no longer matched to a source
+  record for the bare title that states no series. "Turmsaga (Band 2)" used to
+  be matched to the record for "Turmsaga", which is the first book. The
+  English "(Volume 2)" was already refused. "(Band 2)", "(Teil 2)",
+  "(Tome 2)", "(Tom 2)", "(Том 2)" and "(第2巻)" are now refused the same way.
+  A bracketed series name, such as "(Turmsaga)" or "(Turmsaga, #2)", is
+  matched as before. This only makes matching stricter (#2562).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
@@ -1793,8 +1833,15 @@ brackets are GitHub issues.
   title back and forth when two sources state it differently and one agrees
   with the library. The title is your choice instead (#2634). A source that
   states the current title in other letter case no longer suspends automatic
-  titles for every book: the title is kept. A title that no automatic
+  titles for every book: the title is kept, and an audiobook's is no longer
+  asked about when that is the only difference. A title that no automatic
   rule covers is your choice, and no longer suspends them either (#2635).
+- **Derived regeneration required.** Automatic decides the same for a value
+  whether its accents are stored as separate characters or its spaces are
+  doubled or non-breaking, in the library, in the file or at a source. Before,
+  such a difference alone could offer a longer title, reorder an author's name,
+  miss a series or leave a title and subtitle joined. A source that repeats a
+  name is counted the same in whatever order it lists them (#2670).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

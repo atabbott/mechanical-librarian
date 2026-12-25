@@ -304,6 +304,23 @@ def test_epub2_preserves_legacy_declarations_without_dereferencing() -> None:
         }
 
 
+def test_a_title_reads_the_same_however_its_accents_and_spaces_are_stored() -> None:
+    """The package's own characters stay as evidence beside it (#2670)."""
+    stated = "Cafe\u0301  Tide"
+    report = EpubPackageExtractor().extract(
+        request(
+            epub_bytes(
+                package=EPUB3_PACKAGE.replace(b"A Synthetic Book", stated.encode())
+            )
+        )
+    )
+    titles = [
+        value for value in report.observations if value.field is EpubPackageField.TITLE
+    ]
+    assert [value.raw_value for value in titles] == [stated]
+    assert [value.normalized_value for value in titles] == ["Café Tide"]
+
+
 def test_epub2_deprecated_metadata_wrappers_preserve_evidence_and_bounds() -> None:
     wrapped = EPUB2_PACKAGE.replace(
         b'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" '

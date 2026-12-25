@@ -1955,9 +1955,20 @@ def test_list_ambiguity_never_synthesizes_separate_alternatives() -> None:
     )
 
 
-def test_corroborated_split_uses_real_admitted_candidate_members() -> None:
+@pytest.mark.parametrize(
+    "current_title",
+    (
+        "Secret History: A Mistborn Novella",
+        "Secret  History:  A  Mistborn  Novella",
+        "Secret\u00a0History:\u00a0A\u00a0Mistborn\u00a0Novella",
+    ),
+    ids=("as_the_source_spells_it", "doubled_spaces", "non_breaking_spaces"),
+)
+def test_corroborated_split_uses_real_admitted_candidate_members(
+    current_title: str,
+) -> None:
     report = _bibliographic_report(
-        current_title="Secret History: A Mistborn Novella",
+        current_title=current_title,
         providers=(
             _source(
                 "catalogue",

@@ -1158,3 +1158,14 @@ def test_bounded_chapter_correspondence(
         )
         is expected
     )
+
+
+def test_one_series_name_in_two_unicode_forms_is_one_series() -> None:
+    """A file or library name with separate accents names the same series (#2670)."""
+    local = (("Chronicles of E\u0301vora", "2"),)
+    product = (("Chronicles of Évora", "2"),)
+
+    assert (
+        audiobook_corroboration._series_signal(local, product)
+        is audiobook_corroboration._Signal.AGREE
+    )

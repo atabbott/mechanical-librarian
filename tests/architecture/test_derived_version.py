@@ -82,7 +82,17 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: the audio reader keeps a chapter whose cut title ends
     # in a space, and reads some files and covers it refused before (#2406).
     29: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2406),
-    30: ("43aa58bf0bc401520bb12f14209dc5b23ea3bdd383da1bf9057be8d416bd5f3a", 2634),
+    # A manual revision: an apostrophe after a decomposed letter, and a volume
+    # that names its place in a series, meet their record, so a report an
+    # earlier build stored can hold another answer (#2543, #2545).
+    30: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2543),
+    # A manual revision: a series label or bracketed volume written in another
+    # language asks or refuses, as an English one does (#2557, #2562).
+    31: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2557),
+    32: ("43aa58bf0bc401520bb12f14209dc5b23ea3bdd383da1bf9057be8d416bd5f3a", 2634),
+    # A manual revision: text stored with separate accents or doubled spaces is
+    # compared in one form, so a stored report can hold another answer (#2670).
+    33: ("43aa58bf0bc401520bb12f14209dc5b23ea3bdd383da1bf9057be8d416bd5f3a", 2670),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

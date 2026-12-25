@@ -43,6 +43,7 @@ from mechanical_librarian.adapters.evidence_extractors.epub_package_model import
     epub_file_lineage,
     epub_resource_identity,
 )
+from mechanical_librarian.adapters.providers.visible_text import trimmed_text
 from mechanical_librarian.domain.cover_evidence import EpubCoverFallback
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -1049,9 +1050,7 @@ def _observation(
     normalized_value = (
         None
         if preserve_only
-        else unicodedata.normalize("NFC", raw.strip())
-        if normalized is None
-        else normalized
+        else cast("str", trimmed_text(raw if normalized is None else normalized))
     )
     safe_normalized = None
     if normalized_value is not None:

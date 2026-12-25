@@ -149,6 +149,8 @@ def test_hardcover_payload_author_names_arrive_in_display_order(names, local, ex
         ("Example Press, LLC", (), "Example Press, LLC"),
         ("Doe, John & Jane", (), "Doe, John & Jane"),
         ("Smith, John", ("Smith, John",), "Smith, John"),
+        ("Nu\u0301n\u0303ez, Jose\u0301", ("Núñez, José",), "Núñez, José"),
+        ("Núñez, José", ("Nu\u0301n\u0303ez, Jose\u0301",), "Núñez, José"),
     ),
     ids=(
         "whitespace",
@@ -166,6 +168,8 @@ def test_hardcover_payload_author_names_arrive_in_display_order(names, local, ex
         "organisation_llc",
         "joined_names",
         "exact_package_match",
+        "package_match_from_separate_accents",
+        "package_match_to_separate_accents",
     ),
 )
 def test_an_author_name_is_reordered_only_when_marked_inverted(value, local, expected):

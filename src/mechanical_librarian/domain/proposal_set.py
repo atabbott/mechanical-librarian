@@ -120,6 +120,7 @@ from mechanical_librarian.domain.metadata_report import (
     recording_corroboration,
     recording_variant_conflict,
     report_work_identity_context,
+    searched_name,
     target_work_identity_context,
     work_discovery_lane_payloads,
 )
@@ -133,6 +134,7 @@ from mechanical_librarian.domain.work_identity import (
     comparison_author,
     direct_work_title_election_matches,
     initials_folded_name,
+    other_language_position,
     series_label_name,
     series_label_segment,
     work_title_election_matches,
@@ -4626,9 +4628,7 @@ def _target_stored_authors(report: MetadataReport) -> tuple[str, ...]:
         if field.destination is TargetDestination.AUTHORS:
             if field.state is TargetFieldState.VALUE and type(field.value) is tuple:
                 return tuple(
-                    comparison_author(value)
-                    for value in field.value
-                    if type(value) is str
+                    searched_name(value) for value in field.value if type(value) is str
                 )
             return ()
     return ()
@@ -4651,12 +4651,12 @@ class LevelIdentityInputs:
     """The target and record a wider level compares (#1355, S5).
 
     The target is the report's stored title and AUTHORS in one Unicode form
-    and spacing (#2670), never a query spelling. The record is its single valid work title (``None`` unless it
-    states exactly one) and its valid work author creators in raw order,
-    each once; on an audiobook, a translator its source listed among the
-    authors is one of them, as listed (#1878). The level seam reads exactly
-    these, so an offline replay reads the same inputs through this one
-    function.
+    and spacing (#2670), never a query spelling. The record is its single
+    valid work title (``None`` unless it states exactly one) and its valid
+    work author creators in raw order, each once; on an audiobook, a
+    translator its source listed among the authors is one of them, as listed
+    (#1878). The level seam reads exactly these, so an offline replay reads
+    the same inputs through this one function.
     """
 
     target_title: str | None
@@ -5238,9 +5238,9 @@ def provider_candidate_represents_target_series_work(
             and all(family == lane.matched_family for family in families)
             and provider_candidate_series_identity_matches(
                 source,
-                title.value,
+                report.target.work_title,
                 tuple(
-                    comparison_author(value)
+                    searched_name(value)
                     for value in cast("tuple[str, ...]", authors.value)
                 ),
             )
@@ -6920,7 +6920,8 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
 
     It does when it, its enclosure-free form, an enclosure's content or any one
     part between separators and enclosures reads as a label by the closed
-    series grammar or names a case series less any trailing position, or when
+    series grammar or ends in another language's position
+    (`other_language_position`) or names a case series less any trailing position, or when
     its words hold a case series name's words as one contiguous run. `seen`
     holds one call's verdict per part, so a part repeated across many removed
     texts of a crafted title is read once.
@@ -6935,6 +6936,7 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
         if part not in seen:
             seen[part] = bool(part.strip()) and (
                 series_label_segment(part)
+                or other_language_position(part)
                 or (
                     bool(keys)
                     and _part_key(
