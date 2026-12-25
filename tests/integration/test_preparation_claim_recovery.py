@@ -27,6 +27,10 @@ from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
+from mechanical_librarian.domain.preparation_presentation import (
+    PreparationRunState,
+    PreparationTrigger,
+)
 from tests.support.review_cases import _report
 
 _PRODUCER = "f" * 64
@@ -2300,3 +2304,177 @@ def test_start_carries_on_with_an_addition_deferred_after_the_last_work(
         assert not supervisor.recovery_required
     finally:
         supervisor.stop()
+
+
+def _remove_paused_addition(
+    path: Path,
+    *,
+    on_screen: bool,
+    failed_book: bool,
+    additions: tuple[str, ...],
+    removed_at: int = 60,
+) -> None:
+    """Add libraries in Settings while paused, then remove the first of them."""
+    repository = open_repository(path)
+    try:
+        repository._connection.execute(
+            "INSERT INTO owner_settings VALUES(1,1,?)",
+            (_canonical_json(_owner_settings(1, "fiction").model_dump()),),
+        )
+        repository._connection.executemany(
+            "INSERT INTO owner_setting_secrets VALUES(?,?)",
+            (
+                ("connection.primary.key", "target-secret-1234"),
+                ("owner.password.verifier", "$argon2id$synthetic"),
+            ),
+        )
+        # A manual scan shows a run; a plain poll shows none.
+        repository.request_review_scan(
+            "primary",
+            "fiction",
+            "lib-1",
+            _PRODUCER,
+            1,
+            **({"trigger": PreparationTrigger.MANUAL_SCAN} if on_screen else {}),
+        )
+        discovery = repository.claim_review_pipeline_action(2)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery,
+            1,
+            "a" * 64,
+            (
+                CatalogueEntry(
+                    "primary",
+                    "fiction",
+                    "lib-1",
+                    "item-1",
+                    1,
+                    "Synthetic work",
+                    ("Example Author",),
+                    True,
+                    False,
+                    "singular-supported",
+                    _report().file.identity,
+                    "/item-1.epub",
+                    "epub",
+                    "books",
+                ),
+            ),
+            3,
+        )
+        extraction = repository.claim_review_pipeline_action(4)
+        assert extraction is not None
+        repository.set_review_pipeline_paused(True, 5)
+        store = repository.owner_settings_store()
+        store.write(_owner_settings(2, "fiction", *additions), 1, (), accepted_at=50)
+        assert repository.deferred_library_additions() == tuple(
+            ("primary", name) for name in sorted(additions)
+        )
+        if failed_book:
+            # The claimed book fails for good, and the next claim closes the
+            # fiction scan while the additions still wait.
+            repository.fail_review_pipeline_action(extraction, "failed", False, 55)
+            assert repository.claim_review_pipeline_action(56) is None
+            assert repository._connection.execute(
+                "SELECT state FROM review_preparation_scans"
+            ).fetchone() == ("completed",)
+        store.write(
+            _owner_settings(3, "fiction", *additions[1:]),
+            2,
+            (),
+            accepted_at=removed_at,
+        )
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize("failed_book", (False, True), ids=("working", "failed_book"))
+@pytest.mark.parametrize(
+    "additions",
+    (("nonfiction",), ("nonfiction", "other")),
+    ids=("only_addition", "one_of_two"),
+)
+@pytest.mark.parametrize("on_screen", (False, True), ids=("no_run", "run_on_screen"))
+def test_removing_a_paused_addition_in_settings_leaves_a_store_that_opens(
+    tmp_path: Path,
+    on_screen: bool,
+    additions: tuple[str, ...],
+    failed_book: bool,
+) -> None:
+    """#2502: Settings removes a library added in the same pause, and it opens.
+
+    The owner pauses preparation, adds one library or two in Settings, and
+    removes the first again while still paused, after the run's last scanned
+    library finished or while it still works. The removal shows the run
+    without that library: with no other addition and no run before the
+    pause, nothing is shown; another addition keeps the run waiting; and a
+    run whose every library finished shows that it finished, with the book
+    that failed. The database opens again after the removal. Negative
+    control: with the removal leaving the run's state as it was, a run on
+    screen whose library finished during the pause stays waiting with only
+    finished libraries, and reopening the database fails.
+    """
+    path = tmp_path / "application.sqlite3"
+    _remove_paused_addition(
+        path, on_screen=on_screen, failed_book=failed_book, additions=additions
+    )
+
+    reopened = open_repository(path, create=False)
+    try:
+        assert reopened.review_pipeline_paused()
+        assert reopened.deferred_library_additions() == tuple(
+            ("primary", name) for name in additions[1:]
+        )
+        current = reopened.preparation_presentation(60)
+        if not on_screen and len(additions) == 1:
+            assert current is None
+            assert reopened._connection.execute(
+                "SELECT COUNT(*) FROM review_preparation_presentation"
+            ).fetchone() == (0,)
+            return
+        assert current is not None
+        if on_screen and failed_book and len(additions) == 1:
+            assert current.state is PreparationRunState.COMPLETED_WITH_FAILURES
+            assert current.completed_at == current.updated_at == 60
+            assert current.passage.failed == 1
+        else:
+            assert current.state is PreparationRunState.BLOCKED
+            assert current.completed_at is None
+        assert [item.trigger for item in current.triggers] == [
+            *((PreparationTrigger.MANUAL_SCAN,) if on_screen else ()),
+            PreparationTrigger.LIBRARY_ADDED,
+        ]
+    finally:
+        reopened.close()
+
+
+def test_removing_a_paused_addition_with_the_clock_behind_leaves_a_store_that_opens(
+    tmp_path: Path,
+) -> None:
+    """#2502: a removal stamped before the run's latest time keeps that time.
+
+    The run's library finished at 56 while the addition waited; the owner
+    then removes the addition from a clock that reads 52. The run shows that
+    it finished at its own latest time, never before a row it shows, and the
+    database opens again. Negative control: with the removal refreshing the
+    run at the clock's time, the run's latest time falls before its finished
+    library's and reopening the database fails.
+    """
+    path = tmp_path / "application.sqlite3"
+    _remove_paused_addition(
+        path,
+        on_screen=True,
+        failed_book=True,
+        additions=("nonfiction",),
+        removed_at=52,
+    )
+
+    reopened = open_repository(path, create=False)
+    try:
+        current = reopened.preparation_presentation(60)
+        assert current is not None
+        assert current.state is PreparationRunState.COMPLETED_WITH_FAILURES
+        assert current.completed_at == current.updated_at == 56
+    finally:
+        reopened.close()
