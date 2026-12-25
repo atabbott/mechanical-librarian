@@ -1694,6 +1694,28 @@ def test_cover_authority_pair_refuses_policy_change_during_external_identity_cap
     assert before[0] != after[0] and before[1] != after[1]
 
 
+def test_cover_authority_holds_when_a_save_republishes_the_same_policy() -> None:
+    """A read under way outlives a save that leaves the cover policy alone (#2627)."""
+    armed = False
+
+    def identity():
+        if armed:
+            service._policy = CoverPolicy(True, False, False)
+        return None
+
+    service = CoverConsiderationService(
+        cast("CoverConsiderationStore", object()),
+        read_preview=lambda *_: b"",
+        read_preview_digest=lambda _: b"",
+        clock=lambda: 0,
+        policy=CoverPolicy(True, False, False),
+        reviewer_identity=identity,
+    )
+    before = service.current_authority()
+    armed = True
+    assert service.current_authority() == before
+
+
 def test_taste_switching_is_stored_closed_and_applied_live() -> None:
     """#1372 PR 5 K3: Suggest only by default; Automatic round-trips."""
     store = _store()
