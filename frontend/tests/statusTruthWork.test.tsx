@@ -123,6 +123,7 @@ describe('Automatic handling: "Automatic stays off for this field until you choo
     render(
       <AutomaticHandlingPanel
         handling={handling}
+        reviewCaseId="case-1"
         selected={{
           ...base,
           manualHold: true,
