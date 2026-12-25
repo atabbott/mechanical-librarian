@@ -13490,7 +13490,8 @@
           "posture": {
             "enum": [
               "review",
-              "preview"
+              "preview",
+              "automatic"
             ],
             "title": "Posture",
             "type": "string"

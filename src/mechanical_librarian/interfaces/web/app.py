@@ -3794,7 +3794,7 @@ class _PreviewLeaveResponse(_ClosedModel):
     can_confirm: Literal[False]
     confirmation_required: Literal[True]
     libraries: list[_PreviewLeaveImpact]
-    posture: Literal["review", "preview"]
+    posture: Literal["review", "preview", "automatic"]
     requested_posture: Literal["qualified_decision_only_unavailable"]
     schema_version: Literal["preview-posture-leave-preview-v1"]
 
