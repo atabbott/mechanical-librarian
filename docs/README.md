@@ -36,6 +36,7 @@ How the pipeline prepares each work, stage by stage:
 - [Roadmap](product/roadmap.md)
 - [Review experience](product/review-experience.md) and its pages:
   - [Duplicates](product/duplicates.md)
+  - [Names](product/names.md)
   - [Find this book](product/find-this-book.md)
   - [First review](product/first-review.md) guide
   - [Library progress](product/library-progress.md)
@@ -78,12 +79,14 @@ How the pipeline prepares each work, stage by stage:
 - [Work management](development/work-management.md)
 - [Delivery and merging](development/slice-delivery.md)
 - [Release engineering](development/release-engineering.md)
+- [Soak: simulated weeks of unattended running](development/soak.md)
 - [Contributor workbench](development/contributor-workbench.md) and the
   maintainer runbooks:
   - [Cold-start report](operations/cold-start-report.md)
   - [Cover observation smoke](operations/cover-observation-smoke.md)
   - [Ebook evidence batches](operations/ebook-evidence-batches.md)
   - [Hardcover series sample](operations/hardcover-series-sample.md)
+  - [LibraForge benchmark](operations/libraforge-benchmark.md)
   - [Match-dropout measurement](operations/match-dropout-measurement.md)
   - [Model qualifier](operations/model-qualifier.md)
   - [Owner labels](operations/owner-labels.md)
@@ -91,6 +94,7 @@ How the pipeline prepares each work, stage by stage:
   - [Rebuild checks](operations/rebuild-checks.md)
   - [Recoverability qualification](development/recoverability-qualification.md)
   - [Reviewer cost measurement](development/reviewer-cost-measurement.md)
+  - [Settled-library report](operations/settled-library-report.md)
   - [Work-route measurement](operations/work-route-measurement.md)
 
 ## Research

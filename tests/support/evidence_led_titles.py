@@ -1,6 +1,7 @@
 """Synthetic title evidence through real retained discovery lanes."""
 
 import json
+from collections.abc import Mapping
 from typing import cast
 
 from mechanical_librarian.application.metadata_report import (
@@ -104,6 +105,7 @@ def isbn_title_report(
     variant_conflict: bool = False,
     subtitle: str | None = None,
     local_variant: str | None = None,
+    local_role: str | None = None,
     additional_variant: str | None = None,
     local_authors: tuple[str, ...] = ("Ada Author",),
     opening_authors: tuple[str, ...] = (),
@@ -113,6 +115,7 @@ def isbn_title_report(
     provider_languages: tuple[str | None, ...] = (),
     local_language: str | None = None,
     title_state: FieldState = FieldState.VALID,
+    lane_statuses: Mapping[tuple[str, int], ProviderStatus] | None = None,
 ) -> MetadataReport:
     local = [
         consensus_local_title(current),
@@ -152,15 +155,16 @@ def isbn_title_report(
             )
         )
     if local_variant is not None:
-        assert role in {"translator", "adapter", "abridger"}
+        variant_role = local_role or role
+        assert variant_role in {"translator", "adapter", "abridger"}
         local.append(
             LocalClaim.create(
                 kind=ClaimKind.CREATOR,
                 observed=local_variant,
                 canonical=local_variant,
-                excerpt=f"{role}: {local_variant}",
+                excerpt=f"{variant_role}: {local_variant}",
                 scope=ClaimScope.WORK,
-                role=role,
+                role=variant_role,
                 basis="opening_matter",
                 applicability="not_applicable",
                 checksum="not_applicable",
@@ -225,6 +229,10 @@ def isbn_title_report(
         lanes = []
         for n, lane in enumerate(plan.lanes):
             if lane.kind is not ProviderQueryKind.ISBN:
+                continue
+            if lane_statuses and (name, n) in lane_statuses:
+                # This source's lane for this ISBN ended with no record.
+                lanes.append(ProviderLaneResult(lane, lane_statuses[name, n]))
                 continue
             identity = f"{name}-edition-{n}"
             claims = (

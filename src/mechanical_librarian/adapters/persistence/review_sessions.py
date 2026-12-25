@@ -113,7 +113,8 @@ class SQLiteReviewSessionRepository:
                     raise MetadataReportError(
                         "review session database is unavailable or incompatible"
                     )
-                _validate_delete_mode_header(descriptor)
+                if not _left_empty(information):
+                    _validate_delete_mode_header(descriptor)
             else:
                 descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
                 information = os.fstat(descriptor)
@@ -138,15 +139,24 @@ class SQLiteReviewSessionRepository:
                 raise MetadataReportError(
                     "review session database is unavailable or incompatible"
                 )
-            connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA synchronous=EXTRA")
             connection.execute("PRAGMA busy_timeout=5000")
-            if created_identity is not None:
+            if created_identity is None:
+                # The first read applies the journal of a creation stopped as
+                # it committed, which leaves the file empty again.
+                connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            if created_identity is not None or _left_empty(os.fstat(descriptor)):
                 connection.execute("BEGIN IMMEDIATE")
                 try:
-                    connection.execute(_REVIEW_SESSIONS_SQL)
-                    connection.execute(_REVIEW_LOGIN_FAILURES_SQL)
+                    # An empty file another open has filled since is left to
+                    # the schema check below.
+                    if connection.execute(
+                        "SELECT count(*) FROM sqlite_master"
+                    ).fetchone() == (0,):
+                        connection.execute(_REVIEW_SESSIONS_SQL)
+                        connection.execute(_REVIEW_LOGIN_FAILURES_SQL)
                     connection.execute("COMMIT")
-                except sqlite3.Error:
+                except BaseException:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
                     raise
@@ -158,7 +168,9 @@ class SQLiteReviewSessionRepository:
             if created_identity is not None:
                 _unlink_created(path, created_identity)
             raise
-        except (OSError, sqlite3.Error) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
+        except (OSError, sqlite3.Error, UnicodeError) as error:
             if connection is not None:
                 connection.close()
             if created_identity is not None:
@@ -213,12 +225,12 @@ class SQLiteReviewSessionRepository:
                     )
                 self._connection.execute("COMMIT")
                 return permitted
-            except MetadataReportError:
-                self._rollback()
-                raise
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review login is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def create_review_session(
         self,
@@ -245,6 +257,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def authenticate_review_session(
         self, session_digest: str, now: int
@@ -287,12 +302,12 @@ class SQLiteReviewSessionRepository:
                     raise MetadataReportError("review session is unavailable")
                 self._connection.execute("COMMIT")
                 return "rotated"
-            except MetadataReportError:
-                self._rollback()
-                raise
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def revoke_review_session(
         self, session_digest: str, csrf_digest: str, now: int
@@ -316,6 +331,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def end_review_sessions_except(self, session_digest: str) -> int:
         """Delete every session but ``session_digest``, and every failed attempt.
@@ -338,6 +356,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def end_other_review_sessions(
         self, session_digest: str, csrf_digest: str, now: int
@@ -373,6 +394,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def _rollback(self) -> None:
         if self._connection.in_transaction:
@@ -389,6 +413,13 @@ def other_schema(connection: sqlite3.Connection) -> bool:
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()
     return tuple(tuple(value) for value in objects) != _EXPECTED_OBJECTS
+
+
+def _left_empty(information: os.stat_result) -> bool:
+    """Whether the file is what a start stopped before the creation's commit
+    leaves: no bytes, at the mode this opener creates it with. It is made as
+    if absent, as an empty kept-answer store is (#2244)."""
+    return information.st_size == 0 and stat.S_IMODE(information.st_mode) == 0o600
 
 
 def _validate_session_schema(connection: sqlite3.Connection) -> None:

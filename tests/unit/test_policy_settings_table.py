@@ -1,0 +1,195 @@
+"""Policy settings in combination, on made-up books.
+
+Twenty-seven policies hold every pair of settings two fields can have. Each is
+applied to each book, and the decisions are checked against three promises of
+the policy page: Automatic acts only on a field set to Automatic, one field's
+setting changes nothing about another field (title, subtitle and series are
+decided together), and Preview names what Automatic decides.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from itertools import product
+from random import Random
+
+import pytest
+
+from mechanical_librarian.application.metadata_policy import (
+    PolicyFieldComparison,
+    preview_policy,
+)
+from mechanical_librarian.domain.cover_qualification_policy import (
+    cover_aware_qualified_policy_options,
+)
+from mechanical_librarian.domain.metadata_policy import (
+    OPTION_CATALOGUE,
+    MetadataPolicyProfile,
+)
+from tests.support.decision_books import (
+    Book,
+    FieldDecision,
+    decide,
+    generated_book,
+    policy_profile,
+)
+from tests.support.policy_preview import _Capture
+
+# Adult content has one setting.
+FIELDS = tuple(field for field in OPTION_CATALOGUE if field != "explicit")
+SETTINGS = ("automatic", "ask", "ignore")
+# The policy field that governs each library field.
+GOVERNED_BY = {
+    "title": "title_layout",
+    "subtitle": "subtitle",
+    "authors": "contributor_names",
+    "narrators": "contributor_names",
+    "publishedDate": "date_precision",
+    "publisher": "publisher_preference",
+    "language": "language_rendering",
+    "series": "series",
+    "genres": "genres",
+    "tags": "tags",
+    "description": "description_fill",
+    "isbn": "isbn_form",
+    "asin": "asin",
+}
+IGNORED_SUBTITLE = {"ignore", "manual", "unsupported"}
+LISTS = {"series", "genres", "tags"}
+# Decided together: a title that drops its series label asks unless the series is
+# kept or filled, or a subtitle split keeps the label.
+JOINED = {"title": "title_layout", "subtitle": "subtitle", "series": "series"}
+# Between them Automatic writes each field on at least one medium.
+BOOKS = tuple(
+    pytest.param(media, seed, id=f"{media}-{seed}")
+    for media, seeds in (("audiobook", (1, 5, 21, 27)), ("ebook", (0, 1, 5, 8)))
+    for seed in seeds
+)
+
+
+def _rows() -> tuple[tuple[str, ...], ...]:
+    """Twenty-seven rows of settings holding all nine pairs for any two fields.
+
+    Each field is a direction in three-dimensional space over the integers
+    modulo three, and each row a point. No two directions are multiples of one
+    another, so any two fields take every pair of settings in three rows.
+    """
+    directions = [
+        line
+        for line in product(range(3), repeat=3)
+        if any(line) and next(filter(None, line)) == 1
+    ]
+    return tuple(
+        tuple(
+            SETTINGS[sum(a * b for a, b in zip(line, point, strict=True)) % 3]
+            for line in directions[: len(FIELDS)]
+        )
+        for point in product(range(3), repeat=3)
+    )
+
+
+def _policies(book: Book, seed: int) -> tuple[Book, ...]:
+    """The book under each row, with one option the page offers per setting."""
+    draw = Random(seed)
+    offered = cover_aware_qualified_policy_options()
+    options = {
+        (field, setting): draw.choice(
+            [
+                option
+                for option in OPTION_CATALOGUE[field]
+                if setting != "automatic" or f"{field}:{option}" in offered
+            ]
+        )
+        for field, setting in product(FIELDS, SETTINGS)
+    }
+    return tuple(
+        replace(
+            book,
+            options=tuple(
+                (field, options[field, setting])
+                for field, setting in zip(FIELDS, row, strict=True)
+            ),
+            destinations=tuple(zip(FIELDS, row, strict=True)),
+        )
+        for row in _rows()
+    )
+
+
+def _same(value: object) -> str:
+    return json.dumps(value, sort_keys=True, default=list)
+
+
+def _previewed_write(row: PolicyFieldComparison) -> str | None:
+    """The value Preview says Automatic writes to the row's field."""
+    side = row.draft
+    value = _same(side.desired_value)
+    writes = side.outcome == "projected" and row.draft_destination == "automatic"
+    return value if writes and value != _same(side.current_value) else None
+
+
+def test_every_pair_of_settings_is_in_the_table() -> None:
+    rows = _rows()
+
+    assert len(FIELDS) == 13
+    for left in range(len(FIELDS)):
+        for right in range(left):
+            assert len({(row[left], row[right]) for row in rows}) == 9
+
+
+@pytest.mark.parametrize(("media", "seed"), BOOKS)
+def test_settings_in_combination_keep_the_policy_page_promises(
+    media: str, seed: int
+) -> None:
+    ignored = tuple((field, "ignore") for field in FIELDS)
+    decided: dict[tuple[str, ...], FieldDecision] = {}
+    written = set()
+    for book in _policies(generated_book(seed, media), seed):
+        settings = dict(book.destinations)
+        outcome = decide(book)
+        profile = policy_profile(book)
+        active = MetadataPolicyProfile.create(
+            "Ignored",
+            dict(profile.options),
+            {**dict(profile.destinations), **dict(ignored)},
+        )
+        (library,) = preview_policy(
+            profile,
+            (outcome.report.target.library,),
+            {},
+            _Capture((outcome.report,), active),
+        ).libraries
+        previewed = {
+            row.destination: _previewed_write(row)
+            for row in library.comparisons[0].fields
+        }
+        for name, field in GOVERNED_BY.items():
+            decision = outcome.fields.get(name)
+            if decision is None:
+                assert previewed.get(name) is None, name
+                continue
+            if decision.writes:
+                written.add(name)
+            # Automatic acts only on a field set to Automatic. A subtitle set to
+            # Ignore can still be asked about (#2729), but is never decided.
+            assert not decision.writes or settings[field] == "automatic", name
+            if settings[field] == "ignore":
+                left = {"ignore"} if name != "subtitle" else IGNORED_SUBTITLE
+                assert decision.disposition in left, name
+            # Preview names what Automatic decides. A list is written joined to
+            # the members the library holds, so its value is not compared.
+            preview = previewed.get(name)
+            if name in LISTS:
+                assert not decision.writes or preview is not None, name
+                assert preview is None or (
+                    decision.destination == "automatic"
+                    and decision.disposition == "candidate"
+                ), name
+            else:
+                value = _same(decision.value) if decision.writes else None
+                assert preview == value, name
+            # Another field's setting changes nothing about this one.
+            beside = JOINED.values() if name in JOINED else (field,)
+            own = (name, *(settings[other] for other in beside))
+            assert decided.setdefault(own, decision) == decision, own
+    assert written

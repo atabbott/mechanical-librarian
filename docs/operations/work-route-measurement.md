@@ -40,8 +40,9 @@ no review.
 `populations` counts current audiobooks and, for each provider, three groups:
 
 - `recording`: the recording is admitted (by an audiobook source's running
-  time or, through Hardcover's audio editions, by its chapters), and the
-  provider has an exact match for the book. Series and dates are compared here.
+  time, through Hardcover's audio editions by its chapters, or by your own
+  recording link whose running time you confirmed), and the provider has an
+  exact match for the book. Series and dates are compared here.
 - `unmatched`: no recording admitted, with an exact match. `unmatched_fill`
   counts, per field, the empty fields the work route offers that provider's
   value for: what a grant would fill.

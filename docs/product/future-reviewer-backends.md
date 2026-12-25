@@ -65,13 +65,18 @@ A change of endpoint, provider, model, free or paid status, or privacy policy
 is a configuration change you make, and the audit record shows it. A backend
 never changes any of these by itself.
 
-Qualification never carries over. A change to the identity a backend reports,
-or to anything material in its configuration, starts a new evaluation. That
-identity is the model, endpoint and model provider that answered, plus the
-server version for a model server. Shadow review records a backend's answers
-without using them. In manual review, you decide. Only one exact combination
-of backend, model, provider, route, prompt, schema and policy can qualify for
-more than that. A vendor, or free models in general, never qualify.
+A pass belongs to a model family: one publisher's model line at one size,
+such as Qwen3-VL 8B Instruct. A later release of that line at that size keeps
+the pass. Another size or another line is another family. A different
+quantisation (compression format) of the same model is another family, and a
+new release of the model server keeps the pass. Any other change to the
+identity a backend reports, or to anything material in its configuration,
+starts a new evaluation. That identity is the model, endpoint and model
+provider that answered, plus the server version for a model server. Shadow
+review records a backend's answers without using them. In manual review, you
+decide. Only one exact combination of backend, model family, provider, route,
+prompt, schema and policy can qualify for more than that. A vendor, or free
+models in general, never qualify.
 
 Mechanical Librarian checks every answer itself, whatever the provider claims.
 It rejects unknown fields, trailing content, partial or duplicate decisions,

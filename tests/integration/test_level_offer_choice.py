@@ -20,7 +20,7 @@ from mechanical_librarian.domain.human_decision import (
     decision_actions,
     offer_digest,
 )
-from tests.unit.test_level_offer_binding import (
+from tests.support.level_offers import (
     SYNOPSIS,
     counts,
     field_of,

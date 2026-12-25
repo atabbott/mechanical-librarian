@@ -154,10 +154,10 @@ export function CoverComparison({
       ) : null}
       <header>
         <Title id={`covers-book-${work.review_case_id}`} ref={heading} tabIndex={-1}>
-          {work.title}
+          <bdi>{work.title}</bdi>
         </Title>
         <p>
-          {byline(work)}
+          <bdi>{byline(work)}</bdi>
           {count ? ` · ${count === 1 ? '1 cover' : `${String(count)} covers`}` : ''}
         </p>
         {calibration ? null : (

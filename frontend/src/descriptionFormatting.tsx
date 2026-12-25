@@ -482,7 +482,10 @@ export function FormattedDescription(props: FormattedProps) {
   const { limit, className } = props
   const shown = limit !== undefined && textLength(nodes) > limit
   return (
-    <div className={className ? `description-formatted ${className}` : 'description-formatted'}>
+    <div
+      className={className ? `description-formatted ${className}` : 'description-formatted'}
+      dir="auto"
+    >
       {render(shown ? withEllipsis(cutTo(nodes, limit)) : nodes)}
     </div>
   )

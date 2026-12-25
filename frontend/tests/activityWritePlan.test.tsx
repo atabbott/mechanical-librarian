@@ -78,12 +78,12 @@ describe('WritePlanField: one library and field of the plan (#1336)', () => {
     expect(within(automatic).getByText('1 change')).toBeVisible()
     // A row: the title in bold, its authors, current beside new, and why.
     const [first, second] = within(mine).getAllByRole('listitem') as [HTMLElement, HTMLElement]
-    expect(within(first).getByText('Real Tigers').tagName).toBe('STRONG')
+    expect(within(first).getByText('Real Tigers').closest('strong')).not.toBeNull()
     expect(within(first).getByText('Mick Herron')).toBeVisible()
     expect(within(first).getByText('Current').tagName).toBe('DT')
-    expect(within(first).getByText('Old title').tagName).toBe('DD')
+    expect(within(first).getByText('Old title').closest('dd')).not.toBeNull()
     expect(within(first).getByText('New').tagName).toBe('DT')
-    expect(within(first).getByText('New title').tagName).toBe('DD')
+    expect(within(first).getByText('New title').closest('dd')).not.toBeNull()
     expect(within(first).getByText('You chose this value · Hardcover, Open Library')).toBeVisible()
     // No sources: the reason stands alone, with no separator and no labels.
     expect(within(second).getByText('You chose this value')).toBeVisible()
@@ -207,13 +207,13 @@ describe('ActivityWritePlan: the lead and the two files (#1336)', () => {
     const { rerender } = render(<ActivityWritePlan plan={plan(1, [])} />)
     expect(
       screen.getByText(
-        '1 change is prepared so far. Permission also covers changes prepared after you allow writes.',
+        '1 change is prepared so far. Permission also covers changes prepared after you give it.',
       ),
     ).toBeVisible()
     rerender(<ActivityWritePlan plan={plan(1_234, [])} />)
     expect(
       screen.getByText(
-        '1,234 changes are prepared so far. Permission also covers changes prepared after you allow writes.',
+        '1,234 changes are prepared so far. Permission also covers changes prepared after you give it.',
       ),
     ).toBeVisible()
     expect(screen.queryByText(/The file lists the first/)).toBeNull()

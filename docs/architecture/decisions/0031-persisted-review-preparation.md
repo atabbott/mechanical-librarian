@@ -5,6 +5,8 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: ADR-0032 for the polling deferral and complete-baseline catalogue publication boundary
+- Amended by: [ADR-0105](0105-going-back-after-a-write.md) (accepted
+  2026-12-07: the unchanged-work branch)
 
 ## Context
 
@@ -164,12 +166,16 @@ of the work once its 30 days have passed
 
 ## Amendment: a re-preparation that identifies nothing retires the case (#1953)
 
+- Status: accepted (accepted by the owner on 2026-12-24) (built in #1965)
+
 When a requested refresh, a changed file or a recovery reset completes a work
 as evidence only, preparation retires the work's case in the same transaction,
 as an absence retirement does: a `retired` transition by
 `review-preparation-v1` with reason `unidentified`, from the case, keeping the
 lineage's proposal set and report. Every write still waiting on a case closes
-with it ([ADR-0039](0039-continuous-guarded-application.md), #1658). A
+with it ([ADR-0039](0039-continuous-guarded-application.md), #1658), except
+one that may already have reached Audiobookshelf, which is read back and
+never sent again (#2566). A
 scheduled search that identifies nothing still keeps the case
 ([ADR-0102](0102-search-every-finished-book-again.md)). Because preparation
 retired it, a later preparation that identifies the book again admits its case

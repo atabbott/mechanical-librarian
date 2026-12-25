@@ -31,6 +31,8 @@ SETUP_COMMANDS = frozenset(
         'print("version=" + version("playwright"))\' >> "$GITHUB_OUTPUT"',
         # Fetches the payload that the next command is what actually verifies.
         "uv run playwright install chromium",
+        # Fetches the engines `other-engines` runs, with the libraries they need.
+        "uv run playwright install --with-deps firefox webkit",
         # Installs the manifest-pinned package manager before frontend checks.
         "npm install --global --ignore-scripts --no-audit --no-fund "
         '"npm@$(node -p \'require("./frontend/package.json").engines.npm\')"',
@@ -118,7 +120,7 @@ def test_qualifies_pull_request_heads_and_merged_main() -> None:
 
 def test_every_exact_revision_reference_resolves_for_both_events() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert workflow.count(f"ref: {EXACT_SHA}") == 9
+    assert workflow.count(f"ref: {EXACT_SHA}") == 10
     assert f'--source-sha "{EXACT_SHA}"' in workflow
     # An unguarded head reference is null on a push to `main`.
     assert "${{ github.event.pull_request.head.sha }}" not in workflow
@@ -213,7 +215,7 @@ def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None
     assert "  container-image:\n" in workflow
     assert "  dependency-audit:\n" in workflow
     assert "  dependency-review:\n" in workflow
-    assert workflow.count("runs-on: ubuntu-26.04") == 11
+    assert workflow.count("runs-on: ubuntu-26.04") == 12
     assert (
         "  fast-source:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 25\n"
     ) in workflow
@@ -225,7 +227,7 @@ def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None
     assert (
         "  container-image:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 15\n"
     ) in workflow
-    assert workflow.count("timeout-minutes: 15") == 2
+    assert workflow.count("timeout-minutes: 15") == 3
     # The lifecycle qualifier builds every image stage without a layer cache.
     assert (
         "  container-lifecycle:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 20\n"
@@ -531,7 +533,7 @@ def test_plan_assertions_run_on_the_images_own_sqlite() -> None:
         '\\([0-9.]*\\)-.*/\\1/p\' "$RUNNER_TEMP/shipped-sqlite/dpkg-status")"',
         "test \"$(uv run python -c 'import sqlite3; print(sqlite3.sqlite_version)')\" "
         '= "${version:?}"',
-        "uv run python scripts/run_test_tier.py shipped-sqlite",
+        "uv run python scripts/run_test_tier.py shipped-sqlite --workers 2",
     )
 
 
@@ -568,7 +570,7 @@ def test_only_a_push_to_main_writes_the_actions_caches() -> None:
 
     # setup-uv keeps restoring on every event and saves only on a push.
     uv = [body for _, body in steps if "uses: astral-sh/setup-uv@" in body]
-    assert len(uv) == 8
+    assert len(uv) == 9
     for body in uv:
         assert "enable-cache: true\n" in body
         assert f"save-cache: ${{{{ {PUSH_ONLY} }}}}\n" in body
@@ -576,7 +578,7 @@ def test_only_a_push_to_main_writes_the_actions_caches() -> None:
     # setup-node has no restore-only mode: its post step saves whenever the
     # restored key missed. A pull request therefore runs without the cache.
     node = [body for _, body in steps if "uses: actions/setup-node@" in body]
-    assert len(node) == 7
+    assert len(node) == 8
     for body in node:
         assert f"cache: ${{{{ {PUSH_ONLY} && 'npm' || '' }}}}\n" in body
     assert "cache: npm" not in workflow
@@ -608,10 +610,22 @@ def test_the_browser_install_neither_stalls_silently_nor_skips_the_launch() -> N
     any kind fails fast rather than eating the tier, and a launch, so a runner
     image that stops supplying one of Chromium's shared libraries fails in a
     step of its own instead of reading as a browser-tier regression.
+
+    `other-engines` alone may use the flag: WebKit needs libraries the image
+    does not ship, its install is bounded too, and no required check waits.
     """
 
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "playwright install --with-deps" not in workflow
+    before, other_engines = workflow.split("\n  other-engines:\n")
+    other_engines, after = other_engines.split("\n  container-image:\n")
+    assert "playwright install --with-deps" not in before + after
+    (bounded,) = [
+        body
+        for _, body in workflow_steps(workflow)
+        if "playwright install --with-deps" in body
+    ]
+    assert bounded in other_engines
+    assert "timeout-minutes: 6\n" in bounded
     install = [
         body
         for name, body in workflow_steps(workflow)
@@ -634,7 +648,7 @@ def test_every_action_is_sha_pinned_without_persisted_credentials() -> None:
         for line in workflow.splitlines()
         if line.strip().startswith("uses:")
     ]
-    assert len(uses) == 37
+    assert len(uses) == 41
     # The references are read out of the workflow at run time, so they cannot
     # become parameters without making the collected case count -- and the
     # cohort identity digest built from it -- move whenever the workflow gains

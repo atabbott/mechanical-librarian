@@ -34,6 +34,7 @@ class WorkDispatchRung(StrEnum):
 
 class WorkTitleTransformationFamily(StrEnum):
     LOCAL_AUDIOBOOK_UNABRIDGED = "local_audiobook_unabridged"
+    PROVIDER_AUDIOBOOK_UNABRIDGED = "provider_audiobook_unabridged"
     PROVIDER_ASSOCIATED_SERIES_SUFFIX = "provider_associated_series_suffix"
     FILENAME_UNDERSCORES = "filename_underscores"
     FILENAME_AUTHOR_TITLE_PREFIX = "filename_author_title_prefix"
@@ -167,6 +168,12 @@ class WorkTitleCompoundProduction:
 WORK_TITLE_TRANSFORMATION_RULES = (
     WorkTitleTransformationRule(
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        False,
+        False,
+        WorkDispatchRung.NORMALIZED,
+    ),
+    WorkTitleTransformationRule(
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         False,
         False,
         WorkDispatchRung.NORMALIZED,
@@ -444,6 +451,11 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
         True,
     ),
     WorkTitleCompoundProduction(
+        "provider_audiobook_unabridged",
+        (WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,),
+        True,
+    ),
+    WorkTitleCompoundProduction(
         "provider_associated_series_suffix",
         (WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,),
         True,
@@ -505,9 +517,21 @@ CORROBORATED_TITLE_APPLICATION = WorkTitleTransformationApplication(
 )
 
 
+# The one application an audiobook's iTunes listing records when its closing
+# " (Unabridged)" is ignored (ADR-0061 clause 9, #2640).
+PROVIDER_UNABRIDGED_APPLICATION = WorkTitleTransformationApplication(
+    WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
+    WorkTitleTransformationSide.PROVIDER,
+    WorkTitleTransformationField.TITLE,
+    None,
+)
+
+
 def _lineage_production(
     applications: tuple[WorkTitleTransformationApplication, ...],
 ) -> str | None:
+    if applications == (PROVIDER_UNABRIDGED_APPLICATION,):
+        return "provider_audiobook_unabridged"
     if (
         len(applications) == 1
         and applications[0].family
@@ -611,6 +635,13 @@ _INVERTED_SERIES = re.compile(
 _PAREN_SERIES_POSITION = re.compile(
     r"(?P<series>.+?)(?:[\t\n\r\f\v ]*,[\t\n\r\f\v ]*|[\t\n\r\f\v ]+)"
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?(?P<sequence>\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+# A parenthetical that gives one marked position in a named series, "(Saga, #3)".
+# The marker is required, because "(Saga Trilogy, 1979)" states a year (#2545).
+MARKED_SERIES_PARENTHETICAL = re.compile(
+    r"\((?P<series>[^()\d]*[^()\d\s,])(?:,\s?|\s)"
+    rf"(?:{_SERIES_WORD}|#)\s?\d+(?:\.\d+)?\s?\)",
     re.IGNORECASE,
 )
 # A leading position token: "3. Title", "Book 2: Title", "#4 - Title".  At
@@ -1013,6 +1044,15 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
     )
 
 
+def without_unabridged_suffix(title: str) -> str | None:
+    """A title without its one closing " (Unabridged)", or None without one."""
+    suffix = " (Unabridged)"
+    if not title.endswith(suffix) or title.count(suffix) != 1:
+        return None
+    bare = title[: -len(suffix)]
+    return bare if _comparison_text(bare) else None
+
+
 def admit_provider_work_identity(
     *,
     local_title: str,
@@ -1071,13 +1111,10 @@ def admit_provider_work_identity(
         and _closed_author_multiset_equal(local_authors, provider_authors)
     ):
         return WorkIdentityAdmission(True)
-    suffix = " (Unabridged)"
+    bare_title = without_unabridged_suffix(local_title) if audiobook else None
     if (
-        audiobook
-        and local_title.endswith(suffix)
-        and local_title.count(suffix) == 1
-        and _comparison_text(local_title[: -len(suffix)])
-        and _closed_equal(local_title[: -len(suffix)], provider_title)
+        bare_title is not None
+        and _closed_equal(bare_title, provider_title)
         and _closed_author_multiset_equal(local_authors, provider_authors)
         and all(
             not _closed_equal(author, other)
@@ -1550,6 +1587,28 @@ def comparison_author(value: str) -> str:
     return value if split is None else split[0]
 
 
+# The words a source puts after a name in its authors to say the name is the
+# translator, folded as `split_credit_suffix` folds them (#1878). Only words
+# seen in retained Audible and Audnexus responses are here; an illustrator,
+# introduction or foreword suffix stays part of an author.
+TRANSLATOR_CREDIT_SUFFIXES: Mapping[str, str] = MappingProxyType(
+    {
+        "translator": "translator",
+        "traducteur": "translator",
+        "übersetzer": "translator",
+        "tradução": "translator",
+    }
+)
+
+
+def listed_translator_name(value: object) -> str | None:
+    """Return the name an author credit lists as translator, or `None` (#1878)."""
+    if type(value) is not str:
+        return None
+    split = split_credit_suffix(value, TRANSLATOR_CREDIT_SUFFIXES)
+    return None if split is None else split[0]
+
+
 def work_dispatch_lineage_from_data(value: object) -> WorkDispatchLineage:
     if type(value) is not dict or set(value) != {
         "candidate_limit_narrowing_retry",
@@ -1929,10 +1988,10 @@ def _election_isbn_component(title: str) -> tuple[str, str] | None:
             else None
         )
     match = re.fullmatch(
-        r"(?P<title>.+?)[\\t\\n\\r\\f\\v ]+"
-        r"(?P<label>isbn(?:-1[03])?)[\\t\\n\\r\\f\\v ]*[:#-]?"
-        r"[\\t\\n\\r\\f\\v ]*(?P<value>[0-9Xx][0-9Xx -]{7,20})"
-        r"[\\t\\n\\r\\f\\v ]*",
+        r"(?P<title>.+?)[\t\n\r\f\v ]+"
+        r"(?P<label>isbn(?:-1[03])?)[\t\n\r\f\v ]*[:#-]?"
+        r"[\t\n\r\f\v ]*(?P<value>[0-9Xx][0-9Xx -]{7,20})"
+        r"[\t\n\r\f\v ]*",
         title,
         re.IGNORECASE,
     )
@@ -2020,6 +2079,14 @@ def _closed_author_multiset_equal(
         else:
             return False
     return not unmatched
+
+
+def closed_author_multiset_equal(
+    local_authors: tuple[str, ...], provider_authors: tuple[str, ...]
+) -> bool:
+    """Whether two author lists name the same authors, each matched once
+    through the closed lexical equality relation (ADR-0018)."""
+    return _closed_author_multiset_equal(local_authors, provider_authors)
 
 
 _MIDDLE_INITIAL = re.compile(r"([A-Za-z])\.?")
@@ -2129,8 +2196,8 @@ def _balanced_typographic_preserving_case(
     return None if stack else "".join(result)
 
 
-# A typographic apostrophe with a letter on each side: "Journey’s" (#1307).
-_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
+# A right single quotation mark before a letter: "Journey’s" (#1307).
+_APOSTROPHE_BEFORE_LETTER = re.compile(r"\u2019(?=[^\W\d_])")
 
 
 def fold_lone_apostrophes(value: str) -> str:
@@ -2138,9 +2205,18 @@ def fold_lone_apostrophes(value: str) -> str:
 
     ADR-0018 step 4 as amended by #1307: between letters the mark is an
     apostrophe, never a closing quotation mark, so it needs no partner. A mark
-    anywhere else still pairs, and a lone or reversed one still disagrees.
+    anywhere else still pairs, and a lone or reversed one still disagrees. The
+    letter before may be stored apart from its combining marks (#2543).
     """
-    return _LONE_APOSTROPHE.sub("'", value)
+
+    def fold(mark: re.Match[str]) -> str:
+        before = mark.start() - 1
+        while before >= 0 and unicodedata.category(value[before]).startswith("M"):
+            before -= 1
+        letter = value[before] if before >= 0 else ""
+        return "'" if letter.isalnum() and not letter.isdecimal() else mark[0]
+
+    return _APOSTROPHE_BEFORE_LETTER.sub(fold, value)
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:
@@ -2286,7 +2362,8 @@ def _ebook_series_decoration(
     A product that states its series must state this one, as the band path
     requires. A product that states none admits only a decoration that names
     no volume, part or collection and does not end in a number: "(Volume 2)",
-    "(Part Two)" and "(Box Set)" are another work than the bare title.
+    "(Part Two)" and "(Box Set)" are another work than the bare title, and so
+    are "(Band 2)", "(Tome 2)" and "(第2巻)" (#2562).
     """
     paren = _PAREN.search(_normalized_query_text(local_title))
     inside = "" if paren is None else _clean(paren.group(1))
@@ -2306,6 +2383,12 @@ def _ebook_series_decoration(
     tokens = _PUNCTUATION.sub(" ", name).casefold().split()
     return bool(tokens) and not (
         any(token in _EBOOK_PART_WORDS for token in tokens)
+        # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
+        or _BARE_OTHER_LANGUAGE_POSITION.fullmatch(inside) is not None
+        or (
+            position is not None
+            and name.rstrip(".").casefold() in OTHER_LANGUAGE_VOLUME_WORDS
+        )
         or (position is None and tokens[-1].isdigit())
         or (position is None and _ROMAN_NUMERAL.fullmatch(tokens[-1]) is not None)
         or (position is None and tokens[-1] in _NUMBER_WORDS)
@@ -2315,6 +2398,85 @@ def _ebook_series_decoration(
 _NUMBER_WORDS = frozenset(
     {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
 )
+# Volume words in other languages, casefolded (#2557, #2562). They only ever
+# refuse or ask: an ebook's bracketed "(Band 2)" is another work than the bare
+# title, as "(Volume 2)" is, and a title replacement that deletes "Band 3"
+# deletes a series label. English words stay in the closed grammar above.
+OTHER_LANGUAGE_VOLUME_WORDS = frozenset(
+    {
+        "band", "bd", "teil", "buch", "folge", "tome", "livre", "tomo", "libro",
+        "volumen", "livro", "deel", "boek", "del", "bind", "bok", "bog", "osa",
+        "kirja", "część", "cz", "tom", "księga", "книга", "кн", "том", "часть",
+        "ч", "kniha", "díl", "svazek", "knjiga", "svezak", "kötet", "könyv",
+        "kitap", "cilt", "cartea", "volumul", "βιβλίο", "τόμος", "ספר", "כרך",
+        "חלק", "كتاب", "الكتاب", "جزء", "الجزء", "مجلد", "المجلد",
+    }
+)  # fmt: skip
+_VOLUME_WORD = "|".join(
+    sorted((re.escape(word) for word in OTHER_LANGUAGE_VOLUME_WORDS), key=len)[::-1]
+)
+_VOLUME_NUMBER = r"(?:\d{1,3}(?:[.,]\d{1,2})?|[ivxlc]{1,7})"
+_CJK_COUNT = r"(?:\d{1,3}|[一二三四五六七八九十百〇零两]{1,4})"
+# A counted volume written the CJK way: "第3巻", "第三卷", "제3권", "3巻".
+_COUNTED_VOLUME = (
+    rf"(?:(?:第|제)[\t\n\r\f\v ]*{_CJK_COUNT}[\t\n\r\f\v ]*[巻卷部册冊集話话章篇권부편]"
+    rf"|{_CJK_COUNT}[\t\n\r\f\v ]*[巻卷册冊권])"
+)
+# A volume word ends where a letter would continue it, so "Dell", "Bindi" and
+# "Tomic" are never "del", "bind" and "tom" before a numeral.
+_WHOLE_VOLUME_WORD = rf"(?:{_VOLUME_WORD})(?![^\W\d_])"
+_WORD_POSITION = (
+    rf"(?:{_WHOLE_VOLUME_WORD}\.?[\t\n\r\f\v ]*#?[\t\n\r\f\v ]*{_VOLUME_NUMBER}"
+    rf"|\d{{1,3}}\.?[\t\n\r\f\v ]*{_WHOLE_VOLUME_WORD}\.?)"
+)
+_OTHER_LANGUAGE_POSITION = re.compile(
+    rf"(?:^|[\s,.;:#-]){_WORD_POSITION}[\t\n\r\f\v ]*$"
+    rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v ]*$",
+    re.IGNORECASE,
+)
+# A bracket holding a position alone: "Band 2", "Bd. 2", "2. kötet", "第2巻".
+_BARE_OTHER_LANGUAGE_POSITION = re.compile(
+    rf"[\t\n\r\f\v ]*(?:{_WORD_POSITION}|{_COUNTED_VOLUME})[\t\n\r\f\v ]*",
+    re.IGNORECASE,
+)
+
+
+def other_language_position(text: str) -> bool:
+    """Whether text ends in a series position written in another language:
+    a volume word and a number ("Band 3", "Tome IV", "3. kötet") or a counted
+    volume ("第3巻"). Only refusals and asks read it (#2557, #2562)."""
+    return (
+        _OTHER_LANGUAGE_POSITION.search(unicodedata.normalize("NFC", text.strip()))
+        is not None
+    )
+
+
+def band_stripped_series(
+    family: WorkTitleTransformationFamily, local_title: str
+) -> tuple[str, Decimal | None] | None:
+    """The series name and position a band title rung strips (#1260).
+
+    An inverted prefix always strips a position. A parenthetical strips one
+    only when it ends in a decimal number; otherwise it is a name alone. A
+    title the family does not decorate strips nothing. The review case names
+    the same series the band corroboration read (#1300).
+    """
+    title = _normalized_query_text(local_title)
+    match: re.Match[str] | None
+    if family is WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME:
+        paren = _PAREN.search(title)
+        inside = "" if paren is None else _clean(paren.group(1))
+        match = _PAREN_SERIES_POSITION.fullmatch(inside)
+        if match is None:
+            return (inside, None) if inside else None
+    elif family is WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX:
+        match = _INVERTED_SERIES.fullmatch(title)
+        if match is None:
+            return None
+    else:
+        return None
+    name = _clean(match.group("series"))
+    return (name, Decimal(match.group("sequence"))) if name else None
 
 
 def _band_decoration_corroborated(
@@ -2329,22 +2491,11 @@ def _band_decoration_corroborated(
     or a parenthetical ending in one) its position equals that position as a
     decimal number.
     """
-    title = _normalized_query_text(local_title)
-    match: re.Match[str] | None
-    if family is WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME:
-        paren = _PAREN.search(title)
-        inside = "" if paren is None else _clean(paren.group(1))
-        match = _PAREN_SERIES_POSITION.fullmatch(inside)
-        if match is None:
-            name, position = inside, None
-    else:
-        match = _INVERTED_SERIES.fullmatch(title)
-        if match is None:
-            return False
-    if match is not None:
-        name = _clean(match.group("series"))
-        position = Decimal(match.group("sequence"))
-    return bool(name) and any(
+    stripped = band_stripped_series(family, local_title)
+    if stripped is None:
+        return False
+    name, position = stripped
+    return any(
         _closed_equal(stated_name, name)
         and (
             position is None
@@ -2488,6 +2639,7 @@ def _year(value: str) -> bool:
 
 
 __all__ = [
+    "MARKED_SERIES_PARENTHETICAL",
     "BAND_TITLE_PRODUCTIONS",
     "HARDCOVER_AUTHOR_STRINGS",
     "HARDCOVER_TITLE_SPELLINGS",
@@ -2508,6 +2660,7 @@ __all__ = [
     "WorkTitleTransformationRule",
     "WorkTitleTransformationSide",
     "apply_work_title_transformation",
+    "band_stripped_series",
     "admit_provider_work_identity",
     "closed_creator_display_possibility",
     "direct_work_title_election_matches",

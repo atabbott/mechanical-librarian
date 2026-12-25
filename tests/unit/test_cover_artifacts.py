@@ -1,23 +1,33 @@
+import base64
+import hashlib
 import io
 import json
+import os
 import struct
 import subprocess
 import sys
+import time
 import zlib
 from collections.abc import Callable
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from PIL import Image, ImageDraw, PngImagePlugin, features
 
 from mechanical_librarian.adapters import cover_artifacts
 from mechanical_librarian.adapters.cover_artifacts import (
+    CoverDecodeError,
     CoverDecodeRejected,
     decode_cover,
 )
 from mechanical_librarian.bootstrap import cover_child
-from mechanical_librarian.domain.cover_evidence import CoverSourceState
+from mechanical_librarian.domain.cover_evidence import (
+    DECODER_REJECTED_STATES,
+    CoverSourceState,
+)
 from mechanical_librarian.domain.cover_rules import CoverMeasures, same_art
 from tests.support.cover_images import synthetic_image as _image
 
@@ -142,6 +152,24 @@ def test_real_decoder_child_rejects_pixel_and_decompression_bombs(
     assert CoverSourceState.OVERSIZED == raised.value.state
 
 
+@pytest.mark.parametrize("kind", ("JPEG", "PNG"))
+def test_real_decoder_child_decodes_an_image_at_the_pixel_bound(kind: str) -> None:
+    # 4,096 by 4,096 is exactly the 16,777,216-pixel bound the decoder states.
+    artifact = decode_cover(_image(kind, (4096, 4096))).artifact
+    assert (4096, 4096) == (artifact.width, artifact.height)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the address-space limit is enforced on Linux only",
+)
+def test_real_decoder_child_calls_pixels_past_its_memory_oversized() -> None:
+    # A WebP at the pixel bound needs more than the child's address space.
+    with pytest.raises(CoverDecodeRejected) as raised:
+        decode_cover(_image("WEBP", (4096, 4096)))
+    assert CoverSourceState.OVERSIZED == raised.value.state
+
+
 def test_accepts_static_webp_and_rejects_multiframe_input() -> None:
     assert "image/webp" == decode_cover(_image("WEBP")).artifact.media_type
     animation = io.BytesIO()
@@ -182,16 +210,39 @@ def test_decoder_child_main_starts_with_network_isolation() -> None:
 
 
 class _AnsweringChild:
-    """A decoder child that answers with a fixed protocol document."""
+    """A decoder child, started in place of the real one, with a fixed answer.
 
-    returncode = 0
+    The answer goes wherever the parent asked for the child's output: down the
+    descriptor it handed over, or back from ``communicate`` when it asked for a
+    pipe of the standard library's own.
+    """
+
     pid = 0
+    stdin = None
 
-    def __init__(self, document: dict[str, object]) -> None:
-        self._stdout = json.dumps(document).encode()
+    def __init__(self, answer: dict[str, object] | bytes, returncode: int = 0) -> None:
+        self._answer = (
+            answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        )
+        self._stdout = subprocess.PIPE
+        self.returncode = returncode
 
-    def communicate(self, *_: object, **__: object) -> tuple[bytes, bytes]:
-        return self._stdout, b""
+    def __call__(self, *_: object, stdout: int, **__: object) -> "_AnsweringChild":
+        self._stdout = stdout if stdout == subprocess.PIPE else os.dup(stdout)
+        return self
+
+    def communicate(self, *_: object, **__: object) -> tuple[bytes | None, None]:
+        if self._stdout == subprocess.PIPE:
+            return self._answer, None
+        with open(self._stdout, "wb", buffering=0) as stream:
+            try:
+                stream.write(self._answer)
+            except BrokenPipeError:
+                pass
+        return None, None
+
+    def kill(self) -> None:
+        """The answer is already written, so there is nothing left to stop."""
 
 
 def _design(size: tuple[int, int], palette: int = 0) -> Image.Image:
@@ -316,7 +367,7 @@ def test_malformed_child_measures_are_a_rejected_decode(
         patch.object(
             cover_artifacts.subprocess,
             "Popen",
-            return_value=_AnsweringChild(document),
+            side_effect=_AnsweringChild(document),
         ),
         pytest.raises(CoverDecodeRejected) as raised,
     ):
@@ -329,9 +380,111 @@ def test_the_unaltered_child_document_is_accepted_through_the_same_seam() -> Non
     with patch.object(
         cover_artifacts.subprocess,
         "Popen",
-        return_value=_AnsweringChild(cover_child._decode(payload)),
+        side_effect=_AnsweringChild(cover_child._decode(payload)),
     ):
         assert decode_cover(payload).artifact == decode_cover(payload).artifact
+
+
+def _refusal(answer: bytes, returncode: int = 0) -> CoverSourceState:
+    with (
+        patch.object(
+            cover_artifacts.subprocess,
+            "Popen",
+            side_effect=_AnsweringChild(answer, returncode),
+        ),
+        pytest.raises(CoverDecodeRejected) as raised,
+    ):
+        decode_cover(_gradient())
+    return raised.value.state
+
+
+def test_a_child_that_answers_without_end_is_stopped_at_the_answer_bound() -> None:
+    """The stand-in writes past the bound and then stays; it is never buffered."""
+    script = "import os,time\nos.write(1,b'0'*(3*1024*1024))\ntime.sleep(60)\n"
+    start = subprocess.Popen
+
+    def stand_in(_: object, **options: Any) -> subprocess.Popen[bytes]:
+        return start([sys.executable, "-I", "-c", script], **options)
+
+    with (
+        patch.object(cover_artifacts.subprocess, "Popen", side_effect=stand_in),
+        pytest.raises(CoverDecodeRejected) as raised,
+    ):
+        decode_cover(_gradient(), deadline=time.monotonic() + 10.0)
+    assert CoverSourceState.DECODE_FAILED == raised.value.state
+
+
+@pytest.mark.parametrize(
+    "state", sorted(set(CoverSourceState) - {CoverSourceState.RETRIEVED})
+)
+def test_a_child_refuses_in_the_decoder_states_only(state: CoverSourceState) -> None:
+    stated = _refusal(json.dumps({"state": state.value}).encode())
+    assert stated == (
+        state if state in DECODER_REJECTED_STATES else CoverSourceState.DECODE_FAILED
+    )
+
+
+def test_a_deeply_nested_child_answer_is_a_rejected_decode() -> None:
+    assert CoverSourceState.DECODE_FAILED == _refusal(b"[" * 200_000)
+
+
+_JSON = st.recursive(
+    st.none()
+    | st.booleans()
+    | st.integers(-(2**70), 2**70)
+    | st.floats()
+    | st.text(max_size=16)
+    | st.sampled_from([state.value for state in CoverSourceState]),
+    lambda inner: (
+        st.lists(inner, max_size=4)
+        | st.dictionaries(st.text(max_size=8), inner, max_size=4)
+    ),
+    max_leaves=12,
+)
+
+
+@st.composite
+def _child_answers(draw: st.DrawFn) -> bytes:
+    """A genuine answer with some of its members replaced, removed or added,
+    then cut short or followed by more; or no protocol document at all."""
+    answer: dict[str, Any] = dict(cover_child._decode(_gradient((24, 36))))
+    for _ in range(draw(st.integers(0, 3))):
+        key = draw(st.sampled_from([*sorted(answer), "added"]))
+        if draw(st.booleans()):
+            answer[key] = draw(_JSON)
+        else:
+            answer.pop(key, None)
+    encoded = json.dumps(answer).encode()
+    return draw(
+        st.sampled_from([encoded, encoded[: draw(st.integers(0, 64))], encoded * 2])
+        | _JSON.map(lambda value: json.dumps(value).encode())
+        | st.binary(max_size=64)
+    )
+
+
+@settings(max_examples=300, deadline=None, derandomize=True)
+@given(_child_answers(), st.sampled_from([0, 0, 0, 1, -9]))
+def test_any_child_answer_is_a_decoded_cover_or_a_decoder_refusal(
+    answer: bytes, returncode: int
+) -> None:
+    """The parent trusts nothing the child states beyond the closed protocol."""
+    payload = _gradient((24, 36))
+    with patch.object(
+        cover_artifacts.subprocess,
+        "Popen",
+        side_effect=_AnsweringChild(answer, returncode),
+    ):
+        try:
+            decoded = decode_cover(payload)
+        except CoverDecodeRejected as refused:
+            assert refused.state in DECODER_REJECTED_STATES
+            return
+    assert 0 == returncode
+    assert decoded.artifact.original_digest == hashlib.sha256(payload).hexdigest()
+    assert (
+        decoded.artifact.preview_digest == hashlib.sha256(decoded.preview).hexdigest()
+    )
+    assert decoded.preview == base64.b64decode(json.loads(answer)["preview"])
 
 
 def _reference_phash(image: Image.Image) -> str:
@@ -418,3 +571,27 @@ def test_the_perceptual_hash_matches_imagehash_on_ordinary_images(seed: int) -> 
     image = Image.frombytes("RGB", image.size, noisy)
 
     assert _phash(image) == _reference_phash(image)
+
+
+def test_a_reader_that_cannot_start_leaves_no_child_or_descriptor() -> None:
+    script = "import time\ntime.sleep(60)\n"
+    start = subprocess.Popen
+    children: list[subprocess.Popen[bytes]] = []
+
+    def stand_in(_: object, **options: Any) -> subprocess.Popen[bytes]:
+        children.append(start([sys.executable, "-I", "-c", script], **options))
+        return children[-1]
+
+    before = len(os.listdir("/dev/fd"))
+    with (
+        patch.object(cover_artifacts.subprocess, "Popen", side_effect=stand_in),
+        patch.object(
+            cover_artifacts.threading.Thread,
+            "start",
+            side_effect=RuntimeError("can't start new thread"),
+        ),
+        pytest.raises(CoverDecodeError),
+    ):
+        decode_cover(_gradient(), deadline=time.monotonic() + 10.0)
+    assert [child.poll() is not None for child in children] == [True]
+    assert before == len(os.listdir("/dev/fd"))

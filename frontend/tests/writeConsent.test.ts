@@ -4,6 +4,7 @@ import type { ActivityCapabilityView, DestinationState, TargetDestination } from
 import {
   consentBasis,
   destinationReason,
+  handoffNeedsLibraryNames,
   libraryWritesHeld,
   readWriteConsent,
   writesEnabled,
@@ -11,7 +12,7 @@ import {
 } from '../src/writeConsent'
 import currentActivity from './descriptionAdviceActivityFixture.json'
 import { responseDecoders } from '../src/generated/review-decoders'
-import { activity, readActivity } from './fixtures'
+import { activity, consentOf, readActivity } from './fixtures'
 
 const view = (value: Partial<Parameters<typeof readWriteConsent>[0]>) => ({
   ...activity(),
@@ -120,6 +121,40 @@ describe('the write consent offer', () => {
     expect(readWriteConsent(view({ ...scoped(false), lapsed_consents: [] })).state).toBe('complete')
   })
 
+  it('keeps an empty queue complete beside a lapse while one of a library’s fields can be written', () => {
+    const offer = readWriteConsent(
+      view({
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        capabilities: [
+          capability('fiction', [
+            { destination: 'title', state: 'allowed', consented: true },
+            { destination: 'genres', state: 'allowed' },
+          ]),
+        ],
+        lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+      }),
+    )
+    expect(offer.state).toBe('complete')
+  })
+
+  it('gives each lapse its own reason, in the same words whatever order the server lists them', () => {
+    const lapses = [
+      { connection: 'primary', library: 'history', reason: 'policy_changed' as const },
+      { connection: 'primary', library: 'fiction', reason: 'library_unresolved' as const },
+      { connection: 'primary', library: 'poetry', reason: 'library_unresolved' as const },
+    ]
+    const said = readWriteConsent(view({ lapsed_consents: lapses })).lapsed
+    expect(said).toContain(
+      'Write permission for history lapsed because it was given under a policy that is no longer active.',
+    )
+    expect(said).toContain(
+      'Write permission for fiction and poetry lapsed because the active policy does not cover those libraries.',
+    )
+    const [history, ...unresolved] = lapses
+    if (!history) throw new Error('the lapses are required')
+    expect(readWriteConsent(view({ lapsed_consents: [...unresolved, history] })).lapsed).toBe(said)
+  })
+
   it('reads its state from the queue rather than from the last command', () => {
     const scoped = {
       configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
@@ -179,6 +214,34 @@ describe('the write consent offer', () => {
         connectionUnavailable: true,
       }).actionable,
     ).toBe(false)
+  })
+})
+
+// Library and its notice wait for the Settings names only where the notice
+// states a library by name, so it is said once and by the right name (#1370).
+describe('whether the Library handoff names a library', () => {
+  const lapse = { connection: 'primary', library: 'fiction', reason: 'policy_changed' as const }
+  const title = (consented: boolean) => [
+    capability('fiction', [
+      { destination: 'genres', state: 'allowed' },
+      { destination: 'title', state: 'allowed', consented },
+    ]),
+  ]
+  it.each([
+    ['before the handoff is read', undefined, false],
+    [
+      'while no library holds permission',
+      consentOf(activity({ capabilities: title(false) })),
+      false,
+    ],
+    ['while a library holds permission', consentOf(activity({ capabilities: title(true) })), true],
+    [
+      'after permission lapsed everywhere',
+      consentOf(activity({ capabilities: title(false), lapsed_consents: [lapse] })),
+      true,
+    ],
+  ])('%s', (_name, data, expected) => {
+    expect(handoffNeedsLibraryNames(data)).toBe(expected)
   })
 })
 
@@ -243,7 +306,7 @@ describe('the Library notice and Activity state one offer', () => {
           {
             connection: 'primary',
             library: 'fiction',
-            prepared: { automatic: 1, human: 1, total: 2 },
+            prepared: { automatic: 1, human: 1, total: 2, stale_manifest: 0 },
           },
         ],
         capabilities: [
@@ -282,8 +345,16 @@ describe('the Library notice and Activity state one offer', () => {
 describe('the consent basis a permission draft is kept against', () => {
   const base = {
     configured_libraries: [
-      { connection: 'primary', library: 'fiction', prepared: { automatic: 1, human: 1, total: 2 } },
-      { connection: 'primary', library: 'history', prepared: { automatic: 0, human: 1, total: 1 } },
+      {
+        connection: 'primary',
+        library: 'fiction',
+        prepared: { automatic: 1, human: 1, total: 2, stale_manifest: 0 },
+      },
+      {
+        connection: 'primary',
+        library: 'history',
+        prepared: { automatic: 0, human: 1, total: 1, stale_manifest: 0 },
+      },
     ],
     capabilities: [
       capability('fiction', [
@@ -313,7 +384,7 @@ describe('the consent basis a permission draft is kept against', () => {
       {
         configured_libraries: base.configured_libraries.map((item) => ({
           ...item,
-          prepared: { automatic: 9, human: 9, total: 18 },
+          prepared: { automatic: 9, human: 9, total: 18, stale_manifest: 0 },
         })),
         capabilities: destinations(() => ({ prepared: 7 })).capabilities,
       },
@@ -454,12 +525,37 @@ describe('consent outlives a suspension (#1286 B1)', () => {
     }
     // Both fiction and research hold permission; only fiction still writes.
     expect(writesOffSentence(data, ['fiction', 'research'], (name) => name)).toBe(
-      'Writes are enabled for fiction. history needs permission. Writes to research are held.',
+      'Writes are on for fiction. history needs permission. Writes to research are held.',
     )
     // With no library writing, writes are off and the held one is named (#1286 L2).
     expect(writesOffSentence(data, ['research'], (name) => name)).toBe(
       'Writes are off. Writes to research are held.',
     )
+  })
+
+  it.each([
+    [
+      'several that need permission',
+      { history: 'allowed', poetry: 'allowed' },
+      'Writes are on for fiction. history and poetry need permission.',
+    ],
+    [
+      'one whose writes are held',
+      { research: 'unexpected_effect_behavior' },
+      'Writes are on for fiction. Writes to research are held.',
+    ],
+  ] as const)('names, beside a library that writes, %s', (_name, others, sentence) => {
+    const all = [
+      library('fiction', [destination('title', 'allowed', true)]),
+      ...Object.entries(others).map(([name, state]) =>
+        library(name, [destination('title', state, false)]),
+      ),
+    ]
+    const data = {
+      capabilities: all.map((item) => item.capability),
+      configured_libraries: all.map((item) => item.configured),
+    }
+    expect(writesOffSentence(data, ['fiction'], (name) => name)).toBe(sentence)
   })
 
   it('says writes are enabled when every library writes, even with a field still waiting', () => {
@@ -472,8 +568,6 @@ describe('consent outlives a suspension (#1286 B1)', () => {
       configured_libraries: [fiction.configured],
     }
     // The waiting field is said by the line under this sentence (#1765).
-    expect(writesOffSentence(data, ['fiction'], (name) => name)).toBe(
-      'Writes are enabled for fiction.',
-    )
+    expect(writesOffSentence(data, ['fiction'], (name) => name)).toBe('Writes are on for fiction.')
   })
 })

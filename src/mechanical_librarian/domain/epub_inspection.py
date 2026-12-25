@@ -672,7 +672,9 @@ class EpubInspection:
                 facts,
                 value["rear_resource_limit"],
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, RecursionError, TypeError, ValueError):
+            # An answer nested past what the decoder will follow is as far
+            # outside the protocol as one it cannot parse.
             raise ValueError("EPUB inspection protocol is invalid") from None
         if result.to_json() != serialized:
             raise ValueError("EPUB inspection protocol is not canonical")
