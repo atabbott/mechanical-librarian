@@ -46,7 +46,7 @@ import {
   onOffWord,
   providerLabel,
   readNumber,
-  rebase,
+  rebaseSettings,
   same,
   sectionLabel,
   sectionOf,
@@ -481,7 +481,7 @@ const SettingsEditor = ({
   // Newer saved values (another tab, or the separate Policy description save)
   // are merged under the draft instead of replacing it.
   if (view.document.revision !== base.revision) {
-    const [merged, count] = rebase(base, draft, view.document)
+    const [merged, count] = rebaseSettings(base, draft, view.document)
     const kept = !same(draft, base)
     // A pending secret follows the key's newer presence: a value becomes a set
     // or a replacement to match, and a clear of an absent key is dropped.
@@ -495,7 +495,7 @@ const SettingsEditor = ({
       }),
     )
     setBase(clone(view.document))
-    setDraft(clone(merged as Document))
+    setDraft(merged)
     setSecrets(pending)
     setConflicts(count)
     setStatus(kept || Object.keys(pending).length ? 'rebased' : 'idle')

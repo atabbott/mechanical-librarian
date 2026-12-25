@@ -483,6 +483,39 @@ export const rebase = (base: unknown, draft: unknown, latest: unknown): [unknown
   return [latest, 1]
 }
 
+// The settings merge. Edits made in two places can each be complete and still
+// not fit together, and Save refuses such a document without naming the value
+// (#2528). A source that is off therefore leaves every library and adds no
+// covers, as the page's own switch does, and added sources keep the saved
+// order. An edit made here that gives way to a source turned off elsewhere is
+// counted like any other.
+export const rebaseSettings = (
+  base: Document,
+  draft: Document,
+  latest: SettingsView['document'],
+): [Document, number] => {
+  const [merged, count] = rebase(base, draft, latest)
+  const value = clone(merged as Document)
+  let conflicts = count
+  value.providers.sort((left, right) => (left.name < right.name ? -1 : 1))
+  for (const provider of value.providers) {
+    if (provider.enabled) continue
+    if (provider.cover_enabled) {
+      provider.cover_enabled = false
+      if (draft.providers.find((item) => item.name === provider.name)?.cover_enabled) conflicts += 1
+    }
+    for (const library of value.libraries) {
+      if (!library.provider_connections.includes(provider.name)) continue
+      library.provider_connections = library.provider_connections.filter(
+        (name) => name !== provider.name,
+      )
+      const edited = draft.libraries.find((item) => item.name === library.name)
+      if (edited?.provider_connections.includes(provider.name)) conflicts += 1
+    }
+  }
+  return [value, conflicts]
+}
+
 // Credential-bearing capabilities start disabled. Inventaire is keyless and
 // #883 defaults both its evidence lanes on. Every other source starts off with
 // its covers off; switching a cover source on in Settings turns its cover
