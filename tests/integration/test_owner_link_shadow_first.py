@@ -72,7 +72,12 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.integration.test_owner_link_preparation import (
+from tests.support import owner_link_preparation as prep
+from tests.support.audiobook_providers import payload
+from tests.support.cover_producers import _preview
+from tests.support.genre_reports import publish_genre_case
+from tests.support.hardcover_evidence import books_envelope, hardcover_answer
+from tests.support.linked_books import (
     EDITION_LINK,
     WORK_LINK,
     _hardcover,
@@ -80,11 +85,6 @@ from tests.integration.test_owner_link_preparation import (
     _open_library,
     _volume,
 )
-from tests.support import owner_link_preparation as prep
-from tests.support.audiobook_providers import payload
-from tests.support.cover_producers import _preview
-from tests.support.genre_reports import publish_genre_case
-from tests.support.hardcover_evidence import books_envelope, hardcover_answer
 from tests.support.metadata_report_doubles import audio_result
 from tests.support.owner_link_audiobooks import (
     _LEAD_EDITION,

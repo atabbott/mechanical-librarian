@@ -576,8 +576,8 @@ def test_offset_timestamp_normalizes_to_day_and_provider_order_replays() -> None
 
 def _hardcover_work_date_report(*, recording: bool, release_date: str | None):
     from tests.support.audiobook_providers import local_runtime_claim, work_plan
+    from tests.support.carried_recordings import _candidate, _catalogue
     from tests.support.hardcover_work_route import NARRATOR, hardcover_work_report
-    from tests.unit.test_carried_recording_admission import _candidate, _catalogue
 
     claims = work_plan(local_runtime_claim()).local_claims
     providers = (

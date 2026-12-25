@@ -1255,6 +1255,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_activity_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_summary()
 
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_consent_summary()
+
     def field_effect_activity_data(
         self, limit: int = 50, *, include_events: bool = True
     ) -> dict[str, object]:
@@ -1386,6 +1389,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
         return self._field_effects.revive_due_field_effect_retries(now, limit)
 
+    def next_refused_field_effect_writes(
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
+    ) -> tuple[tuple[str, str, str, str, str], ...]:
+        return self._field_effects.next_refused_field_effect_writes(libraries, after)
+
     def retry_stopped_field_effect(
         self, plan_id: str, changed_at: int
     ) -> FieldEffectOperation:
@@ -1500,9 +1510,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.pending_field_effect_cleanups(limit)
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_plan_ids(limit, served=served)
+        return self._field_effects.pending_field_effect_plan_ids(
+            limit, served=served, interrupted=interrupted
+        )
 
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
         self._field_effects.complete_field_effect_cleanup(plan_id, changed_at)
@@ -1631,10 +1647,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     @local_operation
     def record_library_visit(self, listing: ListingPositions | None, now: int) -> bool:
         transaction = self._transaction("record_library_visit")
+        binding = self._binding
+        stored = "SELECT * FROM library_visit"
         try:
             transaction.begin()
+            before = None if binding is None else binding.committed_state()
+            held = self._connection.execute(stored).fetchall()
+            # This may write `library_visit` alone: Activity keeps its counts
+            # across this commit, and they never read that table (#2517).
             moved = record_library_visit(self._connection, listing, now)
-            transaction.commit()
+            # A visit that leaves its row as it was does not move the file, so
+            # a commit just after it could pass for the visit's own.
+            changed = self._connection.execute(stored).fetchall() != held
+            transaction.commit(
+                after_commit=(lambda: binding.record_library_visit(before))
+                if binding is not None and changed
+                else None
+            )
             return moved
         except BaseException as error:
             transaction.rollback()
@@ -1765,6 +1794,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def provider_retry_awaits_discovery(self, work_id: str) -> bool:
         return self._review_preparation.provider_retry_awaits_discovery(work_id)
+
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        return self._review_preparation.provider_retry_awaits_target(work_id)
 
     def completed_provider_retry_successor(self, source_report_id: str) -> str | None:
         return self._review_preparation.completed_provider_retry_successor(
@@ -3598,7 +3630,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def has_first_boot_preparation(self) -> bool:
-        """Read explicit setup-origin scan identities without inferring store history."""
+        """Read whether setup's first preparation is still the one to show.
+
+        A scan setup started says so by its identity. A store with no scan at
+        all has not started one: a stop between saving setup and recording the
+        first scan leaves it so (#2588). A regeneration removes scans too, so
+        a store that has had one is not read that way.
+        """
         acknowledged = self._connection.execute(
             "SELECT first_boot_acknowledged FROM review_preparation_owner_control WHERE singleton=1"
         ).fetchone()
@@ -3607,6 +3645,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         rows = self._connection.execute(
             "SELECT scan_id,connection_name,library_name FROM review_preparation_scans"
         ).fetchall()
+        if not rows:
+            return (
+                self._connection.execute(
+                    "SELECT 1 FROM derived_regenerations LIMIT 1"
+                ).fetchone()
+                is None
+            )
         return any(
             is_first_boot_scan_id(scan_id, connection, library)
             for scan_id, connection, library in rows

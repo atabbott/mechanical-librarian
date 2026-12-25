@@ -78,6 +78,11 @@ class _Repository:
             for plan_id, library in self.ready
         }
 
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
+
     def field_effect_readback_pending(self, *_field):
         return False
 
@@ -99,7 +104,7 @@ class _Repository:
     def field_effect_revision(self):
         return (0, 0)
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return ()
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -158,7 +163,7 @@ class _RecoveryRepository(_Repository):
             for plan_id in self.plans + self.actions
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -209,7 +214,7 @@ class _StuckRecoveryRepository(_Repository):
             for plan_id in self.plans
         }
 
-    def pending_field_effect_plan_ids(self, limit, served=None):
+    def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return tuple(self.plans[:limit])
 
     def pending_field_effect_action_plan_ids(self, limit, served=None):
@@ -425,6 +430,11 @@ class _PagedRepository:
         for key in lifted:
             del self.suspensions[key]
         return len(lifted)
+
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
 
     def revive_due_field_effect_retries(self, now, limit=100):
         # Which stopped writes are due is the repository's

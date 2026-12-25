@@ -37,8 +37,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
-from tests.support.metadata_report_doubles import single_track_audio_facts
-from tests.unit.test_carried_recording_admission import (
+from tests.support.carried_recordings import (
     _DIGEST,
     _NARRATOR,
     _TITLE,
@@ -51,6 +50,7 @@ from tests.unit.test_carried_recording_admission import (
     _report,
     _snapshot,
 )
+from tests.support.metadata_report_doubles import single_track_audio_facts
 
 # The file is 58,244 s long; the editions and products below are judged
 # against it.

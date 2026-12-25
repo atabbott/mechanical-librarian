@@ -40,7 +40,7 @@ import type {
   ReviewerLabAccessView,
   TargetDestination,
 } from '../src/api/http'
-import { createApplicationRouter, normalizeLibrarySearch } from '../src/router'
+import { detailQuery, createApplicationRouter, normalizeLibrarySearch } from '../src/router'
 import {
   activity,
   consentOf,
@@ -2725,7 +2725,9 @@ describe('Library route', () => {
     await user.click(await screen.findByRole('button', { name: /^A Book\./u }))
     expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
     expect(screen.queryByText('item-1')).toBeNull()
-    expect(screen.getByText('Author details unavailable · Books · Ebook (EPUB)')).toBeVisible()
+    expect(
+      screen.getByText(wholeText('Author details unavailable · Books · Ebook (EPUB)')),
+    ).toBeVisible()
     expect(http.getCaseDetail).toHaveBeenCalledWith('case-1', expect.any(AbortSignal), 'foreground')
     expect(screen.getByRole('link', { name: 'Evidence' })).toHaveAttribute(
       'href',
@@ -3631,7 +3633,7 @@ describe('Library route', () => {
       ...createHttp(),
       getLibrary: vi.fn(async () => ({ ...library, works: [...library.works, unread] })),
     })
-    const title = await screen.findByText('Oversized book', { selector: 'strong' })
+    const title = await screen.findByText('Oversized book', { selector: 'strong *' })
     const row = title.closest('article')
     if (!row) throw new Error('the unread work renders as an inert row')
     expect(within(row).getByRole('link', { name: 'Settings → Background work' })).toHaveAttribute(
@@ -3781,7 +3783,7 @@ describe('Library route', () => {
     )
     // Every other field stays text.
     expect(title?.textContent).toBe('A <b>title</b>')
-    expect(title?.querySelector('*')).toBeNull()
+    expect(title?.querySelector(':not(bdi)')).toBeNull()
   })
 
   it('keeps the latest case-less selection when an older navigation settles last', async () => {
@@ -3888,7 +3890,7 @@ describe('Library route', () => {
     }
     const mark = (title: string) => {
       const row = screen
-        .getAllByText(title, { selector: '.library-work-title' })[0]
+        .getAllByText(title, { selector: '.library-work-title *' })[0]
         ?.closest('.library-work-row')
       const found = row?.querySelector('.library-book-mark')
       if (!(found instanceof HTMLElement)) throw new Error(`no mark for ${title}`)
@@ -4586,13 +4588,13 @@ describe('Library route', () => {
     expect(
       screen.getByRole('region', { name: 'Evidence for Current value: Old title' }),
     ).toHaveTextContent('Local library record')
-    expect(screen.getByText('Title: Old title')).toBeVisible()
+    expect(screen.getByText(wholeText('Title: Old title'))).toBeVisible()
     expect(screen.getByText('Already in the library')).toBeVisible()
     expect(screen.queryByText('No recommendation retained')).toBeNull()
     expect(screen.queryByText('Source ledger')).not.toBeInTheDocument()
     await user.click(proposedEvidence)
     expect(await screen.findByText('Open Library')).toBeVisible()
-    expect(screen.getByText('Title: New title')).toBeVisible()
+    expect(screen.getByText(wholeText('Title: New title'))).toBeVisible()
     expect(screen.getByText('Confirms this value')).toBeVisible()
     expect(screen.queryByText('Preserved catalogue record')).not.toBeInTheDocument()
     expect(
@@ -5338,7 +5340,7 @@ describe('Library route', () => {
     })
     expect(
       await screen.findByText(
-        'Sources write the names as Ada Example. The library has Example, Ada.',
+        wholeText('Sources write the names as Ada Example. The library has Example, Ada.'),
       ),
     ).toBeVisible()
     expect(screen.getByRole('radio', { name: /Choose current value/u })).toBeVisible()
@@ -8601,7 +8603,7 @@ describe('Library route', () => {
     if (!evidenceButton) throw new Error('current choice evidence control is missing')
     await user.click(evidenceButton)
     expect(screen.getByText('Local library record')).toBeVisible()
-    expect(screen.getByText('Title: retained current value')).toBeVisible()
+    expect(screen.getByText(wholeText('Title: retained current value'))).toBeVisible()
     expect(http.getEvidence).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
     expect(screen.queryByLabelText('Notice')).not.toBeInTheDocument()
@@ -9878,7 +9880,7 @@ describe('Library route', () => {
         await user.click(evidence)
       }
       expect(
-        await within(canvas).findByText('Description: A voyage reveals a hidden city.'),
+        await within(canvas).findByText(wholeText('Description: A voyage reveals a hidden city.')),
       ).toBeVisible()
       expect(canvas.textContent).not.toMatch(/choose the value yourself/iu)
       expect(canvas.textContent).not.toContain('so a change needs you')
@@ -10405,6 +10407,60 @@ describe('Library route', () => {
       expect(scrollTo).not.toHaveBeenCalledWith({ top: 0 })
     },
   )
+
+  it('keeps the page where it was when the reviewer chooses another field of the work', async () => {
+    // Safari shortens the page while the field's canvas is replaced, which
+    // moves it up; the position held when the field was chosen is put back (#2590).
+    const user = userEvent.setup()
+    const titleField = detail.fields[0]
+    if (!titleField) throw new Error('workspace fixture requires a title field')
+    const authorsField = {
+      ...titleField,
+      destination: 'authors' as const,
+      currentValue: 'Ada Example',
+      proposalId: 'proposal-authors',
+      targetFingerprint: 'fingerprint-authors',
+    }
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [titleField, authorsField],
+      })),
+    }
+    const scrollTo = vi.mocked(window.scrollTo)
+    renderRoute('/library?lens=all&preview=case-1&field=title', http)
+    const authors = await screen.findByRole('button', { name: /Authors.*Needs you/u })
+    const title = screen.getByRole('button', { name: /Title.*Needs you/u })
+    // The page is shortened between the choice and the new field's layout.
+    let position = 687
+    const scrollY = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => position)
+    try {
+      scrollTo.mockClear()
+      // After the choice is handled (React listens at its root), before the next layout.
+      document.addEventListener(
+        'click',
+        () => {
+          position = 393
+        },
+        { once: true },
+      )
+      await user.click(authors)
+      await waitFor(() => expect(authors).toHaveAttribute('aria-current', 'true'))
+      expect(scrollTo).toHaveBeenCalledWith({ top: 687 })
+      // Choosing the field already shown moves nothing.
+      scrollTo.mockClear()
+      await user.click(authors)
+      expect(scrollTo).not.toHaveBeenCalled()
+      // Where the page did not move, nothing is scrolled.
+      position = 412
+      await user.click(title)
+      await waitFor(() => expect(title).toHaveAttribute('aria-current', 'true'))
+      expect(scrollTo).not.toHaveBeenCalled()
+    } finally {
+      scrollY.mockRestore()
+    }
+  })
 
   it('preserves final completion when the reviewer moves on while a decision settles', async () => {
     const user = userEvent.setup()
@@ -15038,6 +15094,33 @@ it('keeps a requested description advice retry focused and ignores another press
   expect(http.retryDescriptionAdvice).toHaveBeenCalledOnce()
 })
 
+it('says nothing about another work’s requested description advice (#2527)', async () => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async (id: string) => ({ ...authored, id }))
+  http.retryDescriptionAdvice = vi.fn(async () => undefined)
+  const { queryClient, router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=description',
+    http,
+  )
+  // Read already, so the canvas stays on screen when the work changes.
+  await queryClient.query(detailQuery(http, 'case-2'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Retry description advice' }))
+  expect(await screen.findByText('New advice requested.')).toBeVisible()
+  await act(() =>
+    router.navigate({
+      to: '/library',
+      search: { lens: 'all', preview: 'case-2', field: 'description' },
+    }),
+  )
+  await waitFor(() => expect(screen.queryByText('New advice requested.')).toBeNull())
+  const retry = await screen.findByRole('button', { name: 'Retry description advice' })
+  expect(retry).not.toHaveAttribute('aria-disabled')
+  await user.click(retry)
+  expect(http.retryDescriptionAdvice).toHaveBeenLastCalledWith('case-2')
+})
+
 it('keeps description advice retry natively disabled while a decision records', async () => {
   const authored = readCaseDetail(descriptionAdviceFixture)
   const http = createHttp()
@@ -16951,7 +17034,7 @@ it('counts linked corroborating authorities once and keeps observations separate
   renderRoute('/library?lens=all&preview=case-1&field=title', http)
   await user.click(await screen.findByRole('button', { name: /^Evidence for Current value:/u }))
   expect(screen.getByText('1 source confirms this choice.')).toBeVisible()
-  expect(screen.getByText('Title: Other title')).toBeVisible()
+  expect(screen.getByText(wholeText('Title: Other title'))).toBeVisible()
   expect(screen.getByText('Reports this value')).toBeVisible()
   expect(http.recordDecision).not.toHaveBeenCalled()
 })
@@ -17010,8 +17093,8 @@ it('names a language observation as Detail does, in choice evidence and recorded
   }))
   renderRoute('/library?lens=all&preview=case-1&field=language', http)
   await user.click(await screen.findByRole('button', { name: /^Evidence for Current value:/u }))
-  expect(screen.getByText('Language: Brazilian Portuguese (pt-BR)')).toBeVisible()
-  expect(screen.queryByText('Language: pt-BR')).toBeNull()
+  expect(screen.getByText(wholeText('Language: Brazilian Portuguese (pt-BR)'))).toBeVisible()
+  expect(screen.queryByText(wholeText('Language: pt-BR'))).toBeNull()
   // Under the Language heading the source values drop their "Language: " prefix.
   const region = await screen.findByRole('region', { name: 'Other source values' })
   expect(

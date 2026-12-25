@@ -1320,7 +1320,7 @@ def test_a_linked_route_replays_the_echoed_narrator_refusal() -> None:
     from mechanical_librarian.domain.audiobook_corroboration import (
         asin_lane_admission_basis_replays,
     )
-    from tests.unit.test_carried_recording_admission import _narrator_echo_audio
+    from tests.support.carried_recordings import _narrator_echo_audio
 
     report = _companion_report()
     lane, product = next(

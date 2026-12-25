@@ -44,14 +44,11 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.decorated_titles import _DECORATED, _title_report
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import genre_report
 from tests.support.proposal_evidence import (
     _claim,
-    _fields,
-    _report,
-    consensus_local_title,
-    consensus_provider_title,
 )
 from tests.support.provider_recovery_rail import (
     _automatic_series_report,
@@ -85,23 +82,6 @@ def _question(case: ReviewCase, destination: str):
     return question
 
 
-def _title_report(
-    target: str, local: str | None, providers: tuple[str, ...]
-) -> MetadataReport:
-    title = TargetField(TargetDestination.TITLE, TargetFieldState.VALUE, target)
-    return _report(
-        title=target,
-        fields=_fields(target, title=title),
-        local_claims=(consensus_local_title(local),) if local else (),
-        providers=tuple(
-            consensus_provider_title(provider, value)
-            for provider, value in zip(
-                ("open_library", "hardcover"), providers, strict=False
-            )
-        ),
-    )
-
-
 def _retarget(
     report: MetadataReport, destination: TargetDestination, value: Any
 ) -> MetadataReport:
@@ -122,7 +102,6 @@ def _retarget(
     )
 
 
-_DECORATED = "Plain Work [ISBN 9780306406157]"
 # (before, after, destination): after is the same report with the answered
 # field holding the value the owner's write put there.
 _SCENARIOS: dict[str, Callable[[], tuple[MetadataReport, MetadataReport, str]]] = {

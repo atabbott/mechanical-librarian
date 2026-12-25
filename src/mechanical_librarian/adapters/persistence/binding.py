@@ -32,6 +32,15 @@ else:
     fcntl = None
 
 
+# One committed state of the database file: its change counter, then its device,
+# inode, size and modification time.
+DatabaseState = tuple[int, int, int, int, int]
+
+# How many states a run of Library visits remembers; past it, the oldest is
+# forgotten and what was read there is read again.
+_VISIT_RUN_LIMIT = 256
+
+
 class DatabaseInUse(MetadataReportError):
     """Another process holds the database's binding lock.
 
@@ -196,6 +205,10 @@ class _LinuxDatabaseBinding:
         self.alias_path = Path(f"/proc/self/fd/{self.parent_descriptor}/{alias_name}")
         self.closed = False
         self._schema_validated = False
+        # On the root binding, committed states that follow one another by
+        # Library visits alone (#2517), so they differ in `library_visit` only.
+        # Replaced whole, never changed, so another thread reads one true run.
+        self._visit_run: tuple[DatabaseState, ...] = ()
         # Set by a caller whose transaction ended in a failure it could not
         # settle: `close` then leaves a journal it finds, with the alias it
         # belongs to, for the next opted-in open to roll back.
@@ -342,6 +355,63 @@ class _LinuxDatabaseBinding:
             _reject_database_sidecars_in_directory(current_parent, self.configured_name)
         finally:
             os.close(current_parent)
+
+    def committed_state(self) -> DatabaseState | None:
+        """Read the file's change counter and identity, or None if it cannot.
+
+        It names the state a connection reads only while that connection holds
+        a SQLite lock: a shared or reserved lock keeps every commit out of the
+        file. Only writes made through SQLite are covered: bytes put into the
+        file in place, at a counter SQLite has already read, are not, and
+        SQLite's own reads are wrong then too. Only a rollback-journal file
+        moves its counter by one at each commit that changes it, and only in
+        the normal locking mode, which every connection here keeps.
+        """
+        if self.closed:
+            return None
+        try:
+            information = os.fstat(self.descriptor)
+            header = os.pread(self.descriptor, 28, 0)
+        except OSError:
+            return None
+        if len(header) != 28 or header[18:20] != b"\x01\x01":
+            return None
+        return (
+            int.from_bytes(header[24:28], "big"),
+            information.st_dev,
+            information.st_ino,
+            information.st_size,
+            information.st_mtime_ns,
+        )
+
+    @property
+    def _root(self) -> "_LinuxDatabaseBinding":
+        return self if self.authority is None else self.authority._root
+
+    def record_library_visit(self, before: DatabaseState | None) -> None:
+        """Note that a visit's commit alone moved the file on from `before`.
+
+        `before` was read under that transaction's write lock, so its commit is
+        the next one, and the caller knows that it changed the file, which
+        moves the counter by one. A counter one higher therefore says that no
+        other commit has followed; any other, a wrapped one included, leaves
+        the visit unrecorded.
+        """
+        after = self.committed_state()
+        if before is None or after is None or after[0] != before[0] + 1:
+            return
+        root = self._root
+        run = root._visit_run
+        if run[-1:] != (before,):
+            run = (before,)
+        root._visit_run = (*run, after)[-_VISIT_RUN_LIMIT:]
+
+    def only_library_visits_between(
+        self, one: DatabaseState | None, other: DatabaseState | None
+    ) -> bool:
+        """Whether two different states are proved to differ by visits alone."""
+        run = self._root._visit_run
+        return one != other and one in run and other in run
 
     def borrows_schema_validation(self) -> bool:
         """Return whether the live root authority admitted this exact inode."""
