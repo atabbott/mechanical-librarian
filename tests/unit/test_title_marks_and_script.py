@@ -50,6 +50,7 @@ def _title_writes(tmp_path: Path, current: str, source: str) -> list[object]:
     "current,source",
     (
         pytest.param("Die Räuber", "Die Rauber", id="german_marks"),
+        pytest.param("Die Räuber", "Die Rauber: Ein Schauspiel", id="added_words"),
         pytest.param("Chłopi", "Chlopi", id="polish_letters"),
         pytest.param("Søster", "Soster", id="danish_letters"),
         pytest.param("Kırmızı", "Kirmizi", id="turkish_dotless_i"),
@@ -134,6 +135,9 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
         ("Die Räuber (epub)", "Die Rauber: Ein Schauspiel", True),
         ("Die Räuber", "Die Räuber: Ein Schauspiel", False),
         ("Die Räuber", "Räuber und Rauber", False),
+        # A one-letter word alone is another language's word, not a lost mark.
+        ("Voyage à Paris", "A Journey to Paris", False),
+        ("À la recherche", "A la recherche", True),
     ),
 )
 def test_a_label_number_or_article_never_hides_a_dropped_mark(

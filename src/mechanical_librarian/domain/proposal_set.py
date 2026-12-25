@@ -1672,10 +1672,12 @@ def _words(text: str) -> list[list[tuple[str, list[str]]]]:
 def _word_loses_marks(current: str, candidate: str) -> bool:
     """Whether a word of the current title that carries a mark appears in the
     candidate only without it, so words the candidate adds around it cannot
-    hide the loss: "Die Rauber: Ein Schauspiel" for "Die Räuber"."""
+    hide the loss: "Die Rauber: Ein Schauspiel" for "Die Räuber". A word of
+    one letter is left to the whole-title runs, so a translation's "A" is not
+    read as the French "à": "A Journey to Paris" for "Voyage à Paris"."""
     theirs = _words(candidate)
     for word in _words(current):
-        if not any(marks for _, marks in word):
+        if len(word) < 2 or not any(marks for _, marks in word):
             continue
         bases = [base for base, _ in word]
         same = [other for other in theirs if [base for base, _ in other] == bases]
