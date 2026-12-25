@@ -39,7 +39,7 @@ rebuild checks describes.
 | How many works failed at extraction, and why? | `libraries[].extraction_failures` |
 | How often were providers throttled, failing or without a match? | `libraries[].lane_outcomes`, `cold_start.recovery_events` |
 | How did audiobook discovery go? | `libraries[].audiobook_discovery` |
-| How fast is the owner's screen? | `interaction_latency`, always `null` |
+| How fast is the owner's screen? | `interaction_latency`, always `null`: [measure it on the running install](#how-fast-the-pages-answer) |
 
 ## Quiet and settled
 
@@ -162,6 +162,46 @@ install went quiet, only bounds on it:
 - `elapsed_upper_bound_seconds` runs from the earliest request to
   `generated_at`, which is at or after the copy.
 
+## How fast the pages answer
+
+`scripts/owner_latency_probe.py` measures the running install, not the copies.
+Run it from the checkout, on a machine that can open the install's pages, when
+`quiescence.quiescent` is true. It needs the browser that
+`uv run playwright install chromium` installs, and asks for the owner password:
+
+```
+uv run python scripts/owner_latency_probe.py http://192.0.2.10:8080
+```
+
+It opens the pages in a browser of its own and prints one
+`owner-latency-report-v1` JSON document. `interactions` gives `n`, `p50_ms`,
+`p95_ms` and `max_ms` for each thing it did:
+
+- `cold_*`: the sign-in page, signing in and a reload, each time in a new
+  browser that starts with nothing cached (`--cold`, 5 times). It does not
+  restart the install.
+- the rest: a reload, searching, the next page of works, opening a work, the
+  Activity filters, moving between pages, the Attention and background activity
+  panels and signing in again, all in the last of those browsers (`--warm`,
+  30 rounds).
+
+They follow the owner journey in
+`tests/slow/test_owner_browser_responsiveness.py`, without the choices it
+records. A time starts at the press or keystroke, or for a page load when the
+page starts to load, and ends when the answer is on the page, so it includes
+the network between the two machines. That test waits for its own made-up
+library's text and starts its clock a little earlier, so compare the probe's
+figures with its targets, not sample for sample with its results. `--search`
+sets the word it searches the Library for; the default is `the`.
+`not_measured` names what this install had nothing to show for, such as a
+second page or, with no activity in the last 30 days, the Activity filters.
+
+The probe only reads. Its browser can send nothing to the install but reads,
+the sign-in and the sign-out, and nothing to any other address;
+`requests_stopped` counts what it held back. Each sign-in starts a session and
+the probe signs out of it, unless the install stops answering. The report
+holds no title, address, search word or library name.
+
 ## Keys
 
 | Key | Contents |
@@ -205,11 +245,10 @@ recovery store records no work for them.
 
 ## Limits
 
-- It measures no interaction latency; that needs the live host.
+- It measures no interaction latency; that needs the
+  [running install](#how-fast-the-pages-answer).
 - Live attention is `null` for a library with a current cover consideration,
   as in the [cold-start report](cold-start-report.md); use the stored basis.
-- Cold-start's own `automatic_decisions` counts every policy generation on a
-  current case; this report's counts only the latest.
 - Reviewer requests in flight are counted for the whole install, since they
   name no library.
 - Failed cover answers are counted whether or not a cover reviewer is ready,

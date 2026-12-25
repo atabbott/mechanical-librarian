@@ -320,10 +320,8 @@ _DECISIONS_SQL = (
     "SELECT ml.connection_name,ml.library_name,decision.destination,"
     "json_extract(decision.document,'$.outcome'),"
     "json_extract(decision.document,'$.candidate_id'),"
-    "decision.policy_generation=(SELECT MAX(later.policy_generation) "
-    "FROM automatic_decisions later "
-    "WHERE later.review_case_id=decision.review_case_id "
-    "AND later.destination=decision.destination) AS latest,"
+    + cold_start.LATEST_AUTOMATIC_DECISION_SQL
+    + " AS latest,"
     "CASE WHEN json_extract(decision.document,'$.outcome')='candidate' "
     "THEN mr.document END,"
     "CASE WHEN json_extract(decision.document,'$.outcome')='candidate' "

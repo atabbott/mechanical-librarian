@@ -18,7 +18,8 @@ import type { RouterContext } from './router'
 // Live Library invalidation batches the documented fifty-work burst for 120 ms.
 // Keep each distinct subject from that bounded batch long enough to compare it
 // with the next bounded page read, but never treat a frame as selection
-// authority.
+// authority. While a work stays open more than fifty others can finish; the
+// rest go unnamed, and the server is asked for the successor instead (#2758).
 const maxCoalescedSuccessorCandidates = 50
 
 export const useCaseSuccessor = ({
@@ -64,6 +65,7 @@ export const useCaseSuccessor = ({
   } | null>(null)
   const selectedPreviewRef = useRef<string | undefined>(undefined)
   const pendingSuccessorRef = useRef(new Set<string>())
+  const unnamedSuccessorsRef = useRef(false)
   const lineageGenerationRef = useRef(0)
   const [reconciledSuccessorIdentity, setReconciledSuccessorIdentity] = useState<string | null>(
     null,
@@ -95,6 +97,7 @@ export const useCaseSuccessor = ({
     }
     selectedPreviewRef.current = preview
     pendingSuccessorRef.current.clear()
+    unnamedSuccessorsRef.current = false
   }, [preview])
   const activeLineageReconciliation =
     lineageReconciliation !== null &&
@@ -144,18 +147,15 @@ export const useCaseSuccessor = ({
     // A successful null is authoritative; only the query's single bounded
     // retry treats transport failure as pending reconciliation.
     const named = lineageSuccessor.data
-    const following =
-      named !== null && pendingSuccessorRef.current.size < maxCoalescedSuccessorCandidates
+    if (named !== null) pendingSuccessorRef.current.add(named)
     queueMicrotask(() => {
       setActiveLineageGeneration(null)
       setLineageReconciliation(null)
-      if (following && selectedTargetRef.current?.caseId === reconciliation.selection)
+      if (named === null) return
+      if (selectedTargetRef.current?.caseId === reconciliation.selection)
         setSuccessorPending(reconciliation.selection)
-    })
-    if (following) {
-      pendingSuccessorRef.current.add(named)
       setSuccessorGeneration((generation) => generation + 1)
-    }
+    })
   }, [
     activeLineageGeneration,
     lineageReconciliation,
@@ -203,10 +203,10 @@ export const useCaseSuccessor = ({
         return
       }
       if (update.subject === preview) return
-      if (
-        pendingSuccessorRef.current.size < maxCoalescedSuccessorCandidates &&
-        !pendingSuccessorRef.current.has(update.subject)
-      ) {
+      if (pendingSuccessorRef.current.has(update.subject)) return
+      if (pendingSuccessorRef.current.size >= maxCoalescedSuccessorCandidates)
+        unnamedSuccessorsRef.current = true
+      else {
         pendingSuccessorRef.current.add(update.subject)
         if (selectedTargetRef.current?.caseId === preview) setSuccessorPending(preview)
         // Query structural sharing can make the next bounded Library read
@@ -218,18 +218,20 @@ export const useCaseSuccessor = ({
   }, [followed, http, preview, updates])
   useEffect(() => {
     const selectedTarget = selectedTargetRef.current
-    const successorIds = [...pendingSuccessorRef.current]
+    const kept = [...pendingSuccessorRef.current]
+    const unnamed = unnamedSuccessorsRef.current
     if (
       !data ||
       retained ||
       followed ||
       !selectedTarget ||
-      !successorIds.length ||
+      !kept.length ||
       selectedTarget.caseId !== preview ||
       works.some((work) => work.reviewCaseId === preview)
     )
       return
     pendingSuccessorRef.current.clear()
+    unnamedSuccessorsRef.current = false
     setMovingFrom(selectedTarget.caseId)
     void (async () => {
       try {
@@ -259,6 +261,12 @@ export const useCaseSuccessor = ({
           return
         }
       }
+      // The server's answer is authoritative; the names kept serve when there
+      // is none.
+      const named = unnamed
+        ? await http.getCaseSuccessor(selectedTarget.caseId).catch(() => undefined)
+        : undefined
+      const successorIds = named === undefined ? kept : named === null ? [] : [named]
       for (const successorId of successorIds) {
         try {
           const successor = await http.getCaseDetail(successorId)

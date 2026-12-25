@@ -310,7 +310,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v30",
+        "deterministic-shadow-decision-policy-v31",
     ),
     (
         "mechanical_librarian.application.cover_observation",
@@ -347,11 +347,16 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "OPERATIONAL_STATUS_SCHEMA",
         "operational-status-v5",
     ),
-    ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v10"),
+    ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v11"),
     (
         "scripts.settled_library_report",
         "SETTLED_LIBRARY_REPORT_SCHEMA",
         "settled-library-report-v1",
+    ),
+    (
+        "scripts.owner_latency_probe",
+        "OWNER_LATENCY_REPORT_SCHEMA",
+        "owner-latency-report-v1",
     ),
     (
         "scripts.qualify_exact_artifact",
