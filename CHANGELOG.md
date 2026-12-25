@@ -1802,6 +1802,16 @@ brackets are GitHub issues.
 - A library is read in full when Audiobookshelf's own count of its books is too
   low. Until now none of it was read until Audiobookshelf restarted or a book
   was added or removed (#2621).
+- An answer to a choice now stays with the work you made it on. When you
+  opened another work before the answer arrived, that work could say your
+  choice was recorded or had failed, or show as complete, while the first
+  work said nothing, and a second choice for the same field could be sent.
+  Resume after fresh checks and Retry description advice now keep to their own
+  work in the same way (#2527).
+- Settings saved after a change in another tab no longer fails with no value
+  named when a source was turned off in one tab and used in the other, or a
+  source was added in both. The source that is off leaves every library and
+  adds no covers, as it does when you turn it off yourself (#2528).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
