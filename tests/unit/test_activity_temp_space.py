@@ -13,6 +13,7 @@ import resource
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -25,7 +26,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.domain.description_advice import DescriptionAdviceCandidate
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from tests.support.activity_seed import SEED_NOW
+from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.activity_seed import DAY, SEED_NOW, _environment, _report
 from tests.unit.test_activity_fact_witness import (  # noqa: F401
     QUERIES,
     _facts_path,
@@ -234,3 +238,124 @@ def test_a_fault_recovered_inside_a_snapshot_still_refuses_it(
     with _small_temp_space(), pytest.raises(FieldEffectError, match="persistence"):
         reader.field_effect_activity_snapshot(recovered)
     assert _read(reader)["page"] == 1
+
+
+KEYS = 30_000
+
+
+def _add_keys(root: SQLiteMetadataReportRepository) -> None:
+    """Many narrow adviser attempts: their keys alone outgrow the temp space."""
+    connection = root._connection
+    (case_id,) = connection.execute(
+        "SELECT review_case_id FROM review_cases LIMIT 1"
+    ).fetchone()
+    # Every third time is shared by two attempts, so ties reach every page.
+    connection.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<?-1) "
+        "INSERT INTO description_advice_attempts "
+        "SELECT printf('description_attempt_%032x',i),?,?,'openai',"
+        "CASE WHEN i%5000=7 THEN 'oracle-rare' ELSE 'oracle' END,"
+        "'succeeded',NULL,?,?+i-(i%3=1) FROM n",
+        (KEYS, "e" * 64, json.dumps({"review_case_id": case_id}), SEED_NOW, SEED_NOW),
+    )
+    connection.commit()
+
+
+def test_pages_and_searches_need_no_temp_space_however_long_the_history(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger's own order, placed without a sort of every key (#2613)."""
+    _add_keys(ledger.root)
+    reads = (
+        (None, 1, "all"),
+        (None, 2, "all"),
+        # Deeper than the keys a page holds: placed by its times first.
+        (None, 300, "all"),
+        (None, (KEYS + 24) // 25, "all"),
+        (None, 999_999, "all"),
+        (None, 1, "metadata"),
+        ("oracle-rare", 1, "all"),
+        ("oracle", 1, "all"),
+        ("oracle", 200, "all"),
+        ("oracle", 999_999, "all"),
+    )
+    with _small_temp_space():
+        placed = [
+            _read(ledger.canonical, search, page, 25, kind)
+            for search, page, kind in reads
+        ]
+    repository = type(ledger.canonical._field_effect_activity)
+
+    def unranked(*_: object, **__: object) -> None:
+        raise activity._UnrankedKey
+
+    monkeypatch.setattr(repository, "_ranked_ledger_page", unranked)
+    monkeypatch.setattr(repository, "_ranked_search_page", unranked)
+    assert placed == [
+        _read(ledger.canonical, search, page, 25, kind) for search, page, kind in reads
+    ]
+    totals = [cast(int, read["total"]) for read in placed]
+    assert totals[:5] == [totals[0]] * 5 and totals[0] > KEYS
+    assert totals[6:] == [KEYS // 5000, KEYS, KEYS, KEYS]
+    last = (totals[0] + 24) // 25
+    assert [read["page"] for read in placed][2:5] == [300, (KEYS + 24) // 25, last]
+
+
+def test_a_full_search_page_names_more_reports_than_one_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 100-row page of matches on 70 reports renders as the batches did."""
+    repository, _, _, _ = _environment(tmp_path)
+    for index in range(70):
+        report = _report(f"Old title {index}", f"case-book-{index}", "1", "2")
+        repository.publish(report, lambda: True)
+        proposals = evaluate_report(report)
+        repository.publish_proposal(proposals)
+        case = ReviewCase.create_from_data(
+            json.loads(
+                repository.get_review_case(
+                    json.loads(repository.admit_review_case(proposals))[
+                        "review_case_id"
+                    ]
+                )
+            )["case"]
+        )
+        proposal = next(
+            value
+            for value in case.proposals
+            if value["result"]["outcome"] == "unresolved_choice"
+        )
+        repository.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination=str(proposal["destination"]),
+                actor="owner",
+                outcome="reject",
+                selected_value=None,
+                idempotency_key=f"owner-choice-{index:04d}",
+                occurred_at=SEED_NOW - DAY + index * 90,
+            )
+        )
+    reads = [(page, size) for size in (25, 50, 100) for page in (1, 2)]
+    placed = [_read(repository, "case-book", page, size) for page, size in reads]
+
+    def unranked(*_: object, **__: object) -> None:
+        raise activity._UnrankedKey
+
+    monkeypatch.setattr(
+        type(repository._field_effect_activity), "_ranked_search_page", unranked
+    )
+    assert placed == [
+        _read(repository, "case-book", page, size) for page, size in reads
+    ]
+    assert [len(cast(list[object], read["events"])) for read in placed] == [
+        25,
+        25,
+        50,
+        20,
+        70,
+        70,
+    ]
