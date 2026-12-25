@@ -1188,6 +1188,8 @@ class _ReviewField(_ClosedModel):
     classification_cause: ReviewFieldClassificationCause
     classification_reason: str
     current: _TargetField
+    # The current ISBN or ASIN is stored text that is not a valid one (#2429).
+    current_not_valid: bool = False
     deterministic_disposition: Literal[
         "propose_change",
         "acceptable_choice",

@@ -851,6 +851,8 @@ export interface ReviewFieldView {
   // A description's formatted copy, which its card shows in place of the
   // visible text (#1995); names and sentences keep the visible text.
   currentFormatted?: string | null
+  // The note beside a current ISBN or ASIN that is not a valid one (#2429).
+  currentNote?: string | null
   proposedValues: readonly ResponseSchema<'_ProposedValue'>[]
   // Each proposed value's formatted copy, beside it (#1995).
   proposedFormatted?: readonly (string | null)[]
@@ -3647,6 +3649,12 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
   }
 }
 
+// What the page says beside a current ISBN or ASIN the server read as not a
+// valid one (#2429).
+const notValidNote: Readonly<Partial<Record<string, string>>> = {
+  isbn: 'Not a valid ISBN',
+  asin: 'Not a valid ASIN',
+}
 const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   classification: field.classification,
   classificationCause: field.classification_cause,
@@ -3673,6 +3681,7 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
       : targetValueText(field.current.state, field.current.value),
   currentRaw: field.current.value,
   currentFormatted: field.current.formatted ?? null,
+  currentNote: field.current_not_valid ? (notValidNote[field.destination] ?? null) : null,
   proposedValues: field.proposed_values,
   proposedFormatted: mapProposedFormatted(field),
   choiceContexts: mapChoiceContexts(field.choice_contexts, field.proposed_values.length),

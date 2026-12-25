@@ -1005,6 +1005,26 @@ describe('ReviewApiClient', () => {
     ).toBe(shown)
   })
 
+  it.each([
+    ['isbn', '12345', true, 'Not a valid ISBN'],
+    ['asin', 'B00-BAD', true, 'Not a valid ASIN'],
+    ['isbn', '9780306406157', false, null],
+  ])(
+    'notes a current %s the server read as not a valid one (#2429)',
+    async (destination, value, notValid, note) => {
+      const field = (
+        await readCase(
+          closedDetail({
+            destination,
+            current: targetField({ destination, state: 'value', value }),
+            current_not_valid: notValid,
+          }),
+        )
+      ).fields[0]
+      expect([field?.currentValue, field?.currentNote]).toEqual([value, note])
+    },
+  )
+
   it('reads whether a field’s accept needs no write (ADR-0105)', async () => {
     expect((await readCase(closedDetail())).fields[0]?.noChangeRequired).toBe(false)
     expect(

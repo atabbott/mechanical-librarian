@@ -15231,6 +15231,11 @@
             ],
             "title": "Current Cover Selection Id"
           },
+          "current_not_valid": {
+            "default": false,
+            "title": "Current Not Valid",
+            "type": "boolean"
+          },
           "decision_actions": {
             "anyOf": [
               {
