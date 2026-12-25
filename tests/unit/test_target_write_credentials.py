@@ -102,16 +102,18 @@ def test_a_target_client_checks_the_certificate_against_its_own_trust_store(
 def test_a_target_client_opens_one_connection_at_a_time_and_never_reuses_it() -> None:
     accepted: list[socket.socket] = []
     first_waiting = threading.Event()
+    second_sending = threading.Event()
     second_connected = threading.Event()
-    overlapped: list[bool] = []
+    held: list[tuple[bool, bool]] = []
 
     def answer(connection: socket.socket, index: int) -> None:
         with connection:
             while connection.recv(65_536):
                 if index == 0 and not first_waiting.is_set():
-                    # Hold the first answer while the second request starts.
+                    # Hold the first answer until the second request is being
+                    # sent, then give it time to open a connection of its own.
                     first_waiting.set()
-                    overlapped.append(second_connected.wait(0.5))
+                    held.append((second_sending.wait(5), second_connected.wait(1.0)))
                 connection.sendall(_RESPONSE)
 
     with closing(socket.create_server(("127.0.0.1", 0))) as listener:
@@ -133,9 +135,19 @@ def test_a_target_client_opens_one_connection_at_a_time_and_never_reuses_it() ->
         acceptor.start()
         port = listener.getsockname()[1]
         statuses: list[int] = []
+        sent: list[httpx.Request] = []
+
+        def sending(request: httpx.Request) -> None:
+            # Runs after the first request is sent, just before the second
+            # asks the client for a connection.
+            sent.append(request)
+            if len(sent) == 2:
+                second_sending.set()
+
         with target_client_token(
             f"http://127.0.0.1:{port}", "synthetic-token", 5
         ) as client:
+            client.event_hooks = {"request": [sending], "response": []}
 
             def read() -> None:
                 statuses.append(client.get("/api/me").status_code)
@@ -153,5 +165,7 @@ def test_a_target_client_opens_one_connection_at_a_time_and_never_reuses_it() ->
         assert not acceptor.is_alive()
 
     assert statuses == [200, 200]
-    assert overlapped == [False]
+    # The second request was being sent while the first was held, and it
+    # opened no connection until the first answer was complete.
+    assert held == [(True, False)]
     assert len(accepted) == 2
