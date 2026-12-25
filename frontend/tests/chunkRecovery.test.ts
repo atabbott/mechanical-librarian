@@ -8,6 +8,7 @@ import {
   configureChunkRecovery,
   loadRouteChunk,
   recoverableLazy,
+  refreshPreloadsThenReload,
   reloadCurrentApplication,
 } from '../src/chunkRecovery'
 
@@ -153,6 +154,48 @@ describe('route chunk recovery', () => {
     reloadCurrentApplication(build, runtime)
 
     expect(attempted).toBe(build)
+    expect(reload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('reloading after a failed page file', () => {
+  it('asks for every preloaded script file afresh, then reloads, even when one fails', async () => {
+    // Safari's engine would otherwise answer the failed file from memory (#2596).
+    const links = [
+      '/assets/review-app/assets/ActivityPage-a.js',
+      '/assets/review-app/assets/x-b.js',
+    ]
+    for (const href of links) {
+      const link = document.createElement('link')
+      link.rel = 'modulepreload'
+      link.href = href
+      document.head.append(link)
+    }
+    const order: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const href = input instanceof Request ? input.url : input.toString()
+      order.push(`fetch ${href}`)
+      if (href.includes('ActivityPage')) throw new TypeError('offline')
+      return new Response('')
+    })
+    try {
+      await refreshPreloadsThenReload(() => order.push('reload'), fetcher)
+      expect(order).toEqual([
+        `fetch ${new URL(links[0] ?? '', document.baseURI).href}`,
+        `fetch ${new URL(links[1] ?? '', document.baseURI).href}`,
+        'reload',
+      ])
+      for (const [, init] of fetcher.mock.calls) expect(init?.cache).toBe('reload')
+    } finally {
+      document.head.querySelectorAll('link[rel="modulepreload"]').forEach((link) => link.remove())
+    }
+  })
+
+  it('reloads at once when nothing was preloaded', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+    const reload = vi.fn()
+    await refreshPreloadsThenReload(reload, fetcher)
+    expect(fetcher).not.toHaveBeenCalled()
     expect(reload).toHaveBeenCalledOnce()
   })
 })
