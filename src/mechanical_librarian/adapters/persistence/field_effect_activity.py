@@ -567,13 +567,16 @@ def _suspension_cause(reason: object) -> str:
 
 def _effect_signal(
     state: str, failure: str | None, destination: str
-) -> tuple[str, str]:
-    """A listed write's status kind and cause.
+) -> tuple[str, str] | None:
+    """A listed write's status kind and cause, or None for closed history.
 
     A write in flight is tested first, so a read-back still being checked is
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
-    cover among them, is read on its own and never reaches here.
+    cover among them, is read on its own and never reaches here. Any other
+    stop, such as a write that could not be confirmed after a restart
+    (`restart_readback`), is closed: nothing plans it again, so status leaves
+    it out rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -591,7 +594,7 @@ def _effect_signal(
         return "automatic_recovery", "write_retry"
     if failure in {"authority", "consent"}:
         return "field_suspended", "authority_unavailable"
-    return "healthy_activity", "planned"
+    return None
 
 
 def _configured_libraries(libraries: Iterable[tuple[str, str]] | None) -> str | None:
@@ -8043,7 +8046,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchall()
             for connection, library, work_id, destination, state, document in rows:
                 failure = FieldEffectOperation.from_json(document).failure
-                kind, cause = _effect_signal(state, failure, destination)
+                signal = _effect_signal(state, failure, destination)
+                if signal is None:
+                    continue
+                kind, cause = signal
                 library_scoped = (kind, cause) == ("backup_failure", "backup")
                 signals.append(
                     _operational_signal(
