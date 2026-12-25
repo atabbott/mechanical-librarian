@@ -221,9 +221,9 @@ _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
 )
 _LINK_OPENINGS = ("](", "]:")
-# An IPv6 address in brackets, as a host is written; the address is checked
-# before it counts.
-_IPV6 = re.compile(r"\[([0-9a-f:.]{2,45})\]")
+# What may be an IPv6 address, in brackets or not; it is checked before it
+# counts.
+_IPV6 = re.compile(r"(?<![0-9a-z:.])[0-9a-f:.]{2,45}(?![0-9a-z:])")
 # How many web addresses inside a source's address count as its own links:
 # enough for a redirect's target, few enough that no source reads long.
 _INNER_ADDRESSES = 4
@@ -266,6 +266,15 @@ _UNSPACED_TOP_LEVELS = frozenset(
 )
 
 
+# A top-level domain with text of another script straight after it, as Korean,
+# Japanese and Chinese are written: `example.com에서`, or `example.中国的`
+# where the name before it is ASCII, so a sentence there does not count.
+_RUN_ON = re.compile(
+    r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
+    rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
+)
+
+
 def _readings(text: str) -> tuple[str, ...]:
     """`text` as stated and, where they differ, with its character
     references decoded once."""
@@ -295,6 +304,20 @@ def _shown(text: str, *, decoded: bool) -> str:
 
 def _mark(character: str) -> bool:
     return unicodedata.category(character)[0] == "M"
+
+
+def _parted(shown: str) -> str:
+    """`shown` with a space after each top-level domain that text of another
+    script runs on from, so the address before it is read by itself too. A
+    Latin letter or a mark there is part of the name instead."""
+
+    def part(match: re.Match[str]) -> str:
+        following = shown[match.end()]
+        if _mark(following) or unicodedata.name(following, "").startswith("LATIN"):
+            return match.group()
+        return match.group() + " "
+
+    return _RUN_ON.sub(part, shown)
 
 
 def _in_local_part(character: str) -> bool:
@@ -383,6 +406,11 @@ def _hosts(run: str) -> tuple[list[tuple[str, int, int]], bool]:
     offset = 0
     for at, label in enumerate(run.split(".")):
         start, end, edged = _label_edges(label)
+        if end - start > 63:
+            # No label is longer: text without spaces runs into the name, and
+            # its end is what a reader sees before the dot.
+            start = end - 63
+            start += _label_edges(label[start:end])[0]
         name = label[start:end]
         if not _LABEL.fullmatch(name):
             close()
@@ -451,14 +479,23 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
         if _HOST_TRAIL.fullmatch(match.group(), end):
             start += match.start()
             whole = start if whole is None else min(whole, start)
-    for bracket in _IPV6.finditer(word):
+    for match in _IPV6.finditer(word):
+        literal = match.group().rstrip(".")
         try:
-            ipaddress.IPv6Address(bracket[1])
+            ipaddress.IPv6Address(literal)
         except ValueError:
             continue
-        found.add(bracket.group())
-        if word[bracket.end() : bracket.end() + 1] in _ADDRESS_TAILS:
-            whole = bracket.start() if whole is None else min(whole, bracket.start())
+        if literal == "::":
+            continue
+        found.add(f"[{literal}]")
+        start = match.start() - 1
+        if (
+            start >= 0
+            and word[start] == "["
+            and word[match.end() : match.end() + 1] == "]"
+            and word[match.end() + 1 : match.end() + 2] in _ADDRESS_TAILS
+        ):
+            whole = start if whole is None else min(whole, start)
     found.update(_BARE_SCHEMES.findall(word))
     if whole is None:
         return None
@@ -496,6 +533,7 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
         for reading in _readings(text)
         for decoded in (False, True)
     }
+    shown_readings.update([_parted(shown) for shown in shown_readings])
     for shown in shown_readings:
         for word in _WORDS.finditer(shown):
             address = _word_addresses(word.group(), found)
