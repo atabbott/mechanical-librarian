@@ -1205,7 +1205,9 @@ class HardcoverMetadataProvider(SchemaRejections):
                     "query": _BOOKS_QUERY,
                     "variables": {
                         "titles": list(titles),
-                        "authors": list(query.authors),
+                        "authors": [
+                            without_spelling_marks(value) for value in query.authors
+                        ],
                     },
                 }
             else:

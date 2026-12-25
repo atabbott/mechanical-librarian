@@ -684,3 +684,18 @@ def test_searched_text_folds_the_marks(spelled: str, plain: str) -> None:
 
     assert search_fold(spelled) == search_fold(plain)
     assert search_fold(search_fold(spelled)) == search_fold(spelled)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_a_provider_is_asked_for_the_plain_spelling(spelled: str, plain: str) -> None:
+    """A WORK query never carries a mark, and a mark adds no rung."""
+    from mechanical_librarian.domain.work_identity import work_query_ladder
+
+    marked = work_query_ladder(spelled, (spelled,))
+    assert marked == work_query_ladder(plain, (plain,))
+    assert not any(
+        mark in text
+        for query in marked
+        for text in (query.title, *query.authors)
+        for mark in SPELLING_MARKS
+    )

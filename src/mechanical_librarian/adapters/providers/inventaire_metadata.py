@@ -67,6 +67,7 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -845,7 +846,9 @@ class InventaireMetadataProvider(SchemaRejections):
             payload = self._request(
                 INVENTAIRE_SEARCH_URL,
                 {
-                    "search": " ".join((query.title or "", *query.authors)),
+                    "search": without_spelling_marks(
+                        " ".join((query.title or "", *query.authors))
+                    ),
                     "types": "works",
                     "limit": str(OWNER_SEARCH_REQUEST_LIMIT),
                     "lang": "en",

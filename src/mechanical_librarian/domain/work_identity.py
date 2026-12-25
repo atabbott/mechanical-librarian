@@ -2023,7 +2023,9 @@ def _comparison_text(value: str) -> str:
 
 
 def _normalized_query_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFC", value)
+    # A provider is asked for the plain spelling: a spelling mark would split
+    # or change the words its search reads (#2554).
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value))
     translated = _balanced_typographic_preserving_case(normalized)
     return _clean(translated if translated is not None else normalized)
 
