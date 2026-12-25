@@ -3085,9 +3085,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     @local_operation
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
-        return self._previous_field_values(connection, library, work_id)
+        return self._previous_field_values(connection, library, work_id, reading)
 
     def _previous_field_values(
         self,
