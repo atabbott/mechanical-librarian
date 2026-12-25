@@ -202,7 +202,9 @@ def test_owner_choosable_is_an_uncounted_inspectable_choice() -> None:
     assert value.recorded is False
     assert value.preservation_only is False
     # The browser's needs-review filter must never read this reason.
-    assert not re.search(r"needs (?:your )?review", value.reason, re.IGNORECASE)
+    assert not re.search(
+        r"needs (?:your )?(?:review|choice)", value.reason, re.IGNORECASE
+    )
 
 
 def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
@@ -219,13 +221,13 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
     )
 
     assert plain.reason == (
-        "No review is needed. You can still keep the current value or "
+        "Nothing to decide. You can still keep the current value or "
         "choose a proposed one."
     )
     assert immaterial.reason == (
-        "The proposed values only shorten or extend the current one, so no "
-        "review is needed. You can still keep the current value or choose a "
-        "proposed one."
+        "The proposed values only shorten or extend the current one, so "
+        "there is nothing to decide. You can still keep the current value or "
+        "choose a proposed one."
     )
     assert immaterial == plain.__class__(
         plain.state,
@@ -245,8 +247,8 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
         kept_cover=True,
     )
     assert kept.reason == (
-        "Your current cover is kept, so no review is needed. You can still "
-        "choose another cover."
+        "Your current cover is kept, so there is nothing to decide. You can "
+        "still choose another cover."
     )
     assert (kept.state, kept.cause, kept.needs_attention, kept.editable) == (
         plain.state,
@@ -263,7 +265,7 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
             owner_choosable=True,
             immaterial_alternatives=True,
         ).reason
-        == "This field needs your review."
+        == "This field needs your choice."
     )
 
 
@@ -273,17 +275,18 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
         (
             "kept_by_fill_policy",
             "Your setting only fills empty fields, so the current value is kept "
-            "and no review is needed. You can still choose a proposed one.",
+            "and there is nothing to decide. You can still choose a proposed one.",
         ),
         (
             "kept_by_tags_off",
             "Tags are off in your settings, so your tags are left as they are "
-            "and no review is needed. You can still choose proposed tags.",
+            "and there is nothing to decide. You can still choose proposed tags.",
         ),
         (
             "single_source",
             "Only one source suggests this, and nothing else confirms it, so it "
-            "isn't used and no review is needed. You can still choose it.",
+            "is not used and there is nothing to decide. You can still choose "
+            "it.",
         ),
     ),
 )
@@ -310,11 +313,11 @@ def test_a_choice_the_policy_settles_says_the_value_is_kept(
     (
         (
             "unsupported",
-            "Your library service cannot change this field.",
+            "Audiobookshelf cannot change this field.",
         ),
         (
             "automatic_safety_suspended",
-            "Automatic is paused, so this field is waiting for you.",
+            "Automatic is paused, so this field needs your choice.",
         ),
         (
             "external_field_failure",
@@ -409,7 +412,7 @@ def test_the_code_list_holds_every_input_cause() -> None:
 
 
 _HELD = (
-    "Your earlier decision still holds this field, so turning on Automatic "
+    "Your earlier choice still holds this field, so turning on Automatic "
     "leaves it as it is."
 )
 
@@ -856,8 +859,8 @@ def test_a_repeated_description_says_every_source_repeats_it() -> None:
     assert value.state == "owner_choosable"
     assert value.cause == "owner_choosable"
     assert value.reason == (
-        "Every source repeats your current description, so no review is "
-        "needed. You can still keep it or choose the adviser's text."
+        "Every source repeats your current description, so there is "
+        "nothing to decide. You can still keep it or choose the adviser's text."
     )
     assert value.needs_attention is False
     assert value.editable is True
@@ -883,12 +886,12 @@ def test_a_repeated_description_says_every_source_repeats_it() -> None:
         (
             False,
             True,
-            "Automatic\u2019s change is being applied and cannot be changed yet.",
+            "Automatic\u2019s change is being written and cannot be changed yet.",
         ),
         (
             False,
             False,
-            "Automatic\u2019s change is being applied and cannot be changed yet.",
+            "Automatic\u2019s change is being written and cannot be changed yet.",
         ),
     ),
     ids=("changeable", "nothing_to_change", "applying", "applying_unchangeable"),

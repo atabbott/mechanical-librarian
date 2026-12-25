@@ -94,6 +94,7 @@ from mechanical_librarian.domain.human_decision import (
     owner_value_suggestions,
     pinned_field_fingerprint,
     preserved_description,
+    target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
@@ -258,6 +259,12 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.name_variants import (
+        NameGroupsPage,
+        NameRole,
+        NameVariantCount,
+        NameWorksPage,
+    )
     from mechanical_librarian.application.review_covers import (
         CalibrationRow,
         CoverKey,
@@ -423,6 +430,11 @@ class CurrentReviewCaseSnapshot:
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
+    # Fields whose value changed in Audiobookshelf since the product last
+    # left it and that no answer has replaced: Automatic decides nothing for
+    # them, and they are asked where the case offers a decision (ADR-0085,
+    # Amendment 7).
+    library_edit_destinations: tuple[str, ...] = ()
     # Each pin on the record: its destination, whether it is in force here,
     # and the pinned case's target field as JSON (ADR-0085, Amendment 2).
     pins: tuple[tuple[str, bool, str], ...] = ()
@@ -841,6 +853,19 @@ class ReviewLibraryStore(Protocol):
     ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage: ...
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -860,7 +885,11 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
     def review_case_level_offer(self, review_case_id: str) -> str | None: ...
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None: ...
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]: ...
     def written_field_values(
         self, review_case_id: str
@@ -1553,6 +1582,7 @@ def _classify_field(
             (
                 destination in snapshot.asked_again_destinations
                 or destination in snapshot.withdrawn_destinations
+                or destination in snapshot.library_edit_destinations
             )
             and bool(actions)
         )
@@ -2643,6 +2673,11 @@ class InspectCurrentReviewCase:
                     and advice["selected_advice"].get("current") is True
                 ):
                     continue
+                # A value changed in Audiobookshelf holds the field whatever
+                # Automatic would choose (ADR-0085, Amendment 7).
+                if destination in snapshot.library_edit_destinations:
+                    field["automatic_withheld_reason"] = LIBRARY_EDIT_HELD_TEXT
+                    continue
                 if outcome is not None and outcome.disposition not in {
                     "abstention",
                     "conflict",
@@ -3162,6 +3197,10 @@ class RecordHumanDecision:
                 or type(raw.get("case")) is not dict
             ):
                 raise ReviewWebError("stale")
+            if outcome == "reject" and destination != "cover":
+                # Readable history on an ordinary field (ADR-0085): no page
+                # offers it, and nothing could withdraw a new one.
+                raise HumanDecisionError("unsupported")
             case = ReviewCase.create_from_data(raw["case"])
             # A case waiting for its Book matching check refuses every
             # decision, cover included, and asks for that check again (#1355,
@@ -3199,20 +3238,27 @@ class RecordHumanDecision:
                     raise HumanDecisionError("unsupported")
                 target = case.target
                 try:
+                    written_values = dict(
+                        self._repository.written_field_values(review_case_id)
+                    )
+                    if destination in written_values:
+                        written = (written_values[destination],)
+                    # What the page offers: the previous value only while the
+                    # field still reads what the latest write left (#1523, S6).
                     previous = dict(
                         self._repository.previous_field_values(
                             str(target["connection"]),
                             str(target["library"]),
                             str(target["item"]),
+                            {
+                                destination: target_value(case, destination)
+                                if written is None
+                                else written[0]
+                            },
                         )
                     ).get(destination)
-                    written_values = dict(
-                        self._repository.written_field_values(review_case_id)
-                    )
                 except Exception as error:
                     raise ReviewWebError("persistence") from error
-                if destination in written_values:
-                    written = (written_values[destination],)
             try:
                 # The field's offer as it stands now; the store reads it again
                 # inside the write (#1355, S10).
@@ -3960,7 +4006,7 @@ def _report_title(report: dict[str, object]) -> str:
 # value it disagrees with is not offered, such as one in another language
 # (#1497).
 _UNOFFERED_DISSENT_TEXT = (
-    "Another source gave a value that isn\u2019t offered here. "
+    "Another source gave a value that is not offered here. "
     "Choose whether to use this one."
 )
 
@@ -4009,6 +4055,13 @@ def _withheld_by_owner_band(
     )
 
 
+# Why Automatic leaves a field whose value changed in Audiobookshelf since
+# the product last set it (ADR-0085, Amendment 7).
+LIBRARY_EDIT_HELD_TEXT = (
+    "This value was changed in Audiobookshelf, so it is left to you."
+)
+
+
 def _automatic_withheld(
     field: Mapping[str, Any],
     outcome: ShadowFieldOutcome | None,
@@ -4027,7 +4080,7 @@ def _automatic_withheld(
     if owner_band:
         message = _OWNER_BAND_TEXT
     elif outcome is None:
-        message = "No recorded automatic evaluation is available for this field."
+        message = "Automatic has no record for this field."
     elif (
         destination == "language"
         and "language_display_name" in field.get("notices", ())
@@ -5207,6 +5260,12 @@ def _needs_attention(
     )
 
 
+def library_work_id(connection: str, library: str, item: str) -> str:
+    """The id a Library row names its work by, which a Library search opens."""
+    material = f"review-library-work-v1\0{connection}\0{library}\0{item}"
+    return "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 def _report_authors(target: TargetFacts) -> list[str]:
     """Derive the bounded current author display value without persistence."""
     value = next(
@@ -5235,7 +5294,7 @@ _NON_LIMITING_PROVIDER_STATUSES = frozenset(
 _PROVIDER_OUTCOME_REASONS: dict[str, str] = {
     "candidates": "Returned possible matches to compare.",
     "no_match": "Returned no matching metadata.",
-    "disabled": "Not enabled, so this source was never asked.",
+    "disabled": "Turned off, so this source was never asked.",
     "insufficient_input": "This work lacks the identifiers this source needs.",
     "authentication": (
         "Nothing was recorded from it. Check it in Settings → Metadata sources."
@@ -5335,7 +5394,7 @@ def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, o
             else _COMPANION_ISBN_REASONS[lane.status]
             if lane.companion_isbn and lane.status in _COMPANION_ISBN_REASONS
             else _PROVIDER_OUTCOME_REASONS.get(
-                lane.status, "Ended in a way this version cannot name."
+                lane.status, "Ended, and no more detail can be shown."
             ),
             # Its own status, so Sources never labels it unavailable (#1498).
             "status": "adapter_fault" if lane.adapter_fault else lane.status,
@@ -5377,7 +5436,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Check it in Settings → Metadata sources, then scan this library again.",
     ),
     "stale": (
-        "The book changed while it was being prepared.",
+        "This work changed while it was being prepared.",
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "transient": ("Preparation stopped after three tries.", _SCAN_AGAIN),
@@ -5391,7 +5450,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "persistence": (
-        "Mechanical Librarian could not save its progress on this book.",
+        "Mechanical Librarian could not save its progress on this work.",
         _SCAN_AGAIN,
     ),
     "unsupported_media": (
@@ -5399,7 +5458,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace it with a supported file, then scan this library again.",
     ),
     "unreadable_media": (
-        "A file of this book could not be read.",
+        "One of this work’s files could not be read.",
         "Replace it with a readable copy, then scan this library again.",
     ),
     "parser_refused": (
@@ -5407,15 +5466,15 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace the file, then scan this library again.",
     ),
     "multi_file_budget_exceeded": (
-        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
         "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
     "missing_required_input": (
-        "Something this book needs for preparation is missing.",
-        "Check the book’s files in Audiobookshelf, then scan this library again.",
+        "Something this work needs for preparation is missing.",
+        "Check this work’s files in Audiobookshelf, then scan this library again.",
     ),
     "malformed_retained_data": (
-        "Saved preparation data for this book could not be read.",
+        "Saved preparation data for this work could not be read.",
         _NO_LIBRARY_STEP,
     ),
     "internal_failure": (
@@ -5424,17 +5483,16 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     # #2013: Audiobookshelf listed the book but could not give it usably.
     "item_no_media": (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     ),
     "item_unreadable": (
-        "Mechanical Librarian could not read this book’s details from Audiobookshelf.",
-        "Check this book in Audiobookshelf, then scan this library again.",
+        "Mechanical Librarian could not read this work’s details from Audiobookshelf.",
+        "Check this work in Audiobookshelf, then scan this library again.",
     ),
     "item_oversized": (
-        "This book’s details from Audiobookshelf are over the Audiobookshelf "
-        "response limit.",
-        "Raise it in Settings → Background work, or check this book in "
+        "This work’s details are over the Audiobookshelf response limit.",
+        "Raise it in Settings → Background work, or check this work in "
         "Audiobookshelf, then scan this library again.",
     ),
     "unknown": (
@@ -5890,11 +5948,9 @@ def _library_item(
             }
         )
     )
-    material = (
-        f"review-library-work-v1\0{report.target.connection}\0"
-        f"{report.target.library}\0{report.target.item}"
+    work_id = library_work_id(
+        report.target.connection, report.target.library, report.target.item
     )
-    work_id = "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
     current_attention_count = (
         len(attention) if attention_count is None else attention_count
     )

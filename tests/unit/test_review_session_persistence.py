@@ -5,6 +5,7 @@ exact-current schema admission across reopen.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -467,6 +468,35 @@ def test_sqlite_logout_classification_is_atomic_across_connections() -> None:
         second.close()
 
 
+@pytest.mark.parametrize(
+    ("values", "ignore_checks"),
+    (
+        ("?,?,'reader',100,700", True),
+        ("?,CAST(? AS BLOB),'owner',100,700", False),
+        ("?,?,'owner',100,700.5", False),
+    ),
+    ids=("other-actor", "csrf-digest-bytes", "fractional-expiry"),
+)
+def test_a_session_row_of_another_shape_authenticates_no_one(
+    values: str, ignore_checks: bool
+) -> None:
+    repository = SQLiteReviewSessionRepository.open_ephemeral()
+    connection = repository._connection
+    if ignore_checks:
+        # The table's own CHECK keeps such a row out; an edited file need not.
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "INSERT INTO review_sessions"
+        f"(session_digest,csrf_digest,actor,created_at,expires_at) VALUES({values})",
+        ("a" * 64, "c" * 64),
+    )
+    connection.execute("PRAGMA ignore_check_constraints=OFF")
+
+    with pytest.raises(MetadataReportError):
+        repository.authenticate_review_session("a" * 64, 150)
+    repository.close()
+
+
 def test_pre_decision_application_schema_is_rejected_without_mutation() -> None:
     with tempfile.TemporaryDirectory() as directory:
         database = Path(directory) / "application.sqlite3"
@@ -527,13 +557,12 @@ def test_concurrent_http_decisions_preserve_both_immutable_revisions() -> None:
             base_payload = {
                 "destination": field["destination"],
                 "proposal_id": field["proposal_id"],
-                "selected_value": None,
                 "target_fingerprint": field["target_fingerprint"],
                 "offered_alternatives_digest": field["offer_digest"],
             }
 
-            def submit(value: tuple[str, str]) -> int:
-                outcome, key = value
+            def submit(value: tuple[str, object, str]) -> int:
+                outcome, selected_value, key = value
                 return client.post(
                     f"/api/v1/review-cases/{case_id}/decisions",
                     headers={
@@ -542,16 +571,21 @@ def test_concurrent_http_decisions_preserve_both_immutable_revisions() -> None:
                         "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
                         "Idempotency-Key": key,
                     },
-                    json={**base_payload, "outcome": outcome},
+                    json={
+                        **base_payload,
+                        "outcome": outcome,
+                        "selected_value": selected_value,
+                    },
                 ).status_code
 
+            proposed = field["proposed_values"][0]
             with ThreadPoolExecutor(max_workers=2) as executor:
                 statuses = sorted(
                     executor.map(
                         submit,
                         (
-                            ("keep_current", "concurrent-decision-0001"),
-                            ("reject", "concurrent-decision-0002"),
+                            ("keep_current", None, "concurrent-decision-0001"),
+                            ("accept", proposed, "concurrent-decision-0002"),
                         ),
                     )
                 )
@@ -562,13 +596,14 @@ def test_concurrent_http_decisions_preserve_both_immutable_revisions() -> None:
             assert repository._connection.execute(
                 "SELECT count(*) FROM human_decision_events"
             ).fetchone() == (2,)
-            historical_reject = next(
-                event
+            recorded = {
+                event["outcome"]: event["selected_value"]
                 for event in repository.get_review_case_history(case_id, 10)
                 if event.get("kind") == "human_decision_recorded"
-                and event.get("outcome") == "reject"
-            )
-            assert historical_reject["selected_value"] is None
+            }
+            # History shows a keep as the value it kept.
+            kept = {"kind": "text", "value": field["current"]["value"]}
+            assert recorded == {"keep_current": kept, "accept": proposed}
             library = client.get("/api/v1/library?lens=no_attention_needed")
             assert library.status_code == 200, library.text
             assert library.json()["counts"] == {
@@ -1082,6 +1117,53 @@ def test_verifier_bound_session_survives_reopen_without_sliding_and_rejects_repl
     with pytest.raises(ReviewWebError, match="unauthorized"):
         replaced.authenticate(issued.session_token)
     reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("session_token", "length", "code"),
+    (
+        ("s" * 31, 43, "unauthorized"),
+        ("s" * 32, 31, "runtime"),
+        ("s" * 32, 32, None),
+        ("s" * 32, 128, None),
+        ("s" * 32, 129, "runtime"),
+    ),
+    ids=("short-session", "csrf-31", "csrf-32", "csrf-128", "csrf-129"),
+)
+def test_a_browser_csrf_token_is_issued_only_within_the_token_bounds(
+    session_token: str, length: int, code: str | None
+) -> None:
+    def digest(value: str) -> str:
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    requested: list[int] = []
+
+    def token_factory(size: int) -> str:
+        requested.append(size)
+        return "c" * length
+
+    repository = SQLiteReviewSessionRepository.open_ephemeral()
+    repository.create_review_session(digest("s" * 32), "0" * 64, 100, 700, "9" * 64)
+    service = OwnerSessionService(
+        repository,
+        lambda _password: True,
+        digest,
+        lambda: 150,
+        600,
+        token_factory,
+        client_digest=digest,
+    )
+
+    if code is None:
+        issued = service.issue_browser_csrf(session_token)
+        assert issued == "c" * length
+        assert service.authenticate(session_token, issued) == "owner"
+    else:
+        with pytest.raises(ReviewWebError) as refused:
+            service.issue_browser_csrf(session_token)
+        assert refused.value.code == code
+    assert requested == ([] if code == "unauthorized" else [32])
+    repository.close()
 
 
 def test_real_repository_serves_login_from_fastapi_worker_thread() -> None:

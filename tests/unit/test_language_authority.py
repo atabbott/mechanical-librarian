@@ -261,7 +261,7 @@ def test_undetermined_evidence_is_authenticated_paged_and_nonselectable(
                 claim = provider.candidates[0].claims[0]
                 expected[
                     (
-                        "Provider (name unavailable)",
+                        "Unnamed source",
                         "external_observation",
                         ("language",),
                         f"Language: {claim.value}. Not offered as a choice. "
@@ -997,7 +997,7 @@ def test_language_display_name_label_in_persisted_automatic_activity(tmp_path, a
             if i["event_id"] == decision["decision_id"]
         )
         facts = {i["label"]: i["value"] for i in event["evidence"]}
-        assert facts["Policy option"] == "Language: Use language display name"
+        assert facts["Policy option"] == "Language: Write the language name"
         assert "Policy setting" not in facts
         assert facts["New value"] == "English"
 

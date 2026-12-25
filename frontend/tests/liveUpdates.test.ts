@@ -1287,6 +1287,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['name-variants'],
       ['upgrade-notice'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })).toEqual([
@@ -1294,7 +1295,7 @@ describe('live invalidation', () => {
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(9)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(10)
   })
 
   it('reads whether a restore point is kept again on a resync, and on no frame', () => {
@@ -1344,6 +1345,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['name-variants'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1393,6 +1395,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['name-variants'],
       ['upgrade-notice'],
       ['restore-point'],
       ['activity'],
@@ -1449,6 +1452,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['name-variants'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1517,6 +1521,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['name-variants'],
       ['upgrade-notice'],
     ])
     stop()

@@ -226,7 +226,7 @@ metadata is missing and never quarantines the item.
 
 When a file's fingerprint changes, its earlier evidence is replaced. Evidence is
 reused only with the same fingerprint and the current extractor, configuration
-and selection versions (extractor `epub-opening-v6`). A citation from another
+and selection versions (extractor `epub-opening-v8`). A citation from another
 version is refused.
 
 ## Privacy

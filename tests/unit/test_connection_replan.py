@@ -1371,7 +1371,7 @@ def test_a_cover_waits_three_times_then_stops_and_is_cleaned_up(
     row = next(event for event in _ledger(effects) if event["state"] == "stale")
     assert "Why it stopped" not in _facts(row)
     assert _facts(row)["What happened"] == (
-        "Audiobookshelf could not be reached for this book, and this change "
+        "Audiobookshelf could not be reached for this work, and this change "
         "stopped after it was prepared again 3 times"
     )
     assert effects.service.recover_pending() == (0, 1)

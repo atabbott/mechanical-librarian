@@ -463,12 +463,30 @@ _EBOOK_LABEL = re.compile(
     r"(?<![\w])(?:e[\s-]?book|epub|electronic|digital)(?![\w])",
     re.I,
 )
+# A print form, including the Library of Congress CIP forms such as
+# "(pbk. : alk. paper)" (#2253).
+_PRINT_FORM = (
+    r"paperback|hardback|hardcover|print\s+(?:isbn|edition)|\(\s*(?:print|paper)\s*\)"
+    r"|pbk|hbk|cloth|soft\s*cover|softback|large\s+print|library\s+binding"
+    r"|mass[\s-]+market|alk\.\s*paper"
+)
+# Another format whose ISBN is never this ebook's: an audio edition or
+# another ebook format (#2253).
+_OTHER_FORMAT = r"audio(?:\s*books?|\s+cd|\s+download)?|audible|mp3|kindle|mobi"
+_PRINT_ONLY_LABEL = re.compile(rf"(?<![\w])(?:{_PRINT_FORM})(?![\w])", re.I)
+# Any label that says the ISBN is not this ebook's. A format other than print
+# reads as ambiguous, since the file then names neither print nor this ebook.
 _PRINT_LABEL = re.compile(
-    r"(?<![\w])(?:paperback|hardback|hardcover|print\s+isbn)(?![\w])",
+    rf"(?<![\w])(?:{_PRINT_FORM}|{_OTHER_FORMAT})(?![\w])",
     re.I,
 )
-_PAPERBACK_LABEL = re.compile(r"(?<![\w])paperback(?![\w])", re.I)
-_HARDCOVER_LABEL = re.compile(r"(?<![\w])(?:hardback|hardcover)(?![\w])", re.I)
+_PAPERBACK_LABEL = re.compile(
+    r"(?<![\w])(?:paperback|pbk|soft\s*cover|softback|mass[\s-]+market)(?![\w])",
+    re.I,
+)
+_HARDCOVER_LABEL = re.compile(
+    r"(?<![\w])(?:hardback|hardcover|hbk|cloth|library\s+binding)(?![\w])", re.I
+)
 _NON_ISBN_IDENTIFIER = re.compile(
     r"(?i)(?P<scheme>urn:isbn|[a-z][a-z0-9+.-]{0,31}):\s*(?://)?[^\s|]+"
 )
@@ -2497,7 +2515,7 @@ def _non_isbn_identifier_spans(value: str) -> tuple[tuple[int, int], ...]:
         if (
             scheme.casefold() in {"isbn", "urn:isbn", "print"}
             or _EBOOK_LABEL.fullmatch(scheme) is not None
-            or _PRINT_LABEL.fullmatch(scheme) is not None
+            or _PRINT_ONLY_LABEL.fullmatch(scheme) is not None
         ):
             continue
         spans.append(owner.span())
@@ -3896,6 +3914,9 @@ def _recognize(
             if ebook and not printed:
                 applicability = EpubObservationApplicability.EDITION
                 applicability_label = "ebook"
+            elif printed and not ebook and not _PRINT_ONLY_LABEL.search(vicinity):
+                applicability = EpubObservationApplicability.UNKNOWN
+                applicability_label = "ambiguous"
             elif printed and not ebook:
                 applicability = EpubObservationApplicability.INAPPLICABLE
                 applicability_label = (
@@ -3905,7 +3926,21 @@ def _recognize(
                     if _HARDCOVER_LABEL.search(vicinity)
                     else "print"
                 )
-            elif ebook and printed:
+            elif (
+                ebook
+                and printed
+                or _PRINT_LABEL.search(
+                    lowered[
+                        isbn_matches[match_index - 1].end() if match_index else 0 : (
+                            isbn_matches[match_index + 1].start()
+                            if match_index + 1 < len(isbn_matches)
+                            else len(lowered)
+                        )
+                    ]
+                )
+            ):
+                # Past the nearest separator the element still names another
+                # form, as in "Also available as an audiobook, ISBN …" (#2253).
                 applicability = EpubObservationApplicability.UNKNOWN
                 applicability_label = "ambiguous"
             else:
@@ -3999,6 +4034,14 @@ def _recognize(
                 claims.append(claim)
     values: dict[OpeningField, set[str]] = {}
     for claim in claims:
+        if (
+            claim.field is OpeningField.TITLE
+            and claim.state == "valid"
+            and claim.normalized_value is None
+        ):
+            # A title left out for its invisible character (#2522) is no
+            # second title.
+            continue
         values.setdefault(claim.field, set()).add(
             claim.normalized_value or claim.raw_value
         )

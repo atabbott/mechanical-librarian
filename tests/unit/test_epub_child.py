@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
+import resource
 import struct
 import subprocess
 import sys
@@ -103,6 +105,7 @@ from tests.support.epub_packages import (
     epub_alternate_directory_bytes,
     epub_alternate_member_name_bytes,
     epub_bytes,
+    opening_epub3_landmarks,
     opening_resource_limit,
     opening_strict_xhtml,
 )
@@ -198,6 +201,41 @@ def test_matching_snapshot_is_the_immutable_source_used_for_all_parser_reads() -
     assert [value.outcome for value in written] == [
         EpubInspectionOutcome.NO_APPLICABLE_EVIDENCE
     ]
+
+
+def test_snapshot_holds_the_source_once_as_a_read_only_view(tmp_path: Path) -> None:
+    source = tmp_path / "book.epub"
+    source.write_bytes(b"0123456789" * 300_000)
+    with source.open("rb") as file:
+        snapshot = child._snapshot_source(file.fileno(), 3_000_000)
+        with pytest.raises(ValueError, match="exceeds its limit"):
+            child._snapshot_source(file.fileno(), 2_999_999)
+    assert isinstance(snapshot, memoryview) and snapshot.readonly
+    assert snapshot == source.read_bytes()
+    with pytest.raises(TypeError):
+        snapshot[0] = 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the address-space cap is Linux's")
+def test_an_epub_far_inside_the_archive_limit_is_read_by_the_real_child(
+    tmp_path: Path,
+) -> None:
+    book = tmp_path / "book.epub"
+    book.write_bytes(opening_epub3_landmarks())
+    with zipfile.ZipFile(book, "a", zipfile.ZIP_STORED) as archive:
+        for number in range(150):
+            archive.writestr(f"extra/{number:03d}.bin", bytes([number]) * 1_000_000)
+    limits = EpubOpeningLimits()
+    assert book.stat().st_size < limits.package.source_archive_bytes
+    digest = hashlib.sha256(book.read_bytes()).hexdigest()
+    with book.open("rb") as file:
+        report = run_epub_inspector_child(
+            file.fileno(),
+            Fingerprint("sha256", SchemaVersion("local-file-v1"), digest),
+            limits,
+            logical_identity=digest,
+        )
+    assert report.outcome is EpubInspectionOutcome.SUCCESS
 
 
 def test_unknown_capability_is_rejected_without_package_dispatch() -> None:
@@ -3303,6 +3341,99 @@ def test_an_encrypted_declared_cover_is_never_opened() -> None:
     ]
 
 
+def test_the_epub_childs_cpu_limit_leaves_room_to_answer_it() -> None:
+    """The kernel signals at the soft limit and kills at the hard one."""
+    applied: list[tuple[int, tuple[int, int]]] = []
+    with (
+        patch.object(
+            child.resource,
+            "getrlimit",
+            return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY),
+        ),
+        patch.object(
+            child.resource,
+            "setrlimit",
+            side_effect=lambda limit, value: applied.append((limit, value)),
+        ),
+    ):
+        child._apply_limits()
+
+    [(soft, hard)] = [value for limit, value in applied if limit == resource.RLIMIT_CPU]
+    assert soft == child._CPU_SECONDS
+    assert hard > soft
+
+
+def test_an_epub_child_past_its_cpu_limit_exits_with_the_resource_code() -> None:
+    """The real entry point, its limit lowered to one second, never answering."""
+    program = (
+        "import sys\n"
+        "from mechanical_librarian.bootstrap import epub_child\n"
+        "epub_child._CPU_SECONDS = 1\n"
+        "def busy(*_arguments):\n"
+        "    while True:\n"
+        "        pass\n"
+        "epub_child._read_context = busy\n"
+        "raise SystemExit(epub_child.main(sys.argv[1:]))\n"
+    )
+    control_read, control_write = os.pipe()
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                program,
+                "0",
+                str(control_read),
+                str(os.getpid()),
+            ],
+            stdin=subprocess.DEVNULL,
+            pass_fds=(control_read,),
+            capture_output=True,
+            env={"PYTHONPATH": str(Path(child.__file__).parents[2])},
+            cwd="/",
+            timeout=30,
+        )
+    finally:
+        os.close(control_read)
+        os.close(control_write)
+
+    assert sys.platform != "linux" or completed.returncode == 71
+    assert completed.stdout == b""
+
+
+def test_an_epub_answer_nested_past_the_decoder_is_a_child_failure() -> None:
+    """A child that answers one deeply nested line has not answered the protocol."""
+    program = (
+        "import sys\nsys.stdin.buffer.read()\nsys.stdout.write('[' * 100_000 + '\\n')\n"
+    )
+    launch = subprocess.Popen
+
+    def spawn(_command: object, **kwargs: Any) -> subprocess.Popen[bytes]:
+        return launch([sys.executable, "-I", "-B", "-c", program], **kwargs)
+
+    value = b"synthetic source"
+    source = Fingerprint(
+        "sha256", SchemaVersion("local-file-v1"), hashlib.sha256(value).hexdigest()
+    )
+    with tempfile.TemporaryFile() as fixture:
+        fixture.write(value)
+        fixture.flush()
+        with patch(
+            "mechanical_librarian.adapters.evidence_extractors.process.subprocess.Popen",
+            side_effect=spawn,
+        ):
+            report = run_epub_inspector_child(
+                fixture.fileno(),
+                source,
+                EpubOpeningLimits(),
+                logical_identity=source.digest,
+            )
+
+    assert report.outcome is EpubInspectionOutcome.CHILD_FAILURE
+    assert report.source is None
+
+
 @pytest.mark.parametrize(
     "reshape",
     (
@@ -3639,6 +3770,36 @@ def test_a_title_with_another_invisible_character_is_left_out(
         and claim.state is FieldState.VALID
         and character in claim.observed
     ]
+
+
+def test_a_left_out_title_does_not_make_the_title_ambiguous() -> None:
+    """A title page title left out for its invisible character is not a
+    second title beside the one that is kept."""
+    value = _book(
+        body='<section epub:type="titlepage"><h1 epub:type="fulltitle">A Title'
+        '</h1><h1 epub:type="fulltitle">A\u2060Title</h1></section>'
+    )
+    request = _request(value)
+    package_request = EpubPackageRequest(
+        request.target,
+        request.file,
+        request.source,
+        request.expected_source,
+        EpubPackageCapability.PACKAGE,
+        request.limits,
+        request.deadline,
+        request.monotonic_deadline,
+        request.cancellation,
+    )
+    _package, opening_report, _rear = child._inspect_bundle(
+        request, package_request, EpubOpeningLimits()
+    )
+    assert "A Title" in [
+        claim.normalized_value
+        for claim in opening_report.claims
+        if claim.field.value == "title"
+    ]
+    assert "ambiguous_title" not in opening_report.warnings
 
 
 def _invisible_character(title: str) -> str:

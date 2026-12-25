@@ -45,13 +45,12 @@ from tests.support.genre_reports import genre_report, publish_genre_case
 from tests.support.proposal_evidence import _claim
 
 _TAGS_OFF = (
-    "Tags are off in your settings, so your tags are left as they are and no "
-    "review is needed. You can still choose proposed tags."
+    "Tags are off in your settings, so your tags are left as they are and "
+    "there is nothing to decide. You can still choose proposed tags."
 )
 
 _OWNER_CHOOSABLE = (
-    "No review is needed. You can still keep the current value or choose a "
-    "proposed one."
+    "Nothing to decide. You can still keep the current value or choose a proposed one."
 )
 
 

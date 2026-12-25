@@ -507,9 +507,14 @@ def run_audio_inspector_child(
                 for value in sidecars[: limits.sidecar_documents]
             ],
         },
+        # Unescaped, so a probe document inside its own ceiling fits this one
+        # whatever script its text is in.  A lone surrogate in a name is the
+        # one thing UTF-8 cannot carry, and it is written as the escape it
+        # would have been.
+        ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
-    ).encode("utf-8")
+    ).encode("utf-8", "backslashreplace")
     if len(context) > _AUDIO_CONTEXT_LIMIT:
         return failure(AudioInspectionOutcome.RESOURCE_LIMIT)
     control_read, control_write = os.pipe()

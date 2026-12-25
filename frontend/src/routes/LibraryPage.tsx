@@ -249,7 +249,8 @@ export default function LibraryPage({
     }
   } | null>(null)
   const [completionInspection, setCompletionInspection] = useState<string | null>(null)
-  const [ownerCommand, setOwnerCommand] = useState<string | null>(null)
+  // By case: a command on another work leaves this one's status shown (#2527).
+  const [ownerCommands, setOwnerCommands] = useState<Readonly<Record<string, string | null>>>({})
   // What the owner is told on the case they were moved to when theirs was
   // superseded under them, and the case whose field heading takes focus (M4).
   const [ownerNotice, setOwnerNotice] = useState<{
@@ -606,7 +607,7 @@ export default function LibraryPage({
           setOwnerNotice({
             caseId: successor,
             destination: command.destination,
-            text: 'Not recorded: the work changed. Review it again.',
+            text: 'Not recorded. The work changed. Review it again.',
           })
           // A pin pressed in the No change panel has no tab: the owner stays
           // on their field and the panel says it on the successor.
@@ -1019,6 +1020,8 @@ export default function LibraryPage({
       },
     })
   }
+  const setOwnerCommand = (key: string | null) =>
+    setOwnerCommands((current) => ({ ...current, [selectedReviewCaseId]: key }))
   const choose = (
     field: ReviewField,
     outcome: DecisionCommand['outcome'],
@@ -1298,10 +1301,10 @@ export default function LibraryPage({
                   void detail.refetch()
                 }}
               >
-                {/* The lock's sentence names Reload current case (#1584). */}
+                {/* The lock's sentence names Reload this work (#1584). */}
                 {controller.messageFor(search.field ?? selected?.destination ?? '') === undefined
                   ? 'Try again'
-                  : 'Reload current case'}
+                  : 'Reload this work'}
               </button>{' '}
             </p>
           ) : !detail.data.current ? (
@@ -1309,8 +1312,8 @@ export default function LibraryPage({
               <h2>{displayedIdentity.title}</h2>
               {staleCoverNotice ?? (
                 <p role="alert">
-                  This review case is out of date. Choose the work again in Works to open the
-                  current one.
+                  This review is out of date. Choose the work again in Works to open the current
+                  one.
                 </p>
               )}
             </div>
@@ -1329,7 +1332,7 @@ export default function LibraryPage({
                 address={detail.data.target}
               />
               {detail.data.comparisonNotices.length ? (
-                <aside className="comparison-notice" aria-label="Provider comparison condition">
+                <aside className="comparison-notice" aria-label="Source notice">
                   {detail.data.comparisonNotices.map((notice) => (
                     <p key={notice}>{notice}</p>
                   ))}
@@ -1417,7 +1420,7 @@ export default function LibraryPage({
                   toggleChoiceEvidence={toggleChoiceEvidence}
                   choose={choose}
                   coverPrepareFailure={coverPrepareFailure}
-                  ownerCommand={ownerCommand}
+                  ownerCommand={ownerCommands[selectedReviewCaseId] ?? null}
                   setOwnerCommand={setOwnerCommand}
                   ownerNotice={ownerNotice}
                   automaticHandling={automaticHandling}
@@ -1425,7 +1428,7 @@ export default function LibraryPage({
                   reloading={detail.isFetching}
                 />
               ) : (
-                <p>This work has no fields requiring a decision.</p>
+                <p>Nothing to decide for this work.</p>
               )}
               {/* With no canvas on screen its Reload is offered here (#1346). */}
               {controller.reloadRequired &&
@@ -1477,11 +1480,11 @@ export default function LibraryPage({
                 ? !summary.isError
                   ? 'Counting works…'
                   : search.q
-                    ? `Matching: ${workCount(data?.counts.attention ?? 0)} needing a decision`
+                    ? `Matching: ${workCount(data?.counts.attention ?? 0)} needing you`
                     : 'Count unavailable'
                 : !search.q
-                  ? `${workCount(summaryAttention)} ${summaryAttention === 1 ? 'needs' : 'need'} a decision`
-                  : `Matching: ${(data?.counts.attention ?? 0).toLocaleString('en-US')} of ${workCount(summaryAttention)} needing a decision`
+                  ? `${workCount(summaryAttention)} ${summaryAttention === 1 ? 'needs' : 'need'} you`
+                  : `Matching: ${(data?.counts.attention ?? 0).toLocaleString('en-US')} of ${workCount(summaryAttention)} needing you`
           }
           attention={attention}
           attentionItems={attentionItems}

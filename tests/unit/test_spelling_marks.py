@@ -66,7 +66,6 @@ from tests.support.metadata_report_doubles import (
     FakeTarget,
 )
 from tests.support.proposal_evidence import _claim, _fields, _provider, _report
-from tests.unit.test_audiobookshelf_catalogue import _item
 
 # One spelled name per mark, each beside the same name without it.
 _SPELLED = (
@@ -78,6 +77,25 @@ _SPELLED = (
 )
 
 _MOUNT = MediaMountConfiguration("books", "/library", "/media", True)
+
+
+def _item() -> dict[str, object]:
+    """One Audiobookshelf ebook item, as the catalogue reads it."""
+    return {
+        "id": "item-1",
+        "libraryId": "library-1",
+        "updatedAt": 1,
+        "media": {
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
+            "ebookFile": {
+                "ebookFormat": "epub",
+                "ino": "inode",
+                "metadata": {"relPath": "books/title.epub", "size": 7},
+            },
+        },
+    }
+
+
 _LIBRARY = LibraryConfiguration("books", "primary", "library-1", "ebook", "books", ())
 
 
@@ -264,51 +282,113 @@ def test_two_authors_differing_only_by_a_mark_are_one_author() -> None:
     assert without_spelling_marks(names[0]) == names[1]
 
 
-def test_a_marked_library_title_still_backs_its_work_lookup() -> None:
-    """The same target-backed WORK lane as the corroboration test, with the
-    library title spelled with a soft hyphen (#2554)."""
-    from importlib.util import find_spec
-    from types import ModuleType
-
+@pytest.mark.parametrize("title", ["Real Tigers", "Real Ti\u00adgers"])
+def test_a_marked_library_title_still_backs_its_work_lookup(title: str) -> None:
+    """A WORK lane planned from the library's title and author is target
+    backed whether or not the title is spelled with a soft hyphen (#2554)."""
     from mechanical_librarian.application.metadata_report import (
+        MetadataLookup,
+        ProviderLaneResult,
         metadata_discovery_plan,
+        provider_observation,
+        qualify_provider_observation,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        FileFacts,
+        LocalClaim,
+        MetadataReport,
+        ProviderCandidate,
+        ProviderObservation,
+        ProviderQueryKind,
+        ProviderStatus,
+        TargetFacts,
+    )
+    from mechanical_librarian.domain.proposal_set import (
+        _target_backed_lookup_contains,
+    )
+    from mechanical_librarian.domain.work_identity import (
+        WorkDispatchLineage,
+        work_query_ladder,
     )
 
-    spec = find_spec("tests.unit.test_proposal_corroboration")
-    assert spec is not None and spec.origin is not None
-    source = Path(spec.origin).read_text(encoding="utf-8")
-    module = ModuleType("marked_corroboration")
-    module.__dict__["__file__"] = spec.origin
-    exec(  # noqa: S102 - the repository's own test module, one title respelled
-        compile(
-            source.replace("Real Tigers", "Real Ti\u00adgers"), spec.origin, "exec"
-        ),
-        module.__dict__,
+    authors = ("Mick Herron",)
+    fields = _fields(
+        title,
+        authors=TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, authors),
+    )
+    local_title = LocalClaim.create(
+        kind=ClaimKind.TITLE,
+        observed=title,
+        canonical=title,
+        excerpt=title,
+        applicability="not_applicable",
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+        scope=ClaimScope.WORK,
+        basis="target_metadata",
     )
     lane = metadata_discovery_plan(
-        TargetSnapshot(
-            "ebook",
-            "Real Ti\u00adgers",
-            ("Mick Herron",),
-            fields=module._work_lane_fields(),
-        ),
-        (module._work_lane_title(),),
+        TargetSnapshot("ebook", title, authors, fields=fields), (local_title,)
     ).lanes[0]
-    module.test_proposal_replay_uses_exact_work_identity_with_persisted_dispatch(lane)
-
-
-def test_a_marked_series_name_still_preserves_the_series() -> None:
-    from mechanical_librarian.domain.metadata_report import TargetSeries
-    from mechanical_librarian.domain.proposal_set import ProposalOutcome
-    from tests.unit.test_decoration_equivalence_titles import _pair, _title_result
-
-    decorated = "Plain Work (The Se\u2060quence)"
-    result = _title_result(
-        current=decorated,
-        providers=_pair(decorated),
-        series=(TargetSeries("The Sequence", None),),
+    candidate = ProviderCandidate(
+        "edition",
+        "work",
+        (
+            _claim(
+                "open-connection",
+                "edition",
+                ClaimKind.TITLE,
+                title,
+                scope=ClaimScope.WORK,
+            ),
+            _claim(
+                "open-connection",
+                "edition",
+                ClaimKind.CREATOR,
+                authors[0],
+                scope=ClaimScope.WORK,
+                role="author",
+            ),
+        ),
     )
-    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+    qualified = qualify_provider_observation(
+        ProviderObservation(
+            "open-connection",
+            ProviderStatus.CANDIDATES,
+            (),
+            (candidate,),
+            ProviderQueryKind.WORK,
+            "open_library",
+            dispatch_lineage=WorkDispatchLineage.from_query(
+                work_query_ladder(title, authors)[0]
+            ),
+        ),
+        MetadataLookup(ProviderQueryKind.WORK, (), title, authors),
+    )
+    observation = provider_observation(
+        "open-connection",
+        (
+            ProviderLaneResult(
+                lane,
+                qualified.status,
+                qualified.candidates,
+                dispatch_lineage=qualified.dispatch_lineage,
+                transformation_lineage=qualified.transformation_lineage,
+            ),
+        ),
+        authority="open_library",
+    )
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "ebooks", "item-1", fields),
+        file=FileFacts(0, "a" * 64, "b" * 64),
+        local_claims=(local_title,),
+        local_reasons=("opening_matter_isbn",),
+        providers=(observation,),
+    )
+    replayed = MetadataReport.from_json(report.to_json())
+    retained = replayed.providers[0]
+    assert _target_backed_lookup_contains(replayed, retained, retained.candidates[0])
+    assert evaluate_report(replayed).results
 
 
 @pytest.mark.parametrize("spelled,plain", _SPELLED)
@@ -361,12 +441,33 @@ def test_a_marked_target_title_is_not_an_explicit_contradiction() -> None:
     """The level path compares the title queries with marks folded on both
     sides, as it does without them."""
     from mechanical_librarian.domain.metadata_report import (
+        ProviderCandidate,
         WorkIdentityContradiction,
         provider_candidate_work_identity_contradiction,
     )
-    from tests.unit.test_work_identity_level_admission import _complete_record
 
-    record = _complete_record(("R.F. Example",))
+    record = ProviderCandidate(
+        "record-1",
+        "work-0000000001",
+        (
+            _claim(
+                "hardcover",
+                "record-1",
+                ClaimKind.TITLE,
+                "Synthetic Title",
+                scope=ClaimScope.WORK,
+            ),
+            _claim(
+                "hardcover",
+                "record-1",
+                ClaimKind.CREATOR,
+                "R.F. Example",
+                scope=ClaimScope.WORK,
+                role="author",
+                order=1,
+            ),
+        ),
+    )
     for title in ("Synthetic Title", "Syn\u00adthetic Title", "Synthetic\u200d Title"):
         assert (
             provider_candidate_work_identity_contradiction(

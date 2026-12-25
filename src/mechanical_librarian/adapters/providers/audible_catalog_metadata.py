@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Any, Callable
+from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -100,6 +100,7 @@ from mechanical_librarian.domain.metadata_report import (
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
+    listed_translator_claim,
     normalize_date_value,
     validate_observed_title,
 )
@@ -114,6 +115,7 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkQuery,
+    listed_translator_name,
     work_query_ladder,
 )
 
@@ -484,8 +486,9 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
 
         A marketplace that does not carry the product is not a failure: an ASIN
         is marketplace-scoped, so absence in one marketplace says nothing about
-        the next.  Any other outcome is terminal for the lane, because a quota
-        or service failure must never be reclassified as a no-match.
+        the next.  The store says so with a 404 or a product naming only an ASIN.
+        Any other outcome is terminal for the lane, because a quota or service
+        failure must never be reclassified as a no-match.
         """
         asin = _lane_asin(lane)
         for index, code in enumerate(self._marketplaces):
@@ -690,13 +693,12 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
                         deadline=deadline,
                         session=session,
                     )
+                    product = _lookup_product(payload, lambda _count: None)
                 except ProviderFailure as error:
                     if error.status is ProviderStatus.NO_MATCH:
                         return OwnerSearchAnswer()
                     raise
-                return owner_search_page(
-                    [_lookup_product(payload, lambda _count: None)], project
-                )
+                return owner_search_page([product], project)
             payload = self._request(
                 url,
                 {
@@ -966,6 +968,12 @@ def _lookup_product(
     product = payload.get("product")
     if type(product) is not dict:
         raise ValueError("provider product is malformed")
+    if canonical_asin(product.get("asin")) is not None and all(
+        product.get(name) is None for name in ("title", "authors", "runtime_length_min")
+    ):
+        # Asked for an ASIN a marketplace does not sell, the store answers 200
+        # and repeats the ASIN back, whether or not any marketplace sells it.
+        raise ProviderFailure(ProviderStatus.NO_MATCH)
     return product
 
 
@@ -1071,9 +1079,19 @@ def _candidate(
     add(ClaimKind.TITLE, product.get("title"))
     add(ClaimKind.SUBTITLE, product.get("subtitle"))
     authors = _names(product.get("authors"), schema_rejections)
+    # A credit listed as "Name - translator" names the translator, not an
+    # author (#1878): a translator claim of the bare name, keeping the credit
+    # as listed. A listing left with no author states none.
+    credited = 0
     for author in authors:
-        add(ClaimKind.CREATOR, author, role="author")
-    if not authors:
+        translator = listed_translator_name(author)
+        if translator is None:
+            add(ClaimKind.CREATOR, author, role="author")
+            credited += 1
+        else:
+            add(ClaimKind.CONTRIBUTOR, translator, role="translator")
+            claims[-1] = listed_translator_claim(claims[-1], cast("str", author))
+    if not credited:
         add(ClaimKind.CREATOR, None, role="author")
     narrators = _names(product.get("narrators"), schema_rejections)
     for narrator in narrators:

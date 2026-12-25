@@ -1593,6 +1593,12 @@ def test_a_keep_naming_no_cover_is_refused_unless_the_current_cover_was_unread(
         assert selection["candidate_reference"] is not None
     database = readable / "reports.sqlite"
     hostile = sqlite3.connect(database)
+    # Lift the no-update trigger only for the tamper and put it back, so the
+    # open reaches the document check rather than the missing trigger.
+    (trigger_sql,) = hostile.execute(
+        "SELECT sql FROM sqlite_master WHERE type='trigger' "
+        "AND name='owner_cover_selections_no_update'"
+    ).fetchone()
     hostile.execute("DROP TRIGGER owner_cover_selections_no_update")
     for key in (
         "candidate_artifact_id",
@@ -1607,9 +1613,11 @@ def test_a_keep_naming_no_cover_is_refused_unless_the_current_cover_was_unread(
         "UPDATE owner_cover_selections SET document=? WHERE selection_id=?",
         (_canonical_json(selection), selection["selection_id"]),
     )
+    hostile.execute(trigger_sql)
     hostile.commit()
     hostile.close()
     with pytest.raises(
         MetadataReportError, match="^database is unavailable or incompatible$"
-    ):
+    ) as raised:
         open_repository(database)
+    assert type(raised.value) is MetadataReportError

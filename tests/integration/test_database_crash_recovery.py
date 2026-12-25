@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import signal
 import sqlite3
 import struct
@@ -32,9 +33,18 @@ def stop(sql):
     if sql == 'COMMIT':
         os.kill(os.getpid(), signal.SIGKILL)
 repository._connection.set_trace_callback(stop)
-if sys.argv[2] == 'multi':
+if sys.argv[2] in ('multi', 'spilled'):
     repository._connection.execute('BEGIN IMMEDIATE')
+    if sys.argv[2] == 'spilled':
+        # Journals the first page now, so the commit has no page left to journal.
+        repository._connection.execute('CREATE TABLE scratch (value)')
     repository._connection.execute('UPDATE review_preparation_scans SET updated_at=11')
+    if sys.argv[2] == 'spilled':
+        # Reading the table back through the one-page cache spills the last
+        # changed page: SQLite syncs the journal and starts an empty segment.
+        repository._connection.execute(
+            'SELECT * FROM review_preparation_scans'
+        ).fetchall()
     repository._connection.execute('COMMIT')
 else:
     repository.request_review_scan('primary','books','library','f'*64,10)
@@ -43,7 +53,7 @@ else:
 
 def _crash(path: Path, mode: str) -> tuple[Path, Path]:
     repository = open_repository(path)
-    if mode == "multi":
+    if mode in ("multi", "spilled"):
         for index in range(150):
             repository.request_review_scan(
                 "primary", f"books-{index}", f"lib-{index}", "f" * 64, 10
@@ -59,6 +69,11 @@ def _crash(path: Path, mode: str) -> tuple[Path, Path]:
     assert result.returncode == -signal.SIGKILL, result.stderr
     (alias,) = path.parent.glob(".metadata-report-binding-*.sqlite")
     return alias, Path(str(alias) + "-journal")
+
+
+_ROWS = (
+    "SELECT count(*), coalesce(sum(updated_at = 11), 0) FROM review_preparation_scans"
+)
 
 
 def _snapshot(paths: tuple[Path, ...]) -> tuple[tuple[int, int, bytes], ...]:
@@ -182,6 +197,57 @@ def test_root_recovers_each_write_boundary_a_killed_write_leaves(
     assert set(tmp_path.iterdir()) == {path}
 
 
+def _commit_synced_last_header(path: Path) -> tuple[Path, Path, int]:
+    """Leave the journal a commit leaves when its last segment has no records.
+
+    The child is killed just before COMMIT with every changed page already
+    journaled. The magic is then written over the last, zeroed header, which is
+    the one journal write the commit makes before it writes the database and
+    deletes the journal. Returns the alias, the journal and that header's offset.
+    """
+    alias, journal = _crash(path, "spilled")
+    data = bytearray(journal.read_bytes())
+    header, sector, _ = _terminal_header(bytes(data))
+    assert header
+    assert len(data) == header + sector
+    data[header : header + 8] = data[:8]
+    journal.write_bytes(data)
+    return alias, journal, header
+
+
+def test_root_recovers_a_kill_after_a_commit_synced_a_segment_without_records(
+    tmp_path: Path,
+) -> None:
+    """A commit syncs the journal's last header even when no record follows it.
+
+    A transaction larger than the page cache whose last changed page was already
+    spilled ends on such a header.
+    """
+    path = tmp_path / "application.sqlite3"
+    alias, journal, _ = _commit_synced_last_header(path)
+    # SQLite itself rolls this state back.
+    native = tmp_path / "native"
+    native.mkdir()
+    shutil.copy(alias, native / "database")
+    shutil.copy(journal, native / "database-journal")
+    connection = sqlite3.connect(native / "database")
+    try:
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert connection.execute(_ROWS).fetchone() == (150, 0)
+    finally:
+        connection.close()
+    assert [entry.name for entry in native.iterdir()] == ["database"]
+    shutil.rmtree(native)
+    recovered = open_repository(path, recover_stale_bindings=True)
+    try:
+        connection = recovered._connection
+        assert connection.execute(_ROWS).fetchone() == (150, 0)
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        recovered.close()
+    assert set(tmp_path.iterdir()) == {path}
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -263,7 +329,17 @@ def test_inert_journal_changed_after_admission_is_kept_and_refused(
     assert alias.exists()
 
 
-@pytest.mark.parametrize("fault", ["truncate", "checksum", "tail", "padding", "count"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "truncate",
+        "checksum",
+        "tail",
+        "padding",
+        "count",
+        "no_records_alone",
+    ],
+)
 def test_journal_refusal_preserves_original_bytes_and_inodes(
     tmp_path: Path, fault: str
 ) -> None:
@@ -279,9 +355,34 @@ def test_journal_refusal_preserves_original_bytes_and_inodes(
         data[-1] ^= 1
     elif fault == "padding":
         data[28] = 1
-    else:
+    elif fault == "count":
         data[8:12] = bytes.fromhex("ffffffff")
+    else:
+        data[8:12] = bytes(4)
+        del data[sector:]
     journal.write_bytes(data)
+    before = _snapshot((path, alias, journal))
+    with pytest.raises(MetadataReportError):
+        open_repository(path, recover_stale_bindings=True)
+    assert _snapshot((path, alias, journal)) == before
+    assert set(tmp_path.iterdir()) == {path, alias, journal}
+
+
+@pytest.mark.parametrize("more", ["empty_segment", "full_segment", "one_byte"])
+def test_a_segment_without_records_followed_by_more_refuses(
+    tmp_path: Path, more: str
+) -> None:
+    path = tmp_path / "application.sqlite3"
+    alias, journal, last = _commit_synced_last_header(path)
+    data = journal.read_bytes()
+    count, _, _, sector, size = struct.unpack(">5I", data[8:28])
+    segment = data[: sector + count * (size + 8)]
+    added = {
+        "empty_segment": data[last:],
+        "full_segment": segment,
+        "one_byte": bytes(1),
+    }[more]
+    journal.write_bytes(data + added)
     before = _snapshot((path, alias, journal))
     with pytest.raises(MetadataReportError):
         open_repository(path, recover_stale_bindings=True)
