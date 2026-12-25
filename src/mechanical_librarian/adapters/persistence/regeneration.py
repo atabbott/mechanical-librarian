@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -47,6 +48,7 @@ from mechanical_librarian.adapters.persistence.crash_recovery import (
     _cleanup_scratch,
     recover_private_bindings,
 )
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _OWNER_ACTION_FAILURES,
     FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
@@ -116,6 +118,7 @@ from mechanical_librarian.application.regenerate_derived import (
     Reason,
     Refusal,
     RegenerationRefusal,
+    ResetPending,
     WorkField,
 )
 from mechanical_librarian.domain.field_effect import (
@@ -417,11 +420,17 @@ def _validate_ledger_content(
 
 
 class SQLiteRegenerationStore:
-    """Admit the application database for one regeneration."""
+    """Admit the application database for one regeneration.
+
+    A pending reset's digest is keyed with a secret this store makes and
+    never shows (#2156): the container's start keeps one store, so the page
+    and the attempt after it compare within one process, and the digest the
+    page shows names no fingerprint of the ledger's rows."""
 
     def __init__(self, database: Path, clock: Callable[[], int]) -> None:
         self._database = database
         self._clock = clock
+        self._reset_key = secrets.token_bytes(32)
 
     def admit(self) -> SQLiteRegenerationSession:
         path = self._database
@@ -465,7 +474,7 @@ class SQLiteRegenerationStore:
                 connection, held = self._admitted(binding)
             # Admission is never lent to a dependent: no schema attestation.
             session = SQLiteRegenerationSession(
-                connection, binding, self._clock, started_at, held
+                connection, binding, self._clock, started_at, held, self._reset_key
             )
         except BaseException:
             if connection is not None:
@@ -788,6 +797,41 @@ _STOPPED_SQL = (
 )
 
 
+def _reset_pending(connection: sqlite3.Connection, key: bytes) -> ResetPending | None:
+    """What the pending migrations reset, or None when no step resets
+    (#2156). The digest binds the confirmation to the ledger's rows as they
+    stand, both formats and each step's tables and words; in store mode the
+    stored owner password verifier comes with it, for the page to check.
+    The page shows the digest to anyone who loads it, so it is an
+    HMAC-SHA-256 under the store's own `key`: without the key it says
+    nothing of the rows, not even whether two ledgers are the same."""
+    version = _ledger_format(connection)
+    steps = ledger_migrations.steps_from(version, LEDGER_FORMAT_VERSION) or ()
+    if not any(step.resets for step in steps):
+        return None
+    bound = {
+        "ledger": _ledger_digests(connection, _ledger_objects(connection)),
+        "source": version,
+        "target": LEDGER_FORMAT_VERSION,
+        "steps": [
+            [step.source, list(step.resets), list(step.reset_words)] for step in steps
+        ],
+    }
+    verifier = connection.execute(
+        "SELECT value FROM owner_setting_secrets "
+        "WHERE field_id='owner.password.verifier'"
+    ).fetchone()
+    # The page lists a word two steps share once, as the notice does; the
+    # digest still binds each step's own words.
+    return ResetPending(
+        tuple(dict.fromkeys(word for step in steps for word in step.reset_words)),
+        hmac.new(key, _canonical_json(bound).encode(), hashlib.sha256).hexdigest(),
+        owner_verifier=(
+            verifier[0] if verifier is not None and type(verifier[0]) is str else None
+        ),
+    )
+
+
 def _ledger_owners(connection: sqlite3.Connection) -> str:
     """The owner answers' carry chains as the stored ledger holds them.
     Admission reads the ledger at its own format, before the chain migrates
@@ -809,8 +853,10 @@ class SQLiteRegenerationSession:
         clock: Callable[[], int],
         started_at: int,
         held: _HeldCopy | None,
+        reset_key: bytes,
     ) -> None:
         self._connection = connection
+        self._reset_key = reset_key
         self._binding = binding
         self._clock = clock
         self._started_at = started_at
@@ -956,6 +1002,7 @@ class SQLiteRegenerationSession:
             tuple(retirable),
             self._reports(),
             backup_held(self._binding.parent_descriptor),
+            _reset_pending(connection, self._reset_key),
         )
 
     def _reports(self) -> tuple[LibraryReport, ...]:
@@ -1405,12 +1452,19 @@ class SQLiteRegenerationSession:
                 json.dumps(counts, sort_keys=True, separators=(",", ":")),
             ),
         )
+        # A reset of the record leaves no answer to ask again (#2156).
+        resets = {
+            table
+            for step in ledger_migrations.steps_from(before[0], LEDGER_FORMAT_VERSION)
+            or ()
+            for table in step.resets
+        }
         _record_set_aside(
             connection,
             int(audit.lastrowid or 0),
             closed,
             counts["policy_transitions_settled"] > 0,
-            inspection.reports,
+            () if "owner_field_answers" in resets else inspection.reports,
         )
         _validate_schema(connection)
 
