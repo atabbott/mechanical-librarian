@@ -3,14 +3,15 @@
 A handler that names some exceptions leaves the transaction open, and its lock
 held, on every other one: later writes are then reported as saved and are not.
 So whatever opens a transaction in `src/` sits in a `try` that releases it on
-every exception, and a handler that rolls back is never the last word of its
-`try` for only some of them.
+every exception, and a `try` that rolls back in one handler does so in all of
+them, and for every other exception. A raw savepoint is not looked at: the
+transaction around it undoes it.
 """
 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -31,35 +32,45 @@ _HELD_PAST_THE_CALL = {
 }
 
 
-def _calls(nodes: list[ast.stmt]) -> Iterator[tuple[str, str]]:
-    """Each method called in ``nodes``, with its first argument if constant."""
+# The names a closed SQLite connection has here; a closed cursor frees nothing.
+_CONNECTIONS = {"connection", "_connection", "copy", "scratch", "validation"}
+
+
+def _calls(nodes: Sequence[ast.AST]) -> Iterator[tuple[str, str, str]]:
+    """Each method called in ``nodes``: its object, its name and its first
+    argument if that is a constant string."""
     for statement in nodes:
         for node in ast.walk(statement):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 first = node.args[0] if node.args else None
                 value = first.value if isinstance(first, ast.Constant) else None
-                yield node.func.attr, value if isinstance(value, str) else ""
+                yield (
+                    ast.unparse(node.func.value),
+                    node.func.attr,
+                    value if isinstance(value, str) else "",
+                )
 
 
 def _releases(nodes: list[ast.stmt]) -> bool:
     return any(
-        name in {"rollback", "_rollback", "close"}
+        name in {"rollback", "_rollback"}
         or (name == "execute" and sql == "ROLLBACK")
-        for name, sql in _calls(nodes)
+        or (name == "close" and owner.rpartition(".")[2] in _CONNECTIONS)
+        for owner, name, sql in _calls(nodes)
     )
 
 
 def _always_releases(node: ast.Try) -> bool:
-    return _releases(node.finalbody) or any(
-        (
-            handler.type is None
-            or (
-                isinstance(handler.type, ast.Name)
-                and handler.type.id == "BaseException"
-            )
-        )
-        and _releases(handler.body)
-        for handler in node.handlers
+    """Whether every exception in the body is released: in ``finally``, or in
+    each handler, the last of them for everything. Calls in an ``else`` are
+    outside the handlers' reach."""
+    if _releases(node.finalbody):
+        return True
+    last = node.handlers[-1].type if node.handlers else ast.Name("")
+    return (
+        (last is None or (isinstance(last, ast.Name) and last.id == "BaseException"))
+        and all(_releases(handler.body) for handler in node.handlers)
+        and not any(_calls(node.orelse))
     )
 
 
@@ -106,13 +117,13 @@ def _unreleased(source: str, name: str) -> list[str]:
 
     found = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
-            opens = any(
-                called == "begin" or (called == "execute" and sql.startswith("BEGIN"))
-                for called, sql in _calls([node])
-            )
+        if isinstance(node, ast.stmt) and not hasattr(node, "body"):
             if (
-                opens
+                any(
+                    called == "begin"
+                    or (called == "execute" and sql.startswith("BEGIN"))
+                    for _, called, sql in _calls([node])
+                )
                 and (name, function(node)) not in _HELD_PAST_THE_CALL
                 and not released_around(node)
             ):
@@ -120,9 +131,9 @@ def _unreleased(source: str, name: str) -> list[str]:
         elif (
             isinstance(node, ast.Try)
             and any(
-                called == "rollback" or called == "_rollback" or sql == "ROLLBACK"
+                called in {"rollback", "_rollback"} or sql == "ROLLBACK"
                 for handler in node.handlers
-                for called, sql in _calls(handler.body)
+                for _, called, sql in _calls(handler.body)
             )
             and not _always_releases(node)
             and not released_around(node)
@@ -153,18 +164,33 @@ def write(self):
 """
 
 
+_COMPLETE = _NARROW.replace("sqlite3.Error", "BaseException")
+
+
 @pytest.mark.parametrize(
     ("source", "count"),
     (
         (_NARROW, 2),
         (_NARROW.replace("sqlite3.Error", "Exception"), 2),
-        (_NARROW.replace("sqlite3.Error", "BaseException"), 0),
+        (_COMPLETE, 0),
         (_NARROW + "    finally:\n        scope.rollback()\n", 0),
         ("def write(db):\n    db.execute('BEGIN IMMEDIATE')\n    db.execute('X')\n", 1),
         (
             "def write(self):\n    with self._rollback_on_failure():\n"
             "        self._db.execute('BEGIN IMMEDIATE')\n",
             0,
+        ),
+        (
+            _NARROW.replace(
+                "sqlite3.Error as", "Stale: return\n    except BaseException as"
+            ),
+            2,
+        ),
+        (_COMPLETE + "    else:\n        scope.commit()\n", 2),
+        (
+            "def write(db):\n    try:\n        found = db.execute('BEGIN')\n"
+            "    finally:\n        cursor.close()\n",
+            1,
         ),
         # A `try` in a handler is not covered by the handlers beside it.
         (

@@ -14,9 +14,11 @@ from mechanical_librarian.adapters.persistence import (
     provider_responses,
     recovery_outbox,
     reviewer_answers,
+    schema,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
 )
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
@@ -65,6 +67,20 @@ def _assert_usable(repository: SQLiteMetadataReportRepository, path: Path) -> No
         assert other.execute(
             "SELECT count(*) FROM automatic_safety_state WHERE updated_at=200"
         ).fetchone() == (1,)
+
+
+@pytest.mark.parametrize("fault", _FAULTS)
+def test_a_store_creation_that_fails_unexpectedly_can_be_tried_again(
+    tmp_path: Path, fault: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "data" / "application.sqlite3"
+    path.parent.mkdir(mode=0o700)
+    with monkeypatch.context() as patched:
+        patched.setattr(schema, "_create_ledger_state", _raises(fault))
+        with pytest.raises(fault):
+            open_repository(path)
+
+    open_repository(path).close()
 
 
 @pytest.mark.parametrize("fault", _FAULTS)

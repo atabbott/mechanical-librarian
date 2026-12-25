@@ -146,7 +146,7 @@ class SQLiteReviewSessionRepository:
                     connection.execute(_REVIEW_SESSIONS_SQL)
                     connection.execute(_REVIEW_LOGIN_FAILURES_SQL)
                     connection.execute("COMMIT")
-                except sqlite3.Error:
+                except BaseException:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
                     raise

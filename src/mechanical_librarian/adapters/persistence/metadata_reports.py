@@ -3929,7 +3929,7 @@ def open_repository(
         connection = None
         binding = None
         return repository
-    except MetadataReportError:
+    except BaseException as error:
         if connection is not None:
             connection.close()
         if binding is not None:
@@ -3939,17 +3939,8 @@ def open_repository(
                 pass
         if created and created_identity is not None:
             _unlink_created(path, created_identity)
-        raise
-    except (OSError, sqlite3.Error) as error:
-        if connection is not None:
-            connection.close()
-        if binding is not None:
-            try:
-                binding.close()
-            except MetadataReportError:
-                pass
-        if created and created_identity is not None:
-            _unlink_created(path, created_identity)
+        if not isinstance(error, (OSError, sqlite3.Error)):
+            raise
         raise MetadataReportError("database is unavailable or incompatible") from error
     finally:
         if descriptor >= 0:
