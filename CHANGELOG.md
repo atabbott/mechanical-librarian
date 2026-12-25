@@ -1251,6 +1251,13 @@ brackets are GitHub issues.
   library, on the same server or another, nothing is written there until you
   give permission again, and Activity says why. A new server address with
   the same library ID keeps permission, and so does this upgrade (#2418).
+- **Ledger migration.** A scan of 1,000 unchanged works sends Audiobookshelf
+  12 requests instead of 1,012. It reads a work's details again only when the
+  work is new or its row in the library list changed. Every work is still read
+  at least once a day, and on the first scan after a start or a settings save.
+  Scans run every 5 minutes by default, not 15. The start converts your stored
+  settings and keeps a saved interval, such as 900 seconds. It moves the old
+  catalogue database aside and starts a new one (#2373).
 - Tooling: a read-only workbench script says whether a copied install has
   finished its work and whether anything waits for you. It also counts, per
   library and medium, the questions asked per 100 books, the automatic

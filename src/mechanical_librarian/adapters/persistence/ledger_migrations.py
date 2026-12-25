@@ -344,6 +344,14 @@ def _create_field_effect_consent_libraries(connection: sqlite3.Connection) -> No
     connection.execute(V9_FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
 
 
+# --- Format 9 -> 10: scans run every 5 minutes by default (#2373) -----------
+# The owner settings document's schema names the polling interval's default,
+# 300 seconds where it was 900. A stored document names its interval
+# explicitly, so no row and no object changes: a saved 900 stays 900.
+def _settings_default_polls_sooner(_connection: sqlite3.Connection) -> None:
+    """Change nothing; format 10 only names a shorter default interval."""
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -379,6 +387,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     7: _V1_CONSENT_ENVELOPE,
     8: _V1_CONSENT_ENVELOPE,
     9: _V1_CONSENT_ENVELOPE,
+    10: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -463,6 +472,7 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         _create_field_effect_consent_libraries,
         created=frozenset({("table", "field_effect_consent_libraries")}),
     ),
+    LedgerMigration(9, _settings_default_polls_sooner),
 )
 
 
