@@ -50,7 +50,11 @@
   2026-12-24);
   [derived state the open refuses is regenerated on
   start](#amendment-derived-state-the-open-refuses-is-regenerated-on-start-2462)
-  (#2462, accepted 2026-12-25)
+  (#2462, accepted 2026-12-25); [a start on an altered ledger exits with one
+  line](#amendment-a-start-on-an-altered-ledger-exits-with-one-line-2379)
+  (#2379, accepted 2026-12-25); [a value changed in Audiobookshelf holds its
+  field](#amendment-a-value-changed-in-audiobookshelf-holds-its-field-2367-adr-0085-amendment-7)
+  (#2367, accepted 2026-12-24)
 
 ## Owner answers this record rests on
 

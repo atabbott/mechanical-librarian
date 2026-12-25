@@ -275,11 +275,12 @@ for its edition, the reason says so. An ISBN the file states has its own
 reason until that rule is qualified. For an audiobook with an empty ISBN the
 order is unreadable or incomplete evidence, conflicting ISBNs, a weak link to
 the recording, an unreadable source, then no ISBN. Library and Evidence show
-this recorded reason without working it out again. When no specific reason was
+this recorded reason. When no specific reason was
 recorded, they say so, unless the field's note in Library already says the
 sources disagree; that never means evidence is missing or the sources
 conflict. A choice that does not ask may give only its own reason, in Library.
-A current suspension is said first, in its own sentence.
+A value changed in Audiobookshelf gives only that reason; otherwise a
+suspension is said first.
 
 ## Title
 
@@ -690,10 +691,10 @@ Attention holds only what you can improve:
 - an earlier answer asked again
 - a held cover
 
-Some of those choices do not ask: a value only one source proposes, with
+Unless the value changed in Audiobookshelf, some do not ask: a value only one source proposes, with
 nothing to confirm it, and those under [Subtitle](#subtitle), [Publication date
 and publisher](#publication-date-and-publisher) and
-[Identifiers](#identifiers). A choice that does not ask stays yours on the
+[Identifiers](#identifiers). Such a choice stays yours on the
 work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to

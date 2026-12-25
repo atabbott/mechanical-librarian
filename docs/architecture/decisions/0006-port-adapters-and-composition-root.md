@@ -145,6 +145,9 @@ unclassified top-level production packages" have not been true since #291
 (2026-07-23) removed those tests. #2387 tracks adding them back, with these
 nine files as the allowed list.
 
+Resolved for cross-family imports by #2387 (2026-12-25), which added the test
+with these nine files as its allowed list.
+
 The record changes because these files share code on purpose, and copying or
 moving them would change nothing an owner sees. No owner decision was found on
 record before 2026-12-24.

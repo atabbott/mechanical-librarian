@@ -31,8 +31,10 @@ Mechanical Librarian rejects a stored decision that carries any digest other
 than the current one. Automatic decisions are rebuilt by preparation, so
 upgrading across a change to a record's digest needs a regeneration. The
 container runs one when it starts if the release also has a new derived-state
-version; a changed digest alone does not start one
-([upgrades](../operations/upgrades.md#upgrading)).
+version ([upgrades](../operations/upgrades.md#upgrading)). A changed digest
+alone starts one only when the server refuses the database for it ([working
+data the server
+refuses](../operations/upgrades.md#working-data-the-server-refuses)).
 
 ### Ebook rich-metadata results
 

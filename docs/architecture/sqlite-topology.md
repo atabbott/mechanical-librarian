@@ -43,14 +43,20 @@ tables stay separate is recorded in
   [Schema admission](security.md#schema-admission). The container entry point
   runs `regenerate-derived` before the server opens the application database:
   it updates plain indexes on derived tables in place, regenerates derived
-  state from another build, and migrates an earlier ledger format. When it
-  cannot, the server shows the waiting page and leaves the database as it was,
-  though an index update may already have replaced the restore point; each
-  reason says how to recover, as
-  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. A database with
-  no ledger record, or a ledger format this build cannot convert, instead exits
-  with status 1 and needs a [clean
-  rebuild](../operations/upgrades.md#clean-rebuild). The entry point also moves
+  state from another build, and migrates an earlier ledger format. When an
+  upgrade cannot go ahead, the server shows the waiting page and leaves the
+  database as it was, though an index update may already have replaced the
+  restore point; each reason says how to recover, as
+  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. Three cases
+  instead exit with status 1: a database with no ledger record or a ledger
+  format this build cannot convert, which needs a [clean
+  rebuild](../operations/upgrades.md#clean-rebuild), and one whose ledger
+  tables, indexes or triggers are altered or missing ([what is
+  refused](../operations/upgrades.md#what-is-refused)). When the server's open
+  refuses this build's own derived state and the command's checks accept the
+  database, the entry point regenerates that state too, [once per
+  build](../operations/upgrades.md#working-data-the-server-refuses). The entry
+  point also moves
   every other database of another schema to `/data/set-aside/`.
 - **Owner-only files.** The application, session, provider-recovery, catalogue
   and kept-answer databases are created `0600`, and all but the application
@@ -69,8 +75,9 @@ tables stay separate is recorded in
 - **Never edit rows.** There is no repair, purge, selective restore or pruning
   command. Editing rows, pointers or schema by hand is refused at the next open
   or produces state the runtime will not trust. The product removes some rows
-  itself: kept-answer stores, the oldest past the ceiling and rows refused or
-  replaced; the session store, ended sessions and login failures; the
+  itself: kept-answer stores, the oldest past the ceiling, rows refused or
+  replaced, and a provider answer a clean re-search no longer supports; the
+  session store, ended sessions and login failures; the
   catalogue, earlier generations; provider recovery, superseded jobs; the
   application database, rows of its mutable and derived tables.
 
@@ -152,7 +159,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Kind | Write rule | Tables |
 | --- | --- | --- |
 | Canonical immutable documents | Insert only; triggers refuse `UPDATE` and `DELETE` | `metadata_reports`, `metadata_report_cover_references`, `proposal_sets`, `level_proposal_sets`, `review_cases`, `review_case_level_offers`, `metadata_policy_drafts`, `description_advice_candidates`, `cover_taste_profile_versions`, `cover_taste_verdicts` |
-| Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events`, `owner_links`, `identifier_imports`, `identifier_import_events`, `retained_cover_bindings`, `retained_cover_listings`, `derived_regenerations`, `regeneration_set_aside`, `regeneration_notice_dismissals` |
+| Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events`, `owner_library_edits`, `owner_links`, `identifier_imports`, `identifier_import_events`, `retained_cover_bindings`, `retained_cover_listings`, `derived_regenerations`, `regeneration_set_aside`, `regeneration_notice_dismissals` |
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
 | Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules, marks and counters | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control`, `carry_outcomes`, `cover_automatic_held`, `cover_taste_builds`, `cover_taste_judgements`, `retained_cover_removals`, `reviewer_requests`, `reviewer_task_requests` |

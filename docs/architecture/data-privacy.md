@@ -5,7 +5,8 @@ to explain and recover every change. All of it is private application state
 under `/data`. Reports, ProposalSets, cases, decisions and Activity events are
 append-only, with no retention period, pruning, purge or selective export. A
 [regeneration](../operations/upgrades.md#upgrading) keeps the owner's
-decisions, every write and every "no change required" row, and drops everything
+decisions, every write, every "no change required" row and every value noticed
+as changed in Audiobookshelf, and drops everything
 else in the application database that preparation and Automatic made. Recovery
 or deletion works on whole databases. Anyone who can read the volume or a
 backup can read everything, including secrets in store mode. Store `/data` and
