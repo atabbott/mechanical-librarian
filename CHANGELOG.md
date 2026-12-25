@@ -1099,14 +1099,12 @@ brackets are GitHub issues.
   to be tried first and refused, and nothing behind it went out. It now waits
   until Automatic is resumed or recovered, holds no other write back, and is
   not counted among the writes Activity shows as ready (#2338).
-- An item whose tag, genre or other text in Audiobookshelf holds an invisible
-  character, such as the joiner inside some emoji or a soft hyphen, now gets
-  its proposals. Before, it got none. The character is ignored only when
 - An item whose tag, genre, narrator or series name in Audiobookshelf holds an
   invisible character, such as the joiner inside some emoji or a soft hyphen,
-  now gets its proposals. Before, it got none. The character is ignored only when
-  values are compared, so a source value that differs by nothing else counts
-  as the same, and the value is still stored and written unchanged (#2359).
+  now gets its proposals. Before, it got none. The character is ignored only
+  when values are compared, so a source value that differs by nothing else
+  counts as the same, and the value is still stored and written unchanged
+  (#2359).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
