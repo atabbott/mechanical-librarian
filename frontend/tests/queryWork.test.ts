@@ -3,7 +3,13 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { startLiveInvalidation } from '../src/liveInvalidation'
 import { createLiveStream } from './fixtures'
 import { mountBackgroundWork, hasBackgroundDebt, useRequiredQuery } from '../src/queryWork'
-import { QueryClient, QueryObserver, onlineManager, focusManager } from '@tanstack/react-query'
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+  onlineManager,
+  focusManager,
+} from '@tanstack/react-query'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import {
   invalidateForegroundQueries,
@@ -426,4 +432,216 @@ it('promotes an in-flight prefetch when a required read of its key mounts', asyn
   expect(reads[0]?.signal.aborted).toBe(true)
   await act(async () => reads[1]?.resolve('required result'))
   await waitFor(() => expect(hook.result.current.data).toBe('required result'))
+})
+
+// Four refreshes an event asked for that used to be dropped (#2754). Each read
+// is answered by hand, so a test says which one had begun before the event.
+const answered = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const timers = new Map<number, () => void>()
+  let serial = 0
+  const dispose = mountBackgroundWork(client, {
+    schedule: (run) => {
+      timers.set(++serial, run)
+      return serial
+    },
+    cancel: (handle) => {
+      timers.delete(handle)
+    },
+  })
+  const reads: { page: unknown; signal: AbortSignal; answer: (value: string) => Promise<void> }[] =
+    []
+  const queryFn = ({ pageParam, signal }: { pageParam?: unknown; signal: AbortSignal }) =>
+    new Promise<string>((resolve) =>
+      reads.push({
+        page: pageParam,
+        signal,
+        answer: async (value) => {
+          resolve(value)
+          await new Promise((settled) => setTimeout(settled, 0))
+        },
+      }),
+    )
+  onTestFinished(() => {
+    dispose()
+    client.clear()
+  })
+  return {
+    client,
+    reads,
+    queryFn,
+    // The coalescing delay passes.
+    settle: async () => {
+      const due = [...timers.values()]
+      timers.clear()
+      for (const run of due) run()
+      await new Promise((settled) => setTimeout(settled, 0))
+    },
+  }
+}
+
+it.each([
+  ['a live event', 'event'],
+  ['a bounded frame', 'frame'],
+  ['a remount', 'remount'],
+])(
+  'refreshes the first page again when Load more replaced a refresh begun by %s',
+  async (_, by) => {
+    const { client, reads, queryFn, settle } = answered()
+    const key = ['attention', by]
+    client.setQueryData(key, { pages: ['old'], pageParams: [0] })
+    const observe = () =>
+      new InfiniteQueryObserver(client, {
+        queryKey: key,
+        queryFn,
+        initialPageParam: 0,
+        staleTime: Infinity,
+        getNextPageParam: (_last: string, all: string[]) => all.length,
+      })
+    let observer = observe()
+    let stop = observer.subscribe(() => undefined)
+    onTestFinished(() => stop())
+    if (by === 'remount') {
+      stop()
+      await invalidateBackgroundQueries(client, { queryKey: key })
+      observer = observe()
+      stop = observer.subscribe(() => undefined)
+    } else if (by === 'frame') {
+      await invalidateBackgroundQueries(client, { queryKey: key, refetchType: 'none' })
+      void observer.refetch()
+    } else void invalidateBackgroundQueries(client, { queryKey: key })
+    expect(reads.map((read) => read.page)).toEqual([0])
+
+    void observer.fetchNextPage()
+    await vi.waitFor(() => expect(reads.map((read) => read.page)).toEqual([0, 1]))
+    await reads[1]?.answer('second page')
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true)
+    await settle()
+
+    expect(reads.map((read) => read.page)).toEqual([0, 1, 0])
+    await reads[2]?.answer('new')
+    await reads[3]?.answer('second page, new')
+    expect(client.getQueryData(key)).toEqual({
+      pages: ['new', 'second page, new'],
+      pageParams: [0, 1],
+    })
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+    await settle()
+    expect(reads).toHaveLength(4)
+  },
+)
+
+it.each([
+  ['an event', invalidateBackgroundQueries],
+  ["the owner's own change", invalidateForegroundQueries],
+])('keeps a prefetch stale when %s arrives while it reads', async (_, invalidate) => {
+  const { client, reads, queryFn, settle } = answered()
+  const options = { queryKey: ['prefetched'], queryFn, staleTime: Infinity }
+  prefetchBackgroundQuery(client, options)
+  await vi.waitFor(() => expect(reads).toHaveLength(1))
+  await invalidate(client, { queryKey: ['prefetched'] })
+  await reads[0]?.answer('before the event')
+  await settle()
+  expect(client.getQueryState(['prefetched'])?.isInvalidated).toBe(true)
+  expect(reads).toHaveLength(1)
+
+  const stop = new QueryObserver(client, options).subscribe(() => undefined)
+  onTestFinished(stop)
+  await vi.waitFor(() => expect(reads).toHaveLength(2))
+  await reads[1]?.answer('after the event')
+  expect(client.getQueryData(['prefetched'])).toBe('after the event')
+  expect(client.getQueryState(['prefetched'])?.isInvalidated).toBe(false)
+})
+
+it('reads again when a page opens on a prefetch an event overtook', async () => {
+  const { client, reads, queryFn, settle } = answered()
+  const options = { queryKey: ['opened'], queryFn, staleTime: Infinity }
+  prefetchBackgroundQuery(client, options)
+  await vi.waitFor(() => expect(reads).toHaveLength(1))
+  await invalidateBackgroundQueries(client, { queryKey: ['opened'] })
+  const stop = new QueryObserver(client, options).subscribe(() => undefined)
+  onTestFinished(stop)
+  await reads[0]?.answer('before the event')
+  await settle()
+  expect(reads).toHaveLength(2)
+  await reads[1]?.answer('after the event')
+  expect(client.getQueryData(['opened'])).toBe('after the event')
+})
+
+it.each([
+  ['after', false],
+  ['before', true],
+])(
+  'reads again when a view is switched back on %s its overtaken read ends',
+  async (_, switchedFirst) => {
+    const { client, reads, queryFn, settle } = answered()
+    const options = { queryKey: ['history'], queryFn, initialData: 'old', staleTime: Infinity }
+    const observer = new QueryObserver(client, options)
+    const stop = observer.subscribe(() => undefined)
+    onTestFinished(stop)
+    void invalidateBackgroundQueries(client, { queryKey: ['history'] })
+    void invalidateBackgroundQueries(client, { queryKey: ['history'] })
+    expect(reads).toHaveLength(1)
+
+    observer.setOptions({ ...options, enabled: false })
+    if (switchedFirst) observer.setOptions(options)
+    await reads[0]?.answer('before the second event')
+    await settle()
+    if (!switchedFirst) {
+      expect(reads).toHaveLength(1)
+      observer.setOptions(options)
+    }
+
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    await reads[1]?.answer('after both events')
+    expect(client.getQueryData(['history'])).toBe('after both events')
+    await settle()
+    expect(reads).toHaveLength(2)
+  },
+)
+
+it('keeps an event that arrived during a read its closing view cancelled', async () => {
+  const { client, reads, queryFn } = answered()
+  const options = { queryKey: ['closed'], queryFn, initialData: 'old', staleTime: Infinity }
+  const observer = new QueryObserver(client, options)
+  const close = observer.subscribe(() => undefined)
+  void observer.refetch()
+  expect(reads).toHaveLength(1)
+  void invalidateBackgroundQueries(client, { queryKey: ['closed'] })
+  close()
+  await vi.waitFor(() => expect(client.getQueryState(['closed'])?.fetchStatus).toBe('idle'))
+  expect(reads[0]?.signal.aborted).toBe(true)
+  expect(client.getQueryState(['closed'])?.isInvalidated).toBe(true)
+
+  onTestFinished(new QueryObserver(client, options).subscribe(() => undefined))
+  expect(reads).toHaveLength(2)
+})
+
+it('keeps polling when the clock steps back', async () => {
+  vi.useFakeTimers()
+  const client = new QueryClient()
+  let count = 0
+  const hook = renderHook(() =>
+    useRequiredQuery(
+      {
+        queryKey: ['clock'],
+        queryFn: () => Promise.resolve(++count),
+        staleTime: Infinity,
+        refetchInterval: 5_000,
+      },
+      client,
+    ),
+  )
+  onTestFinished(() => {
+    hook.unmount()
+    client.clear()
+    vi.useRealTimers()
+  })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(count).toBe(1)
+  vi.setSystemTime(Date.now() - 3_600_000)
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+  expect(count).toBe(2)
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+  expect(count).toBe(3)
 })

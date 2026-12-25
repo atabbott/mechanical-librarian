@@ -412,16 +412,27 @@ def test_a_chapter_vector_above_its_cap_is_truncated_and_says_so() -> None:
 
 @pytest.mark.parametrize(
     "chapters",
-    ({"chapters": "many"}, {"chapters": [{"lengthMs": "11264"}]}, {}),
-    ids=("not_a_list", "textual_length", "absent"),
+    (
+        {"chapters": "many"},
+        {"chapters": ["one", "two"]},
+        {"chapters": [{"lengthMs": "11264"}, {"lengthMs": -1}]},
+        {"chapters": [{"lengthMs": 11264}, {"lengthMs": True}]},
+        {},
+    ),
+    ids=("not_a_list", "textual_chapter", "textual_length", "later_length", "absent"),
 )
-def test_a_malformed_chapter_document_is_no_structure_at_all(
+def test_a_malformed_chapter_document_is_no_structure_and_counts_once(
     chapters: dict[str, object],
 ) -> None:
     _seen, handle = _recorder(chapters=_json(chapters))
-    candidate = _provider(handle).observe(asin_plan()).observation.candidates[0]
+    observation = _provider(handle).observe(asin_plan()).observation
 
-    assert () == _evidence(candidate, ProviderEvidenceKind.CHAPTER_STRUCTURE)
+    assert () == _evidence(
+        observation.candidates[0], ProviderEvidenceKind.CHAPTER_STRUCTURE
+    )
+    assert [(d.FailureCategory.SCHEMA_CONSTRUCTION, d.FailureStage.SCHEMA, 1)] == [
+        (item.category, item.stage, item.count) for item in observation.diagnostics
+    ]
 
 
 def test_a_work_lane_states_insufficient_input_and_sends_nothing() -> None:

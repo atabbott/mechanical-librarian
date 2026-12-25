@@ -191,6 +191,16 @@ brackets are GitHub issues.
   error form. It answered 400 in a form of its own. The published API now
   lists on every operation the statuses answered before its route is
   reached, such as 400 and 413, which some operations left out (#2580).
+- A page no longer keeps older content after a change in the background asked
+  it to refresh. The refresh could be lost when you pressed Load more while
+  it ran, when the page was fetched before you opened it, or when a view was
+  closed or switched off and on meanwhile. A page that refreshes on a timer
+  also keeps doing so after the computer's clock is set back (#2754).
+- When the server failed after saving a choice and the field no longer
+  offered one, the page told you to press Try the same choice again, a button
+  that was not there. It now reads the field again and says that your choice
+  is recorded, that the field was already decided, or only that your choice
+  could not be confirmed (#2755).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -2091,6 +2101,9 @@ brackets are GitHub issues.
 - One ISBN that isn't valid no longer makes a whole Google Books, Open Library
   or Inventaire answer unreadable. That ISBN is left out and the rest of the
   answer is read, as Hardcover's already is (#2734).
+- An AudioSilo or Audnexus chapter list that can't be read is now counted
+  among the parts of the answer that were left out. Until now only some of
+  them were (#2747).
 - An answer to a choice now stays with the work you made it on. When you
   opened another work before the answer arrived, that work could say your
   choice was recorded or had failed, or show as complete, while the first
