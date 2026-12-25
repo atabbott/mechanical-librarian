@@ -791,3 +791,16 @@ def test_a_stored_ean_link_still_reads_but_sends_no_isbn_lane(
     assert link.lookup.authorities == frozenset()
     assert owner_link_claim(scope, provider, _EAN) is None
     assert not record_identity_valid(scope, provider, "1234567890127")
+
+
+@pytest.mark.parametrize("provider", ["open_library", None], ids=["search", "file"])
+def test_a_stored_ean_edition_link_needs_replacing_as_not_an_isbn(
+    provider: str | None,
+) -> None:
+    link = OwnerLink(
+        "owner_link_" + "a" * 64, "ebook", OwnerLinkScope.EDITION, provider, _EAN
+    )
+    facts = OwnerLinkFacts("ebook", "edition", None, _EAN, "not_an_isbn")
+    assert link_state(
+        link, facts, paused=False, preparation_failed=False
+    ) == OwnerLinkState("needs_replacing", "not_an_isbn")

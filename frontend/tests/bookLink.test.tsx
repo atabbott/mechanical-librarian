@@ -7,7 +7,14 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { OwnerLinkCurrent, OwnerLinkView, ReviewHttp } from '../src/api/http'
 import { ApiError } from '../src/api/http'
-import { pillText, rowLinkPhrase, stateLine, unusedLinkLine } from '../src/findThisBook'
+import {
+  linkLine,
+  pillText,
+  rowLinkPhrase,
+  scopeLine,
+  stateLine,
+  unusedLinkLine,
+} from '../src/findThisBook'
 import { createHttp, library, renderRoute, loadRouteModules } from './fixtures'
 import { linked, withLinkView } from './findThisBookFixtures'
 
@@ -317,6 +324,52 @@ describe('the works list', () => {
     const row = await screen.findByRole('button', { name: /^A Book\./u })
     const pill = within(row.closest('li') ?? row).getByText('Linked, waiting for Open Library')
     expect(pill).toHaveClass('status-pill', 'is-notice')
+  })
+})
+
+// A link stored before #2452 to thirteen digits outside 978 and 979 names no
+// ISBN, whether it came from a search or a file.
+describe('a link to a number that is not an ISBN (#2452)', () => {
+  const now = new Date('2026-11-16T10:00:00Z')
+  const notAnIsbn = {
+    state: 'needs_replacing',
+    reason: 'not_an_isbn',
+    scope: 'edition',
+    identifier: '4006381333931',
+  } as const
+  const searched = linked(notAnIsbn)
+  const filed = linked({ ...notAnIsbn, source: 'file', provider: null, title: null, creators: [] })
+
+  it.each([searched, filed])('reads %o as needing replacing, with no Settings link', (link) => {
+    expect(pillText(link.state, link.provider)).toBe('Link needs replacing')
+    expect(stateLine(link, 'ebook', now)).toBe(
+      'Link needs replacing. The number 4006381333931 is not an ISBN. Change the link.',
+    )
+  })
+
+  it('names the number, not an ISBN, in its scope and link lines', () => {
+    expect(scopeLine(searched)).toBe('As this edition, number 4006381333931')
+    expect(scopeLine(linked({ ...notAnIsbn, reason: 'missing' }))).toBe(
+      'As this edition, ISBN 4006381333931',
+    )
+    expect(scopeLine(filed)).toBe('As this edition')
+    expect(linkLine(filed)).toBe('Linked to number 4006381333931 from an identifiers file')
+    expect(linkLine({ ...filed, reason: 'missing' })).toBe(
+      'Linked to ISBN 4006381333931 from an identifiers file',
+    )
+    expect(linkLine(searched)).toBe('Linked to Dune by Frank Herbert on Hardcover')
+  })
+
+  it('shows the lines in the link view with no Settings link', async () => {
+    const http = withLinkView(view(searched))
+    const { dialog } = await openLink(http, 'Link needs replacing')
+    expect(within(dialog).getByText('As this edition, number 4006381333931')).toBeVisible()
+    expect(
+      within(dialog).getByText(
+        'Link needs replacing. The number 4006381333931 is not an ISBN. Change the link.',
+      ),
+    ).toBeVisible()
+    expect(within(dialog).queryByRole('link', { name: 'Settings' })).toBeNull()
   })
 })
 

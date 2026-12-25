@@ -81,12 +81,21 @@ const creatorsText = (creators: readonly string[]) => creators.join(', ')
 const byCreators = (creators: readonly string[]) =>
   creators.length ? ` by ${creatorsText(creators)}` : ''
 
+// An edition link stored before #2452 to thirteen digits outside 978 and 979
+// names a number, not an ISBN.
+const identifierName = (
+  link: Pick<OwnerLinkCurrent, 'scope'> & { reason?: OwnerLinkCurrent['reason'] },
+) => (link.scope === 'recording' ? 'ASIN' : link.reason === 'not_an_isbn' ? 'number' : 'ISBN')
+
 /**
  * What a link names: its record's title, or for a link from an identifiers
  * file, which keeps no title, its ISBN or ASIN (#1478).
  */
-export const linkName = (link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'>): string =>
-  link.title ?? `${link.scope === 'recording' ? 'ASIN' : 'ISBN'} ${link.identifier ?? ''}`
+export const linkName = (
+  link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'> & {
+    reason?: OwnerLinkCurrent['reason']
+  },
+): string => link.title ?? `${identifierName(link)} ${link.identifier ?? ''}`
 
 // The link view's two lines and its state line (§6).
 export const linkLine = (link: OwnerLinkCurrent) =>
@@ -94,13 +103,15 @@ export const linkLine = (link: OwnerLinkCurrent) =>
     ? `Linked to ${linkName(link)} from an identifiers file`
     : `Linked to ${linkName(link)}${byCreators(link.creators)} on ${sourceName(link.provider)}`
 // A file link's line above already names its identifier (#1478).
-export const scopeLine = (link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider'>) =>
+export const scopeLine = (
+  link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider' | 'reason'>,
+) =>
   link.scope === 'work'
     ? 'As this book'
     : link.scope === 'edition'
       ? link.provider === null
         ? 'As this edition'
-        : `As this edition, ISBN ${link.identifier ?? ''}`
+        : `As this edition, ${identifierName(link)} ${link.identifier ?? ''}`
       : link.provider === null
         ? 'As this recording'
         : `As this recording, ASIN ${link.identifier ?? ''}`
@@ -133,6 +144,8 @@ const replacingReason = (link: OwnerLinkCurrent, mediaKind: 'ebook' | 'audiobook
       return file
         ? `No source that reads ${link.scope === 'recording' ? 'ASINs' : 'ISBNs'} is turned on for this library.`
         : `${source} is turned off for this library.`
+    case 'not_an_isbn':
+      return `The number ${link.identifier ?? ''} is not an ISBN.`
     default:
       return mediaKind === 'audiobook'
         ? 'This work is now an audiobook.'

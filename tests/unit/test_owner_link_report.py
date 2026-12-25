@@ -243,6 +243,38 @@ def test_a_disabled_source_reads_no_lane() -> None:
     assert MetadataReport.from_json(report.to_json()).owner_link == report.owner_link
 
 
+# Thirteen digits with a valid check digit outside 978 and 979 (#2452).
+_EAN_EDITION: dict[str, object] = {
+    "scope": "edition",
+    "provider": None,
+    "identity": "1234567890128",
+}
+
+
+def test_an_ean_edition_link_reads_not_an_isbn_and_no_lane() -> None:
+    report = _report(_facts("not_an_isbn", **_EAN_EDITION), lane_status=None)
+    assert MetadataReport.from_json(report.to_json()).owner_link == report.owner_link
+
+
+@pytest.mark.parametrize(
+    ("outcome", "changes"),
+    [
+        pytest.param("not_an_isbn", {}, id="work-link"),
+        pytest.param(
+            "not_an_isbn",
+            {"scope": "edition", "provider": None, "identity": "9780306406157"},
+            id="isbn-edition",
+        ),
+        pytest.param("source_disabled", _EAN_EDITION, id="ean-disabled"),
+    ],
+)
+def test_not_an_isbn_replays_only_for_an_ean_edition_link(
+    outcome: str, changes: dict[str, object]
+) -> None:
+    with pytest.raises(ReportValueError, match="outcome does not replay"):
+        _report(_facts(outcome, **changes), lane_status=None)
+
+
 @pytest.mark.parametrize(
     "changes",
     [

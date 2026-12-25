@@ -150,7 +150,8 @@ def settle_owner_link(
     lane, which then found nothing; the first such failure is the reason. The
     outcome is `admitted` when any source kept the record, otherwise the
     re-check's `contradicted`, then `unavailable` when a source could not be
-    read (recovery retries it), then `merged`, `missing`, and finally
+    read (recovery retries it), then `merged`, `missing`, `not_an_isbn` for
+    an edition link to thirteen digits that are no ISBN (#2452), and finally
     `source_disabled` when no source of the link was asked.
 
     The wide band follows the running time the owner saw, which is Audible's
@@ -260,6 +261,8 @@ def _settled_facts(
         outcome = OwnerLinkOutcome.MERGED
     elif ProviderStatus.NO_MATCH in statuses:
         outcome = OwnerLinkOutcome.MISSING
+    elif lookup.not_an_isbn:
+        outcome = OwnerLinkOutcome.NOT_AN_ISBN
     else:
         outcome = OwnerLinkOutcome.SOURCE_DISABLED
     anchor = next(

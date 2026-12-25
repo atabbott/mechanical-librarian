@@ -137,6 +137,7 @@ class _OwnerLinkCurrent(_Closed):
             "merged",
             "source_disabled",
             "medium_changed",
+            "not_an_isbn",
         ]
         | None
     )

@@ -3957,7 +3957,7 @@ const linkReasonsByState: Readonly<Record<OwnerLinkState, readonly (OwnerLinkRea
   preparation_failed: [null],
   waiting: [null],
   contradicted: ['format', 'runtime', 'narrators', 'variant'],
-  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed'],
+  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed', 'not_an_isbn'],
 }
 // The checks the link view's schema cannot state: a work link names no
 // identifier and a narrower one does, only waiting carries a retry, only

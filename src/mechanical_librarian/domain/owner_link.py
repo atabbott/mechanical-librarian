@@ -98,6 +98,9 @@ class OwnerLinkOutcome(StrEnum):
     CONTRADICTED = "contradicted"
     SOURCE_DISABLED = "source_disabled"
     MEDIUM_CHANGED = "medium_changed"
+    # An edition link stored before #2452 to thirteen digits outside 978 and
+    # 979: no ISBN, so no source was asked.
+    NOT_AN_ISBN = "not_an_isbn"
 
 
 class OwnerLinkContradiction(StrEnum):
@@ -348,6 +351,17 @@ class OwnerLinkLookup:
     @property
     def claim(self) -> LocalClaim | None:
         return owner_link_claim(self.scope, self.provider, self.identity)
+
+    @property
+    def not_an_isbn(self) -> bool:
+        """Whether an edition link names thirteen digits that are no ISBN.
+
+        Its identity carries a valid check digit, so it loads, but it starts
+        neither 978 nor 979 (#2452).
+        """
+        return (
+            self.scope is OwnerLinkScope.EDITION and isbn_family(self.identity) is None
+        )
 
     @property
     def authorities(self) -> frozenset[str]:
@@ -1136,6 +1150,7 @@ _NEEDS_REPLACING = frozenset(
         OwnerLinkOutcome.MERGED,
         OwnerLinkOutcome.SOURCE_DISABLED,
         OwnerLinkOutcome.MEDIUM_CHANGED,
+        OwnerLinkOutcome.NOT_AN_ISBN,
     }
 )
 

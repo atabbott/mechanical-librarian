@@ -412,6 +412,66 @@ def _assert_edition_link(
     return report
 
 
+# Thirteen digits with a valid check digit outside 978 and 979: an EAN-13
+# product code, never an ISBN (#2452).
+EAN = "1234567890128"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param(
+            OwnerLinkTarget(
+                OwnerLinkScope.EDITION,
+                "open_library",
+                EAN,
+                LINKED_TITLE,
+                (LINKED_AUTHOR,),
+            ),
+            id="search",
+        ),
+        pytest.param(
+            OwnerLinkTarget(OwnerLinkScope.EDITION, None, EAN, None), id="file"
+        ),
+    ],
+)
+def test_a_stored_ean_edition_link_settles_not_an_isbn_and_asks_nothing(
+    tmp_path: Path, target: OwnerLinkTarget
+) -> None:
+    """A link stored before #2452 to an EAN names no ISBN: no source is asked."""
+    path = _store(tmp_path)
+    _link(path, "ebooks", "ebook", target)
+    library: list[str] = []
+    google: list[str] = []
+    report = _prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "open_library",
+                True,
+                lambda: _open_library(library, "eBook"),
+                authority="open_library",
+            ),
+            ProviderBinding(
+                "google_books",
+                True,
+                lambda: _google(google, lambda _: {"totalItems": 0}),
+                authority="google_books",
+            ),
+        ),
+    )
+    facts = report.owner_link
+    assert facts is not None
+    assert (facts.outcome, facts.reason, facts.anchor) == ("not_an_isbn", None, None)
+    assert (library, google) == ([], [])
+    assert not any(
+        lane.kind is ProviderQueryKind.LINK or lane.matched_family == EAN
+        for provider in report.providers
+        for lane in provider.lanes
+    )
+    assert MetadataReport.from_json(report.to_json()).owner_link == facts
+
+
 @pytest.mark.parametrize(
     ("minutes", "outcome", "reason"),
     [
