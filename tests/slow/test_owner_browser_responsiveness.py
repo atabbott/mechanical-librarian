@@ -483,7 +483,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                     "button",
                                     name=re.compile(
                                         r"^Synthetic title\. Author details unavailable\. "
-                                        r".+\. 1 field needs attention$"
+                                        r".+\. 1 field needs you$"
                                     ),
                                 ).first
                                 measured(
@@ -868,7 +868,7 @@ def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
                     ).to_be_visible()
                     page.evaluate("() => window.__ownerTiming.armOnInput('next_case')")
                     page.get_by_role(
-                        "button", name="Review next work →", exact=True
+                        "button", name="Review next work", exact=True
                     ).click()
                     page.wait_for_function("() => window.__ownerTiming.ready !== null")
                     state = page.evaluate("() => window.__ownerTiming")

@@ -7,16 +7,16 @@ on request each time it is read and never stored.
 ## The line
 
 One line carries the counts, for example "1,840 of 2,026 works settled · 174
-need you". Settled is Library's No attention needed lens and need you is its
-Needs attention lens. " · 3 could not finish" and " · 9 not matched" follow
+need you". Settled is Library's Settled lens and need you is its
+Needs you lens. " · 3 could not finish" and " · 9 not matched" follow
 only when they are not zero, so the parts add up to All. A single work reads
 "1 of 1 work settled" and "1 needs you". Numbers group their digits ("1,840"),
 as every count of works does, including the Works count beside Library's
 heading.
 
 Where the line links, each phrase whose count is not zero is the link to its
-Library lens: "1,840 of 2,026 works settled" opens No attention needed, "174
-need you" Needs attention, "3 could not finish" Could not finish and "9 not
+Library lens: "1,840 of 2,026 works settled" opens Settled, "174
+need you" Needs you, "3 could not finish" Could not finish and "9 not
 matched" Not matched. A phrase whose count is zero is plain text, because its
 lens would be empty. A count not yet known reads `…`, never 0.
 

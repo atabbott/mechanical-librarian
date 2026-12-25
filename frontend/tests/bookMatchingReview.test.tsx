@@ -22,7 +22,7 @@ beforeAll(loadRouteModules)
 // offered for the book's title and author, and the History and Activity lines.
 
 const checkingLine = 'Checking this work against the new Book matching setting.'
-const offerChangedLine = 'Not recorded: Book matching changed what this field offers. Choose again.'
+const offerChangedLine = 'Not recorded. Book matching changed what this field offers. Choose again.'
 const genericRefusal = 'Your choice was not recorded. Choose again.'
 const title = detail.fields[0]
 if (!title) throw new Error('the decision fixture requires a title field')
@@ -169,7 +169,7 @@ describe('a given-up work that still needs attention, in lens All', () => {
     stage: 'projection' as const,
     status: 'projection' as const,
   }
-  it('is grouped with the works needing attention, not under Could not finish', async () => {
+  it('is grouped with the works needing you, not under Could not finish', async () => {
     const http: ReviewHttp = {
       ...createHttp(),
       getLibrary: vi.fn(async () => ({
@@ -348,7 +348,7 @@ describe('a choice refused because Book matching changed', () => {
     await user.click(await screen.findByRole('radio', { name: 'Choose proposed value: New title' }))
     expect(await screen.findByText(offerChangedLine)).toBeVisible()
     expect(screen.queryByText(genericRefusal)).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Try the same decision again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
     // The case was read again and the field still offers its choice.
     expect(http.getCaseDetail).toHaveBeenCalledTimes(2)
     expect(proposed()).toBeEnabled()
@@ -364,7 +364,7 @@ describe('a choice refused because Book matching changed', () => {
     expect(proposed()).toBeDisabled()
     expect(screen.queryByText(genericRefusal)).toBeNull()
     expect(screen.queryByText(offerChangedLine)).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Try the same decision again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
   })
 })
 
@@ -596,7 +596,7 @@ describe('a field Book matching substituted and made choosable', () => {
       getLibrary: vi.fn(async () => library),
     }
     renderRoute('/library?lens=all&preview=case-1&field=title', http)
-    expect(await questionLine()).toHaveTextContent('None of these values can be applied for you.')
+    expect(await questionLine()).toHaveTextContent('None of these values can be chosen for you.')
     expect(await questionLine()).not.toHaveTextContent('Compare them yourself.')
     expect(proposed()).toBeEnabled()
     expect(screen.queryByText('No source offered a value that can be used here.')).toBeNull()

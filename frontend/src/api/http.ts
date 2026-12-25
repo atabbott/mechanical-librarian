@@ -3272,7 +3272,7 @@ export const targetValueText = (
     ? displayValue(value)
     : state === 'missing' || state === 'null' || state === 'empty'
       ? EMPTY_TARGET_TEXT
-      : 'Couldn’t be read from Audiobookshelf'
+      : 'Could not be read from Audiobookshelf'
 
 // The checks the preview schema cannot state (ADR-0091): the decoder has
 // already enforced every field.

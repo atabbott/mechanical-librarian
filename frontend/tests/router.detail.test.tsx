@@ -145,11 +145,11 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     // Only the fields this case offers are named (C1): this case offers Title.
     expect(
       within(section).getByText(
-        'Book-level evidence supports title choices. The exact recording is not known.',
+        'The sources matched this work’s book, which supports title choices. The exact recording is not known.',
       ),
     ).toBeVisible()
     // One offered field reads in the singular (#1642).
@@ -186,10 +186,10 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     expect(
       within(section).getByText(
-        'Book-level evidence supports title, description, and genre choices. The exact recording is not known.',
+        'The sources matched this work’s book, which supports title, description, and genre choices. The exact recording is not known.',
       ),
     ).toBeVisible()
     expect(within(section).queryByText(/series|ASIN/u)).toBeNull()
@@ -213,16 +213,16 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     expect(
       within(section).getByText(
-        'Book-level evidence supports title, publication date, and cover choices. A Hardcover audio edition supports a narrator choice. The exact recording is not known.',
+        'The sources matched this work’s book, which supports title, publication date, and cover choices. A Hardcover audio edition supports a narrator choice. The exact recording is not known.',
       ),
     ).toBeVisible()
     // Covers can now be chosen here, so the note no longer says they cannot.
     expect(
       within(section).getByText(
-        'Your choices apply only to these fields. This evidence cannot set recording identifiers or make automatic changes.',
+        'Your choices apply only to these fields. A book match cannot set this recording’s identifiers, and Automatic does not use it.',
       ),
     ).toBeVisible()
     expect(within(section).queryByText(/covers/u)).toBeNull()
@@ -241,7 +241,7 @@ describe('Library review ownership', () => {
     }
     renderRoute('/review/case-1?subview=evidence', http)
 
-    const section = await screen.findByRole('region', { name: 'Book-level evidence' })
+    const section = await screen.findByRole('region', { name: 'Book match' })
     expect(
       within(section).getByText(
         'A Hardcover audio edition supports a narrator choice. The exact recording is not known.',
@@ -250,7 +250,7 @@ describe('Library review ownership', () => {
     // Narrators alone are one field, so the note reads in the singular.
     expect(
       within(section).getByText(
-        'Your choice applies only to this field. This evidence cannot set recording identifiers or make automatic changes.',
+        'Your choice applies only to this field. A book match cannot set this recording’s identifiers, and Automatic does not use it.',
       ),
     ).toBeVisible()
     expect(within(section).queryByText(/these fields/u)).toBeNull()
@@ -826,7 +826,7 @@ describe('Library review ownership', () => {
 
       expect(
         await screen.findByRole('heading', {
-          name: 'This review case is out of date',
+          name: 'This review is out of date',
         }),
       ).toBeVisible()
       expect(screen.queryByRole('heading', { name: 'Evidence' })).toBeNull()
@@ -854,12 +854,12 @@ describe('Library review ownership', () => {
     expect(document.querySelector('#main-content .diagnostic-route > :first-child')).toBe(
       loadingBack,
     )
-    expect(screen.getByRole('heading', { name: 'Loading the review case…' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Loading the review…' })).toBeVisible()
     renderRoute('/review/case-failed?lens=no_attention_needed&field=authors&subview=history', {
       ...createHttp(),
       getCaseDetail: vi.fn(async () => Promise.reject(new ApiError(503, 'unavailable'))),
     })
-    expect(await screen.findByRole('heading', { name: 'The review case could not be opened' }))
+    expect(await screen.findByRole('heading', { name: 'The review could not be opened' }))
     expect(screen.getAllByRole('link', { name: 'Back to work' }).at(-1)).toHaveAttribute(
       'href',
       '/library?lens=no_attention_needed&preview=case-failed&field=authors',
@@ -921,14 +921,14 @@ describe('Library review ownership', () => {
 
     await open('case-3')
     expect(
-      await screen.findByRole('heading', { name: 'The review case could not be opened' }),
+      await screen.findByRole('heading', { name: 'The review could not be opened' }),
     ).toBeVisible()
     expect(screen.queryByRole('heading', { level: 1, name: 'Another Book' })).toBeNull()
     expect(document.querySelector('.diagnostic-route')).not.toHaveAttribute('aria-busy')
 
     // The failure cleared the case, so the next pending read cannot revive it.
     await open('case-4')
-    expect(await screen.findByRole('heading', { name: 'Loading the review case…' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Loading the review…' })).toBeVisible()
     expect(screen.queryByRole('heading', { level: 1, name: 'Another Book' })).toBeNull()
   })
 
@@ -1724,8 +1724,7 @@ describe('bounded diagnostic return context', () => {
         http,
       )
       await screen.findByRole('heading', {
-        name:
-          state === 'loading' ? 'Loading the review case…' : 'The review case could not be opened',
+        name: state === 'loading' ? 'Loading the review…' : 'The review could not be opened',
       })
       expect(
         Object.fromEntries(
@@ -1908,7 +1907,7 @@ it.each(['evidence', 'history'])(
     expect(screen.queryByRole('article', { name: 'Advised description' })).toBeNull()
     if (subview === 'history') {
       expect(
-        await screen.findByText('Written to the library and checked.', { exact: false }),
+        await screen.findByText('Written to your library and checked.', { exact: false }),
       ).toBeVisible()
       // The store's "stale" reads in the owner's words (#1542).
       expect(
@@ -1917,19 +1916,19 @@ it.each(['evidence', 'history'])(
       expect(document.body.textContent).not.toMatch(/\bstale\b/iu)
       // Each write state reads as a sentence, and a choice names who made it.
       expect(screen.getByText('The write failed.', { exact: false })).toBeVisible()
-      expect(screen.getByText('Advice was written.', { exact: false })).toBeVisible()
+      expect(screen.getByText('The adviser finished.', { exact: false })).toBeVisible()
       expect(screen.getByText('You chose this description.', { exact: false })).toBeVisible()
       expect(screen.getByText('Automatic chose this description.', { exact: false })).toBeVisible()
       expect(document.body.textContent).not.toMatch(/Write (closed|failed)\./u)
       // Older steps read as done, not as still happening.
       expect(screen.getByText('Checking the write started.', { exact: false })).toBeVisible()
-      expect(screen.getByText('Advice writing started.', { exact: false })).toBeVisible()
+      expect(screen.getByText('The adviser started writing.', { exact: false })).toBeVisible()
       expect(document.body.textContent).not.toMatch(/\b(is being|is in progress|will be)\b/u)
       // Only advice that stopped says it has no text; advice still being
       // written has none yet, which is not news.
       expect(screen.getAllByText('No description was written.')).toHaveLength(1)
       const running = screen
-        .getByText('Advice writing started.', { exact: false })
+        .getByText('The adviser started writing.', { exact: false })
         .closest('article')
       expect(running).not.toHaveTextContent('No description was written.')
       expect(
@@ -2031,7 +2030,7 @@ it("shows a description's formatting in History", async () => {
     ],
   }))
   renderRoute('/review/case-1?field=description&subview=history', http)
-  expect(await screen.findAllByText('Advice was written.', { exact: false })).toHaveLength(3)
+  expect(await screen.findAllByText('The adviser finished.', { exact: false })).toHaveLength(3)
   const formatted = [...document.querySelectorAll('.diagnostic-entry .description-formatted')]
   expect(formatted.map((node) => node.innerHTML)).toEqual([
     '<p>Advised <strong>text</strong> under link</p>',

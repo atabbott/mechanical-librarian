@@ -1079,6 +1079,11 @@ brackets are GitHub issues.
   unsafe text, in the opening and back pages; and a package identifier
   in non-ASCII digits, such as fullwidth or superscript ones, is never read
   as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- Library and the review screens now use one set of words. A work that waits
+  on you reads `Needs you`, and one with nothing left reads `Settled`. You
+  make a choice, not a decision. A work is an entry in your library, and a
+  book is the published book it is matched to. Messages spell out `cannot`
+  and `could not` (#2424).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).

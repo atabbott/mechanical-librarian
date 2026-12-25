@@ -3979,7 +3979,7 @@ def _report_title(report: dict[str, object]) -> str:
 # value it disagrees with is not offered, such as one in another language
 # (#1497).
 _UNOFFERED_DISSENT_TEXT = (
-    "Another source gave a value that isn\u2019t offered here. "
+    "Another source gave a value that is not offered here. "
     "Choose whether to use this one."
 )
 
@@ -4046,7 +4046,7 @@ def _automatic_withheld(
     if owner_band:
         message = _OWNER_BAND_TEXT
     elif outcome is None:
-        message = "No recorded automatic evaluation is available for this field."
+        message = "Automatic has no record for this field."
     elif (
         destination == "language"
         and "language_display_name" in field.get("notices", ())
@@ -5260,7 +5260,7 @@ _NON_LIMITING_PROVIDER_STATUSES = frozenset(
 _PROVIDER_OUTCOME_REASONS: dict[str, str] = {
     "candidates": "Returned possible matches to compare.",
     "no_match": "Returned no matching metadata.",
-    "disabled": "Not enabled, so this source was never asked.",
+    "disabled": "Turned off, so this source was never asked.",
     "insufficient_input": "This work lacks the identifiers this source needs.",
     "authentication": (
         "Nothing was recorded from it. Check it in Settings → Metadata sources."
@@ -5360,7 +5360,7 @@ def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, o
             else _COMPANION_ISBN_REASONS[lane.status]
             if lane.companion_isbn and lane.status in _COMPANION_ISBN_REASONS
             else _PROVIDER_OUTCOME_REASONS.get(
-                lane.status, "Ended in a way this version cannot name."
+                lane.status, "Ended, and no more detail can be shown."
             ),
             # Its own status, so Sources never labels it unavailable (#1498).
             "status": "adapter_fault" if lane.adapter_fault else lane.status,
@@ -5402,7 +5402,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Check it in Settings → Metadata sources, then scan this library again.",
     ),
     "stale": (
-        "The book changed while it was being prepared.",
+        "This work changed while it was being prepared.",
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "transient": ("Preparation stopped after three tries.", _SCAN_AGAIN),
@@ -5416,7 +5416,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "persistence": (
-        "Mechanical Librarian could not save its progress on this book.",
+        "Mechanical Librarian could not save its progress on this work.",
         _SCAN_AGAIN,
     ),
     "unsupported_media": (
@@ -5424,7 +5424,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace it with a supported file, then scan this library again.",
     ),
     "unreadable_media": (
-        "A file of this book could not be read.",
+        "One of this work’s files could not be read.",
         "Replace it with a readable copy, then scan this library again.",
     ),
     "parser_refused": (
@@ -5432,15 +5432,15 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace the file, then scan this library again.",
     ),
     "multi_file_budget_exceeded": (
-        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
         "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
     "missing_required_input": (
-        "Something this book needs for preparation is missing.",
-        "Check the book’s files in Audiobookshelf, then scan this library again.",
+        "Something this work needs for preparation is missing.",
+        "Check this work’s files in Audiobookshelf, then scan this library again.",
     ),
     "malformed_retained_data": (
-        "Saved preparation data for this book could not be read.",
+        "Saved preparation data for this work could not be read.",
         _NO_LIBRARY_STEP,
     ),
     "internal_failure": (
@@ -5449,17 +5449,16 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     # #2013: Audiobookshelf listed the book but could not give it usably.
     "item_no_media": (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     ),
     "item_unreadable": (
-        "Mechanical Librarian could not read this book’s details from Audiobookshelf.",
-        "Check this book in Audiobookshelf, then scan this library again.",
+        "Mechanical Librarian could not read this work’s details from Audiobookshelf.",
+        "Check this work in Audiobookshelf, then scan this library again.",
     ),
     "item_oversized": (
-        "This book’s details from Audiobookshelf are over the Audiobookshelf "
-        "response limit.",
-        "Raise it in Settings → Background work, or check this book in "
+        "This work’s details are over the Audiobookshelf response limit.",
+        "Raise it in Settings → Background work, or check this work in "
         "Audiobookshelf, then scan this library again.",
     ),
     "unknown": (

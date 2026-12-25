@@ -147,7 +147,7 @@ export const detail: CaseDetailView = {
     {
       classification: 'needs_attention',
       classificationCause: 'review_needed',
-      classificationReason: 'This field needs your review.',
+      classificationReason: 'This field needs your choice.',
       destination: 'title',
       decisionActions: ['keep_current', 'accept'],
       editable: true,

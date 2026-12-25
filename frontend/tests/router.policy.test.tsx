@@ -113,9 +113,9 @@ describe('Policy route', () => {
     }
     renderRoute('/policy?section=curation', http)
 
-    expect(await screen.findByRole('heading', { name: "Policy couldn't be loaded" })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Policy could not be loaded' })).toBeVisible()
     expect(screen.getByRole('alert')).toHaveTextContent(
-      "The server sent an answer this page couldn't read. Try again.",
+      'The server sent an answer this page could not read. Try again.',
     )
     expect(screen.queryByText(/Review API request failed/u)).toBeNull()
     expect(screen.queryByText(/workspace could not be loaded/u)).toBeNull()

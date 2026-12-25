@@ -1409,12 +1409,12 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             assert documents == (before_entry + (4 if path == "/activity" else 1))
 
         for case_id, label, retry in (
-            ("case-1", "Visual review complete", False),
+            ("case-1", "Cover review complete", False),
             # case-2 is an audiobook, whose covers are never reviewed
             # visually, so no retry is offered (#2320).
             (
                 "case-2",
-                "Visual review is unavailable.",
+                "Cover review is unavailable.",
                 False,
             ),
             # No reviewer was asked for this cover, so it is a manual
@@ -1455,10 +1455,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             # Retry is offered once the reviewer-access read answers, which can
             # come after the comparison it belongs to.
             expect(
-                comparison.get_by_role("button", name="Retry visual review")
+                comparison.get_by_role("button", name="Retry cover review")
             ).to_have_count(1 if retry else 0)
             if case_id == "case-1":
-                # Below the cover, the visual checks keep the cover's 10px
+                # Below the cover, the cover review keeps the cover's 10px
                 # inset inside the frame's 1px edge, level with Evidence's
                 # text (#2143).
                 insets = comparison.evaluate("""node => [...node.querySelectorAll(
@@ -1759,7 +1759,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".attention-rail")).to_be_visible()
         expect(
             page.locator(".attention-rail .attention-queue-copy b").first
-        ).to_have_text("Title · This field needs your review.")
+        ).to_have_text("Title · This field needs your choice.")
         assert (
             0
             == page.locator(".attention-rail")
@@ -1843,9 +1843,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 page.get_by_role("button", name="Use light mode").click()
         page.set_viewport_size({"width": 1440, "height": 900})
         capture_visual_proof("library-work-summary")
-        page.get_by_role("link", name="Needs attention", exact=True).click()
+        page.get_by_role("link", name="Needs you", exact=True).click()
         expect(page.locator(".library-work-row")).to_have_count(5)
-        page.get_by_role("link", name="No attention needed", exact=True).click()
+        page.get_by_role("link", name="Settled", exact=True).click()
         expect(page.locator(".library-work-row")).to_have_count(6)
         page.get_by_role("link", name="All", exact=True).click()
         expect(page.locator(".library-work-row")).to_have_count(6)
@@ -1870,7 +1870,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("Unicode shelves:", exact=False).wait_for()
         page.get_by_role("button", name="\u2190 Previous").click()
         page.get_by_text("Catalogue-only work", exact=True).wait_for()
-        assert page.get_by_text("Library couldn't be loaded", exact=False).count() == 0
+        assert page.get_by_text("Library could not be loaded", exact=False).count() == 0
         search_box = page.get_by_label(
             "Search title, author, identifier, library, or format"
         )
@@ -2394,7 +2394,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.goto(
             "https://react-platform.invalid/review/case-stale?lens=no_attention_needed&subview=history&field=cover"
         )
-        page.get_by_role("heading", name="This review case is out of date").wait_for()
+        page.get_by_role("heading", name="This review is out of date").wait_for()
         stale_route = page.locator(".diagnostic-route")
         stale_back = page.get_by_role("link", name="Back to work", exact=True)
         assert stale_route.locator(":scope > *").first.evaluate(
@@ -2409,9 +2409,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.goto(
             "https://react-platform.invalid/review/missing-case?lens=needs_attention&subview=evidence&field=authors"
         )
-        page.get_by_role(
-            "heading", name="The review case could not be opened"
-        ).wait_for()
+        page.get_by_role("heading", name="The review could not be opened").wait_for()
         failed_route = page.locator(".diagnostic-route")
         failed_back = page.get_by_role("link", name="Back to work", exact=True)
         assert failed_route.locator(":scope > *").first.evaluate(
@@ -3864,7 +3862,7 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
         expect(groups).to_have_count(4)
         rows = rail.locator("button.attention-queue-item")
         expect(rows).to_have_count(6)
-        expect(rail.locator("header p")).to_have_text("5 works need a decision")
+        expect(rail.locator("header p")).to_have_text("5 works need you")
         titles = groups.evaluate_all(
             "groups => groups.map(group => group.querySelector('strong').textContent)"
         )
@@ -4158,9 +4156,7 @@ def test_a_settled_field_keeps_an_even_rhythm_down_to_the_recording_match(
             )
         ).to_be_visible()
         expect(page.get_by_role("heading", name="Recording match")).to_be_visible()
-        expect(
-            page.get_by_role("complementary", name="Comparison condition")
-        ).to_have_count(0)
+        expect(page.get_by_role("complementary", name="Notice")).to_have_count(0)
         rhythm = page.evaluate(_SETTLED_FIELD_RHYTHM)
         assert rhythm["headingToContext"] <= 24, rhythm
         assert rhythm["canvasToMatch"] >= 20, rhythm

@@ -191,7 +191,7 @@ export const PreparationSummary = ({
   }
   if (recoveryRequired) {
     title = 'Preparation stopped'
-    rest = ' · Service restart required'
+    rest = ' · Restart needed'
   }
   const button = (
     <button
@@ -348,7 +348,7 @@ export const PreparationDetail = ({
         role="status"
       >
         {recoveryRequired
-          ? 'Restart the Mechanical Librarian service to resume preparation. Prepared works can still be reviewed.'
+          ? 'Restart Mechanical Librarian to resume preparation. Prepared works can still be reviewed.'
           : reconnecting
             ? 'Reconnecting… The progress shown is from before the connection dropped.'
             : preparationStateLine(presentation)}
@@ -394,7 +394,7 @@ export const PreparationDetail = ({
           ) : null}
           {presentation.active_books.length ? (
             <small className="activity-backup-note">
-              A book appears in Works once it is prepared.
+              A work appears in Works once it is prepared.
             </small>
           ) : null}
         </section>
@@ -475,11 +475,11 @@ export const PreparationDetail = ({
               ))}
             </ul>
           ) : (
-            <p>No book has finished yet.</p>
+            <p>No work has finished yet.</p>
           )}
           {presentation.passage.failed > 0 ? (
             <small className="activity-backup-note">
-              Books that could not finish are listed in Works.
+              Works that could not finish are listed in Works.
             </small>
           ) : null}
         </section>

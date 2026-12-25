@@ -10,7 +10,7 @@ control records.
 | K | Opens the previous field. Before the first field it opens the previous work. On Review complete it reopens the last field. |
 | 1 to 9 | Chooses the value with that number. Values are numbered in the order shown, Keep current value first. A tenth value has no number. |
 | E | Opens Enter a value, Change or Choose genres. |
-| U | Withdraws your decision on the open field, as Withdraw does. |
+| U | Withdraws your choice for the open field, as Withdraw does. |
 | ? | Lists these keys. |
 
 J and K step through the fields shown and skip those behind `Show N more
