@@ -1085,6 +1085,12 @@ brackets are GitHub issues.
   preparation was paused: a work you linked, a link you changed or withdrew,
   and links from an imported identifiers file. Such a work waited, with no
   new options to choose, until the next library scan (#2259).
+- **Derived regeneration required.** Series no longer needs your choice again
+  when a source lists a work's current series, with the same numbers, in
+  another order. The current order is kept and a reorder is never offered. A
+  series that Audible, Audnexus or AudioSilo lists with a blank number now
+  counts, with its number missing, and that source's other series count too.
+  Works asked again because of the order settle by themselves (#2364).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
