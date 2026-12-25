@@ -354,7 +354,13 @@ def test_automatic_admission_refuses_rewrite_below_description_floor(
 
 
 @pytest.mark.parametrize(
-    "description", ["<p>An unclosed story.", "<b>A <i>crossed</b> story.</i>"]
+    "description",
+    [
+        "<p>An unclosed story.",
+        "<b>A <i>crossed</b> story.</i>",
+        "A story. &#" + "1" * 5000 + ";",
+    ],
+    ids=["unclosed", "crossed", "undecodable_reference"],
 )
 def test_advice_the_reader_refuses_cannot_be_chosen(
     tmp_path: Path, description: str

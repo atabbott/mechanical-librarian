@@ -30,6 +30,7 @@ from mechanical_librarian.adapters.providers.visible_text import (
     carries_markup,
     decoded_description,
     read_description,
+    references_decode,
 )
 from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.metadata_report import (
@@ -97,7 +98,11 @@ def stored_description_reading(value: str) -> tuple[object, str | None, bool]:
     keeps every piece of the stored markup (#1995, ADR-0107).
 
     A restore writes that copy back, so only a lossless one is restorable.
+    Stored text with a character reference that cannot be decoded is
+    malformed, as it was before the reader refused it (#2491).
     """
+    if not carries_markup(value) and not references_decode(value):
+        raise ValueError("target description is malformed")
     shown, rendered, formatted, lossless = read_description(value)
     if rendered and not carries_markup(value):
         return None, None, False

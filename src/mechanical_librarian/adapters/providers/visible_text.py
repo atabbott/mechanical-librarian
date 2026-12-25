@@ -401,17 +401,34 @@ def _decoded_reference(match: re.Match[str]) -> str:
     )
 
 
+def references_decode(value: str) -> bool:
+    """Whether every character reference in `value` can be decoded at all.
+
+    A decimal reference too long to convert to a number cannot (#2491).
+    """
+    try:
+        _CHARACTER_REFERENCE.sub(_decoded_reference, value)
+    except ValueError:
+        return False
+    return True
+
+
 def decoded_description(value: str) -> str | None:
     """Decode the character references in one plain-text description, once.
 
     Plain text has no markup to render, but `Fish &amp; chips` still shows as
     `Fish & chips` (#1424). Its lines and other characters are kept exactly.
     Text over the description bound is never read, and it and text that shows
-    nothing once decoded are `None`, so the caller keeps them as stated.
+    nothing once decoded are `None`, so the caller keeps them as stated. Text
+    with a reference that cannot be decoded is `None` too; `read_description`
+    refuses it.
     """
     if len(value) > MAX_DESCRIPTION_CHARACTERS:
         return None
-    decoded = _CHARACTER_REFERENCE.sub(_decoded_reference, value)
+    try:
+        decoded = _CHARACTER_REFERENCE.sub(_decoded_reference, value)
+    except ValueError:
+        return None
     return decoded if decoded.strip() else None
 
 
@@ -444,6 +461,9 @@ def read_description(value: str) -> tuple[object, bool, str | None, bool]:
     """
     if len(value) > MAX_DESCRIPTION_CHARACTERS:
         return DESCRIPTION_OVERSIZED, False, None, False
+    if not carries_markup(value) and not references_decode(value):
+        # Refused like any reading that fails, never kept as stated (#2491).
+        return None, False, None, False
     text = value if carries_markup(value) else decoded_description(value)
     if text is None:
         return value, False, None, False
