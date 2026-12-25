@@ -125,7 +125,8 @@ class ProviderRequestPacer:
 
         "quota_exhausted" reads the daily hold `hold_quota` set. For two
         minutes after it ends it reads as one second, so a lookup it stopped is
-        still known to have waited for the quota.
+        still known to have waited for the quota, unless a burst holds the
+        source by then.
         """
         if kind not in _RETRY_AFTER_KINDS | {"quota_exhausted"}:
             raise ValueError("provider retry-after hold is invalid")
@@ -137,9 +138,11 @@ class ProviderRequestPacer:
             )
             if until is None:
                 return None
-            left = until - self._clock()
+            now = self._clock()
+            left = until - now
             if kind == "quota_exhausted" and -_QUOTA_HOLD_GRACE_SECONDS < left <= 0:
-                return 1
+                burst = self._burst_until is not None and now < self._burst_until
+                return None if burst else 1
             remaining = math.ceil(left)
             return remaining if remaining >= 1 else None
 

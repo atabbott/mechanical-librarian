@@ -226,26 +226,21 @@ derived version moves and no rebuild follows.
 
 Status: proposed
 
-When Google Books or Hardcover answers that its daily quota is spent, that
-source's shared pacer holds every lookup until the quota renews: preparation,
-recovery and an owner's search send it nothing. Google Books is held until
-midnight Pacific, and Hardcover for the time its answer gives, at most 24
-hours. Only that exact answer starts the hold; a held lookup cannot extend it,
-and a request already sent may finish. Answers already stored are still used,
-and Hardcover covers, which its quota does not count, are still downloaded.
+When Google Books or Hardcover answers that its daily quota is spent, nothing
+looks that source up until the quota renews: not preparation, recovery or an
+owner's search. Google Books waits until midnight Pacific, and Hardcover for
+the time its answer gives, at most 24 hours. Answers already stored are still
+used, and Hardcover covers are still downloaded.
 
-A lookup that sent nothing because of the hold is recorded as rate limited and
-waits for the rest of the hold as a daily-quota wait, which uses no attempt.
-An owner's search is refused at once with the time the source can be asked
-again.
+A lookup that the hold stops is recorded as rate limited and waits for the
+rest of the hold, which uses no attempt, unless the source had answered it
+with another rate limit. An owner's search is refused at once, with the time
+the source can be asked again.
 
-One hold covers every connection to the source, as its pacer does. It is kept
-in memory only: a restart, a saved settings change or Retry now ends it, and
-the next lookup asks the source again, so a new key or a raised quota takes
-effect at once.
+One hold covers every connection to the source. It is kept in memory only, so
+a restart, a saved settings change or Retry now ends it.
 
-Two forms of the daily answer join the exact evidence. Google Books' burst
-reasons mean a spent day when every limit its error details name has the unit
-`1/d/{project}`. Hardcover's `RateLimit` header means one when it carries the
-`daily` entry alone with nothing remaining. A shorter `Retry-After` still
-holds no preparation lookup.
+Two more answers count as a spent day: a Google Books burst reason when every
+limit in its error details has the unit `1/d/{project}`, and a Hardcover
+`RateLimit` header with the `daily` entry alone and nothing remaining. A
+shorter `Retry-After` still holds no preparation lookup.

@@ -59,28 +59,43 @@ def provider_recovery_decision(
     if ProviderStatus.AUTHORIZATION in statuses:
         return "authorization", None
     if ProviderStatus.RATE_LIMITED in statuses:
-        categories = {
-            diagnostic.category
-            for diagnostic in getattr(observation, "diagnostics", ())
-        } | {
-            diagnostic.category
-            for lane in observation.lanes
-            for diagnostic in getattr(lane, "diagnostics", ())
-        }
+        diagnostics = tuple(
+            diagnostic
+            for part in (observation, *observation.lanes)
+            for diagnostic in getattr(part, "diagnostics", ())
+        )
+        categories = {diagnostic.category for diagnostic in diagnostics}
         specific = categories & {
             FailureCategory.BURST_THROTTLE,
             FailureCategory.DAILY_QUOTA_EXHAUSTED,
         }
         generic = FailureCategory.QUOTA_RATE_LIMIT in categories
         authority = getattr(observation, "authority", None)
-        # The readers belong to the source's own composed pacer. A generic
+        # A rate limit the source itself sent says whether it can be retried.
+        # Without one, the lookup was held, and so waits for a held quota even
+        # when a sibling lane was answered before the hold (#2652).
+        answered = any(
+            diagnostic.category is FailureCategory.QUOTA_RATE_LIMIT
+            and diagnostic.retryable is not None
+            for diagnostic in diagnostics
+        )
+        if not specific and not answered:
+            quota = _held(retry_after_remaining, "quota_exhausted")
+            if quota is not None:
+                return "quota_exhausted", quota
+        # The reader belongs to the same composed Google pacer. A generic
         # *physical* 429 must keep its precedence; an entirely undispatched
         # observation may inherit only that trusted process-local window.
-        inherited = not specific and _undispatched(observation, statuses)
-        quota = _held(retry_after_remaining, "quota_exhausted") if inherited else None
-        if quota is not None:
-            return "quota_exhausted", quota
         if authority == "google_books" and google_burst_remaining is not None:
+            accounting = observation.request_accounting
+            inherited = (
+                not specific
+                and accounting.logical_requests > 0
+                and accounting.initial_dispatches == 0
+                and accounting.retry_dispatches == 0
+                and accounting.undispatched_incomplete > 0
+                and all(status is ProviderStatus.RATE_LIMITED for status in statuses)
+            )
             if (
                 inherited
                 or not generic
@@ -109,21 +124,6 @@ def provider_recovery_decision(
     if ProviderStatus.INCOMPLETE in statuses:
         return "transient", None
     return None
-
-
-def _undispatched(
-    observation: ProviderObservation, statuses: tuple[ProviderStatus, ...]
-) -> bool:
-    """Whether a rate-limited observation sent nothing: its source was held."""
-    accounting = getattr(observation, "request_accounting", None)
-    return (
-        accounting is not None
-        and accounting.logical_requests > 0
-        and accounting.initial_dispatches == 0
-        and accounting.retry_dispatches == 0
-        and accounting.undispatched_incomplete > 0
-        and all(status is ProviderStatus.RATE_LIMITED for status in statuses)
-    )
 
 
 def _generic_rate_limit(

@@ -485,6 +485,11 @@ def test_quota_hold_refuses_every_start_until_the_daily_reset() -> None:
     now[0] = 90_000
     assert pacer.retry_after_remaining("quota_exhausted") == 1
     assert pacer.wait()
+    # A burst met since then is the wait that counts.
+    pacer.hold_burst(100)
+    assert pacer.retry_after_remaining("quota_exhausted") is None
+    now[0] = 90_100
+    assert pacer.retry_after_remaining("quota_exhausted") == 1
     now[0] = 90_120
     assert pacer.retry_after_remaining("quota_exhausted") is None
     for invalid in (0, -1, 90_001, True, "60"):

@@ -2132,6 +2132,37 @@ def test_a_spent_daily_quota_stops_later_lanes_and_work_until_the_reset() -> Non
     assert len(requests) == 3
 
 
+def test_a_lane_held_after_a_sibling_answered_waits_for_the_daily_reset() -> None:
+    """Another caller meets the spent quota between two lanes of one book."""
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        pacer.hold_quota(3_600)
+        return httpx.Response(200, json={"totalItems": 0})
+
+    result = GoogleBooksMetadataProvider(
+        "source",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        65_536,
+        pacer=pacer,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_787_896_800.0,
+    ).observe(_identifier_first_plan())
+    observation = replace(
+        result.observation,
+        diagnostics=provider_result_diagnostics(result.observation, result.evidence),
+    )
+    assert len(sent) == 1
+    assert observation.request_accounting.undispatched_incomplete == 1
+    assert provider_recovery_decision(
+        observation,
+        now=1_787_896_800,
+        retry_after_remaining=pacer.retry_after_remaining,
+    ) == ("quota_exhausted", 3_600)
+
+
 def test_an_audiobook_alternative_work_lane_is_never_dispatched_here() -> None:
     """Only Audible asks an alternative title; this adapter suppresses it."""
     plan = alternative_work_plan()

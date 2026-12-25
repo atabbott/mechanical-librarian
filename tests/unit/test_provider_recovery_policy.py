@@ -19,7 +19,6 @@ from mechanical_librarian.domain.failure_diagnostics import (
 )
 from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
-    ProviderRequestAccounting,
     ProviderStatus,
 )
 
@@ -213,30 +212,28 @@ def test_each_failure_takes_only_the_retry_after_of_its_own_kind() -> None:
 
 
 @pytest.mark.parametrize(
-    ("category", "sent", "held", "expected"),
+    ("category", "retryable", "held", "expected"),
     (
-        (None, 0, 90_000, ("quota_exhausted", 90_000)),
-        (None, 0, None, ("rate_limited", None)),
-        (None, 0, 90_001, ("rate_limited", None)),
+        (FailureCategory.QUOTA_RATE_LIMIT, None, 90_000, ("quota_exhausted", 90_000)),
+        (FailureCategory.QUOTA_RATE_LIMIT, None, None, ("rate_limited", None)),
+        (FailureCategory.QUOTA_RATE_LIMIT, None, 90_001, ("rate_limited", None)),
         # A source that answered keeps the wait its own answer earns.
-        (None, 1, 600, ("rate_limited", None)),
-        (FailureCategory.BURST_THROTTLE, 1, 600, ("burst_throttled", 60)),
+        (FailureCategory.QUOTA_RATE_LIMIT, False, 600, ("rate_limited", None)),
+        (FailureCategory.QUOTA_RATE_LIMIT, True, 600, ("rate_limited", None)),
+        (FailureCategory.BURST_THROTTLE, False, 600, ("burst_throttled", 60)),
     ),
-    ids=("held", "no-hold", "past-a-day", "generic-429", "burst"),
+    ids=("held", "no-hold", "past-a-day", "429", "exhausted-429", "burst"),
 )
 def test_only_a_lookup_the_quota_hold_stopped_waits_for_the_daily_reset(
-    category: FailureCategory | None,
-    sent: int,
+    category: FailureCategory,
+    retryable: bool | None,
     held: int | None,
     expected: tuple[str, int | None],
 ) -> None:
+    observation = _limited("hardcover", category)
     observation = replace(
-        _limited("hardcover", category or FailureCategory.QUOTA_RATE_LIMIT),
-        request_accounting=ProviderRequestAccounting(
-            logical_requests=1,
-            initial_dispatches=sent,
-            undispatched_incomplete=1 - sent,
-        ),
+        observation,
+        diagnostics=(replace(observation.diagnostics[0], retryable=retryable),),
     )
     assert expected == provider_recovery_decision(
         observation,
