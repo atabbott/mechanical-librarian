@@ -819,6 +819,16 @@ def test_operational_status_and_support_are_authenticated_bounded_surfaces(
     failed = web.client.get("/api/v1/operations/status")
     assert failed.status_code == 503
     assert failed.json()["error"]["code"] == "operations_unavailable"
+    # The same storage fault reaches the support reads (#2542).
+    for refused in (
+        web.client.get("/api/v1/operations/support/preview"),
+        web.client.post(
+            "/api/v1/operations/support/export",
+            headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+        ),
+    ):
+        assert refused.status_code == 503
+        assert refused.json()["error"]["code"] == "support_unavailable"
 
 
 _REFUSED_BOOK = {

@@ -4809,7 +4809,7 @@ def _register_operations_routes(
             if not application.operations_available:
                 raise OperationsError("support_unavailable")
             return _SupportPreviewResponse.model_validate(application.support_preview())
-        except OperationsError:
+        except (OperationsError, FieldEffectError):
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
 
     @app.post(
@@ -4833,7 +4833,7 @@ def _register_operations_routes(
                     "Content-Disposition": "attachment; filename=mechanical-librarian-support.json"
                 },
             )
-        except OperationsError:
+        except (OperationsError, FieldEffectError):
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
 
 
