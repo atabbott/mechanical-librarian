@@ -64,6 +64,7 @@ from mechanical_librarian.adapters.persistence.ledger_migrations import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_existing_database,
+    open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     _UNCLOSED,
@@ -435,6 +436,23 @@ class SQLiteRegenerationStore:
         self._database = database
         self._clock = clock
         self._reset_key = secrets.token_bytes(32)
+
+    def open_refuses(self) -> bool:
+        """Whether the server's open refuses the database for its content
+        (#2462): an absent, held or unreadable database, or a refusal the
+        command's own admission shares, is not that."""
+        try:
+            if not self._database.exists():
+                return False
+            repository = open_repository(
+                self._database, create=False, recover_stale_bindings=True
+            )
+        except (PersistedStateRefusal, DatabaseInUse, OSError):
+            return False
+        except MetadataReportError:
+            return True
+        repository.close()
+        return False
 
     def admit(self, *, refused: bool = False) -> SQLiteRegenerationSession:
         """With `refused`, the server's open refused this build's database:

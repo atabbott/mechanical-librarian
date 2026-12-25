@@ -71,8 +71,11 @@ ENTRY_POINTS = {
     # one import and one call (straight-line wiring). 121 since #2156 hands
     # the upgrade and the waiting page to wait_for_upgrade, which gives a
     # reset's confirmation one more attempt: one import, the store named once
-    # and two lambdas (straight-line wiring).
-    "container.py": 121,
+    # and two lambdas (straight-line wiring). 141 since #2462 starts the
+    # server through start_rebuilding_refused, which holds the rebuild's
+    # decisions in application: four imports, the server start named as its
+    # own function and one call with two lambdas (straight-line wiring).
+    "container.py": 141,
     "container_health.py": 110,
 }
 CEILING = {

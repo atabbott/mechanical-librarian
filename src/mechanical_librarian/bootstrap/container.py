@@ -10,7 +10,6 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from mechanical_librarian.adapters.persistence.binding import DatabaseInUse
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -23,6 +22,7 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.application.regenerate_derived import (
     rebuild_refused_on_start,
     regenerate_derived,
+    start_rebuilding_refused,
     upgrade_on_start,
     wait_for_upgrade,
 )
@@ -104,45 +104,17 @@ def _serve() -> None:
         lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
     ):
         return
-    try:
-        _start_server()
-    except (MetadataReportError, FirstBootError) as error:
-        # A database this build made whose derived state the open refuses
-        # is regenerated once, then started again (ADR-0108, #2462). Any
-        # other failure, and a refusal the command's own admission shares,
-        # stops the start as before.
-        if isinstance(error, PersistedStateRefusal) or not _derived_refused():
-            raise
-        rebuilt = rebuild_refused_on_start(
-            SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
-            configuration=lambda: load_configuration_file(CONFIG),
-        )
-        if rebuilt is False:
-            raise
-        if rebuilt is not True:
-            serve_upgrade_waiting(CONFIG, HOST, PORT, rebuilt)
-            return
-        if _derived_refused():
-            # Regenerated and still refused: the open's refusal stands, and
-            # the next start waits, as its rebuild would leave the same.
-            raise
-        _start_server()
-
-
-def _derived_refused() -> bool:
-    """Whether the server's open refuses the database for its content."""
-    try:
-        if not DATABASE.exists():
-            return False
-        repository = open_repository(
-            DATABASE, create=False, recover_stale_bindings=True
-        )
-    except (PersistedStateRefusal, DatabaseInUse, OSError):
-        return False
-    except MetadataReportError:
-        return True
-    repository.close()
-    return False
+    start_rebuilding_refused(
+        _start_server,
+        lambda: rebuild_refused_on_start(
+            store, configuration=lambda: load_configuration_file(CONFIG)
+        ),
+        refused=store.open_refuses,
+        refusals=(MetadataReportError, FirstBootError),
+        serve_waiting=lambda waiting: serve_upgrade_waiting(
+            CONFIG, HOST, PORT, waiting
+        ),
+    )
 
 
 def _start_server() -> None:

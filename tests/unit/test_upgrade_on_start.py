@@ -1835,7 +1835,7 @@ def test_a_persisted_state_refusal_is_never_regenerated(
         raise LedgerFromNewerBuild()
 
     monkeypatch.setattr(container, "run_review_server", run_review_server)
-    monkeypatch.setattr(container, "_derived_refused", lambda: True)
+    monkeypatch.setattr(SQLiteRegenerationStore, "open_refuses", lambda _store: True)
     monkeypatch.setattr(container, "rebuild_refused_on_start", _never_rebuilt)
     with pytest.raises(LedgerFromNewerBuild):
         container._serve()
@@ -1844,14 +1844,13 @@ def test_a_persisted_state_refusal_is_never_regenerated(
 def test_a_database_another_process_holds_is_not_read_as_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mechanical_librarian.bootstrap import container
-
     path = _fresh(tmp_path / "data")
-    _container(path, monkeypatch)
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
     server = open_repository(path)
     try:
-        assert container._derived_refused() is False
+        assert store.open_refuses() is False
     finally:
         server.close()
+    assert store.open_refuses() is False
     _refused(path)
-    assert container._derived_refused() is True
+    assert store.open_refuses() is True

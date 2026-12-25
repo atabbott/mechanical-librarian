@@ -496,6 +496,37 @@ def upgrade_on_start(
     )
 
 
+def start_rebuilding_refused(
+    start: Callable[[], None],
+    rebuild: Callable[[], Waiting | bool],
+    *,
+    refused: Callable[[], bool],
+    refusals: tuple[type[Exception], ...],
+    serve_waiting: Callable[[Waiting], None],
+) -> None:
+    """Start the server; a database this build made whose derived state the
+    open refuses is regenerated once, then started again (ADR-0108, #2462).
+
+    Any other failure among `refusals`, and a refusal the command's own
+    admission shares, stops the start as before with the server's own
+    error. A rebuild that waits serves its waiting page; one that leaves the
+    open still refusing stops this start, and the next waits."""
+    try:
+        start()
+    except refusals as error:
+        if isinstance(error, PersistedStateRefusal) or not refused():
+            raise
+        rebuilt = rebuild()
+        if rebuilt is False:
+            raise
+        if rebuilt is not True:
+            serve_waiting(rebuilt)
+            return
+        if refused():
+            raise
+        start()
+
+
 def rebuild_refused_on_start(
     store: RegenerationStore,
     *,
