@@ -337,6 +337,7 @@ def reconcile_preparation_library_additions(
     ):
         return
     candidate = set(candidate_targets)
+    removed = False
     for row_id, target in (
         (row[0], (row[1], row[2]))
         for row in connection.execute(
@@ -348,6 +349,7 @@ def reconcile_preparation_library_additions(
             connection.execute(
                 "DELETE FROM review_preparation_presentation WHERE row_id=?", (row_id,)
             )
+            removed = True
     additions = tuple(
         target for target in candidate_targets if target not in set(previous_targets)
     )
@@ -424,6 +426,17 @@ def reconcile_preparation_library_additions(
                 "WHERE row_kind='work' AND scan_id=? AND cycle_id=?",
                 (ordinal, scan_id, cycle_id),
             )
+    if removed:
+        # A removed addition no longer holds the run back: a run whose every
+        # library finished while it waited shows that it finished. The run
+        # keeps its own latest time when the clock reads earlier (#2502).
+        run_id, run_updated_at = connection.execute(
+            "SELECT run_id,updated_at FROM review_preparation_presentation "
+            "WHERE row_id='run'"
+        ).fetchone()
+        _refresh_run_state(
+            connection, cast(str, run_id), max(accepted_at, cast(int, run_updated_at))
+        )
 
 
 def accept_preparation_trigger(
