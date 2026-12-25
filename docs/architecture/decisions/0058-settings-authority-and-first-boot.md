@@ -190,7 +190,7 @@ before and needs a clean rebuild.
 
 ## Amendment: store-mode startup settings can come from Compose variables (#2370)
 
-Status: proposed (#2370)
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 **Context.** Setup and store mode required a prepared `review-bootstrap.json`
 before the first start. It was the one part of a store-mode install that

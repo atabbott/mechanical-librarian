@@ -117,7 +117,7 @@ are checked as stated.
 
 ## Amendment: fresh Compose states the origin as a variable (#2370)
 
-Status: proposed (#2370)
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 **Decision.** The canonical origin, the TLS identity paths and the trusted
 proxy peers come from the mounted `review-bootstrap-v2` file or, when none is
