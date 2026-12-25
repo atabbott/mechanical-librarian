@@ -26,6 +26,8 @@ from mechanical_librarian.domain.validation import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from mechanical_librarian.application.catalogue import CatalogueEntry
 
 
@@ -337,6 +339,7 @@ def reconcile_preparation_library_additions(
     ):
         return
     candidate = set(candidate_targets)
+    removed = False
     for row_id, target in (
         (row[0], (row[1], row[2]))
         for row in connection.execute(
@@ -348,6 +351,7 @@ def reconcile_preparation_library_additions(
             connection.execute(
                 "DELETE FROM review_preparation_presentation WHERE row_id=?", (row_id,)
             )
+            removed = True
     additions = tuple(
         target for target in candidate_targets if target not in set(previous_targets)
     )
@@ -424,6 +428,17 @@ def reconcile_preparation_library_additions(
                 "WHERE row_kind='work' AND scan_id=? AND cycle_id=?",
                 (ordinal, scan_id, cycle_id),
             )
+    if removed:
+        # A removed addition no longer holds the run back: a run whose every
+        # library finished while it waited shows that it finished. The run
+        # keeps its own latest time when the clock reads earlier (#2502).
+        run_id, run_updated_at = connection.execute(
+            "SELECT run_id,updated_at FROM review_preparation_presentation "
+            "WHERE row_id='run'"
+        ).fetchone()
+        _refresh_run_state(
+            connection, cast(str, run_id), max(accepted_at, cast(int, run_updated_at))
+        )
 
 
 def accept_preparation_trigger(
@@ -742,6 +757,32 @@ def reopen_preparation_projection(
         "UPDATE review_preparation_presentation SET total=MAX(total,("
         "SELECT COUNT(*) FROM review_preparation_presentation WHERE row_kind='work')) WHERE row_id='run'"
     )
+
+
+def follow_requeued_works(
+    connection: sqlite3.Connection, work_ids: Iterable[str], updated_at: int
+) -> None:
+    """Keep Preparation true after work goes back to the queue with no trigger.
+
+    The open run keeps the stage and outcome each of its works reached as a
+    recovery high water, as a triggered requeue keeps them; the store refuses
+    a row of an open run that says complete over queued work with neither
+    (#2444, #2445). Only an open enrollment is marked and refreshed: a
+    finished run's rows keep the outcome they finished with, and no
+    enrollment is reopened.
+    """
+    scans: set[str] = set()
+    for work_id in work_ids:
+        row = connection.execute(
+            "SELECT scan_id FROM review_preparation_work WHERE work_id=?", (work_id,)
+        ).fetchone()
+        if row is not None:
+            scans.add(cast(str, row[0]))
+    if not scans:
+        return
+    for scan_id in sorted(scans):
+        mark_preparation_recovery(connection, scan_id)
+    refresh_preparation_presentation(connection, updated_at)
 
 
 def refresh_preparation_presentation(

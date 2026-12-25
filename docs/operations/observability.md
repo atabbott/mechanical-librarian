@@ -133,6 +133,14 @@ only a plain busy database whose attempt was fully rolled back. Any other
 failure of a scheduled scan request reports **Preparation stopped**. An owner's
 **Scan now** behaves as before.
 
+When preparation starts, it first recovers work that an earlier run left
+unfinished. Then, unless preparation is paused, it takes in libraries added
+while it was paused; during a pause those libraries keep waiting. If another
+task holds the database at that moment, the step changes nothing and is tried
+again about a second later, before any book is worked on. Each retry logs
+`preparation_start_contended`. Any other failure of those steps shows
+**Preparation stopped**.
+
 ## Log lines
 
 The service writes single-line JSON events to stderr. These lines are always
@@ -149,6 +157,7 @@ exception text, credential or path; a traceback can.
 | `preparation_storage_failure` | Extraction could not open or read the catalogue, or could not publish its report (WARNING). `store` is `catalogue` or `reports`; `code` is `transient` when the book is tried again at least 10 seconds later (three tries in all, then it fails as `transient`) or `persistence` when it fails; `sqlite_error_code` is the SQLite error code or null; `attempt` and `recovery_attempt` are the claim's. `reference` matches the work's preparation reference if this attempt ends it. |
 | `preparation_claim_contended` | A preparation claim, or a claimed stage's target-connection check, lost the write lock and will retry (WARNING, `code: contention`). |
 | `preparation_scan_request_contended` | A scheduled scan request lost the write lock, changed nothing and will be asked for again on the scheduler's next pass (WARNING, `code: contention`). |
+| `preparation_start_contended` | A start step (recovering unfinished work or taking in added libraries) lost the write lock and will retry before anything is claimed (WARNING, `code: contention`). |
 | `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
 | `preparation_items_unread` | A completed discovery left items it could not read (WARNING). `changed`, `no_media`, `oversized` and `unreadable` count them, up to 10,000 each. |
 | `field_application_walk` | The write worker finished reading every pending decision (info). `cause` is what started the read: `start`, `wake` (a policy, consent or pause change, a capability check clearing, or a field's write hold lifting), `connection`, `cleanup`, `resume`, `notice` (a changed case it could not read alone, or any notice that arrived while a lost connection or a cover revive held state it had to clear, or while a capability check or a revive was being recorded) or `revision` (its unprompted read after the database changed); `pages` and `decisions` count what it read, up to 1,000,000 each. |

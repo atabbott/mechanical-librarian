@@ -14313,7 +14313,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-report-detail-v8",
+            "const": "review-report-detail-v9",
             "title": "Schema Version",
             "type": "string"
           },
@@ -14467,7 +14467,7 @@
           "role": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "maxLength": 94,
                 "type": "string"
               },
               {
@@ -14526,7 +14526,7 @@
           "role": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "maxLength": 94,
                 "type": "string"
               },
               {

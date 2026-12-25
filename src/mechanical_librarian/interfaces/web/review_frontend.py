@@ -132,7 +132,7 @@ h1{margin:0 0 .75rem;font-family:Georgia,"Times New Roman",serif;font-size:clamp
 form{display:grid;grid-template-columns:minmax(0,1fr);gap:.75rem;margin-top:1.5rem}
 label{font-weight:800;font-size:.85rem}
 .password-row{display:flex;gap:.5rem}
-input{flex:1 1 auto;min-width:0;min-height:44px;padding:.7rem;border:1px solid var(--line-strong);border-radius:.45rem;background:var(--field);color:var(--ink)}
+input{flex:1 1 auto;min-width:0;min-height:44px;padding:.7rem;border:1px solid color-mix(in srgb,var(--line-strong) 64%,var(--ink));border-radius:.45rem;background:var(--field);color:var(--ink)}
 input[aria-invalid=true]{border:2px solid var(--danger)}
 .reveal{flex:0 0 auto;min-height:44px;padding:.6rem .8rem;border:1px solid var(--line-strong);border-radius:.5rem;background:var(--surface);color:var(--accent-strong);font-weight:700}
 .reveal[aria-pressed=true]{background:var(--accent-soft)}

@@ -175,16 +175,19 @@ refused.
 The session database (`/data/private/review-sessions.sqlite`), the provider
 recovery database (`/data/private/provider-recovery.sqlite`), the
 provider-response database (`/data/private/provider-responses.sqlite`), the
-reviewer-answer database (`/data/private/reviewer-answers.sqlite`) and the
-cover-download database (`/data/private/cover-downloads.sqlite`) have exact
-schemas of their own and no separate version string.
+reviewer-answer database (`/data/private/reviewer-answers.sqlite`), the
+cover-download database (`/data/private/cover-downloads.sqlite`) and the
+Activity-facts file (`/data/private/activity-facts.sqlite`) have exact schemas
+of their own and no separate version string. The Activity-facts file also
+records the build that wrote it; a file of another format or build is
+discarded and written again, so it never needs a clean rebuild.
 
 ### HTTP API
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
 `review-library-v13`, `review-preparation-v3`, `review-case-detail-v20`,
-`review-case-evidence-v6`, `review-report-detail-v8`, `review-case-history-v11`,
+`review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v7`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.

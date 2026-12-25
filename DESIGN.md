@@ -192,7 +192,9 @@ for refusal, failure, or revocation.
 - **Field Line** (`--field-line`): derived, not a new hue. It is 64% Strong
   Catalogue Line toward Inkwell (`#7f8581`), or Strong Night Line toward Night
   Ink (`#85918a`), and holds 3:1 on every surface. It is the border of every
-  text field, search box, and select.
+  text field, search box, and select, on sign-in and setup as in the workspace.
+  A field's hint text is Quiet Ink or Night Quiet Ink at full strength, never
+  the browser's own grey.
 - **After-Hours Paper** (`#0f1512`), **Deep Stacks** (`#151d19`), and **Raised
   Night Sheet** (`#1b2520`): dark-theme canvas and surface sequence.
 - **Night Ink** (`#edf2ee`) and **Night Quiet Ink** (`#a9b6b0`): dark-theme text.

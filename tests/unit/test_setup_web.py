@@ -1633,7 +1633,7 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     discovery = client.get(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
+        headers={"cookie": headers["cookie"], "content-type": "application/json"},
     )
     libraries = client.post(
         "/api/setup/libraries",
@@ -1664,7 +1664,7 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     suggestions = client.get(
         "/api/setup/libraries",
         params={"expected_revision": mounts.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
+        headers={"cookie": headers["cookie"], "content-type": "application/json"},
     )
     providers = client.post(
         "/api/setup/providers",
@@ -2151,6 +2151,53 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     )
     assert "const node=error(form,refusal(e));submit.after(node)" in SETUP_JS
     assert "submit.disabled" not in SETUP_JS
+
+
+def test_setup_text_boxes_are_edged_with_the_field_line_and_hints_are_quiet_ink() -> (
+    None
+):
+    """A text box's or select's edge holds 3:1 on the box and on the paper, and
+    a hint holds 4.5:1 on the box, in every theme (#2353, DESIGN.md Field Line,
+    WCAG 1.4.11 and 1.4.3). A button keeps the strong line."""
+    rules = dict(
+        (selector.strip(), body)
+        for selector, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", SETUP_CSS)
+    )
+    assert "border:1px solid var(--strong)" in rules["button,input,select"]
+    assert (
+        rules["input,select"]
+        == "border-color:color-mix(in srgb,var(--strong) 64%,var(--ink))"
+    )
+    assert rules["::placeholder"] == "color:var(--quiet);opacity:1"
+    # An invalid field's red edge comes later with a higher specificity.
+    assert SETUP_CSS.index("input,select{border-color") < SETUP_CSS.index(
+        "input[aria-invalid=true],select[aria-invalid=true]{"
+    )
+
+    def luminance(colour: tuple[float, ...]) -> float:
+        channels = [
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in (channel / 255 for channel in colour)
+        ]
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+    def contrast(one: tuple[float, ...], other: tuple[float, ...]) -> float:
+        lighter, darker = sorted((luminance(one), luminance(other)), reverse=True)
+        return (lighter + 0.05) / (darker + 0.05)
+
+    for selector in (":root", ":root[data-theme=dark]", ":root:not([data-theme])"):
+        tokens = {
+            name: tuple(float(int(value[at : at + 2], 16)) for at in (0, 2, 4))
+            for name, value in re.findall(r"(--[\w-]+):#([\da-f]{6})", rules[selector])
+        }
+        edge = tuple(
+            0.64 * strong + 0.36 * ink
+            for strong, ink in zip(tokens["--strong"], tokens["--ink"], strict=True)
+        )
+        for ground in ("--sheet", "--paper"):
+            assert contrast(edge, tokens[ground]) >= 3, (selector, ground)
+            assert contrast(tokens["--strong"], tokens[ground]) < 3
+        assert contrast(tokens["--quiet"], tokens["--sheet"]) >= 4.5, selector
 
 
 def test_setup_pending_buttons_dim_their_colours_not_their_focus_outline() -> None:
@@ -2649,18 +2696,50 @@ def test_sign_in_and_setup_state_the_workspace_inter_ranges_exactly() -> None:
 
 
 @pytest.mark.parametrize(
-    ("fetch_site", "status"),
+    ("request_headers", "status"),
     [
-        (None, 200),
-        ("same-origin", 200),
-        ("cross-site", 403),
-        ("same-site", 403),
-        ("none", 403),
+        ({}, 200),
+        ({"sec-fetch-site": "same-origin"}, 200),
+        ({"origin": "https://setup.invalid", "accept": "*/*"}, 200),
+        ({"sec-fetch-site": "cross-site"}, 403),
+        ({"sec-fetch-site": "same-site"}, 403),
+        ({"sec-fetch-site": "none"}, 403),
+        # Over plain HTTP a browser sends no Sec-Fetch-Site at all.
+        ({"origin": "https://setup.invalid:13378"}, 403),
+        ({"origin": "null"}, 403),
+        (
+            {
+                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
+                "*/*;q=0.8"
+            },
+            403,
+        ),
+        ({"content-type": "application/json; charset=utf-8"}, 200),
+        # Another page can load the address with no Origin and no
+        # Sec-Fetch-Site, but cannot add the setup page's own JSON
+        # Content-Type without a CORS preflight.
+        ({"content-type": "", "accept": "image/avif,image/webp,*/*"}, 403),
+        ({"content-type": "", "accept": "*/*"}, 403),
+        ({"content-type": "text/plain"}, 403),
     ],
-    ids=["no-header", "same-origin", "cross-site", "same-site", "typed-address"],
+    ids=[
+        "no-header",
+        "same-origin",
+        "own-origin",
+        "cross-site",
+        "same-site",
+        "typed-address",
+        "other-port",
+        "opaque-origin",
+        "navigation",
+        "json-with-charset",
+        "image",
+        "script",
+        "plain-text",
+    ],
 )
 def test_library_discovery_answers_only_the_setup_page_itself(
-    fetch_site: str | None, status: int
+    request_headers: dict[str, str], status: int
 ) -> None:
     # The session cookie is Lax (#2109): a navigation from another site would
     # carry it, and this read asks Audiobookshelf for its libraries.
@@ -2685,8 +2764,13 @@ def test_library_discovery_answers_only_the_setup_page_itself(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
         headers={
-            "cookie": headers["cookie"],
-            **({} if fetch_site is None else {"sec-fetch-site": fetch_site}),
+            name: value
+            for name, value in {
+                "cookie": headers["cookie"],
+                "content-type": "application/json",
+                **request_headers,
+            }.items()
+            if value
         },
     )
     assert discovery.status_code == status, discovery.text
