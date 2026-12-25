@@ -4,6 +4,7 @@ tests/unit/test_shadow_decision.py so other tests share them, #2470)."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from tests.unit.shadow_packet_fixtures import synthetic_packet
@@ -87,7 +88,7 @@ def _packet(
     )
 
 
-def _rebuild(data: dict[str, object]) -> ShadowReviewPacket:
+def _rebuild(data: dict[str, Any]) -> ShadowReviewPacket:
     return ShadowReviewPacket(
         data["review_case_id"],
         tuple(data["proposals"]),
