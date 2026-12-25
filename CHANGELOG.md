@@ -1227,6 +1227,12 @@ brackets are GitHub issues.
   asked again. This happened if another source had already failed at the
   earlier search. Such a search now changes nothing and is tried again within
   the week (#2357).
+- The protection for a source that could not answer covered only the scheduled
+  search of a finished book. Other readings of the same file under the same
+  book link, such as after an upgrade, after you edit a title or author in the
+  library, or after a refresh you request, could still decide the book afresh
+  without that source. Any such reading now keeps the earlier report, decides
+  and asks nothing new, and is tried again within the week (#2713).
 - **Ledger migration.** Automatic no longer writes over a value you changed by
   hand in Audiobookshelf after Mechanical Librarian wrote it or found it
   already right. Automatic decides nothing for that field until you answer, and
