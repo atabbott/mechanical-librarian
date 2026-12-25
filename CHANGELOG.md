@@ -21,6 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- The image carries the licence text of every third-party component in it, in
+  `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
+  inventory in `third-party-inventory.json` beside it;
+  [deployment](docs/operations/deployment.md#commands-in-the-image) says how
+  to read them. The image build writes both, and fails, naming the component,
+  when one has no licence text or is not accounted for. The release bundle
+  ships both files under `LICENSES/` (#2307).
 - A schema change to the catalogue, provider-recovery or session database no
   longer stops the container: the start moves that file into `/data/set-aside/`
   (deleted at a later start once 30 days old), logs `store_set_aside` and starts
@@ -351,6 +358,9 @@ brackets are GitHub issues.
   recommended model. A preflight prints the requests and the most the run can
   cost before anything is sent, and the run stops under a spending cap
   (ADR-0110, #2092, #2094).
+- The model qualifier can score a model that llama.cpp serves on your own Mac.
+  It reaches that server only on the same machine, and each result records the
+  server build and the model files. The app cannot use a local model (#2365).
 - **Ledger migration.** Through the reviewer access API, each AI task can use
   a pinned Claude or GPT model family directly, with a write-only key per
   service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
@@ -505,6 +515,11 @@ brackets are GitHub issues.
 - Activity now opens and searches on a library whose history has outgrown its
   in-memory copy. Before, the first such read filled the temporary space and every
   Activity page then failed until a restart (#2249).
+- Activity searches and pages no longer take over 30 seconds once the history
+  outgrows memory: its facts live in their own private file,
+  `/data/private/activity-facts.sqlite`, checked against the database at each
+  start. It needs no backup and no rebuild; a damaged or outdated file is
+  written again in the background while Activity answers as before (#2108).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1040,6 +1055,34 @@ brackets are GitHub issues.
   on a store-mode install, each now says it needs a configuration file,
   names the path, says it runs only in file mode, and exits 3. They printed
   "Review server failed safely." and exited 1 (#2386).
+- Text boxes on the sign-in and setup pages have the darker edge the
+  workspace's text boxes already have, so their outline is clear in both
+  themes. Hint text in search boxes and fields, such as "Search works...", is
+  darker in light and lighter in dark, where it was hard to read. A work's
+  More menu now stays on screen: with large text on a phone, and on a work
+  that has no Find this book, it ran off the left edge and History could not
+  be read (#2353).
+- The stylesheet follows the design page again in four places. The text boxes
+  for your own value, Find this book, Settings and the Activity page number
+  stand on the same bright ground as the search boxes. An open dropdown list
+  and the Attention drawer cast the standard soft shadow, which in the dark
+  theme replaces a pale glow. A cover's key number and the dot beside the
+  preparation summary no longer cast a shadow of their own (#2431).
+- An EPUB that fails the same way on every scan no longer ends as "internal
+  failure", which tells the owner to scan again. One whose compressed
+  opening document is corrupt is read without evidence from that document
+  ("no applicable evidence"), and one whose archive has a file name holding
+  a control or text-direction character is refused as a malformed package
+  ("parser refused"). Folder entries are not affected (#2439).
+- **Derived regeneration required.** Four kinds of book content are handled
+  instead of ending the book as "internal failure" or "unknown": a
+  contributor keeps every role, up to all ten, joined with "+" and shown on
+  the report page; a series position
+  thousands of digits long is reported as oversized and withheld; text that
+  looks like the product's own withheld-text marker is withheld like other
+  unsafe text, in the opening and back pages; and a package identifier
+  in non-ASCII digits, such as fullwidth or superscript ones, is never read
+  as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
@@ -1122,6 +1165,12 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Pressing Tab just after typing a Library search now keeps focus on the
+  control you moved to. Library used to move focus to its header when the
+  search was applied, about 150 ms later, so your next key went there
+  instead. The same holds after Clear search, in Library or the Attention
+  queue, and after closing Attention with its toggle. Opening Attention
+  still moves focus to the queue's heading (#2287).
 - Resuming preparation now reads every work whose book link changed while
   preparation was paused: a work you linked, a link you changed or withdrew,
   and links from an imported identifiers file. Such a work waited, with no
@@ -1160,6 +1209,12 @@ brackets are GitHub issues.
   as long as the source asked, up to a day, before it tries that source again;
   a retry already scheduled keeps its time. Other lookups still go to the
   source at its usual pace (#2432).
+- An item whose tag, genre, narrator or series name in Audiobookshelf holds an
+  invisible character, such as the joiner inside some emoji or a soft hyphen,
+  now gets its proposals. Before, it got none. The character is ignored only
+  when values are compared, so a source value that differs by nothing else
+  counts as the same, and the value is still stored and written unchanged
+  (#2359).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

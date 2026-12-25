@@ -92,7 +92,7 @@ status line that says who accepted it and when.
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
 | [0080](0080-isbn-evidence-without-image.md) | accepted | Verify ebook ISBNs without image retrieval |
 | [0081](0081-image-owned-reviewer-provisioning.md) | superseded by 0109 | Ship and validate the contained reviewer profile |
-| [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 | Reuse Activity facts with exact source witnesses |
+| [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108; amended by 0117 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
 | [0084](0084-persisted-attention-facts.md) | accepted; amended by 0108 | Persist which fields need the owner |
 | [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; amended by 0105 and 0108 | Admit owner-entered values, withdrawal and reselection |
@@ -127,3 +127,4 @@ status line that says who accepted it and when.
 | [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
+| [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |

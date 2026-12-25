@@ -9,6 +9,7 @@ import re
 import time
 import unicodedata
 import zipfile
+import zlib
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ from mechanical_librarian.domain.epub_opening import (
 )
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
+    is_source_text_sentinel,
     validate_projection_text,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
@@ -1608,7 +1610,7 @@ def _read_member(
             return b"".join(chunks)
     except (_AggregateRejected, _ResourceRejected):
         raise
-    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile):
+    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error):
         raise ValueError("member read failed") from None
 
 
@@ -2459,6 +2461,9 @@ def _isbn_valid(value: str) -> bool:
         for character in value.upper()
         if character.isdigit() or character == "X"
     )
+    # Only ASCII digits make an ISBN, as the report's own check says.
+    if not compact.isascii():
+        return False
     if (
         len(compact) == 10
         and compact[:9].isdigit()
@@ -2883,7 +2888,9 @@ def _claim(
         return None
     try:
         validate_projection_text(original, "opening source value", 280)
-        state = "valid"
+        # Text that reads as the withheld-text marker is withheld too, so
+        # no valid value is mistaken for one.
+        state = "unsupported" if is_source_text_sentinel(original) else "valid"
     except EvidenceValueError:
         state = "oversized" if len(original) > excerpt_characters else "unsupported"
     prefix = "unsafe" if state == "unsupported" else state

@@ -1,7 +1,8 @@
 """Activity's canonical reads inside a small temp space (#2249).
 
-A history that outgrew the fact store is read by the canonical queries, and the
-supported container gives SQLite 64 MiB of temp space. A file-size limit stands
+A reader whose fact file is not serving (not yet checked, or disabled after a
+file error; ADR-0117) reads by the canonical queries, and the supported
+container gives SQLite 64 MiB of temp space. A file-size limit stands
 in for that bound here: a sort of the history's wide rows fails under it.
 """
 
@@ -27,6 +28,7 @@ from mechanical_librarian.domain.field_effect import FieldEffectError
 from tests.support.activity_seed import SEED_NOW
 from tests.unit.test_activity_fact_witness import (  # noqa: F401
     QUERIES,
+    _facts_path,
     _Ledger,
     _pages,
     ledger,
@@ -98,14 +100,19 @@ def _add_advice(root: SQLiteMetadataReportRepository) -> None:
 def overflowed(
     ledger: _Ledger,  # noqa: F811
 ) -> Iterator[tuple[SQLiteMetadataReportRepository, SQLiteMetadataReportRepository]]:
-    """A configured reader whose history outgrew its store, and one it fits."""
+    """A configured reader its fact file does not serve, and one it serves."""
     _add_advice(ledger.root)
     readers = [
         open_repository(ledger.path, create=False, authority=ledger.root.authority)
         for _ in range(2)
     ]
-    readers[0].configure_activity_page_reader(ActivityFactStore(max_bytes=1))
-    readers[1].configure_activity_page_reader(ActivityFactStore())
+    readers[0].configure_activity_page_reader(None)
+    readers[1].configure_activity_page_reader(
+        ActivityFactStore(_facts_path(ledger.path))
+    )
+    # Checked before the temp space shrinks: the limit binds every file this
+    # process writes, the fact file too.
+    readers[1].initialize_activity_facts()
     try:
         yield readers[0], readers[1]
     finally:
@@ -141,7 +148,7 @@ def _sort_wide_rows(reader: SQLiteMetadataReportRepository) -> None:
     ).fetchone()
 
 
-def test_a_history_beyond_the_store_reads_the_same_in_a_small_temp_space(
+def test_a_canonical_history_reads_the_same_in_a_small_temp_space(
     overflowed: tuple[SQLiteMetadataReportRepository, SQLiteMetadataReportRepository],
 ) -> None:
     """Pages, deep pages, pages past the end and searches keep rows and totals."""
@@ -161,10 +168,11 @@ def test_a_history_beyond_the_store_reads_the_same_in_a_small_temp_space(
     expected = cast(list[dict[str, dict[str, int]]], _pages(fitting, queries))
     with _small_temp_space():
         assert _pages(reader, QUERIES + queries) == _pages(fitting) + expected
-    serving = fitting._field_effect_activity._activity_facts
-    overflow = reader._field_effect_activity._activity_facts
-    assert serving is not None and serving.snapshot() is not None
-    assert overflow is None or overflow.snapshot() is None
+    serving = fitting._field_effect_activity
+    assert serving._activity_facts is not None
+    head = serving._activity_facts.status(serving._activity_fact_borrower)
+    assert head is not None and head.serving
+    assert reader._field_effect_activity._activity_facts is None
     first, deep, last, *searches = [page["ledger"]["total"] for page in expected]
     assert first == deep == last > ATTEMPTS
     assert searches == [1, ATTEMPTS, ATTEMPTS, 0]

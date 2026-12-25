@@ -393,7 +393,9 @@ hold what preparation reuses instead of asking again:
 ([Held provider answers](metadata-report.md#held-provider-answers)),
 `reviewer-answers.sqlite`, the answers your reviewer gave, and
 `cover-downloads.sqlite`, the covers your sources offered. None holds
-decisions or anything the new build depends on. A volume last run by a build
+decisions or anything the new build depends on. Leave
+`activity-facts.sqlite` behind: it is not a kept file, and the new build
+writes Activity's facts again. A volume last run by a build
 before 0.37.0 has none of them, and one before 0.40.0 has only the first.
 
 1. Before you move the old contents away, copy whichever of the three files
@@ -454,6 +456,7 @@ it. One of another schema at any mode but `0600` is never moved and reads as
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
+| Activity-facts file (`/data/private/activity-facts.sqlite`) | Never refused and never stops startup. A file that is damaged, of another format or build, made from an application database whose ledger state differs, or not the runtime user's own `0600` file is deleted and written again in the background, and Activity answers as before meanwhile. This rebuild happens once per run: if the file is refused again, or a write to it fails (for example on a full disk), Activity stops using the file until the container restarts and still answers correctly, more slowly. Fix the cause, such as freeing space, and restart; if the path is a directory, remove it and restart. |
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
 
 On a volume not yet set up after a clean rebuild, setup starts only on an
