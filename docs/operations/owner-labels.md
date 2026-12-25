@@ -152,10 +152,11 @@ Open the file in Chrome or Firefox. It shows one work at a time: each field's
 value, with Right, Wrong and Not sure. For genres, tags and description, Right
 means acceptable. An empty field is judged too. Skip this work brings in the
 next work from the reserve. The sheet times each work while it is shown, so
-press Pause when you stop. Your answers save in the browser as you go. Save
-labels downloads them as `library-correctness-labels.json`, and Load labels
-file reads that file back, in another browser for instance. 50 works take
-about 1 to 2.5 hours. The first round measures it.
+press Pause when you stop. If your computer sleeps with the sheet open, a gap
+of more than 5 minutes counts as 1 second. Your answers save in the browser as
+you go. Save labels downloads them as `library-correctness-labels.json`, and
+Load labels file reads that file back, in another browser for instance. 50
+works take about 1 to 2.5 hours. The first round measures it.
 
 To score the labels, give the same copy or a later one:
 
@@ -166,14 +167,16 @@ uv run python scripts/correctness_score.py --database "$COPY" \
 
 For each field it prints the share right and its 95% range, starting with the
 field whose range reaches lowest. The share weighs each group's share right by
-the group's size in the library, with your decisions counted as right. Each
-group's line says how many works it holds, how many you checked and how many
-were wrong. A field checked on fewer than 20 works has a range too wide to
-steer anything. A label counts only while the field still holds the value you
-checked. One whose value changed since is counted apart. Not sure is left out
-of the share. Then it prints how long the round took, and how long 50 and 100
-works take at the median pace. `--format json` prints the same figures as
-JSON. The output holds counts and percentages only, so you can share it.
+the group's size in the library, with your decisions counted as right. A
+group with works in the library but none you checked counts as half right,
+with the widest range. Each group's line says how many works it holds, how
+many you checked and how many were wrong. A field checked on fewer than 20
+works has a range too wide to steer anything. A label counts only while the
+field still holds the value you checked. One whose value changed since is
+counted apart. Not sure is left out of the share. Then it prints how long the
+round took, and how long 50 and 100 works take at the median pace.
+`--format json` prints the same figures as JSON. The output holds counts and
+percentages only, so you can share it.
 
 The sheet holds your library's titles and values. Only your user account can
 read it, and the tool refuses a path inside the checkout or one where a file

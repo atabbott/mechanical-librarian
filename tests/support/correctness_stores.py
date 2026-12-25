@@ -10,11 +10,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
+
+import httpx
 
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
+)
+from mechanical_librarian.adapters.providers.audnexus_metadata import (
+    AudnexusMetadataProvider,
+)
+from mechanical_librarian.application.metadata_report import (
+    audiobook_discovery_plan,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -23,15 +32,32 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
     MetadataReport,
+    ProviderCandidate,
+    TargetDestination,
     TargetFacts,
     TargetField,
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.audiobook_providers import (
+    audio_claim,
+    audio_target,
+    local_runtime_claim,
+    target_title_claim,
+)
+from tests.support.audiobook_reports import asserted_asin_report, recorded_dispatch
+from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.cold_start_stores import admit_report
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.proposal_evidence import (
+    _claim,
+    _target_work_candidate,
+    _target_work_report,
+)
 
 CURRENT_TITLE = "Example Series 03 - Example Title"
 SOURCE_TITLE = "Example Title"
@@ -188,3 +214,149 @@ def plain_store(database: Path, reports: list[MetadataReport]) -> None:
             admit_report(repository, report)
     finally:
         repository.close()
+
+
+def _automatic_store(
+    database: Path, report: MetadataReport, category: str, option: str
+) -> None:
+    """One work whose `category` Automatic decides with `option`."""
+    repository = open_repository(database)
+    try:
+        _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            report,
+            category,
+            option,
+            qualified=True,
+        )
+    finally:
+        repository.close()
+
+
+def two_series_store(database: Path) -> None:
+    """An ebook with no series whose source names two: Automatic writes the
+    first (`project_f20_automatic_decision_value`)."""
+    source = _target_work_candidate("catalogue", "edition-1", "work-1")
+    candidate = ProviderCandidate(
+        source.identity,
+        source.work_identity,
+        (
+            *source.claims,
+            _claim(
+                "catalogue",
+                "edition-1",
+                ClaimKind.SERIES,
+                "Second Cycle",
+                scope=ClaimScope.WORK,
+                order=6,
+            ),
+            _claim(
+                "catalogue",
+                "edition-1",
+                ClaimKind.SERIES_SEQUENCE,
+                "7",
+                scope=ClaimScope.WORK,
+                order=7,
+            ),
+        ),
+    )
+    _automatic_store(
+        database,
+        _target_work_report((("catalogue", "hardcover", (candidate,), True),)),
+        "series",
+        "primary_narrative",
+    )
+
+
+def tags_add_store(database: Path) -> None:
+    """An ebook tagged "Existing" whose source adds "Espionage"."""
+    _automatic_store(
+        database,
+        _target_work_report(
+            (
+                (
+                    "catalogue",
+                    "hardcover",
+                    (_target_work_candidate("catalogue", "edition-1", "work-1"),),
+                    True,
+                ),
+            ),
+            target_tags=("Existing",),
+        ),
+        "tags",
+        "add",
+    )
+
+
+def audiobook_tags_report(current: tuple[str, ...] | None = None) -> MetadataReport:
+    """An audiobook two products of one recording tag "First, Shared" and
+    "Shared, Second", which Automatic writes as one union."""
+    base = asserted_asin_report(provider_duration="58200.000")
+    target = audio_target("Synthetic Journey", ("Example Author",))
+    claims = (
+        target_title_claim("Synthetic Journey"),
+        local_runtime_claim("58200.000"),
+        audio_claim(ClaimKind.ASIN, "B000000001", 1),
+        audio_claim(ClaimKind.ASIN, "B000000002", 2),
+    )
+    products = {
+        asin: {
+            "asin": asin,
+            "runtimeLengthMin": 970,
+            "title": "Synthetic Journey",
+            "authors": [{"name": "Example Author"}],
+            "genres": [{"type": "tag", "name": tag} for tag in tags],
+        }
+        for asin, tags in (
+            ("B000000001", ("First", "Shared")),
+            ("B000000002", ("Shared", "Second")),
+        )
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chapters"):
+            return httpx.Response(404, json={})
+        return httpx.Response(200, json=products[request.url.path.split("/")[2]])
+
+    provider = AudnexusMetadataProvider(
+        "audnexus",
+        httpx.Client(transport=httpx.MockTransport(handle)),
+        262_144,
+        5.0,
+        marketplaces=("us",),
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_700_000_000.0,
+        sleep=lambda value: None,
+        jitter=lambda: 0.0,
+    )
+    try:
+        observation = provider.observe(
+            audiobook_discovery_plan(target, claims, audio=base.audio)
+        ).observation
+    finally:
+        provider._client.close()
+    fields = tuple(
+        TargetField(value.destination, TargetFieldState.VALUE, current)
+        if current is not None and value.destination is TargetDestination.TAGS
+        else value
+        for value in target.fields
+    )
+    return MetadataReport.create(
+        target=TargetFacts("primary", "audio", "tags", fields),
+        file=base.file,
+        local_claims=claims,
+        local_reasons=("target_metadata_title",),
+        providers=(recorded_dispatch(observation),),
+        audio=base.audio,
+    )
+
+
+def audiobook_tags_store(database: Path, option: str = "fill_empty") -> None:
+    """The audiobook above under tags `option` Automatic; `add` keeps its
+    current tag "Old" too."""
+    _automatic_store(
+        database,
+        audiobook_tags_report(("Old",) if option == "add" else None),
+        "tags",
+        option,
+    )

@@ -22,6 +22,7 @@ import scripts.hardcover_series_sample as series_sample
 import scripts.relaxation_label_sample as relaxation
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.metadata_report import TargetFieldState, TargetSeries
 from tests.support.audiobook_reports import admitted_audiobook_report
 from tests.support.automatic_decisions import _automatic_decisions
@@ -30,9 +31,12 @@ from tests.support.correctness_stores import (
     CURRENT_TITLE,
     HOSTILE,
     SOURCE_TITLE,
+    audiobook_tags_store,
     decision_store,
     plain_store,
+    tags_add_store,
     title_report,
+    two_series_store,
 )
 
 
@@ -103,6 +107,63 @@ def test_a_changed_field_shows_the_decided_value(tmp_path: Path) -> None:
         "title", (SOURCE_TITLE,)
     )
     assert works["c"].fields["subtitle"].digest is None
+
+
+@pytest.mark.parametrize(
+    ("build", "destination", "written"),
+    [
+        (two_series_store, "series", ("Slough House #3",)),
+        (tags_add_store, "tags", ("Existing", "Espionage")),
+        (audiobook_tags_store, "tags", ("First", "Shared", "Second")),
+        (
+            lambda database: audiobook_tags_store(database, "add"),
+            "tags",
+            ("Old", "First", "Shared", "Second"),
+        ),
+    ],
+    ids=[
+        "series-first-membership",
+        "tags-add-keeps-current",
+        "audiobook-tags-union",
+        "audiobook-tags-add-union",
+    ],
+)
+def test_a_changed_field_shows_the_value_automatic_writes(
+    tmp_path: Path,
+    build: Any,
+    destination: str,
+    written: tuple[str, ...],
+) -> None:
+    """Not the candidate as proposed: a series candidate writes its first
+    membership, an add keeps the values already there, and an audiobook's
+    tags are the union of its products' tags, an alternative the proposal
+    set does not hold."""
+    database = tmp_path / "application.sqlite3"
+    build(database)
+
+    (work,) = correctness.read_copy(database)
+
+    field = work.fields[destination]
+    assert (field.group, field.lines) == ("changed", written)
+    assert field.digest == correctness.value_digest(destination, written)
+
+
+def test_a_written_value_it_cannot_work_out_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only that field is left out; the rest of the copy still reads."""
+    database = tmp_path / "application.sqlite3"
+    tags_add_store(database)
+
+    def refuse(*_: object) -> object:
+        raise FieldEffectError("authority_binding")
+
+    monkeypatch.setattr(correctness, "_automatic_decision_value", refuse)
+    (work,) = correctness.read_copy(database)
+
+    assert work.fields["tags"] == correctness.Field("unreadable")
+    assert work.fields["title"].group == "none"
+    assert work.fields["title"].lines
 
 
 def test_a_kept_field_is_one_automatic_kept(tmp_path: Path) -> None:
@@ -244,7 +305,7 @@ def test_the_sheet_sets_hostile_text_as_text_under_its_policy(tmp_path: Path) ->
 
 def test_a_value_cannot_close_the_sheet_s_script() -> None:
     """The product refuses such a title, so the page is rendered directly."""
-    lines = ("</script><script>alert(1)</script>",)
+    lines = ("</script><script>alert(1)</script>", "<!--<script>")
     work = correctness.Work(
         "a" * 64,
         "item",
@@ -259,6 +320,9 @@ def test_a_value_cannot_close_the_sheet_s_script() -> None:
     page = correctness.render_sheet([work], 746, 50, None)
 
     assert page.count("</script") == 1
+    # "<!--" then "<script" would stop the page's own end tag closing it.
+    assert page.count("<!--") == 0
+    assert page.count("<script") == 1
     assert page.endswith("</script></body></html>")
     (shown,) = _sheet_works(page)
     assert shown["fields"][0]["lines"] == list(lines)

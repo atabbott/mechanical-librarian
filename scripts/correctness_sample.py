@@ -26,10 +26,14 @@ field in scope falls in the first group that holds it:
   value the field already holds.
 - ``none``: everything else.
 
-The value judged is the decided candidate's for ``changed``, and the case's
-report's target value otherwise (the package's report without a case). An
-empty field is judged too. A ``kept`` or ``none`` field whose target value is
-unloaded, malformed or oversized is ``unreadable``: counted, never asked.
+The value judged for ``changed`` is the value Automatic writes, read with the
+review projection's own ``_automatic_decision_value`` (a series candidate
+writes its first membership, an add keeps the values already there, an
+audiobook's tags are a union of its sources). Otherwise it is the case's
+report's target value (the package's report without a case). An empty field
+is judged too. A ``kept`` or ``none`` field whose target value is unloaded,
+malformed or oversized is ``unreadable``: counted, never asked. So is a
+``changed`` field whose written value cannot be worked out from the copy.
 Narrators are left out on an EPUB, as the product leaves them out. ISBN, ASIN,
 cover and explicit are out of scope.
 
@@ -69,6 +73,11 @@ from urllib.parse import quote
 from mechanical_librarian.adapters.persistence.decisions import (
     owner_keeps_automatic_off,
 )
+from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    _automatic_decision_value,
+)
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.identifiers import canonical_json
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -81,6 +90,8 @@ from mechanical_librarian.domain.proposal_set import (
     canonical_target_fields,
 )
 from mechanical_librarian.domain.readable_activity import destination_label
+from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 
 # Direct execution puts scripts/ on sys.path; the test import resolves the
 # scripts namespace package.
@@ -132,10 +143,11 @@ _DESCRIPTION = (
     "a copy of the application database and writes only the --output file."
 )
 # Every current work with its case, the case's report (the package's without
-# one) and the case's proposal set, in item order.
+# one), the case's proposal set and the case itself, in item order.
 _WORKS_SQL = (
     "SELECT ml.connection_name,ml.library_name,ml.item_id,ml.review_case_id,"
-    "COALESCE(case_report.document,package_report.document),ps.document "
+    "COALESCE(case_report.document,package_report.document),ps.document,"
+    "rc.document "
     "FROM current_review_packages ml "
     "JOIN metadata_reports package_report ON package_report.report_id=ml.report_id "
     "LEFT JOIN review_cases rc ON rc.review_case_id=ml.review_case_id "
@@ -149,7 +161,7 @@ _DECISIONS_SQL = (
     "SELECT decision.review_case_id,decision.destination,decision.policy_generation,"
     "json_extract(decision.document,'$.outcome'),"
     "json_extract(decision.document,'$.candidate_id'),"
-    "json_extract(decision.document,'$.bundle_id') "
+    "json_extract(decision.document,'$.bundle_id'),decision.document "
     "FROM automatic_decisions decision "
     "JOIN current_review_packages ml ON ml.review_case_id=decision.review_case_id "
     "WHERE " + cold_start.LATEST_AUTOMATIC_DECISION_SQL + " ORDER BY decision.rowid"
@@ -159,6 +171,19 @@ _DECISIONS_SQL = (
 _BUNDLE_SQL = (
     "SELECT destination FROM automatic_decisions WHERE review_case_id=? "
     "AND json_extract(document,'$.bundle_id')=?"
+)
+# The outcome sets the case's automatic decisions came from, as the review
+# projection reads them for the value each decision writes.
+_SOURCES_SQL = (
+    "SELECT DISTINCT outcome_set.document, outcome_set.evaluated_at, "
+    "outcome_set.outcome_set_id FROM automatic_decisions decision "
+    "JOIN shadow_decision_outcomes outcome_set "
+    "ON outcome_set.review_case_id=decision.review_case_id "
+    "JOIN json_each(outcome_set.document,'$.outcomes') outcome "
+    "ON json_extract(outcome.value,'$.outcome_id')="
+    "json_extract(decision.document,'$.source_outcome_id') "
+    "WHERE decision.review_case_id=? "
+    "ORDER BY outcome_set.evaluated_at,outcome_set.outcome_set_id"
 )
 
 
@@ -231,14 +256,22 @@ def _lines(destination: str, value: object) -> tuple[str, ...]:
             for line in "".join(parser.parts).splitlines()
             if line.strip()
         )
-    if type(value) is tuple:
-        return tuple(
-            (f"{entry.name} #{entry.sequence}" if entry.sequence else entry.name)
-            if type(entry) is TargetSeries
-            else cast("str", entry)
-            for entry in cast("tuple[object, ...]", value)
-        )
+    if type(value) in {tuple, list}:
+        return tuple(_entry(entry) for entry in cast("tuple[object, ...]", value))
     return ()
+
+
+def _entry(entry: object) -> str:
+    """One list entry; a series membership reads "Name #sequence"."""
+    if type(entry) is TargetSeries:
+        name, sequence = entry.name, entry.sequence
+    elif type(entry) is dict:
+        # A decided series value carries each membership as its data.
+        name = cast("str", entry["name"])
+        sequence = cast("str | None", entry.get("sequence"))
+    else:
+        return cast("str", entry)
+    return f"{name} #{sequence}" if sequence else name
 
 
 def _shown(destination: str, value: object) -> tuple[tuple[str, ...], str]:
@@ -246,19 +279,54 @@ def _shown(destination: str, value: object) -> tuple[tuple[str, ...], str]:
     return lines, value_digest(destination, lines)
 
 
-def _decided_value(
-    proposal: ProposalSet, destination: str, candidate: object
-) -> object:
-    result = next(
-        value
-        for value in proposal.results
-        if value.destination is TargetDestination(destination)
-    )
-    return next(
-        alternative.value.value
-        for alternative in result.alternatives
-        if alternative.alternative_id == candidate
-    )
+class _Written:
+    """The value each of one case's candidate decisions writes, read as the
+    review projection reads it: the decision bound to the outcome set of its
+    own policy generation (#1575)."""
+
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        case_text: object,
+        report: MetadataReport,
+        proposal: ProposalSet,
+    ) -> None:
+        self._connection = connection
+        self._case_text = case_text
+        self._report = report
+        self._proposal = proposal
+        self._read: tuple[ReviewCase, dict[tuple[int, str], ShadowOutcomeSet]] | None
+        self._read = None
+
+    def value(self, decision_text: object) -> object:
+        """The value the decision writes, unwrapped from its ``{"kind",
+        "value"}``; ValueError when the copy does not hold what it takes to
+        work it out."""
+        if self._read is None:
+            case = ReviewCase.from_json(cast("str", self._case_text))
+            self._read = (
+                case,
+                {
+                    (source.policy_generation, field.outcome_id): source
+                    for (document, *_) in self._connection.execute(
+                        _SOURCES_SQL, (case.review_case_id,)
+                    )
+                    for source in (ShadowOutcomeSet.from_json(document),)
+                    for field in source.outcomes
+                },
+            )
+        case, sources = self._read
+        decision = AutomaticDecision.from_json(cast("str", decision_text))
+        value = _automatic_decision_value(
+            decision,
+            case,
+            self._report,
+            self._proposal,
+            sources[(decision.policy_generation, decision.source_outcome_id)],
+        )
+        if type(value) is not dict or set(value) != {"kind", "value"}:
+            raise ValueError("no decided value")
+        return value["value"]
 
 
 def _work_fields(
@@ -266,7 +334,7 @@ def _work_fields(
     row: tuple[object, ...],
     owner: Mapping[str, object],
     attention: frozenset[str],
-    decisions: Mapping[str, tuple[int, object, object, object]],
+    decisions: Mapping[str, tuple[int, object, object, object, object]],
 ) -> tuple[str, dict[str, Field]]:
     """The file format and each field in scope's group and shown value."""
     case_id, report_text, proposal_text = row[3], row[4], row[5]
@@ -274,6 +342,9 @@ def _work_fields(
     targets = canonical_target_fields(report.target.fields)
     proposal = (
         ProposalSet.from_json(proposal_text) if type(proposal_text) is str else None
+    )
+    written = (
+        None if proposal is None else _Written(connection, row[6], report, proposal)
     )
     fields: dict[str, Field] = {}
     for destination in FIELDS:
@@ -287,8 +358,8 @@ def _work_fields(
             continue
         group = "none"
         decision = decisions.get(destination)
-        if decision is not None and proposal is not None:
-            generation, outcome, candidate, bundle = decision
+        if decision is not None and written is not None:
+            generation, outcome, candidate, bundle, document = decision
             kind = settled._decision_kind(
                 destination, outcome, candidate, report_text, proposal_text
             )
@@ -306,9 +377,19 @@ def _work_fields(
                 if not owner_keeps_automatic_off(
                     connection, cast("str", case_id), members, generation + 1
                 ):
-                    lines, digest = _shown(
-                        destination, _decided_value(proposal, destination, candidate)
-                    )
+                    try:
+                        value = written.value(document)
+                    except (
+                        ValueError,
+                        KeyError,
+                        TypeError,
+                        StopIteration,
+                        MetadataReportError,
+                    ):
+                        # The copy cannot say what Automatic writes here.
+                        fields[destination] = Field("unreadable")
+                        continue
+                    lines, digest = _shown(destination, value)
                     fields[destination] = Field("changed", lines, digest)
                     continue
             elif kind in {"keep", "same_as_current"}:
@@ -330,7 +411,7 @@ def read_library(connection: sqlite3.Connection) -> list[Work]:
         attention: dict[str, set[str]] = {}
         for row in connection.execute(cold_start._STORED_ATTENTION_FIELD_ROWS_SQL):
             attention.setdefault(row[6], set()).add(row[2])
-        decisions: dict[str, dict[str, tuple[int, object, object, object]]] = {}
+        decisions: dict[str, dict[str, tuple[int, object, object, object, object]]] = {}
         for (
             case_id,
             destination,
@@ -338,12 +419,14 @@ def read_library(connection: sqlite3.Connection) -> list[Work]:
             outcome,
             candidate,
             bundle,
+            document,
         ) in connection.execute(_DECISIONS_SQL):
             decisions.setdefault(case_id, {})[destination] = (
                 generation,
                 outcome,
                 candidate,
                 bundle,
+                document,
             )
         works: list[Work] = []
         for row in connection.execute(_WORKS_SQL).fetchall():
@@ -530,17 +613,22 @@ function draw() {
   show();
 }
 let last = Date.now();
+const TICK = 1;
+const LONGEST_GAP = 300;
 function tick() {
   const now = Date.now();
   const w = current();
-  if (!state.paused && w) {
-    state.seconds[w.key] = (state.seconds[w.key] || 0) + (now - last) / 1000;
+  const done = TOTAL && WORKS.filter(v => state.status[v.key] === "checked").length >= TOTAL;
+  if (!state.paused && w && !done) {
+    // A longer gap is a computer asleep, not checking: it counts one tick.
+    const gap = (now - last) / 1000;
+    state.seconds[w.key] = (state.seconds[w.key] || 0) + (gap > LONGEST_GAP ? TICK : gap);
   }
   last = now;
   persist(key, state);
   show();
 }
-setInterval(tick, 1000);
+setInterval(tick, TICK * 1000);
 document.getElementById("next").addEventListener("click", () => {
   tick();
   const w = current();

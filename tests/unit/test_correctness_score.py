@@ -22,6 +22,7 @@ import scripts.hardcover_series_sample as series_sample
 from tests.support.correctness_stores import (
     CURRENT_TITLE,
     SOURCE_TITLE,
+    audiobook_tags_store,
     decision_store,
 )
 
@@ -178,6 +179,34 @@ def test_a_label_counts_only_while_it_describes_the_copy(tmp_path: Path) -> None
         "seconds_for_50": 5000,
         "seconds_for_100": 10000,
     }
+
+
+def test_an_audiobook_whose_tags_automatic_unites_is_scored(tmp_path: Path) -> None:
+    """The union Automatic writes is no alternative of the proposal set; the
+    copy still reads and the label on it counts."""
+    database = tmp_path / "application.sqlite3"
+    audiobook_tags_store(database)
+    (work,) = correctness.read_copy(database)
+    tags = work.fields["tags"]
+    labels = _labels(
+        tmp_path / "labels.json",
+        [
+            {
+                "key": work.key,
+                "status": "checked",
+                "seconds": 60,
+                "fields": {
+                    "tags": {"digest": cast("str", tags.digest), "answer": "right"}
+                },
+            }
+        ],
+    )
+
+    result = json.loads(_score(database, labels, "--format", "json"))
+
+    fields = {value["field"]: value for value in result["fields"]}
+    assert (fields["tags"]["checked"], fields["tags"]["lapsed"]) == (1, 0)
+    assert fields["tags"]["groups"]["changed"]["checked"] == 1
 
 
 def test_the_text_says_each_share_its_groups_and_the_time(tmp_path: Path) -> None:

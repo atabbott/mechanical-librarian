@@ -4,6 +4,8 @@ The owner answers one work, finds Next refused until every field is
 answered, skips the second so the reserve takes its place, pauses, answers
 the replacement and saves the labels; the scorer reads the downloaded file.
 Every value is set as text, so a title that is markup shows as its text.
+The timer stops once every work is checked and counts a long sleep as one
+tick.
 """
 
 from __future__ import annotations
@@ -126,3 +128,66 @@ def test_the_owner_answers_skips_and_saves_labels_the_scorer_reads() -> None:
             "wrong": 1,
             "expected_wrong": 2,
         }
+
+
+def test_the_timer_stops_when_every_work_is_checked_and_skips_a_sleep() -> None:
+    """A gap over five minutes between ticks (the computer asleep) counts one
+    tick, and no time adds once the round's last work is checked. A title
+    holding "<!--<script>" still lets the sheet's script run."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        database = root / "application.sqlite3"
+        plain_store(
+            database,
+            [title_report("w0", title=(TargetFieldState.VALUE, "<!--<script>"))],
+        )
+        sheet = root / "sheet.html"
+        correctness.main(
+            [
+                "--database",
+                str(database),
+                "--output",
+                str(sheet),
+                "--size",
+                "1",
+                "--reserve",
+                "0",
+            ],
+            io.StringIO(),
+        )
+        labels = root / "labels.json"
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                context = browser.new_context(accept_downloads=True)
+                page = context.new_page()
+                page.clock.install()
+                page.goto(sheet.as_uri())
+                expect(page.get_by_text("<!--<script>", exact=True)).to_be_visible()
+
+                def seconds() -> float:
+                    return float(page.evaluate("Object.values(state.seconds)[0] || 0"))
+
+                _answer(page, "Right")
+                page.clock.run_for(3000)
+                awake = seconds()
+                assert awake >= 3
+                page.clock.fast_forward(10 * 60 * 1000)
+                asleep = seconds()
+                assert 1 <= asleep - awake < 3
+                page.get_by_role("button", name="Next work").click()
+                expect(page.locator("#progress")).to_contain_text("1 checked")
+                done = seconds()
+                page.clock.run_for(60_000)
+                assert seconds() == done
+                with page.expect_download() as started:
+                    page.get_by_role("button", name="Save labels").click()
+                started.value.save_as(labels)
+                context.close()
+            finally:
+                browser.close()
+
+        (work,) = json.loads(labels.read_text(encoding="utf-8"))["works"]
+        assert work["status"] == "checked"
+        assert work["seconds"] == round(done)
