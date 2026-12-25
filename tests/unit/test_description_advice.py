@@ -276,6 +276,16 @@ _SOURCES = (
         ("Write to -jane.doe@example.org.", True),
         ("Write to jane.doe-@example.org.", True),
         ("caf\u00e9 cre\u0300me, Ελλάδα. Москва. Ñandú.", False),
+        ("More at \u0301evil.com today.", True),
+        ("More at evil.\u0301com today.", True),
+        ("Write to jane@\u20ddevil.com.", True),
+        ("Visit 1\u0301.2.3.4/x", True),
+        ("Write to evil+@example.org.", True),
+        ("Write to evil'@example.org or evil=@example.org.", True),
+        ("Write to evil_@example.org.", True),
+        ("More at example.com.:443/evil today.", True),
+        ("More at example.com.?ref=evil or example.com.#evil.", True),
+        ("More at example.com. Then more.", False),
     ],
     ids=[
         "plain",
@@ -363,6 +373,16 @@ _SOURCES = (
         "email_with_a_leading_hyphen",
         "email_with_a_trailing_hyphen",
         "accented_words",
+        "mark_before_a_host",
+        "mark_before_a_top_level_label",
+        "mark_before_an_email_domain",
+        "mark_on_a_digit_of_an_ip_address",
+        "email_ending_in_a_plus_sign",
+        "email_ending_in_other_atext",
+        "email_ending_in_an_underscore",
+        "source_host_with_a_final_dot_before_a_port",
+        "source_host_with_a_final_dot_before_a_query_or_fragment",
+        "source_host_ending_a_sentence",
     ],
 )
 def test_rewrite_addresses_and_invisible_characters_need_a_source(
@@ -378,7 +398,21 @@ def test_reading_addresses_takes_linear_time() -> None:
     in well under a second each (#2771, review rounds 1 and 2)."""
     import time
 
-    shapes = ("a.", "a-", "a.b-", "a--", "a__", "a-_", "a--b.", "](", "]:", "a@")
+    shapes = (
+        "a.",
+        "a-",
+        "a.b-",
+        "a--",
+        "a__",
+        "a-_",
+        "a--b.",
+        "](",
+        "]:",
+        "a@",
+        "a+@",
+        "\u0301.",
+        "a\u0301",
+    )
     started = time.perf_counter()
     for shape in shapes:
         text = (shape * (16_384 // len(shape)))[:16_384]
@@ -394,8 +428,9 @@ def test_reading_addresses_takes_linear_time() -> None:
         "More at https://example.com/book<br/>",
         "More at https://example.com/book\u2014the publisher.",
         "\u8a73\u3057\u304f\u306fhttps://example.com/book\u3078",
+        "More at example.com/out?to=https://example.com/book",
     ],
-    ids=["attribute", "paragraph", "line_break", "dash", "japanese"],
+    ids=["attribute", "paragraph", "line_break", "dash", "japanese", "redirect"],
 )
 def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) -> None:
     for text in ("More at https://example.com/book.", "More at example.com/book."):

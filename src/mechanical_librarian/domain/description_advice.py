@@ -8,6 +8,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterable
+from itertools import islice
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -202,8 +203,9 @@ _WORDS = re.compile(r"\S+")
 _RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
 # What may follow a host in a web address: a path, port, query or fragment.
 _ADDRESS_TAILS = frozenset("/:?#")
-# The characters of an email address's local part (RFC 5322 atext and dots).
-_LOCAL_PART = frozenset("!#$%&'*+/=?^`{|}~.-")
+# The characters of an email address's local part besides letters, digits and
+# marks (RFC 5322 atext and dots).
+_LOCAL_PART = frozenset("!#$%&'*+/=?^_`{|}~.-")
 # What quotes or emphasises an email address in text, not part of it.
 _QUOTING = "'*`{|~"
 # Where a source's web address ends when markup or text in another script
@@ -215,6 +217,9 @@ _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
 )
 _LINK_OPENINGS = ("](", "]:")
+# How many web addresses inside a source's address count as its own links:
+# enough for a redirect's target, few enough that no source reads long.
+_INNER_ADDRESSES = 4
 _DESTINATION = re.compile(r"[ \t]*(\S*)")
 # Punctuation that ends the sentence or link a destination stands in.
 _DESTINATION_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
@@ -251,11 +256,29 @@ def _readings(text: str) -> tuple[str, ...]:
 def _shown(text: str) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
-    left out, so none can split an address the text still shows. Combining
-    marks stay, as parts of the letters of a name."""
+    left out, so none can split an address the text still shows. A combining
+    mark stays as part of the letter it follows; one that follows no letter
+    belongs to no name, so it cannot hide one either."""
     folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
-    return "".join(
-        character for character in folded if not invisible_character(character)
+    shown: list[str] = []
+    in_letter = False
+    for character in folded:
+        if invisible_character(character):
+            continue
+        if unicodedata.category(character)[0] == "M":
+            if in_letter:
+                shown.append(character)
+            continue
+        shown.append(character)
+        in_letter = character.isalpha()
+    return "".join(shown)
+
+
+def _in_local_part(character: str) -> bool:
+    return (
+        character in _LOCAL_PART
+        or character.isalnum()
+        or unicodedata.category(character)[0] == "M"
     )
 
 
@@ -328,35 +351,47 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
     if scheme is not None:
         whole = scheme.start()
     runs = list(_RUNS.finditer(word))
-    for index, match in enumerate(runs):
+    # An email address is a name that starts right after an `@`, with the
+    # local part read back from the `@` over atext; the `@` before it stops
+    # the reading, so no character is read for two addresses. The names
+    # inside a local part are part of it, not hosts of their own.
+    mailboxes: list[int] = []
+    for match in runs:
+        at = match.start() - 1
+        if at < 0 or word[at] != "@":
+            continue
+        domains, starts = _hosts(match.group())
+        if not starts:
+            continue
+        local = at
+        while local and _in_local_part(word[local - 1]):
+            local -= 1
+        mailbox = word[local:at].lstrip(_QUOTING)
+        if mailbox:
+            found.add(mailbox + "@" + domains[0])
+            mailboxes.extend((local, at))
+    spans = iter(zip(mailboxes[::2], mailboxes[1::2], strict=True))
+    span = next(spans, None)
+    for match in runs:
+        while span is not None and span[1] < match.end():
+            span = next(spans, None)
+        if span is not None and span[0] <= match.start():
+            continue
         hosts, _ = _hosts(match.group())
-        following = runs[index + 1] if index + 1 < len(runs) else None
-        if (
-            following is not None
-            and following.start() == match.end() + 1
-            and word[match.end()] == "@"
-        ):
-            domains, starts = _hosts(following.group())
-            if starts:
-                # The local part runs back over atext to the first character
-                # that cannot be in one; an `@` stops it, so no character is
-                # read for two addresses.
-                local = match.start()
-                while local and (
-                    word[local - 1] in _LOCAL_PART or word[local - 1].isalnum()
-                ):
-                    local -= 1
-                mailbox = word[local : match.end()].lstrip(_QUOTING)
-                found.add(mailbox + "@" + domains[0])
-                continue
         found.update(hosts)
-        if (
-            hosts
-            and match.group().endswith(hosts[-1])
-            and word[match.end() : match.end() + 1] in _ADDRESS_TAILS
-        ):
-            start = match.end() - len(hosts[-1])
-            whole = start if whole is None else min(whole, start)
+        if not hosts or word[match.end() : match.end() + 1] not in _ADDRESS_TAILS:
+            continue
+        # A host may end in the dot of a fully qualified name before its
+        # port, path, query or fragment.
+        run = match.group()
+        host = hosts[-1]
+        if run.endswith(host):
+            start = match.end() - len(host)
+        elif run.endswith(host + "."):
+            start = match.end() - len(host) - 1
+        else:
+            continue
+        whole = start if whole is None else min(whole, start)
     found.update(_BARE_SCHEMES.findall(word))
     if whole is None:
         return None
@@ -368,8 +403,11 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
 def _source_forms(address: str) -> set[str]:
     """A source's web address as a rewrite may also give it: without its
     scheme, and ended where markup or text in another script runs on from
-    its path."""
+    its path; and each of the first few web addresses inside it, from its
+    scheme on, as a link the source passes on."""
     forms = {address}
+    for inner in islice(_SCHEMES.finditer(address, 1), _INNER_ADDRESSES):
+        forms.add(address[inner.start() :])
     path = address.find("/", address.find("://") + 3 if "://" in address else 0)
     if path != -1:
         end = _SOURCE_ADDRESS_END.search(address, path)

@@ -163,8 +163,10 @@ that names only that link's site or leaves out its `https://`. A web address
 counts whole, with its path, so a source's site with another page does not
 come from the source. Letters are compared regardless of case and width, in
 paths too, but an accent or other mark is part of a letter, so a name that
-gains or loses one is another name. The check reads
-the text as stated and as it is written, after markup spelled in character
+gains or loses one is another name; a mark that follows no letter belongs
+to no name and is read as nothing. A link inside a source's address, such as
+a redirect's target, also comes from that source. The check reads the text
+as stated and as it is written, after markup spelled in character
 references is read. An address spelled out in words, such as "example dot
 com", is not found. Two sentences run together without a space, such as
 "end.next", read as an address and leave that rewrite to the owner unless a
