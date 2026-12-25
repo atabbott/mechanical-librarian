@@ -357,6 +357,11 @@ const LibraryWorkRow = ({
   const flagsId = work.valueFlags.length ? `value-flags-${work.id}` : undefined
   const preparation = work.preparation
   const preparationId = preparation ? `preparation-${work.id}` : undefined
+  // A screen reader hears the row's written name in place of its text, so
+  // each line the row shows is in the name, in the order shown, or described.
+  // The link stays out of the name, which would then match the link button's.
+  const origin = `${work.libraryDisplayName ?? work.library} · ${mediaKindLabels[work.mediaKind]}`
+  const linkId = work.link ? `row-link-${work.id}` : undefined
   const row = (
     <>
       <BookMark title={work.title} cover={work.cover} />
@@ -381,7 +386,7 @@ const LibraryWorkRow = ({
           </StatusPill>
           {pinned ? <StatusPill>{pinned}</StatusPill> : null}
           {work.link ? (
-            <StatusPill tone={linkTone(work.link.state)}>
+            <StatusPill id={linkId} tone={linkTone(work.link.state)}>
               {rowLinkPhrase(work.link.state, work.link.provider)}
             </StatusPill>
           ) : null}
@@ -433,9 +438,9 @@ const LibraryWorkRow = ({
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
             aria-disabled={retained || undefined}
-            aria-label={`${work.title}. ${authorLine(work)}. ${status}${pinned ? `. ${pinned}` : ''}`}
+            aria-label={`${work.title}. ${authorLine(work)}. ${origin}. ${status}${pinned ? `. ${pinned}` : ''}`}
             aria-describedby={
-              [preparationId, summaryId, flagsId].filter(Boolean).join(' ') || undefined
+              [preparationId, summaryId, flagsId, linkId].filter(Boolean).join(' ') || undefined
             }
             onClick={() => void select(work)}
             onPointerEnter={() => workIntent(work)}

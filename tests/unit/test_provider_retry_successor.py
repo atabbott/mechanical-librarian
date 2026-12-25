@@ -1085,6 +1085,49 @@ def test_validated_final_retry_after_is_carried_by_shared_failure(
     )
 
 
+@pytest.mark.parametrize(
+    "status,category,expected",
+    (
+        (ProviderStatus.UNAVAILABLE, "http_503", ("transient", 86_400)),
+        (ProviderStatus.UNAVAILABLE, "http_429", ("transient", None)),
+        (ProviderStatus.INCOMPLETE, "http_503", ("transient", None)),
+        (ProviderStatus.RATE_LIMITED, "http_503", ("rate_limited", None)),
+    ),
+    ids=("503_transient", "429_not_transient", "503_not_incomplete", "503_not_429"),
+)
+def test_final_delay_rides_only_on_the_shared_failure_of_its_kind(
+    retry: _Retry,
+    status: ProviderStatus,
+    category: str,
+    expected: tuple[str, int | None],
+) -> None:
+    record = ProviderAttemptRecord("catalogue", 1, category, 86_400.0, 0.1, "terminal")
+    provider = _Provider(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, status),),
+            authority="open_library",
+        ),
+        (record,),
+    )
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        )
+    )
+    with pytest.raises(ProviderRetrySharedFailure) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert expected == (raised.value.failure, raised.value.retry_after)
+
+
 def test_retry_observation_uses_the_same_exact_burst_rule_as_initial_report(
     retry: _Retry,
 ) -> None:
@@ -2559,6 +2602,127 @@ def test_actual_successor_runner_retains_one_accounted_settlement(
     else:
         assert retry.repository.current_id == retry.report.report_id
         assert evidence == []
+    store.close()
+
+
+@pytest.mark.parametrize("held", ("draining", "discovering"))
+def test_held_successor_holds_the_member_for_a_later_attempt(
+    retry: _Retry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+) -> None:
+    """A successor that cannot run yet is held, never failed (#2301).
+
+    Claims stop before it runs, or the scan it joined is still discovered.
+    """
+    from mechanical_librarian.adapters.persistence.provider_recovery import (
+        SQLiteProviderRecoveryStore,
+    )
+    from mechanical_librarian.application.provider_recovery_activation import (
+        ProviderRecoveryActivation,
+    )
+    from mechanical_librarian.application.provider_recovery_runner import (
+        ScopedProviderRecoveryRunner,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPipelineDraining,
+        ReviewSuccessorAwaitingDiscovery,
+    )
+
+    observation = replace(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.NO_MATCH),),
+            authority="open_library",
+        ),
+        request_accounting=ProviderRequestAccounting(1, 1),
+    )
+    provider = _Provider(observation)
+    evidence: list[RecoveryAttemptEvidence] = []
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        ),
+        operational_evidence=evidence.append,
+    )
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    store.observe_failure(
+        connection="catalogue",
+        adapter="open_library",
+        scope="ebooks",
+        generation=2,
+        failure="transient",
+        now=0,
+        retry_after=1,
+    )
+    job = ProviderRecoveryJob(
+        "catalogue",
+        "open_library",
+        "ebooks",
+        2,
+        "member",
+        "primary",
+        "ebooks",
+        "item",
+        "file",
+        retry.report.report_id,
+        None,
+        retry.report.report_id,
+        None,
+        None,
+        "report_only",
+        json.dumps([retry.failed.identity]),
+    )
+    store.enqueue_jobs((job,), enqueued_at=0)
+
+    class HeldPipeline:
+        def run_recovery_successor(self, *_args: object) -> bool:
+            if held == "draining":
+                raise ReviewPipelineDraining()
+            raise ReviewSuccessorAwaitingDiscovery()
+
+    activation = ProviderRecoveryActivation(
+        configuration=cast(Any, None),
+        repository_factory=lambda: cast(Any, retry.repository),
+        observers=cast(Any, None),
+        provider_resolver=cast(Any, None),
+        pipeline=lambda: cast(Any, HeldPipeline()),
+        enqueue=cast(Any, None),
+        clock=lambda: 1,
+    )
+    monkeypatch.setattr(activation, "_admit", lambda _: (True, None))
+
+    def generate(_pipeline, _health, _job, _heartbeat, capture):
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+        capture(evidence[-1])
+        return retry.repository.current_id
+
+    monkeypatch.setattr(activation, "_generate_successor", generate)
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=2,
+        retry=activation.retry_member,
+        classify_failure=_classify_provider_recovery_failure,
+    )
+
+    assert runner.run_one(now=1, token="owner").state == "target_held"
+    assert store._connection.execute(
+        "SELECT state,attempt FROM provider_recovery_jobs"
+    ).fetchall() == [("queued", 0)]
+    assert store._connection.execute(
+        "SELECT COUNT(*) FROM provider_recovery_events WHERE job_attempt IS NOT NULL"
+    ).fetchone() == (0,)
+    (health,) = store.snapshot()
+    assert (health.state, health.attempt) == ("waiting", 1)
     store.close()
 
 

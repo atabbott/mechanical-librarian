@@ -266,12 +266,14 @@ silently. One lookup never blocks unrelated local evidence or another lookup.
 When Automatic chooses nothing for a field, it records the first reason that
 applies. The reasons are missing evidence, a value for another work, an
 unproved link to this work, no evidence for this edition, an unusable current
-value and an unreadable source. For ISBN the order is unreadable or incomplete
-evidence, conflicting ISBNs, a weak link to the recording, an unreadable
-source, then no ISBN. Library and Evidence show this recorded reason without
-working it out again. When no specific reason was recorded, Library and
-Evidence say so. That never means evidence is missing or the sources conflict.
-A current suspension is said first, in its own sentence.
+value, a current value no source confirms and an unreadable source. For ISBN
+the order is unreadable or incomplete evidence, conflicting ISBNs, a weak link
+to the recording, an unreadable source, then no ISBN. Library and Evidence
+show this recorded reason without working it out again. Where the sources
+disagree, neither shows a reason: the field's note in Library says so
+instead. Otherwise, when no specific reason was recorded, they say so. That
+never means evidence is missing or the sources conflict. A current suspension
+is said first, in its own sentence.
 
 ## Title
 

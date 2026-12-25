@@ -4,8 +4,9 @@
 folder of copies and saves each result in a new owner-only folder: the
 [cold-start report](cold-start-report.md), the
 [work-route measurement](work-route-measurement.md), the
-[match-dropout measurement](match-dropout-measurement.md) and the
-[Hardcover series sample](hardcover-series-sample.md). It works whether the
+[match-dropout measurement](match-dropout-measurement.md), the
+[Hardcover series sample](hardcover-series-sample.md) and, when the checkout
+has its script, the partial-author replay. It works whether the
 install keeps its settings in `config.json` or saved in the app. It is a
 workbench tool, not part of the installed product.
 

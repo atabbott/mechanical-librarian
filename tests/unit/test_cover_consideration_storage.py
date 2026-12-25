@@ -28,7 +28,7 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
-from tests.support.cover_retention import retained_cover_case
+from tests.support.cover_retention import add_owner_retry_events, retained_cover_case
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRE_2038_SCHEMA,
@@ -378,16 +378,39 @@ def test_publication_report_mismatch_rolls_back(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "corruption", ("missing_report", "report_bytes", "report_digest")
+    ("corruption", "retry"),
+    (
+        ("missing_report", True),
+        ("report_bytes", True),
+        ("report_digest", True),
+        # The automatic preparation alone, which asked no reviewer: its row
+        # is left out only while valid, so a broken report binding is still
+        # refused (#2320). A report's bytes are checked in Python only, so
+        # that case needs the visible retry row.
+        ("missing_report", False),
+        ("report_digest", False),
+    ),
+    ids=(
+        "missing_report",
+        "report_bytes",
+        "report_digest",
+        "missing_report_no_retry",
+        "report_digest_no_retry",
+    ),
 )
 @pytest.mark.parametrize("cached", (False, True))
 def test_selected_read_and_activity_refuse_corrupt_canonical_report(
-    tmp_path: Path, corruption: str, cached: bool
+    tmp_path: Path, corruption: str, retry: bool, cached: bool
 ) -> None:
     with (
         retained_cover_case(tmp_path) as (repository, _service, case, report),
         ExitStack() as stack,
     ):
+        # The fixture's automatic preparation asked no reviewer, so Activity
+        # shows no row for it (#2320). The owner's retry of the same
+        # comparison has one, which reads the report this test corrupts.
+        if retry:
+            add_owner_retry_events(repository._connection, 11)
         reader = repository
         if cached:
             reader = stack.enter_context(

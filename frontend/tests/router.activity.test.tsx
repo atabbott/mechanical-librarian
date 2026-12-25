@@ -2983,7 +2983,10 @@ describe('Activity route', () => {
         const { router } = renderRoute('/activity', http)
         await screen.findByRole('heading', { name: 'Activity' })
         frames.length = 0
-        await user.click(screen.getByRole('button', { name: 'Your choices' }))
+        // The filter buttons are announced as one named group (WCAG 1.3.1).
+        const filters = screen.getByRole('group', { name: 'Filter activity by type' })
+        expect(within(filters).getAllByRole('button')).toHaveLength(5)
+        await user.click(within(filters).getByRole('button', { name: 'Your choices' }))
         await waitFor(() =>
           expect(http.getActivity).toHaveBeenLastCalledWith(
             expect.objectContaining({ eventType: 'review' }),

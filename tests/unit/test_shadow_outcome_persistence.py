@@ -1261,7 +1261,12 @@ def test_activity_projects_cover_reviewer_terminal_state_without_private_payload
             "report_id"
         ]
 
-        def record(status: str, suffix: str, kind: str = "automatic_prepared") -> None:
+        def record(
+            status: str,
+            suffix: str,
+            kind: str = "automatic_prepared",
+            engine: str | None = "openrouter",
+        ) -> None:
             consideration_id = "cover_consideration_" + suffix * 64
             consideration = json.dumps(
                 {
@@ -1271,6 +1276,7 @@ def test_activity_projects_cover_reviewer_terminal_state_without_private_payload
                     "path": "/private/profile",
                     "profile": "private-profile",
                     "recommendation": "private-recommendation",
+                    "reviewer_engine": engine,
                     "reviewer_status": status,
                     "report_document_digest": repository._connection.execute(
                         "SELECT document_digest FROM metadata_reports WHERE report_id=?",
@@ -1317,6 +1323,8 @@ def test_activity_projects_cover_reviewer_terminal_state_without_private_payload
         record("completed", "a", "automatic_prepared")
         record("unavailable", "b", "automatic_prepared")
         record("failed", "c", "automatic_prepared")
+        # An automatic preparation that asked no reviewer has no row (#2320).
+        record("unavailable", "f", "automatic_prepared", engine=None)
         record("completed", "1", "owner_retry_prepared")
         record("unavailable", "2", "owner_retry_prepared")
         record("failed", "3", "owner_retry_prepared")
@@ -1351,6 +1359,9 @@ def test_activity_projects_cover_reviewer_terminal_state_without_private_payload
             for event in cover_events
             if event["origin"] == "automatic_pipeline"
         }
+        assert 3 == sum(
+            event["origin"] == "automatic_pipeline" for event in cover_events
+        )
         assert {"completed", "unavailable", "failed"} == {
             event["state"] for event in cover_events if event["origin"] == "owner_retry"
         }

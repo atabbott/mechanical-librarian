@@ -1240,7 +1240,8 @@
         "recording_admission_basis": null,
         "recording_identity_basis": null,
         "review_case_id": "review_case_fe3ff94243a4e669fe4b9faa8a10c62920cd164023d4e9d99d9edea55948b631",
-        "schema_version": "review-case-detail-v19",
+        "schema_version": "review-case-detail-v20",
+        "sidecars_set_aside": [],
         "target": {
           "authors": ["Mick Herron"],
           "connection": "primary",
