@@ -3,6 +3,7 @@
 // values. The route renders them; nothing here touches the page.
 import {
   settingsAudibleMarketplaceOrder,
+  settingsEndpointNamesHost,
   settingsEndpointValid,
   settingsIntegerValid,
   settingsOpenLibraryEmailValid,
@@ -247,6 +248,16 @@ export const validationErrors = (
       errors.push({
         fieldId: `connection.${connection.name}.endpoint`,
         message: 'Enter an Audiobookshelf endpoint of up to 2,048 characters.',
+      })
+    // An address already saved never blocks another setting, as on the server.
+    else if (
+      !settingsEndpointNamesHost(connection.endpoint) &&
+      !view.document.connections.some((saved) => saved.endpoint === connection.endpoint)
+    )
+      errors.push({
+        fieldId: `connection.${connection.name}.endpoint`,
+        message:
+          'Enter an Audiobookshelf endpoint that starts with http:// or https:// and names the server, such as http://192.168.1.10:13378.',
       })
     const fieldId = `connection.${connection.name}.key`
     const existing = view.secrets.find((item) => item.field_id === fieldId)?.configured === true

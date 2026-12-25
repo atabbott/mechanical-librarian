@@ -209,7 +209,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.continuous_field_effects",
         "CONTINUOUS_FIELD_ACTIVITY_SCHEMA",
-        "continuous-field-activity-v7",
+        "continuous-field-activity-v8",
     ),
     (
         "mechanical_librarian.domain.reviewer_access",
@@ -290,7 +290,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v89",
+        "metadata-report-v90",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
@@ -300,7 +300,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.epub_opening",
         "EPUB_OPENING_EXTRACTOR_VERSION",
-        "epub-opening-v8",
+        "epub-opening-v9",
     ),
     (
         "mechanical_librarian.domain.epub_opening",
@@ -345,7 +345,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.operations",
         "OPERATIONAL_STATUS_SCHEMA",
-        "operational-status-v4",
+        "operational-status-v5",
     ),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v10"),
     (

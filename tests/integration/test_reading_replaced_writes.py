@@ -24,16 +24,21 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.application.field_effects import GuardedApplicationError
-from mechanical_librarian.domain.field_effect import FieldEffectPlan
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_RETRY_ROUNDS,
+    FieldEffectPlan,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.integration.test_link_change_writes import (
     STAGES,
     _reach,
+    _stopped,
     _Work,
     _work,
 )
 from tests.integration.test_owner_field_record import _writes
 from tests.support.author_evidence import author_report
+from tests.support.owner_links import WORK_LINK
 from tests.support.owner_values import rewritten
 from tests.support.prepared_library import (
     PRODUCER,
@@ -115,7 +120,10 @@ def test_an_automatic_change_waits_while_a_newer_report_is_current(
                 work.service.apply(plan_id)
             assert refused.value.code == "deferred"
             assert work.effects() == waiting
+            # Activity says why it waits (#2346).
+            assert work.notes() == {"waiting_for_preparation"}
         _publish(work, work.report, newer)
+        assert work.notes() <= {None}
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1
@@ -131,9 +139,72 @@ def test_an_owner_choice_does_not_wait_on_a_newer_report(
     with _work(tmp_path, monkeypatch, kind) as work:
         newer = _newer(work.report)
         _reach(work, monkeypatch, stage, lambda: _publish(work, newer, work.report))
+        assert work.notes() <= {None}
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1
+
+
+def _retrying(work: _Work) -> object:
+    return work.repository.field_effect_activity_summary()["retry_waiting"]
+
+
+def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that stopped is not tried again while it waits this way, so
+    its row says what it waits for, not that it is tried within a day, and
+    the count of writes tried again leaves it out (#2346). A changed book
+    link still says so first, and a write that waits for the owner's Try
+    again still says that."""
+    with _work(tmp_path, monkeypatch, "automatic_authors") as work:
+        repository = work.repository
+        assert work.application.schedule() == 1
+        (plan_id,) = repository._connection.execute(
+            "SELECT plan_id FROM field_effects"
+        ).fetchone()
+        repository.transition_field_effect(
+            plan_id, "planned", "stale", work.clock(), "retry_exhausted"
+        )
+        assert _stopped(work) == ("stale", 1, {"retry_waiting"})
+        assert _retrying(work) == 1
+
+        newer = _newer(work.report)
+        _publish(work, newer, work.report)
+        assert _stopped(work) == ("stale", 1, {"waiting_for_preparation"})
+        assert _retrying(work) == 0
+
+        work.link(WORK_LINK)
+        assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
+        work.link(None)
+
+        _publish(work, work.report, newer)
+        for _ in range(FIELD_EFFECT_RETRY_ROUNDS - 1):
+            work.clock.value += 2 * 86_400
+            assert repository.revive_due_field_effect_retries(work.clock()) == 1
+            repository.transition_field_effect(
+                plan_id, "retryable", "stale", work.clock(), "retry_exhausted"
+            )
+        _publish(work, newer, work.report)
+        assert _stopped(work) == (
+            "stale",
+            FIELD_EFFECT_RETRY_ROUNDS,
+            {"retry_stopped"},
+        )
+
+
+def test_a_change_held_while_automatic_is_off_keeps_saying_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is written until the owner turns Automatic on again, whatever
+    the work waits for, so that note stays (#2346)."""
+    with _work(tmp_path, monkeypatch, "automatic_authors") as work:
+        assert work.application.schedule() == 1
+        _publish(work, _newer(work.report), work.report)
+        assert work.notes() == {"waiting_for_preparation"}
+        with work.repository._connection as connection:
+            connection.execute("UPDATE metadata_policy_state SET posture='review'")
+        assert work.notes() == {"held_back"}
 
 
 def test_admitting_the_newer_report_ends_the_wait(

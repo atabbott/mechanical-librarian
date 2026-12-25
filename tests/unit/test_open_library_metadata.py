@@ -3215,6 +3215,34 @@ def test_transient_retries_use_exact_status_retry_after_and_pacing(
     assert 1 == deadline_calls
 
 
+@pytest.mark.parametrize(
+    ("stated", "held"),
+    (("3600", 3_600), ("172800", 86_400), ("soon", None), (None, None)),
+)
+def test_a_rate_limits_named_wait_is_kept_for_recovery(
+    stated: str | None, held: int | None
+) -> None:
+    """A 429 that says when to come back is waited out by recovery, up to a
+    day, as every other source's is (#2442)."""
+    pacer = OpenLibraryPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    provider = OpenLibraryMetadataProvider(
+        "open_library",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    429, headers={} if stated is None else {"retry-after": stated}
+                )
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        sleep=lambda _: pytest.fail("429 must never retry"),
+    )
+    result = provider.observe(_isbn_lookup((_isbn(),)))
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    assert pacer.retry_after_remaining("rate_limited") == held
+
+
 @pytest.mark.parametrize("prior_failures", (0, 1))
 def test_recovers_at_every_permitted_status_retry_ordinal(
     prior_failures,

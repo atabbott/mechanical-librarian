@@ -32,7 +32,15 @@ from tests.support.decision_books import (
 from tests.support.owner_values import OwnerStore
 
 AUDIOBOOKS = (5, 34, 41, 80, 140, 418, 459, 471, 495, 496, 583, 816, 883, 1598)
-EBOOKS = (0, 3, 14, 289, 346, 455, 1202, 2654, 2670, 3176, 4035, 4737, 7316)
+EBOOKS = (
+    *(0, 3, 14, 289, 346, 455, 1202, 2654, 2670, 2881, 3176, 4035, 4737, 7316),
+    *(7633, 7945, 8809, 9031),
+)
+# Books that hold an apostrophe and decided otherwise beside the other one.
+APOSTROPHES = (
+    *(("audiobook", seed) for seed in (1, 9, 27, 29, 39, 43)),
+    *(("ebook", seed) for seed in (18, 31, 84, 89, 2881, 7945, 8809, 9031)),
+)
 BOOKS = tuple(
     pytest.param(media, seed, id=f"{media}-{seed}")
     for media, seeds in (("audiobook", AUDIOBOOKS), ("ebook", EBOOKS))
@@ -114,6 +122,14 @@ def _spaces_around(text: str) -> str:
     return f" {text}\u00a0"
 
 
+def _curly_apostrophes(text: str) -> str:
+    return text.replace("'", "\u2019")
+
+
+def _straight_apostrophes(text: str) -> str:
+    return text.replace("\u2019", "'")
+
+
 def _reversed_sources(book: Book) -> Book:
     return replace(book, sources=book.sources[::-1])
 
@@ -183,6 +199,37 @@ def test_a_harmless_difference_changes_no_decision(
     book, decided = _decided(media, seed)
 
     assert decide(change(book)).fields == decided.fields
+
+
+def _whichever_apostrophe(decided: Decided) -> dict[str, tuple[object, ...]]:
+    """What is decided, with every apostrophe straight: an empty field takes
+    the form its source states."""
+    return {
+        name: (
+            field.disposition,
+            field.destination,
+            field.reason,
+            field.writes,
+            _straight_apostrophes(json.dumps(field.value, ensure_ascii=False)),
+        )
+        for name, field in decided.fields.items()
+    }
+
+
+@pytest.mark.parametrize("change", [_curly_apostrophes, _straight_apostrophes])
+@pytest.mark.parametrize("where", [_in_library, _at_sources, _in_file])
+@pytest.mark.parametrize(("media", "seed"), APOSTROPHES)
+def test_the_other_apostrophe_changes_no_decision(
+    media: str,
+    seed: int,
+    where: Callable[[Callable[[str], str]], Callable[[Book], Book]],
+    change: Callable[[str], str],
+) -> None:
+    book, decided = _decided(media, seed)
+
+    assert _whichever_apostrophe(decide(where(change)(book))) == _whichever_apostrophe(
+        decided
+    )
 
 
 @pytest.mark.parametrize(("media", "seed"), BOOKS)

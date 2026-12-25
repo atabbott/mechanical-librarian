@@ -760,7 +760,7 @@ def test_activity_projection_bypasses_the_owner_operation_gate(
         activity_projection=cast("ContinuousGuardedApplication", ActivityProjection()),
     )
 
-    assert application.activity() == {"events": []}
+    assert application.activity() == {"events": [], "writes_failing": False}
     assert application.activity_transitions("event-1") == {"transitions": []}
 
 
@@ -2127,6 +2127,9 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
             raise preparation_error
 
     class FailingGuardedLane(ContinuousGuardedApplication):
+        # Built without its constructor; Activity reads this one field (#2711).
+        _writes_failing = False
+
         def close_admission(self):
             return None
 

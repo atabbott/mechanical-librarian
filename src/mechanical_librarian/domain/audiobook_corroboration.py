@@ -2896,9 +2896,11 @@ def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
     series_numbered = False
     series_kept = False
     if title_match in _SERIES_TITLE_PRODUCTIONS:
+        # The title as discovery searched it, which reads any width of space as
+        # one; the series grammar knows only ASCII spaces (#2746).
         stripped = band_stripped_series(
             WorkTitleTransformationFamily(title_match.removeprefix("band_")),
-            report.target.current_title or "",
+            report.target.work_title,
         )
         if stripped is None:
             return None

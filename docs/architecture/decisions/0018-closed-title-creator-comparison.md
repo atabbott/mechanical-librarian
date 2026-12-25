@@ -91,7 +91,10 @@ remainder after the closed separator carries at least one underscore. The
 transformation lineage becomes the ordered families, the derived production
 name, and the local side; a lineage naming a single family, an unenabled
 composition, a mismatched production name, or the provider side is invalid. The
-schema advances to `metadata-report-v36`. The identity floor, the veto
+schema advances to `metadata-report-v36`. (Two later productions record the
+provider side: `provider_associated_series_suffix`, and
+`provider_audiobook_unabridged` for an audiobook's iTunes listing, #2640; both
+are in ADR-0067.) The identity floor, the veto
 vocabulary, and the rule that query shaping never creates admission equivalence
 are unchanged.
 

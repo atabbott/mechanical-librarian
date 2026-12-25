@@ -300,6 +300,27 @@ def test_a_failed_removal_stays_pending_and_restart_recovery_retries_it(
     assert _removals(effects) == [(planned.plan.plan_id, "unverified", "completed", 2)]
 
 
+def test_one_cleanup_pass_counts_recovery_copies_and_kept_originals_together(
+    effects: _EffectEnvironment,
+) -> None:
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    # An owner's written cover whose recovery copy could not be removed.
+    owner = _plan(effects, "cover", "cover_" + OLD_DIGEST, NEW, "b")
+    effects.recovery.fail_remove_next = True
+    assert service.apply(owner.plan.plan_id).state == "verified"
+    # A switch that ended unverified leaves its kept original to remove.
+    switch = _automatic_plan(effects, service, work_id="book-2")
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    assert service.apply(switch.plan.plan_id).state == "stale"
+
+    assert service.run_pending_cleanups() == 2
+    assert not effects.recovery.exists(owner.plan.plan_id)
+    assert _removals(effects) == [(switch.plan.plan_id, "unverified", "completed", 1)]
+
+
 def test_an_original_another_binding_still_needs_is_not_removed(
     effects: _EffectEnvironment,
 ) -> None:

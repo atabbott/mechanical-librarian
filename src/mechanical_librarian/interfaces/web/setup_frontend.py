@@ -121,6 +121,9 @@ SETUP_CSS += (
     ".summary-row dd:last-child{flex:0 0 auto;justify-self:start}"
     ".summary-change{min-height:36px;padding:.35rem .6rem;font-size:.75rem}"
     "#setup-main h2:focus-visible{outline:3px solid var(--focus);outline-offset:3px}"
+    ".variable{padding:0;border:0;background:none;font:600 .92em ui-monospace,SFMono-Regular,Menlo,monospace;"
+    "letter-spacing:0;-webkit-user-select:auto;user-select:auto}"
+    ".mount-remedy{margin:0}"
     ".mount-line{display:grid;gap:.15rem;margin:0;padding-left:.6rem;border-left:3px solid var(--teal)}"
     ".mount-line-attention{border-left-color:var(--red)}"
     ".mount-line-attention .mount-state{color:var(--red)}"
@@ -152,7 +155,12 @@ const ledger=document.querySelector('#setup-ledger');
 const status=document.querySelector('#setup-status');
 const steps=[['claim','Create your password'],['connect','Connect Audiobookshelf'],['libraries','Choose libraries'],['mounts','Find library folders'],['providers','Choose metadata sources'],['reviewer','AI advice (optional)'],['kick_off','Start']];
 const mountState={matched:'Found',missing:'Not found',ambiguous:'Not found',unavailable:'Not found'};
-const mountRemedy={missing:'Mechanical Librarian can’t see this library’s folder. Add it to the container as a read-only volume, then check again.',ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
+// The folders that are not mounted share one remedy, said once under the
+// folder fields with the libraries it is for. The variable's name sits
+// between its two halves.
+const mountMissing=names=>[`Mechanical Librarian cannot see the ${names.length>1?'folders':'folder'} for ${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)}`:names[0]}. In compose.yaml, add ${names.length>1?'each':'it'} as a read-only volume with an `,' variable, then run this command and check again.'];
+const mountCommand='docker compose up -d';
+const mountRemedy={ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
 const mountGuide='https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts';
 const insecureTransport=()=>location.protocol!=='https:';
 let csrf=null;
@@ -767,6 +775,7 @@ const renderMounts=async()=>{
   const asked=state.libraries.filter(library=>results.get(library.name)!=='matched');
   const again=rechecked;
   rechecked=false;
+  const missing=[];
   for(const library of asked){
     const result=results.get(library.name);
     if(result){
@@ -778,17 +787,12 @@ const renderMounts=async()=>{
       label.textContent=again?'Still not found':mountState[result]||'Not found';
       lead.append(document.createTextNode(`${shown(library)}: `),label);
       line.append(lead);
-      const detail=document.createElement('span');
-      detail.className='mount-remedy';
-      detail.textContent=mountRemedy[result]||mountRemedy.missing;
-      line.append(detail);
-      if(result==='missing'){
-        const guide=document.createElement('a');
-        guide.href=mountGuide;
-        guide.rel='noreferrer';
-        guide.textContent='Media mounts in the deployment guide';
-        line.append(guide)
-      }
+      if(mountRemedy[result]){
+        const detail=document.createElement('span');
+        detail.className='mount-remedy';
+        detail.textContent=mountRemedy[result];
+        line.append(detail)
+      }else missing.push(shown(library));
       form.append(line)
     }
     const path=input(`path-${library.name}`);
@@ -796,6 +800,24 @@ const renderMounts=async()=>{
     path.value=mountDraft&&library.name in mountDraft?mountDraft[library.name]:evidence?.service_path||'';
     path.placeholder='/audiobooks';
     form.append(field(`${shown(library)} folder in Audiobookshelf`,path))
+  }
+  if(missing.length){
+    const remedy=document.createElement('p');
+    remedy.className='mount-remedy';
+    const [before,after]=mountMissing(missing);
+    // The name may wrap after an underscore and nowhere else.
+    const variable=document.createElement('code');
+    variable.className='variable';
+    for(const part of ['ML_','MOUNT_'])variable.append(part,document.createElement('wbr'));
+    const command=document.createElement('code');
+    command.className='command';
+    command.textContent=mountCommand;
+    const guide=document.createElement('a');
+    guide.href=mountGuide;
+    guide.rel='noreferrer';
+    guide.textContent='Media mounts in the deployment guide';
+    remedy.append(before,variable,after,command,guide);
+    form.append(remedy)
   }
   const check=button('Check again',true);
   form.append(check);

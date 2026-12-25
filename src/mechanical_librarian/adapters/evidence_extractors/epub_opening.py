@@ -463,6 +463,42 @@ _EBOOK_LABEL = re.compile(
     r"(?<![\w])(?:e[\s-]?book|epub|electronic|digital)(?![\w])",
     re.I,
 )
+# The words of a reproduction notice, such as "by any means, electronic,
+# mechanical, photocopying" or "electronic sharing", which name no edition
+# (#2525). A list counts only with a word other than "electronic" or
+# "digital" in it, so "electronic or digital edition" stays a label.
+_NOTICE_MEDIUM = (
+    r"electronic|digital|mechanical|photocopying|photocopy|recording|optical|magnetic"
+)
+_NOTICE_LIST = re.compile(
+    rf"(?<![\w])(?:{_NOTICE_MEDIUM})"
+    rf"(?:\s*(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+|/\s*)"
+    rf"(?:{_NOTICE_MEDIUM}|scanning|otherwise)(?![\w]))+",
+    re.I,
+)
+_NOTICE_PHRASE = re.compile(
+    r"(?<![\w])electronic\s+(?:sharing|piracy|means|retrieval|storage|systems?)(?![\w])"
+    # "Please purchase only authorized electronic editions": a request to buy
+    # them, or the plural, which names no one edition. "Authorized electronic
+    # edition ISBN …" and "The only authorized electronic edition ISBN …" stay
+    # labels.
+    r"|(?<![\w])(?:(?:purchas(?:e|ing)|buy(?:ing)?)\s+only\s+(?:an?\s+)?"
+    r"authori[sz]ed\s+electronic\s+editions?"
+    r"|only\s+authori[sz]ed\s+electronic\s+editions)(?![\w])",
+    re.I,
+)
+
+
+def _without_reproduction_notice(text: str) -> str:
+    """`text` with the words of a reproduction notice blanked (#2525)."""
+
+    def blank(match: re.Match[str]) -> str:
+        words = set(re.findall(r"[a-z]+", match.group(0).casefold())) - {"or", "and"}
+        return match.group(0) if words <= {"electronic", "digital"} else " "
+
+    return _NOTICE_LIST.sub(blank, _NOTICE_PHRASE.sub(" ", text))
+
+
 # A print form, including the Library of Congress CIP forms such as
 # "(pbk. : alk. paper)" (#2253).
 _PRINT_FORM = (
