@@ -175,8 +175,11 @@ digit, dot, hyphen or underscore decoded, as a browser reads a host. The
 check reads the text as stated and as it is written, after markup spelled in
 character references is read.
 
-The check reads addresses as browsers and common link finders do. It is not
-a proof against every disguise: an address spelled out in words, such as
+The check looks for the addresses a browser or a common link finder reads,
+and reads some text as an address that they do not. It reads a rewrite more
+widely than a source, so a doubtful one is left to the owner: a source with
+`example.com-shop.net` does not cover `example.com`. It is not a proof
+against every disguise: an address spelled out in words, such as
 "example dot com", or in signs that only resemble letters, is not found.
 Two sentences run together without a space, such as "end.next", read as an
 address and leave that rewrite to the owner unless a source has the same

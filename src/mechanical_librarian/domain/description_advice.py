@@ -226,6 +226,8 @@ _IPV4 = re.compile(
     rf"(?<![a-z0-9])(?<![0-9]\.)((?:[0-9]{{1,3}}\.){{3}}[0-9]{{1,3}}+)[{_MARKS}]*+"
     r"(?![a-z0-9]|\.(?:[0-9]|[a-z]{2}))"
 )
+# What makes them part of a longer name instead, in a source.
+_IPV4_GOES_ON = re.compile(r"\.\w")
 # What may be an IPv6 address, in brackets or not; it is checked before it
 # counts.
 _IPV6 = re.compile(r"(?<![0-9a-z:.])[0-9a-f:.]{2,45}(?![0-9a-z:])")
@@ -271,16 +273,20 @@ _UNSPACED_TOP_LEVELS = frozenset(
 )
 
 
-# A top-level domain that other text runs straight on from: another script, as
-# Korean, Japanese and Chinese are written (`example.com에서`); a hyphen or
-# underscore, where no further label follows (`example.com-the`, but not
-# `example.co-op.net`); or, where the name before it ends as an ASCII name
-# does, `example.中国的`, so a sentence there does not count.
+# A top-level domain that another script runs straight on from, as Korean,
+# Japanese and Chinese are written: `example.com에서`, or `example.中国的`
+# where the name before it ends as an ASCII name does, so a sentence there
+# does not count.
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
-    rf"|\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]{{2}}))"
-    r"|\.xn--[a-z0-9\-]*+(?=_)"
     rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})(?=\w)"
+)
+# One that a hyphen or underscore follows (`example.com-the`), unless the next
+# label may go on with a longer name (`example.co-op.net`). Read in a rewrite
+# only, since a source with a longer name does not hold the shorter one.
+_TAIL_ON = re.compile(
+    rf"\.(?!xn--)[a-z]{{2,}}+(?=[\-_][\w\-{_MARKS}]*+(?!\.+[^\W\d_]{{2}}))"
+    r"|\.xn--[a-z0-9\-]*+(?=_)"
 )
 
 
@@ -330,6 +336,8 @@ def _signs_parted(text: str) -> str:
         if not character.isascii():
             read = unicodedata.normalize("NFKC", character)
             this_style = unicodedata.decomposition(character).partition(" ")[0]
+            if this_style in {"<wide>", "<font>"}:
+                this_style = "letters"
         if read in {".", "\u3002"}:
             after_dot, style = True, ""
         elif not (read[:1].isascii() and read[:1].isalnum()):
@@ -339,12 +347,12 @@ def _signs_parted(text: str) -> str:
             if this_style and style and (style != this_style or digit > was_digit):
                 parted.append(" ")
                 after_dot = False
-            style, was_digit = this_style or "ascii", digit
+            style, was_digit = this_style or "letters", digit
         parted.append(character)
     return "".join(parted)
 
 
-def _parted(shown: str) -> str:
+def _parted(shown: str, *, as_source: bool) -> str:
     """`shown` with a space after each top-level domain that other text runs
     on from, so the address before it is read by itself too. A Latin letter
     or a mark there is part of the name instead."""
@@ -355,7 +363,8 @@ def _parted(shown: str) -> str:
             return match.group()
         return match.group() + " "
 
-    return _RUN_ON.sub(part, shown)
+    parted = _RUN_ON.sub(part, shown)
+    return parted if as_source else _TAIL_ON.sub(r"\g<0> ", parted)
 
 
 def _in_local_part(character: str) -> bool:
@@ -465,7 +474,9 @@ def _hosts(run: str) -> tuple[list[tuple[str, int, int]], bool]:
     return found, starts
 
 
-def _word_addresses(word: str, found: set[str]) -> str | None:
+def _word_addresses(
+    word: str, found: set[str], *, as_source: bool = False
+) -> str | None:
     """Add the addresses in one word to `found`, and return its web address,
     whole, if it holds one: from its first scheme or host that a path, port,
     query or fragment follows, whichever comes first, to the word's end."""
@@ -519,6 +530,8 @@ def _word_addresses(word: str, found: set[str]) -> str | None:
             whole = start if whole is None else min(whole, start)
     for match in _IPV4.finditer(word):
         if any(int(number) > 255 for number in match[1].split(".")):
+            continue
+        if as_source and _IPV4_GOES_ON.match(word, match.end()):
             continue
         found.add(match.group())
         trail = _HOST_TRAIL.match(word, match.end())
@@ -581,10 +594,12 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
         for reading in {stated, _signs_parted(stated)}
         for decoded in (False, True)
     }
-    shown_readings.update([_parted(shown) for shown in shown_readings])
+    shown_readings.update(
+        [_parted(shown, as_source=as_source) for shown in shown_readings]
+    )
     for shown in shown_readings:
         for word in _WORDS.finditer(shown):
-            address = _word_addresses(word.group(), found)
+            address = _word_addresses(word.group(), found, as_source=as_source)
             if as_source and address is not None:
                 found.update(_source_forms(address))
         for opening in _LINK_OPENINGS:
