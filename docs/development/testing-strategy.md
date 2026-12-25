@@ -143,8 +143,8 @@ the run invalidates it. It checks a snapshot of trusted source; it is not a
 sandbox for untrusted code. Nor is it exact hosted parity: architecture, SQLite
 build and resources differ.
 
-`run_test_tier.py` has no per-test deadline unless the `fast` or `browser` tier
-is given `--test-timeout-seconds`. On expiry it writes one
+`run_test_tier.py` has no per-test deadline unless the `fast`, `browser` or
+`other-engines` tier is given `--test-timeout-seconds`. On expiry it writes one
 `test-tier-timeout-v1` record naming the tier to standard error and exits
 nonzero, even if the test catches `BaseException`. It is a deadlock backstop,
 not a performance measurement.

@@ -1181,15 +1181,10 @@ brackets are GitHub issues.
   written. An automatic write you answer over in that moment is dropped too,
   so Activity no longer counts it as retrying (#2663, #2664).
 - A language that Audiobookshelf holds as a code or another spelling, such as
-  "eng", "en-GB", "english" or "EN", is now rewritten as Automatic decides it,
-  for example "English", on ebooks and audiobooks. Before, the write step saw
-  the two as the same language and settled the decision as needing no change,
-  so Audiobookshelf kept the old spelling. This is what the policy says
-  ("respelled automatically, as a fill is") and what a respelling you accept
-  already did. On an audiobook, a regional spelling such as "en-GB" is not
-  rewritten automatically: Automatic offers no decision for it, so it still
-  waits for yours. A language already spelled exactly as decided is still not
-  written (#2714).
+  "eng", "english" or "EN", is now rewritten as Automatic decides it, for
+  example "English", on ebooks and audiobooks, as the policy says. "en-GB" is
+  rewritten on ebooks; on an audiobook a regional spelling still waits for
+  you. A language already spelled exactly as decided is not written (#2714).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
@@ -2105,15 +2100,12 @@ brackets are GitHub issues.
   reached again. It is read back once Audiobookshelf answers, recorded as
   written when it landed, and never sent again, so you are not asked the same
   question about a value Audiobookshelf already holds (#2566).
-- Writes that keep failing are now reported. When the write worker's passes
-  have failed for 30 minutes with nothing written, on a fault that is not an
-  Audiobookshelf outage, such as a full or failing disk or a database another
-  process keeps locked, Activity says "Writes are failing" and `/health/owner`
-  answers `503 needs_owner`, so a monitor alerts you. Nothing is lost: the
-  worker tries again every few seconds and writes the waiting changes once the
-  fault clears. Its first successful pass ends the report, and so does a write
-  that lands. A restart also clears the report, so if the fault is still there
-  you are alerted again after another 30 minutes (#2711).
+- Writes that keep failing are now reported. After 30 minutes of failed write
+  passes with nothing written, on a fault that is not an Audiobookshelf outage,
+  such as a full disk or a locked database, Activity says "Writes are failing"
+  and `/health/owner` answers `503 needs_owner`. Nothing is lost: the worker
+  keeps trying, and a pass that completes or a write that lands ends the report.
+  After a restart, a fault still there is reported again in 30 minutes (#2711).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count
