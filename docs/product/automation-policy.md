@@ -40,10 +40,12 @@ chosen, and one of these settings:
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
-  `policy_ignored`, with no Attention row and no automatic decision. Your choice
-  there that is not yet written is still written while Audiobookshelf holds
-  the value you saw. A title, subtitle or series choice waits while another
-  of the three is asked again.
+  `policy_ignored`, with no Attention row and no automatic decision. Your
+  accepted or typed choice there, not yet written, is still written while
+  Audiobookshelf holds the value you saw, except a chosen cover or a
+  description you wrote yourself. A title, subtitle or series choice waits
+  while another of the three, still offered, has an unwritten choice. The
+  title is decided as if Subtitle or Series were on Ask me.
   When you set the field to Ask me or Automatic and activate the policy, a
   finished work is prepared again from the evidence already kept, so the
   field is then asked or decided.
@@ -412,7 +414,8 @@ An empty subtitle from one source, which nothing in the file confirms, does
 not ask, even when it repeats the title or restates the series.
 
 A confirmed title and subtitle split needs `title_layout` and `subtitle` both
-Automatic, each with a current decision and write permission. One request
+Automatic, each with a current decision and write permission. Other
+subtitles follow `subtitle` alone. One request
 writes the pair, and both read-backs must match. A partial or uncertain result
 is read back and settled like any interrupted write.
 
