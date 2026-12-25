@@ -2220,11 +2220,15 @@ def test_a_paused_services_check_at_the_limit_is_refused_without_taking_it() -> 
     with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
         operations.dispatch_cover_observation()
     assert [call[:2] for call in calls] == [("close", "anthropic")]
-    assert operations.paused_services()[0]["next_check_at"] == 4_600
+    # No failed cover is due before the next UTC midnight, so that is the
+    # earliest the check can go out, and the pause says so; negative control
+    # below: with the limit lifted it says the check's own time again.
+    assert operations.paused_services()[0]["next_check_at"] == 86_400
     assert [value["task"] for value in operations.daily_limits()] == [
         "cover_observation"
     ]
     store._connection.execute("DELETE FROM reviewer_task_requests")
+    assert operations.paused_services()[0]["next_check_at"] == 4_600
     assert _ask(operations) == "{}"
     assert operations.paused_services() == ()
 

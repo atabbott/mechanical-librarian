@@ -524,8 +524,8 @@ accepted but has no effect.
    description and the **Description adviser**'s text. History records advice,
    selection and application. Stale advice stays visible but cannot be
    selected. Failed work needs an explicit retry and never spends again on its
-   own; only a description left out at its daily limit is asked again by
-   itself.
+   own; only a description left out while its service was paused or at its
+   daily limit is asked again by itself.
 
 Field limits and request contents are in
 [description advice](../reference/configuration.md#description-advice).

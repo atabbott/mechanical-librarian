@@ -1587,12 +1587,26 @@ class ReviewerAccessOperations:
                 ),
             )
         )
+        # While the cover limit refused a question today no failed cover is
+        # due, so the check goes out at the next UTC midnight at the
+        # earliest (#2773).
+        now = int(self._clock())
+        capped = checked and any(
+            value.task == "cover_observation"
+            for value in cast(
+                "tuple[ReviewerDailyLimit, ...]",
+                self._serialized(lambda: self._repository.limits_reached(now)),
+            )
+        )
+        earliest = (now // 86_400 + 1) * 86_400 if capped else 0
         return tuple(
             {
                 "service": hold.engine,
                 "reason": hold.reason,
                 "next_check_at": (
-                    hold.next_check_at if hold.engine == covers and checked else None
+                    max(hold.next_check_at, earliest)
+                    if hold.engine == covers and checked
+                    else None
                 ),
             }
             for hold in holds
