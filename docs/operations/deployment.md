@@ -476,8 +476,11 @@ are for file mode. Catalogue, report and batch tools are not installed; they are
 contributor tools described in the
 [contributor workbench](../development/contributor-workbench.md).
 
-The image carries the licence text of every third-party component in it, in
-`/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`. Beside it,
+The image carries the licence notices of every third-party component in it, in
+`/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`. That file holds
+each licence text, except for a Debian package of the base image, whose entry
+names the package's own copyright file, `/usr/share/doc/<package>/copyright`,
+which is in the image too. Beside it,
 `third-party-inventory.json` lists each component's name, version and
 licence, and where its text came from. Both are written when the image is
 built. To read the notices:

@@ -191,7 +191,8 @@ The `notices` stage of the `Dockerfile`, on the final stage's base image, runs
 `scripts/write_third_party_notices.py` (standard library only) and writes two
 files to `/opt/mechanical-librarian/licenses/`, as ADR-0116 decision 7
 requires. `THIRD-PARTY-NOTICES.txt` holds every component's licence text,
-each distinct text once. `third-party-inventory.json` lists each component
+each distinct text once, except a Debian package's, whose entry names the
+package's `/usr/share/doc/<package>/copyright` file in the image. `third-party-inventory.json` lists each component
 with its licence, text source and whether it is in the image. The same inputs
 give the same bytes. The sections, in order:
 
