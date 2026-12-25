@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from mechanical_librarian.domain.metadata_report import (
+    MAX_SCALAR_CHARACTERS,
     TargetDestination,
     TargetField,
     TargetFieldState,
@@ -147,6 +148,7 @@ def test_a_dash_title_without_exactly_one_author_side_does_not_flag(
     "title",
     (
         "THE EXAMPLE STORY",
+        "MY EXAMPLE",
         "EXAMPLE STORY: A NOVEL",
         "ПРИМЕРНАЯ ИСТОРИЯ",
         "ΤΟ ΠΑΡΑΔΕΙΓΜΑ ΒΙΒΛΙΟ",
@@ -230,6 +232,13 @@ def test_a_contributor_with_a_credit_label_flags(member: str) -> None:
 @pytest.mark.parametrize("member", ("Byron Read", "Example Narrator", "Reader Example"))
 def test_a_name_that_holds_a_role_word_does_not_flag(member: str) -> None:
     assert value_flags(_fields("Example Story", (member,), (member,)), ()) == ()
+
+
+def test_a_value_too_long_to_compare_once_normalized_gives_no_flag() -> None:
+    # Normalizing writes this letter as two characters, so a value the target
+    # admits can pass the comparison bound. It names no author and no role.
+    value = "\u0958" * MAX_SCALAR_CHARACTERS
+    assert value_flags(_fields(value, (value,), (value,)), ()) == ()
 
 
 def test_a_credit_label_is_what_the_shared_credit_grammar_reads() -> None:
@@ -343,6 +352,7 @@ def test_source_titles_are_every_candidate_title_claim_normalized() -> None:
                 {"claims": [{"kind": "title", "value": "Second Title"}]},
             ]
         },
+        {"candidates": [None, {"claims": [None]}]},
         {"candidates": []},
         {"status": "no_match"},
     ]

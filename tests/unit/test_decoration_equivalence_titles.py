@@ -112,6 +112,11 @@ def test_holding_the_decorated_form_tidies_it_to_the_plain_form(
     assert 1 == len(result.alternatives)
     assert result.selected_alternative_id == result.alternatives[0].alternative_id
     assert _PLAIN == result.alternatives[0].value.value
+    # A tidied title still moves with the fields it is linked to.
+    assert (
+        TargetDestination.SUBTITLE,
+        TargetDestination.SERIES,
+    ) == result.dependencies
 
 
 def test_parenthesized_series_tidy_requires_preserved_series_evidence() -> None:
