@@ -50,6 +50,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     creator_list_reordered,
     description_alternative_immaterial,
     genre_alternative_immaterial,
+    one_text_form,
     plain_audiobook_synopsis,
     recognized_synopsis_placeholder,
     title_article_key,
@@ -121,6 +122,7 @@ from mechanical_librarian.domain.metadata_report import (
     recording_corroboration,
     recording_variant_conflict,
     report_work_identity_context,
+    searched_name,
     target_work_identity_context,
     work_discovery_lane_payloads,
 )
@@ -1231,6 +1233,11 @@ def _apply_policy_destination(
     )
 
 
+def _stored_as(stored: object, value: str) -> bool:
+    """Whether the library holds exactly this text, letter case included."""
+    return type(stored) is str and one_text_form(stored) == one_text_form(value)
+
+
 def canonical_target_fields(
     fields: tuple[TargetField, ...],
 ) -> dict[TargetDestination, TargetField]:
@@ -1506,9 +1513,12 @@ _STRAIGHT_QUOTES = str.maketrans(
 
 
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
-    """Each NFD base character with the combining marks that follow it."""
+    """Each NFD base character with the combining marks that follow it.
+
+    Blank space reads as single spaces, so it never hides a dropped mark (#2670).
+    """
     clusters: list[tuple[str, list[str]]] = []
-    for character in unicodedata.normalize("NFD", text):
+    for character in unicodedata.normalize("NFD", " ".join(text.split())):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
             clusters.append((lower if len(lower) == 1 else character, []))
@@ -2989,7 +2999,7 @@ def _provider_consensus_title_election(
     if len(local_titles) != 1:
         return result
     local_title = next(iter(local_titles))
-    if target.value != local_title:
+    if not _stored_as(target.value, local_title):
         return result
     matches = work_title_election_matches(local_title, ())
     if len(matches) != 1:
@@ -3102,8 +3112,8 @@ def _decoration_equivalence_election(
     )
     if len(preserving) != 1:
         return result, {}
-    if target.value != preserving[0].value.value:
-        # Preservation folds case and whitespace; the class does not. A current
+    if not _stored_as(target.value, cast(str, preserving[0].value.value)):
+        # Preservation folds letter case; the class does not. A current
         # value that is not literally a class member is neither kept as
         # equivalent nor tidied, since the write would recase the owner's title.
         return result, {}
@@ -3233,7 +3243,9 @@ def _provider_consensus_contributor_display_election(
         return result
     local_claims = local_displays[0]
     local_value = tuple(cast("str", claim.canonical) for claim in local_claims)
-    if target.value != local_value:
+    if len(target.value) != len(local_value) or not all(
+        map(_stored_as, target.value, local_value)
+    ):
         return result
     provider_displays = _provider_contributor_displays(
         report, destination, observations
@@ -3336,7 +3348,7 @@ def _plausible_narrator_candidates(
         if recording_variant_conflict(
             candidate,
             report.local_claims,
-            report.target.current_title or "",
+            report.target.work_title,
             report.library_languages,
             _echoed_languages(report),
         )
@@ -3362,13 +3374,18 @@ def _plausible_narrator_candidates(
 def narrator_candidate_set_agrees(
     report: MetadataReport, evidence_references: tuple[str, ...]
 ) -> bool:
-    """Recompute complete cast agreement over every plausible retained product."""
-    plausible = tuple(
-        candidate
+    """Recompute complete cast agreement over every plausible retained product.
+
+    One product a source answers through two connections is one product (#2697).
+    """
+    products = tuple(
+        (provider.authority, candidate)
         for provider in field_evidence_providers(report)
         for candidate in _plausible_narrator_candidates(report, provider)
     )
-    if len(plausible) < 2 or not all(
+    plausible = tuple(candidate for _authority, candidate in products)
+    distinct = {(authority, candidate.identity) for authority, candidate in products}
+    if len(distinct) < 2 or not all(
         provider_candidate_supports_complete_narrators(candidate, evidence_references)
         for candidate in plausible
     ):
@@ -3586,7 +3603,7 @@ def _subtitle_component_is_preserved(
     if component is None:
         return False
     target = targets[TargetDestination.SUBTITLE]
-    if target.state is TargetFieldState.VALUE and target.value == component:
+    if target.state is TargetFieldState.VALUE and _stored_as(target.value, component):
         return True
     alternatives = _alternatives(
         TargetDestination.SUBTITLE,
@@ -3867,7 +3884,7 @@ def _provider_list_observations(
                     recording_variant_conflict(
                         candidate,
                         report.local_claims,
-                        report.target.current_title or "",
+                        report.target.work_title,
                         report.library_languages,
                         _echoed_languages(report),
                     )
@@ -4642,9 +4659,7 @@ def _target_stored_authors(report: MetadataReport) -> tuple[str, ...]:
         if field.destination is TargetDestination.AUTHORS:
             if field.state is TargetFieldState.VALUE and type(field.value) is tuple:
                 return tuple(
-                    comparison_author(value)
-                    for value in field.value
-                    if type(value) is str
+                    searched_name(value) for value in field.value if type(value) is str
                 )
             return ()
     return ()
@@ -4666,13 +4681,13 @@ def _level_work_claims(candidate: ProviderCandidate, kind: ClaimKind) -> list[st
 class LevelIdentityInputs:
     """The target and record a wider level compares (#1355, S5).
 
-    The target is the report's stored title and AUTHORS, never a query
-    spelling. The record is its single valid work title (``None`` unless it
-    states exactly one) and its valid work author creators in raw order,
-    each once; on an audiobook, a translator its source listed among the
-    authors is one of them, as listed (#1878). The level seam reads exactly
-    these, so an offline replay reads the same inputs through this one
-    function.
+    The target is the report's stored title and AUTHORS in one Unicode form
+    and spacing (#2670), never a query spelling. The record is its single
+    valid work title (``None`` unless it states exactly one) and its valid
+    work author creators in raw order, each once; on an audiobook, a
+    translator its source listed among the authors is one of them, as listed
+    (#1878). The level seam reads exactly these, so an offline replay reads
+    the same inputs through this one function.
     """
 
     target_title: str | None
@@ -4698,7 +4713,7 @@ def level_identity_inputs(
     listed = listed_credit_authors(candidate) if report.audio is not None else ()
     link = report.owner_link
     target_title, target_authors = (
-        (report.target.current_title, _target_stored_authors(report))
+        (report.target.work_title or None, _target_stored_authors(report))
         if link is None or not link.stands
         else (None, ())
         if link.anchor is None
@@ -5151,7 +5166,7 @@ def provider_candidate_represents_target_recording(
         and recording_variant_conflict(
             candidate,
             report.local_claims,
-            report.target.current_title or "",
+            report.target.work_title,
             report.library_languages,
             _echoed_languages(report),
         )
@@ -5254,9 +5269,9 @@ def provider_candidate_represents_target_series_work(
             and all(family == lane.matched_family for family in families)
             and provider_candidate_series_identity_matches(
                 source,
-                title.value,
+                report.target.work_title,
                 tuple(
-                    comparison_author(value)
+                    searched_name(value)
                     for value in cast("tuple[str, ...]", authors.value)
                 ),
             )
@@ -6602,7 +6617,9 @@ def _alternatives(
             # spelling preserves a current value; another spelling of the
             # same class is a respelling, decided like a fill (#1496).
             proposal_value = ProposalValue(ProposalValueKind.TEXT, name)
-            preserves = target.state is TargetFieldState.VALUE and target.value == name
+            preserves = target.state is TargetFieldState.VALUE and _stored_as(
+                target.value, name
+            )
         elif (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str
@@ -6611,7 +6628,9 @@ def _alternatives(
             # A class with no display name states its tag in canonical case,
             # whichever case the evidence used (#2251).
             proposal_value = ProposalValue(ProposalValueKind.TEXT, tag)
-            preserves = target.state is TargetFieldState.VALUE and target.value == tag
+            preserves = target.state is TargetFieldState.VALUE and _stored_as(
+                target.value, tag
+            )
         else:
             preserves = target.state is TargetFieldState.VALUE and _matches(
                 destination, target.value, proposal_value
@@ -7001,6 +7020,8 @@ def title_strip_series_label(
     """
     if type(current) is not str or type(desired) is not str:
         return None
+    # Read with single spaces, so the separators are found as spelled (#2670).
+    current = " ".join(current.split())
     wanted = _part_key(desired, title_identity_key)
     if not wanted:
         return None

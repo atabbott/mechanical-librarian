@@ -68,3 +68,23 @@ the installed `review-serve` console, interrupts and restarts automatic
 discovery, authenticates to its final exact progress projection, distinguishes
 transient recovery from credential correction, stays below the bounded memory
 ceiling, and writes no target or media file.
+
+## Amendment: works keep the order they were found in (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Claims prefer a different library, age backlog work, and reserve
+every fourth claim for recently changed work". Only the first part still
+holds. The limit of two actions at once is unchanged.
+
+Today a queued scan is claimed before any work. Then the next library by name
+after the last one served is taken, among those with work ready to claim,
+going back to the first at the end. Within that library the ready work with
+the lowest position is claimed. A scan gives a work its position when it
+queues it, and the work keeps it from stage to stage. Neither the time a work
+has waited nor a recent change moves it forward.
+
+This has been so since #840 (2026-08-23). The record changes because issue
+#826 found that ordering by the time of the last stage held back the first
+finished works until most of a library had been read. No owner decision was
+found on record before 2026-12-24.

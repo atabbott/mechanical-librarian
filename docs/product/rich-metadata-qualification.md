@@ -16,8 +16,8 @@ Each of the three current records holds one `authority` object:
 | Record | Media | What it holds |
 | --- | --- | --- |
 | [Ebook core fields (F19a)](../reference/f19a-qualification-current.json) | Ebook | Permitted operations for title, contributors, date, language and publisher |
-| [Ebook rich metadata (F20)](../reference/f20-rich-metadata-qualification-current.json) | Ebook | The rich-metadata options it permits, and a qualification result for every rich-metadata option |
-| [Audiobook (F46)](../reference/f46-audiobook-qualification-current.json) | Audiobook | Named audiobook operations, each written as `category:option:audiobook_<field>_<operation>` (for example `genres:add:audiobook_genres_fill`), and the title/subtitle pair. Every other audiobook operation is your choice |
+| [Ebook rich metadata (F20)](../reference/f20-rich-metadata-qualification-current.json) | Ebook | The rich-metadata options it permits, and a qualification result for each option in [the table below](#ebook-rich-metadata-results) |
+| [Audiobook (F46)](../reference/f46-audiobook-qualification-current.json) | Audiobook | Named audiobook operations, each written as `category:option:audiobook_<field>_<operation>` (for example `genres:add:audiobook_genres_fill`), and the title/subtitle pair. Every other audiobook operation is your choice. The record also still lists one retired operation, `cover_order:replace_if_strictly_better:audiobook_cover_replace`, which is never automatic |
 
 Each `authority` object holds the family, the media and the permitted
 operations. The F20 object also holds the rich-metadata results, and the F46
@@ -29,9 +29,12 @@ that compares it with the digest in the code.
 
 Mechanical Librarian rejects a stored decision that carries any digest other
 than the current one. Automatic decisions are rebuilt by preparation, so
-upgrading across a change to a record's digest needs a regeneration, which
-the container runs when it starts
-([upgrades](../operations/upgrades.md#upgrading)).
+upgrading across a change to a record's digest needs a regeneration. The
+container runs one when it starts if the release also has a new derived-state
+version ([upgrades](../operations/upgrades.md#upgrading)). A changed digest
+alone starts one only when the server refuses the database for it ([working
+data the server
+refuses](../operations/upgrades.md#working-data-the-server-refuses)).
 
 ### Ebook rich-metadata results
 

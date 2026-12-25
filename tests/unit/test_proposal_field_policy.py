@@ -50,10 +50,12 @@ from mechanical_librarian.domain.offer_without_asking import offer_rule
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
+    ProposalResult,
     ProposalScope,
     ProposalSet,
     ProposalValueError,
     evaluate_report,
+    ordinary_provider_description_source_is_safe,
 )
 from tests.support.audiobook_providers import payload
 from tests.support.audiobook_reports import (
@@ -816,13 +818,20 @@ def test_series_preservation_normalizes_names_but_not_sequences() -> None:
     assert ProposalOutcome.KEEP == result.outcome
 
 
-def test_series_preservation_uses_closed_display_equivalence() -> None:
+@pytest.mark.parametrize(
+    ("stated", "current"),
+    (("The Reading Order Trilogy", "Reading Order"), ("The Saga", "Saga")),
+    ids=("article_and_decoration", "one_word_name"),
+)
+def test_series_preservation_uses_closed_display_equivalence(
+    stated: str, current: str
+) -> None:
     claims = (
         _claim(
             "catalogue",
             "edition-1",
             ClaimKind.SERIES,
-            "The Reading Order Trilogy",
+            stated,
             scope=ClaimScope.WORK,
         ),
         _claim(
@@ -841,7 +850,7 @@ def test_series_preservation_uses_closed_display_equivalence() -> None:
                     series=TargetField(
                         TargetDestination.SERIES,
                         TargetFieldState.VALUE,
-                        (TargetSeries("Reading Order", "2"),),
+                        (TargetSeries(current, "2"),),
                     ),
                 ),
                 providers=(_provider("catalogue", "edition-1", claims),),
@@ -914,6 +923,52 @@ def test_series_election_collapses_only_closed_display_variants() -> None:
 
     assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
     assert 1 == len(result.alternatives)
+
+
+def test_series_election_takes_the_bundle_that_also_states_the_position() -> None:
+    """One source names the series, the other names it and places the book: the
+    fuller bundle is elected, and it still depends on the title."""
+    providers = tuple(
+        _provider(
+            name,
+            "edition-1",
+            tuple(
+                _claim(
+                    name, "edition-1", kind, value, scope=ClaimScope.WORK, order=order
+                )
+                for order, (kind, value) in enumerate(stated)
+            ),
+        )
+        for name, stated in (
+            (
+                "catalogue",
+                (
+                    (ClaimKind.SERIES, "Reading Order"),
+                    (ClaimKind.SERIES_SEQUENCE, "2"),
+                ),
+            ),
+            ("search", ((ClaimKind.SERIES, "Reading Order"),)),
+        )
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    series=TargetField(
+                        TargetDestination.SERIES, TargetFieldState.MISSING
+                    )
+                ),
+                providers=providers,
+            )
+        ),
+        TargetDestination.SERIES,
+    )
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert [(TargetSeries("Reading Order", "2"),)] == [
+        value.value.value for value in result.alternatives
+    ]
+    assert (TargetDestination.TITLE,) == result.dependencies
 
 
 def test_series_election_does_not_fuzzily_collapse_substantive_names() -> None:
@@ -1296,6 +1351,61 @@ def test_verified_incumbent_and_alternative_require_owner_cover_choice() -> None
     assert 2 == len(result.alternatives)
 
 
+def _cover_report(
+    state: TargetFieldState, source: CoverSourceKind, evidence: str
+) -> tuple[ProposalResult, CoverArtifact]:
+    """The cover result of one retrieved cover beside a target cover state."""
+    artifact = CoverArtifact.create(b"cover", b"preview", "image/png", 10, 20)
+    report = _report(
+        fields=_fields(
+            "Current title",
+            cover=TargetField(
+                TargetDestination.COVER,
+                state,
+                artifact.artifact_id if state is TargetFieldState.VALUE else None,
+            ),
+        ),
+        covers=(
+            CoverSource(
+                cover_source_id(source, evidence),
+                source,
+                CoverSourceState.RETRIEVED,
+                artifact,
+            ),
+        ),
+    )
+    return _result(evaluate_report(report), TargetDestination.COVER), artifact
+
+
+def test_a_verified_current_cover_with_no_other_cover_is_kept() -> None:
+    result, artifact = _cover_report(
+        TargetFieldState.VALUE, CoverSourceKind.ABS, "current"
+    )
+    assert (ProposalOutcome.KEEP, ("current_cover_verified",)) == (
+        result.outcome,
+        result.reasons,
+    )
+    (kept,) = result.alternatives
+    assert (artifact.artifact_id, ProposalAssessment.PRESERVES_TARGET) == (
+        kept.value.value,
+        kept.assessment,
+    )
+    assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    (TargetFieldState.MALFORMED, TargetFieldState.UNLOADED),
+    ids=("malformed", "unloaded"),
+)
+def test_an_unusable_target_cover_is_ineligible(state: TargetFieldState) -> None:
+    result, _ = _cover_report(state, CoverSourceKind.EPUB, "embedded")
+    assert (ProposalOutcome.INELIGIBLE, ("target_state_unusable",)) == (
+        result.outcome,
+        result.reasons,
+    )
+
+
 def test_populated_unverified_cover_is_manual_only_with_typed_incumbent_gap() -> None:
     artifact = CoverArtifact.create(b"cover", b"preview", "image/png", 10, 20)
     source = CoverSource(
@@ -1348,6 +1458,56 @@ def test_non_google_markup_description_is_ineligible() -> None:
 
 
 @pytest.mark.parametrize(
+    ("transformation", "binding", "safe"),
+    (
+        (
+            "html-visible-text-v1",
+            (ProviderEvidenceKind.ASIN_MARKETPLACE, "us", ClaimScope.EDITION),
+            True,
+        ),
+        (
+            "html-visible-text-v1",
+            (ProviderEvidenceKind.PAGE_COUNT, "320", ClaimScope.EDITION),
+            False,
+        ),
+        (
+            "google-books-html-visible-text-v1",
+            (ProviderEvidenceKind.ASIN_MARKETPLACE, "us", ClaimScope.EDITION),
+            False,
+        ),
+    ),
+    ids=("product", "no_marketplace", "other_transformation"),
+)
+def test_a_transformed_description_is_ordinary_only_for_a_marketplace_product(
+    transformation: str,
+    binding: tuple[ProviderEvidenceKind, str, ClaimScope],
+    safe: bool,
+) -> None:
+    claim = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.DESCRIPTION,
+        "A synthetic synopsis.",
+        scope=ClaimScope.WORK,
+    )
+    (candidate,) = _provider(
+        "catalogue",
+        "edition-1",
+        (claim,),
+        (
+            ProviderEvidence(*binding),
+            ProviderEvidence(
+                ProviderEvidenceKind.DESCRIPTION_TRANSFORMATION,
+                transformation,
+                ClaimScope.WORK,
+            ),
+        ),
+    ).candidates
+
+    assert ordinary_provider_description_source_is_safe(claim, candidate) is safe
+
+
+@pytest.mark.parametrize(
     ("provider", "authority", "candidate_factory"),
     (
         ("audible", "audible_catalog", _audible_html_description_candidate),
@@ -1385,13 +1545,20 @@ def test_generic_html_visible_description_remains_a_manual_alternative(
     )
 
 
-def test_transformed_google_visible_angle_characters_remain_eligible() -> None:
-    claim = _claim(
-        "google",
-        "edition-1",
-        ClaimKind.DESCRIPTION,
-        "2 < 3",
-        scope=ClaimScope.WORK,
+@pytest.mark.parametrize(
+    "titles", ((), ("Current title",)), ids=("description_alone", "with_a_title")
+)
+def test_transformed_google_visible_angle_characters_remain_eligible(
+    titles: tuple[str, ...],
+) -> None:
+    claims = tuple(
+        _claim("google", "edition-1", kind, value, scope=ClaimScope.WORK, order=order)
+        for order, (kind, value) in enumerate(
+            (
+                *((ClaimKind.TITLE, title) for title in titles),
+                (ClaimKind.DESCRIPTION, "2 < 3"),
+            )
+        )
     )
     result = _result(
         evaluate_report(
@@ -1400,7 +1567,7 @@ def test_transformed_google_visible_angle_characters_remain_eligible() -> None:
                     _provider(
                         "google",
                         "edition-1",
-                        (claim,),
+                        claims,
                         (
                             ProviderEvidence(
                                 ProviderEvidenceKind.DESCRIPTION_TRANSFORMATION,

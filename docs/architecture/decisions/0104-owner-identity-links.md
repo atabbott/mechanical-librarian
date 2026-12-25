@@ -285,3 +285,18 @@ than the current one. What was already decided on that report is held back too:
 3. **The wait ends with the case.** Once a new case replaces it, its changes
    close by the ordinary guards, and the owner's answers meet the question
    check ([ADR-0108](0108-ledger-and-derived-state.md#the-question-check)).
+
+## Amendment note: decisions 4, 6, 7 and 10 edited in place (2026-12-16)
+
+This note records history and changes nothing. #2243 (issue #2220) edited four
+decisions. Decision 4 said a recording link's "runtime must agree positively"
+under ADR-0088's band; it now keeps a link from a search up to 600 seconds from
+the file and leaves a link from an identifiers file on the tight band.
+Decisions 6, 7 and 10 gained the matching text: such a recording is not carried
+once the link is withdrawn, nothing in its report is automatic, and
+`metadata-report-v88` adds `owner_link.runtime_confirmed`. The same pull
+request edited ADR-0088's "an owner's link" amendment to match. Issue #2220
+asked for the change. The owner accepted these edits on 2026-12-24.
+
+The day before, #2236 changed "(ADR-0099)" in decision 7 to "(ADR-0099,
+superseded by ADR-0115, which keeps this rule)".

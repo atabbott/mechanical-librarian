@@ -5,6 +5,13 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by:
+  [ADR-0067](0067-decoration-equivalence-and-compound-admission.md);
+  [ADR-0068](0068-latin-combining-mark-work-identity.md);
+  [ADR-0070](0070-isbn-backed-series-identity.md) (Automatic series
+  applicability only);
+  [ADR-0096](0096-owner-chosen-work-identity-strictness.md) (accepted
+  2026-11-15: work-identity admission behind `review.work_identity`)
 
 ## Context
 

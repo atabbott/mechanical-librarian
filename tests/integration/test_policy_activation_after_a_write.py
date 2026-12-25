@@ -24,7 +24,12 @@ from mechanical_librarian.adapters.field_effect_fakes import FakeTargetService
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
-from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.field_effects import (
+    GuardedApplicationError,
+    GuardedFieldApplication,
+    TargetEffectResult,
+    TargetServiceUnavailable,
+)
 from mechanical_librarian.domain.field_effect import FieldEffectPlan
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.metadata_policy import (
@@ -41,6 +46,7 @@ from tests.support.prepared_library import Held as _Held
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import applier as _applier
+from tests.support.prepared_library import changed_policy as _changed_policy
 from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
 
@@ -385,3 +391,215 @@ def test_an_activation_keeps_a_requested_scan_waiting_for_its_discovery(
     _settle(library, 31)
     assert library.external == ["discovery"]
     assert _transition(library) == ("completed", 1, 0)
+
+
+def _plan_events(library: _Library, plan_id: str) -> list[str]:
+    return [
+        str(kind)
+        for (kind,) in library.root._connection.execute(
+            "SELECT kind FROM field_effect_events WHERE plan_id=? ORDER BY rowid",
+            (plan_id,),
+        )
+    ]
+
+
+class _Unconfirmed:
+    """A write sent while its answer never came back (#2566).
+
+    The request reaches Audiobookshelf, which applies it where ``landed``,
+    its response is lost, and Audiobookshelf is unreachable from then on, so
+    the plan waits as `stale` for its connection, with an `applying` event.
+    """
+
+    def __init__(
+        self, library: _Library, tmp_path: Path, decision_id: str, *, landed: bool
+    ) -> None:
+        self.library = library
+        self.scheduler, _, self.target = _applier(library, tmp_path)
+        self.scheduler._scan_progress = lambda *_: None
+        self.reachable = True
+        self.sent: list[str] = []
+        self.capability = self.scheduler._capabilities[("primary", "ebooks")]
+        library.now[0] = 13
+        self.scheduler.schedule()
+        operation = _planned(library)[decision_id]
+        self.plan_id = operation.plan.plan_id
+        self.target.seed(operation.plan)
+        self.target.ambiguous_next = "desired" if landed else "pre"
+        read, apply = self.target.read, self.target.apply
+
+        def unreachable_read(plan: FieldEffectPlan) -> Any:
+            if not self.reachable:
+                raise TargetServiceUnavailable("connection", "connection_unavailable")
+            return read(plan)
+
+        def counted(plan: FieldEffectPlan) -> TargetEffectResult:
+            self.sent.append(plan.plan_id)
+            result = apply(plan)
+            # Only the first send loses its answer and the connection.
+            self.reachable = self.reachable and plan.plan_id != self.plan_id
+            return result
+
+        self.target.read = unreachable_read  # type: ignore[method-assign]  # reason: the lost connection after the send is the seam under test.
+        self.target.apply = counted  # type: ignore[method-assign]  # reason: counting sends proves the write is never sent twice.
+        with pytest.raises(GuardedApplicationError):
+            self.scheduler._run_until_idle()
+        self.capability.category = "connection_unavailable"
+        self.scheduler._run_until_idle()
+        assert _plan_events(library, self.plan_id) == [
+            "planned",
+            "claimed",
+            "applying",
+            "reconciling",
+            "retryable",
+            "stale",
+        ]
+        if landed:
+            desired = operation.plan.desired_value
+            _held(library).write(
+                TargetDestination(operation.plan.destination),
+                tuple(desired) if isinstance(desired, list) else str(desired),
+            )
+
+    def reconnect(self) -> None:
+        """Audiobookshelf answers again; each pass is a later second, so the
+        lost connection's record is older than the observation that clears it."""
+        self.reachable = True
+        self.capability.category = "allowed"
+        for _ in range(4):
+            self.library.now[0] += 1
+            self.scheduler.wake()
+            self.scheduler._run_until_idle()
+
+
+def _change(library: _Library, change: str) -> None:
+    if change == "unrelated":
+        _changed_policy(library, 30)
+        _settle(library, 31)
+    elif change == "ask_me":
+        _ask_me(library, 30)
+        _settle(library, 31)
+    else:
+        library.leave_automatic()
+
+
+def _kept_for_readback(
+    library: _Library, write: _Unconfirmed, decision_id: str
+) -> None:
+    """The plan waits for its read, through passes that run while
+    Audiobookshelf is still unreachable."""
+    operation = _planned(library)[decision_id]
+    assert (operation.state, operation.failure) == ("reconciling", "restart_readback")
+    assert library.root._connection.execute(
+        "SELECT kind,state FROM field_effect_actions WHERE plan_id=?",
+        (write.plan_id,),
+    ).fetchall() == [("targeted_read", "pending")]
+    # Its case never authorizes it again, so its read alone decides it.
+    assert not library.root.field_effect_authority_held(decision_id)
+    for _ in range(3):
+        library.now[0] += 1
+        write.scheduler.wake()
+        try:
+            write.scheduler._run_until_idle()
+        except GuardedApplicationError:
+            pass
+    operation = _planned(library)[decision_id]
+    assert (operation.state, operation.failure) == ("reconciling", "restart_readback")
+    assert write.sent == [write.plan_id]
+
+
+_CHANGES = [
+    ("owner", "unrelated"),
+    ("automatic", "unrelated"),
+    ("automatic", "ask_me"),
+    ("automatic", "leave_automatic"),
+]
+
+
+def _owner_title(library: _Library) -> str:
+    """The owner accepts a proposed title and lets it be written."""
+    case = library.case()
+    decision = _accept(case, "title", "accept-before-the-change", 11)
+    library.root.record_human_decision(decision)
+    library.root.grant_field_effect_consents("primary", ("ebooks",), ("title",), 12)
+    return decision.decision_id
+
+
+def _automatic_authors(library: _Library) -> str:
+    library.root.grant_field_effect_consents("primary", ("ebooks",), ("authors",), 12)
+    return library.automatic().decision_id
+
+
+@pytest.mark.parametrize(("origin", "change"), _CHANGES)
+def test_a_write_sent_before_the_change_is_read_back_not_closed(
+    library: _Library, tmp_path: Path, origin: str, change: str
+) -> None:
+    """A write that may have landed is read back across an activation (#2566).
+
+    Retiring its case closed such a plan unread, so nothing ever said
+    whether the change landed, and the owner could be asked again about a
+    value Audiobookshelf already held. It is kept as `reconciling` with a
+    read-back pending, as an upgrade run keeps one (ADR-0108, #2200), and its
+    read alone decides it: it is never sent again.
+    """
+    decision_id = (
+        _owner_title(library) if origin == "owner" else _automatic_authors(library)
+    )
+    write = _Unconfirmed(library, tmp_path, decision_id, landed=True)
+
+    _change(library, change)
+
+    _kept_for_readback(library, write, decision_id)
+    write.reconnect()
+    _settle(library, 60)
+    write.reconnect()
+
+    assert _planned(library)[decision_id].state == "verified"
+    assert _plan_events(library, write.plan_id)[-2:] == ["reconciling", "verified"]
+    # Sent once, and nothing else was sent: no carried or successor
+    # decision wrote the field again.
+    assert write.sent == [write.plan_id]
+    assert library.root._connection.execute(
+        "SELECT count(*) FROM field_effect_events WHERE kind='applying'"
+    ).fetchone() == (1,)
+
+
+@pytest.mark.parametrize(("origin", "change"), _CHANGES)
+def test_a_write_sent_before_the_change_that_did_not_land_is_not_sent_again(
+    library: _Library, tmp_path: Path, origin: str, change: str
+) -> None:
+    """The read-back that finds the earlier value closes the plan unsent.
+
+    It ends as a plan still writing when its case was retired ends, and
+    whatever stands now writes the field: the owner's carried answer, or
+    Automatic's decision under the active policy, each once, through every
+    guard (#2566).
+    """
+    decision_id = (
+        _owner_title(library) if origin == "owner" else _automatic_authors(library)
+    )
+    write = _Unconfirmed(library, tmp_path, decision_id, landed=False)
+
+    _change(library, change)
+
+    _kept_for_readback(library, write, decision_id)
+    write.reconnect()
+    _settle(library, 60)
+    write.reconnect()
+
+    operation = _planned(library)[decision_id]
+    assert (operation.state, operation.failure) == ("stale", "not_applied")
+    assert _plan_events(library, write.plan_id)[-2:] == ["reconciling", "stale"]
+    # The kept plan was sent once, before the change, and never again.
+    assert write.sent.count(write.plan_id) == 1
+    # Anything else sent is another plan, sent once and verified: the
+    # owner's answer is carried to the new case and written there.
+    others = write.sent[1:]
+    if origin == "owner":
+        assert len(others) == 1
+    assert write.sent[0] == write.plan_id
+    assert len(set(others)) == len(others)
+    for plan_id in others:
+        assert library.root._connection.execute(
+            "SELECT state FROM field_effects WHERE plan_id=?", (plan_id,)
+        ).fetchone() == ("verified",)

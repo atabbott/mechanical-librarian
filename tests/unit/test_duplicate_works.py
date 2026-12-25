@@ -73,6 +73,25 @@ def test_a_nested_author_list_joins_only_at_any_author() -> None:
     assert _items(EXACT, *copies) == []
 
 
+def test_a_nested_author_list_joins_across_spaced_initials() -> None:
+    copies = (
+        _copy("a", authors=("J. R. Example", "Zoe")),
+        _copy("b", authors=("J.R. Example", "Yan", "Zoe")),
+    )
+    assert _items(ANY, *copies) == [["a", "b"]]
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    (
+        pytest.param("Ada’s Journey", "ada's journey", id="curly_and_straight"),
+        pytest.param("The Dogs’ Home", "THE DOGS’ HOME", id="unpaired_curly"),
+    ),
+)
+def test_a_title_joins_across_case_and_apostrophe_style(left: str, right: str) -> None:
+    assert _items(ANY, _copy("a", title=left), _copy("b", title=right)) == [["a", "b"]]
+
+
 def test_overlapping_author_lists_never_join() -> None:
     copies = (
         _copy("a", authors=("Frank Herbert", "Brian Herbert")),
@@ -183,6 +202,11 @@ def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
             ({"isbn": "0-306-40615-2"}, {"isbn": "9780306406157"}),
             DuplicateTier.SAME_EDITION,
             id="same_isbn_in_ten_and_thirteen",
+        ),
+        pytest.param(
+            ({"isbn": "978 0 306 40615 7"}, {"isbn": "9780306406157"}),
+            DuplicateTier.SAME_EDITION,
+            id="same_isbn_spaced",
         ),
         pytest.param(
             ({"asin": "b00abc1234"}, {"asin": "B00ABC1234"}),
@@ -320,6 +344,15 @@ def test_a_pair_names_a_read_copy_of_a_group_with_none_recommended() -> None:
     assert (pair.ebook.identity[2], pair.ebook.format) == ("b", "epub")
 
 
+def test_a_pair_names_the_first_copy_of_a_group_never_read() -> None:
+    finding = find_duplicates(
+        (_copy("a", format="azw3", read=False), _copy("b", read=False), _audio("c")),
+        ANY,
+    )
+    (pair,) = finding.pairs
+    assert (pair.ebook.identity[2], pair.ebook.format) == ("a", "azw3")
+
+
 def test_the_earliest_of_three_identical_files_decides_when_later_ones_tie() -> None:
     digest: dict[str, Any] = {"content_digest": "d"}
     assert _decision(
@@ -335,7 +368,9 @@ def test_the_earliest_of_three_identical_files_decides_when_later_ones_tie() -> 
         pytest.param(("en", "en-US"), id="tag_and_regional_tag"),
         pytest.param(("en", "EN-us"), id="any_case"),
         pytest.param(("eng", "English"), id="three_letter_code_and_name"),
+        pytest.param(("en", "en_US"), id="underscored_tag"),
         pytest.param(("en", "und"), id="undetermined_states_none"),
+        pytest.param(("en", "und_Latn"), id="underscored_undetermined"),
     ),
 )
 def test_one_language_written_two_ways_is_not_a_translation(
@@ -349,8 +384,9 @@ def test_one_language_written_two_ways_is_not_a_translation(
 
 def test_the_comparison_names_a_known_language_and_keeps_any_other() -> None:
     assert [
-        language_name(value) for value in ("en-US", "EN-us", "eng", "Klingon", None)
-    ] == ["English", "English", "English", "Klingon", None]
+        language_name(value)
+        for value in ("en-US", "EN-us", "eng", "en_US", "Klingon", "Dothraki", None)
+    ] == ["English"] * 4 + ["Klingon", "Dothraki", None]
 
 
 def test_the_fullest_edition_details_decide_first() -> None:
@@ -360,11 +396,30 @@ def test_the_fullest_edition_details_decide_first() -> None:
     ) == ("a", KeepReason.FULLEST_EDITION, None)
 
 
-def test_the_preferred_format_decides_among_equal_details() -> None:
-    assert _decision(
-        _audio("a", format="mp3", running_seconds=36_000),
-        _audio("b", format="m4b", running_seconds=3_600),
-    ) == ("b", KeepReason.FORMAT, "M4B")
+@pytest.mark.parametrize(
+    ("other", "preferred", "winner"),
+    (
+        pytest.param(
+            _audio("a", format="mp3", running_seconds=36_000),
+            _audio("b", format="m4b", running_seconds=3_600),
+            "M4B",
+            id="m4b_over_mp3",
+        ),
+        pytest.param(
+            _audio("a", format="flac"),
+            _audio("b", format="mp3"),
+            "MP3",
+            id="mp3_over_other_audio",
+        ),
+        pytest.param(
+            _copy("a", format="azw3"), _copy("b"), "EPUB", id="epub_over_other_ebook"
+        ),
+    ),
+)
+def test_the_preferred_format_decides_among_equal_details(
+    other: WorkCopy, preferred: WorkCopy, winner: str
+) -> None:
+    assert _decision(other, preferred) == ("b", KeepReason.FORMAT, winner)
 
 
 def test_an_abridged_recording_loses_to_the_longer_one() -> None:
@@ -423,6 +478,19 @@ def test_groups_order_by_tier_then_title() -> None:
         "Beta",
         "Alpha",
     ]
+
+
+def test_groups_order_by_the_title_each_is_listed_under() -> None:
+    finding = find_duplicates(
+        (
+            _copy("a", title="Dune"),
+            _copy("b", title="Dune (2001)"),
+            _copy("c", title="Dune & Co"),
+            _copy("d", title="Dune & Co"),
+        ),
+        ANY,
+    )
+    assert [group.members[0].title for group in finding.groups] == ["Dune", "Dune & Co"]
 
 
 def test_a_bucket_past_the_bound_joins_only_exact_classes() -> None:

@@ -50,19 +50,18 @@ catalogue and never prepared.
 
 ### Target metadata
 
-The item is read directly from Audiobookshelf; no inventory is kept. The
+The item is read from Audiobookshelf; no inventory is kept. The
 projection holds title, subtitle, authors, narrators, series, genres,
 publishedYear, publishedDate, publisher, description, isbn, asin, language,
 explicit, tags and cover. Each keeps one state (`value`, `missing`, `null`,
-`empty`, `unloaded`, `malformed` or `oversized`) with list order intact, and
-all feed the target fingerprint and the final currentness check.
+`empty`, `unloaded`, `malformed` or `oversized`) with list order intact; all
+feed the target fingerprint and the currentness check.
 
 - A safe value over its bound is `oversized`; unsafe, private-path,
-  credential-shaped or invalid input is `malformed`. Bounded, safe ISBN or
-  ASIN text that is not valid stays `value`. Text whose only defect
-  is C1 control characters is refused with its own reason but shown as
-  `malformed`.
-- An unsafe title rejects the whole response before a report exists. Any other
+  credential-shaped or invalid input is `malformed`, though a safe, bounded
+  ISBN or ASIN stays `value`. Text whose only defect is C1 control
+  characters is refused with its own reason but shown as `malformed`.
+- An unsafe title rejects the response before a report exists. Any other
   unusable title keeps its state and the report continues.
 - A description is admitted as Audiobookshelf shows it. Markup is rendered,
   with paragraphs and lines joined by ` • `; plain text keeps its exact text,
@@ -270,7 +269,7 @@ asserted lane ends `no_match`. It gives recording authority only.
 
 ### Owner links
 
-An owner-linked work is read through the link first, on its own `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
+An owner-linked work is read through the link first, on its `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
 a work link by its key, an edition link as its ISBN and a recording link as
 its ASIN. Edition links are re-checked against the stated format and
 recording links against the variant, the narrators and a stated runtime, in
@@ -278,10 +277,10 @@ the loose band where ADR-0104 allows it, else the tight; a record that
 fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
 `missing`, `not_an_isbn`, `source_disabled` or `medium_changed`.
 
-An admitted link's record supplies the anchor, its work title and creators.
+An admitted link's record supplies the anchor: its work title and creators.
 The other sources get one anchored work lane instead of the local title and
 author lanes, and every title and creator comparison reads the anchor, so a
-record matching only the local values is not admitted. While the link
+record matching only local values is not admitted. While the link
 stands with no anchor read, no work lane runs and nothing is admitted on the
 local values, and any standing audiobook link replaces the carried ASIN.
 Provider recovery retries a failed link lane alone and first. Evidence only
@@ -524,8 +523,8 @@ fetch time of the held answer that served it, or now when it goes live.
   never strip diacritics.
 - A provider title or subtitle with a control or format character (such as
   U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
-  Spaces, tabs and line ends around a value are dropped first. Safe Unicode is
-  kept exactly.
+  Blank space around a value is dropped, any inside a line reads as one space,
+  and accents join their letters (NFC). Other safe Unicode is kept exactly.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
   never create agreement.

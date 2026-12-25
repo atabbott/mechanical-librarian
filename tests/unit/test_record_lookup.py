@@ -163,6 +163,7 @@ def _prepare(
     title: str = TITLE,
     fields: tuple[TargetField, ...] | None = None,
     claims: tuple[LocalClaim, ...] = (),
+    also: tuple[ProviderBinding, ...] = (),
 ) -> MetadataReport:
     """One preparation of the item, as a scheduled search when `research`."""
     media = "audiobook" if audio else "ebook"
@@ -178,7 +179,7 @@ def _prepare(
         target=FakeTarget([snapshot, snapshot]),
         inspector=FakeInspector(InspectionResult("c" * 64, claims)),
         repository_factory=lambda: open_repository(path),
-        providers=(binding,),
+        providers=(binding, *also),
         connection=TargetConnectionConfiguration(
             CONNECTION, "https://example.invalid", "/private/target"
         ),
@@ -188,7 +189,7 @@ def _prepare(
             "library-id",
             media,
             "audiobooks" if audio else "books",
-            (binding.name,),
+            tuple(value.name for value in (binding, *also)),
         ),
         mount=MediaMountConfiguration(
             "audiobooks" if audio else "books", "/media", "/library", True
@@ -543,6 +544,18 @@ def test_a_record_kept_through_its_lookup_proposes_what_the_search_did(
     lane = _record_lane(other, provider)
     assert lane is not None and lane.status is ProviderStatus.NO_MATCH
     assert not _same(path, prior, other), label
+
+
+def test_every_source_that_matched_carries_its_own_record(tmp_path: Path) -> None:
+    prior = _prepare(
+        _store(tmp_path),
+        _Hardcover([_hc_book()]).binding(),
+        also=(_OpenLibrary(True).binding(),),
+    )
+    assert admitted_source_records(prior) == (
+        CarriedRecord("hardcover", "hardcover", HARDCOVER),
+        CarriedRecord("open_library", "open_library", OPEN_LIBRARY),
+    )
 
 
 # ------------------------------------------ acceptance 3: carried or not

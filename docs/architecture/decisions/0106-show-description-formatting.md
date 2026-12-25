@@ -7,6 +7,8 @@
 - Amends: ADR-0043 (hostile metadata is rendered as text)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0107](0107-write-description-formatting.md) (accepted
+  2026-12-07: decision 6, display only)
 
 ## Context
 

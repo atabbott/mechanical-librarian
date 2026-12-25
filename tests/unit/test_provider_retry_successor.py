@@ -1004,6 +1004,45 @@ def test_malformed_aggregate_with_clean_lane_leaves_predecessor_current(
     assert retry.report.report_id == retry.repository.package[1]
 
 
+def test_a_retry_the_quota_hold_stopped_waits_for_the_daily_reset(
+    retry: _Retry,
+) -> None:
+    """Recovery that wakes inside the hold sends nothing and spends nothing."""
+    observation = replace(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.RATE_LIMITED),),
+            authority="open_library",
+        ),
+        request_accounting=ProviderRequestAccounting(
+            logical_requests=1, undispatched_incomplete=1
+        ),
+    )
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding(
+                "catalogue", True, lambda: _Provider(observation), "open_library"
+            ),
+            "open_library",
+            2,
+            quota_remaining=lambda: 89_999,
+        )
+    )
+    with pytest.raises(ProviderRetrySharedFailure) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert (raised.value.failure, raised.value.retry_after) == (
+        "quota_exhausted",
+        89_999,
+    )
+    assert retry.report.report_id == retry.repository.current_id
+
+
 @pytest.mark.parametrize(
     ("status", "failure"),
     (

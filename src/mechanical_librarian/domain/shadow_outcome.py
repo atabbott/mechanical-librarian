@@ -1080,6 +1080,33 @@ def _would_admit_reference(value: object) -> str | None:
     return value["alternative_reference"]
 
 
+def _title_without_authority(
+    decision: ShadowDecision,
+    *,
+    category: str | None,
+    policy_destination: str,
+    media_kind: str,
+) -> bool:
+    """Whether Automatic has nothing to write this new title under.
+
+    A title that carries no combination is written only by an elected ebook
+    title operation, which has its own category, or as a recording's uniquely
+    supported title. Storage refuses any other and suspends automatic titles
+    for every book, so it is left to the owner instead (#2635).
+    """
+    return (
+        decision.destination == "title"
+        and decision.recommendation == "recommend_candidate"
+        and not decision.combination_ids
+        and category == "title_layout"
+        and policy_destination == "automatic"
+        and not (
+            media_kind == "audiobook"
+            and decision.reason_code == "unique_supported_candidate"
+        )
+    )
+
+
 def _decision_field_outcome(
     decision: ShadowDecision,
     *,
@@ -1087,21 +1114,29 @@ def _decision_field_outcome(
     category: str | None,
     policy_option: str | None,
     policy_destination: str,
+    withheld: bool = False,
 ) -> ShadowFieldOutcome:
-    """The disposition and identity of one decision's outcome."""
+    """The disposition and identity of one decision's outcome.
+
+    A withheld decision abstains, naming no candidate.
+    """
+    candidate_id = None if withheld else decision.candidate_id
+    reason_code = "no_eligible_action" if withheld else decision.reason_code
     if policy_destination == "ignore":
         disposition = "ignore"
     elif policy_destination == "ask":
         disposition = "manual"
     elif policy_destination == "unsupported" or category is None:
         disposition = "unsupported"
+    elif withheld:
+        disposition = "abstention"
     elif decision.recommendation == "recommend_candidate":
         disposition = "candidate"
     elif decision.recommendation == "recommend_keep_current":
         disposition = "keep_current"
-    elif decision.reason_code in CONFLICT_REASONS:
+    elif reason_code in CONFLICT_REASONS:
         disposition = "conflict"
-    elif decision.reason_code == "unsupported_destination":
+    elif reason_code == "unsupported_destination":
         disposition = "unsupported"
     else:
         disposition = "abstention"
@@ -1116,7 +1151,7 @@ def _decision_field_outcome(
     qualification_candidate_id = "qualification_candidate_" + _digest(
         {
             "action_id": decision.action_id,
-            "candidate_id": decision.candidate_id,
+            "candidate_id": candidate_id,
             "catalogue_sha256": catalogue_sha256,
             "citation_ids": list(decision.citation_ids),
             "combination_ids": list(decision.combination_ids),
@@ -1125,7 +1160,7 @@ def _decision_field_outcome(
     )
     field_data = {
         "action_id": decision.action_id,
-        "candidate_id": decision.candidate_id,
+        "candidate_id": candidate_id,
         "citation_ids": list(decision.citation_ids),
         "combination_ids": list(decision.combination_ids),
         "destination": decision.destination,
@@ -1135,7 +1170,7 @@ def _decision_field_outcome(
         "policy_option": policy_option,
         "proposal_id": decision.proposal_id,
         "qualification_candidate_id": qualification_candidate_id,
-        "reason_code": decision.reason_code,
+        "reason_code": reason_code,
         "rule_id": rule_id,
         **(
             {}
@@ -1157,10 +1192,10 @@ def _decision_field_outcome(
         policy_destination,
         disposition,
         decision.action_id,
-        decision.candidate_id,
+        candidate_id,
         decision.citation_ids,
         decision.combination_ids,
-        decision.reason_code,
+        reason_code,
         rule_id,
         qualification_candidate_id,
         decision.would_admit,
@@ -1341,6 +1376,12 @@ class ShadowOutcomeSet:
                 category=category,
                 policy_option=policy_option,
                 policy_destination=policy_destination,
+                withheld=_title_without_authority(
+                    decision,
+                    category=category,
+                    policy_destination=policy_destination,
+                    media_kind=media_kind,
+                ),
             )
             if decision.destination == "subtitle":
                 title_layout_subtitle = field_outcome

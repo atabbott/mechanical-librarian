@@ -536,6 +536,15 @@ def test_package_facts_projects_only_recognized_valid_isbns_and_normalizes_title
     ] == [("unknown", "unlabelled")]
 
 
+def test_a_stated_name_reads_the_same_however_it_is_stored() -> None:
+    """Separate accents and doubled spaces are no other author (#2670)."""
+    creators = "<dc:creator>Zoe\u0301  Ng</dc:creator></metadata>"
+    facts = _package_facts(EPUB3_PACKAGE.replace(b"</metadata>", creators.encode()))
+
+    named = [fact for fact in facts if fact.canonical_value == "Zoé Ng"]
+    assert [fact.observed_value for fact in named] == ["Zoe\u0301  Ng"]
+
+
 def test_package_facts_reject_isbn_shaped_non_isbn_scheme_values() -> None:
     package = EPUB2_PACKAGE.replace(
         b'opf:scheme="ISBN">0-306-40615-2',

@@ -1,7 +1,9 @@
 # ADR-0041: Contract the contained-reviewer kernel
 
 Status: Accepted; cover-only runtime exclusion superseded by ADR-0050; the
-retained contained-reviewer scenario superseded by ADR-0109
+retained contained-reviewer scenario superseded by ADR-0109; the deferred
+OpenRouter boundary superseded by ADR-0062 for `cover_observation` only; the
+statement that the kernel has no cover transport superseded by ADR-0045
 
 ## Context
 

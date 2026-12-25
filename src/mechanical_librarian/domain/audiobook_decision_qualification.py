@@ -19,6 +19,7 @@ from mechanical_librarian.domain.field_outcomes import (
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
     canonical_text,
+    one_text_form,
     synopsis_missing,
     values_match,
 )
@@ -196,7 +197,7 @@ def identity_for_effect(
         and type(current) in {list, tuple}
         and type(desired) in {list, tuple}
         and all(
-            member in cast(Sequence[object], desired)
+            one_text_form(member) in map(one_text_form, cast(Sequence[object], desired))
             for member in cast(Sequence[object], current)
         )
     ):
