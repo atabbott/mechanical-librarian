@@ -25,6 +25,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence.activity_facts import ActivityFactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.schema import (
     _REPORT_BROWSE_FACTS_INSERT_SQL,
@@ -138,7 +139,12 @@ def _ledger(
         authority=environment.repository.authority,
     )
     try:
-        reader.configure_activity_page_reader()
+        reader.configure_activity_page_reader(
+            ActivityFactStore(
+                environment.database_path.with_name("activity-facts.sqlite")
+            )
+        )
+        reader.initialize_activity_facts()
         actual = application(reader).activity(search=search)
         assert actual == application(environment.repository).activity(search=search)
         events = actual["events"]
@@ -482,7 +488,10 @@ def _activity_paths(
     canonical = open_repository(path, create=False)
     reader = open_repository(path, create=False, authority=canonical.authority)
     try:
-        reader.configure_activity_page_reader()
+        reader.configure_activity_page_reader(
+            ActivityFactStore(path.with_name("activity-facts.sqlite"))
+        )
+        reader.initialize_activity_facts()
         actual = application(reader).activity(search=search, page_size=100)
         # The fact store served it, rather than falling back.
         assert reader._field_effect_activity._activity_facts is not None
@@ -1380,7 +1389,7 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
     seeded = seed_activity(tmp_path)
     now = [seeded.reader_now()]
     root = seeded.repository
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader = open_repository(
         tmp_path / "activity.sqlite", create=False, authority=root.authority
     )
@@ -1399,6 +1408,7 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
 
     try:
         reader._field_effect_activity.configure_activity_page_reader(facts)
+        reader._field_effect_activity.initialize_activity_facts()
         canonical, admitted = application(root), application(reader)
         for search, event_type, days, page, size in (
             (None, "all", 90, 1, 25),
@@ -1425,16 +1435,20 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
             assert admitted.activity(**query) == canonical.activity(**query)
         for term in ("CAFÉ", "STRASSE", "100%_done"):
             assert admitted.activity(search=term, range_days=90)["ledger"]["total"] > 0
-        snapshot = facts.snapshot()
+        snapshot = facts.contents()
         assert snapshot is not None and len(snapshot.facts) == 27
-        assert 0 < snapshot.accounted_bytes < facts.max_bytes
         assert root._field_effect_activity._activity_facts is None
         projected = []
         original_project = reader._field_effect_activity._project_activity_facts
+        # Only projection that follows a change is counted here; the sweep's
+        # renders of stored facts are counted where the sweep is tested.
+        from mechanical_librarian.adapters.persistence import activity_facts
 
-        def project(candidates, max_bytes):
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
+
+        def project(candidates):
             projected.append(candidates)
-            return original_project(candidates, max_bytes)
+            return original_project(candidates)
 
         monkeypatch.setattr(
             reader._field_effect_activity, "_project_activity_facts", project
@@ -1443,7 +1457,9 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
         expired = admitted.activity(range_days=90)
         assert expired == canonical.activity(range_days=90)
         assert expired["events"] == []
-        assert facts.snapshot() is snapshot and projected == []
+        current = facts.contents()
+        assert current is not None
+        assert current.version == snapshot.version and projected == []
         now[0] -= 91 * DAY
         transition = root._connection.execute(
             "SELECT transition_id FROM metadata_policy_transitions LIMIT 1"
@@ -1462,7 +1478,8 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
         root.publish(unrelated, lambda: True)
         assert admitted.activity(range_days=90) == canonical.activity(range_days=90)
         assert projected == []
-        assert facts.snapshot() is not snapshot
+        current = facts.contents()
+        assert current is not None and current.version != snapshot.version
         columns = [
             row[1]
             for row in root._connection.execute("PRAGMA table_info(metadata_reports)")
@@ -1488,21 +1505,6 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
         root._connection.execute("PRAGMA ignore_check_constraints=OFF")
         assert admitted.activity(range_days=90) == canonical.activity(range_days=90)
         assert projected == []
-        # Both witness overflow and entry overflow preserve the whole public
-        # canonical page, without publishing a partial store.
-        for maximum in (1, snapshot.accounted_bytes - 1):
-            bounded = ActivityFactStore(max_bytes=maximum)
-            borrower = open_repository(
-                tmp_path / "activity.sqlite", create=False, authority=root.authority
-            )
-            try:
-                borrower.configure_activity_page_reader(bounded)
-                assert application(borrower).activity(
-                    range_days=90
-                ) == canonical.activity(range_days=90)
-                assert bounded.snapshot() is None and bounded._disabled
-            finally:
-                borrower.close()
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
             reader._connection.execute(
                 "UPDATE metadata_policy_transitions SET updated_at=updated_at+1"
@@ -1526,25 +1528,31 @@ def test_configured_reader_serialized_facts_preserve_public_activity(
         root.close()
 
 
-def test_configured_borrowers_rescan_after_another_reader_wins_publication(
+def test_a_borrower_that_loses_the_publication_race_publishes_nothing(
     tmp_path, monkeypatch
 ):
-    from mechanical_librarian.adapters.persistence.activity_facts import (
-        ActivityFactStore,
-    )
+    """Publication is a compare-and-swap on the file header's version (S10).
+
+    Both borrowers' read snapshots are real. The second finishes first, so
+    the first's publication finds the version moved: it serves the canonical
+    page for that read and replaces nothing, and its next read admits the
+    winner's facts.
+    """
     from tests.support.activity_seed import seed_activity
 
     seeded = seed_activity(tmp_path)
     root = seeded.repository
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     readers = [
         open_repository(
             tmp_path / "activity.sqlite", create=False, authority=root.authority
         )
-        for _ in range(3)
+        for _ in range(2)
     ]
     for reader in readers:
         reader.configure_activity_page_reader(facts)
+    for reader in reversed(readers):
+        reader.initialize_activity_facts()
 
     def application(repository):
         return ContinuousGuardedApplication(
@@ -1558,55 +1566,51 @@ def test_configured_borrowers_rescan_after_another_reader_wins_publication(
             activity_only=True,
         )
 
-    first, second, fresh = map(application, readers)
-    refreshes: list[object] = []
-    sweeps: list[object] = []
-    refresh = facts.refresh
-
-    def observe_refresh(connection, project, **options):
-        # An unchanged revision only advances the re-verification sweep.
-        (refreshes if options.get("unchanged") is None else sweeps).append(connection)
-        return refresh(connection, project, **options)
-
-    monkeypatch.setattr(facts, "refresh", observe_refresh)
+    first, second = map(application, readers)
     projection = readers[0]._field_effect_activity
     project = projection._project_activity_facts
     competing = []
 
-    def publish_competing_snapshot(candidates, max_bytes):
-        # Both independent read snapshots are real. The second finishes first,
-        # so the first must use its own result without replacing the winner.
+    def publish_competing_snapshot(candidates):
         competing.append(second.activity(range_days=90))
-        return project(candidates, max_bytes)
+        return project(candidates)
 
-    monkeypatch.setattr(
-        projection, "_project_activity_facts", publish_competing_snapshot
-    )
     try:
         expected = application(root).activity(range_days=90)
-        assert first.activity(range_days=90) == expected == competing[0]
-        published = facts.snapshot()
-        assert published is not None
-        stamp = projection._activity_fact_stamp
-        assert stamp is not None and stamp[2] is not published.version
-        assert refreshes == [readers[0]._connection, readers[1]._connection]
         assert first.activity(range_days=90) == expected
-        assert projection._activity_fact_stamp == (*stamp[:2], published.version)
-        assert refreshes[-1] is readers[0]._connection and len(refreshes) == 3
-        assert len(competing) == 1
-        assert first.activity(range_days=90) == expected
-        assert len(refreshes) == 3  # Same reader, revision, identity and store.
-        assert sweeps == [readers[0]._connection] and facts.snapshot() is published
-        assert fresh.activity(range_days=90) == expected
-        assert refreshes[-1] is readers[2]._connection and len(refreshes) == 4
-        readers[0].close()
         assert second.activity(range_days=90) == expected
-        assert facts.snapshot() is published and len(refreshes) == 4
-        assert sweeps == [readers[0]._connection, readers[1]._connection]
+        root._connection.execute(
+            "UPDATE metadata_policy_transitions SET updated_at=updated_at+1"
+        )
+        root._connection.commit()
+        before = facts.contents()
+        assert before is not None
+        monkeypatch.setattr(
+            projection, "_project_activity_facts", publish_competing_snapshot
+        )
+        expected = application(root).activity(range_days=90)
+        assert first.activity(range_days=90) == expected == competing[0]
+        published = facts.contents()
+        assert published is not None
+        # Only the winner published; the loser's work was dropped whole.
+        assert published.version == (before.version[0], before.version[1] + 1)
+        assert readers[1]._field_effect_activity._activity_fact_stamp[2] == (
+            published.version
+        )
+        assert projection._activity_fact_stamp[2] == before.version
+        monkeypatch.undo()
+        assert first.activity(range_days=90) == expected
+        assert projection._activity_fact_stamp[2] == published.version
+        current = facts.contents()
+        assert current is not None
+        assert current.facts == published.facts
+        assert current.version == published.version
+        assert len(competing) == 1
     finally:
         for reader in readers:
             reader.close()
         root.close()
+        facts.close()
 
 
 @pytest.mark.parametrize(
@@ -1631,9 +1635,10 @@ def test_changed_activity_source_refuses_before_nonmatching_search(tmp_path, tab
     reader = open_repository(
         tmp_path / "activity.sqlite", create=False, authority=root.authority
     )
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         assert (
             reader.field_effect_activity_page(
                 search="no readable match",
@@ -1644,7 +1649,7 @@ def test_changed_activity_source_refuses_before_nonmatching_search(tmp_path, tab
             )["total"]
             == 0
         )
-        assert facts.snapshot() is not None
+        assert facts.contents() is not None
         columns = [
             row[1] for row in root._connection.execute(f"PRAGMA table_info({table})")
         ]
@@ -1707,7 +1712,7 @@ def test_automatic_activity_revalidates_its_exact_typed_dependencies(
     reader = open_repository(
         effects.database_path, create=False, authority=root.authority
     )
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
     try:
         canonical = root.field_effect_activity_page(
             search=None, event_type="all", occurred_after=0, page=1, page_size=100
@@ -1720,13 +1725,14 @@ def test_automatic_activity_revalidates_its_exact_typed_dependencies(
         assert event["record"]["source_kind"] == "automatic_decision"
         assert event["report_id"] == decision.report_id
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         assert (
             reader.field_effect_activity_page(
                 search=None, event_type="all", occurred_after=0, page=1, page_size=100
             )["total"]
             == canonical["total"]
         )
-        assert facts.snapshot() is not None
+        assert facts.contents() is not None
         columns = [
             row[1] for row in root._connection.execute(f"PRAGMA table_info({table})")
         ]
@@ -1813,9 +1819,10 @@ def test_retained_no_change_and_isbn_candidates_revalidate_before_search(
     reader = open_repository(
         effects.database_path, create=False, authority=root.authority
     )
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         assert (
             reader.field_effect_activity_page(
                 search="no readable match",
@@ -1826,7 +1833,7 @@ def test_retained_no_change_and_isbn_candidates_revalidate_before_search(
             )["total"]
             == 0
         )
-        snapshot = facts.snapshot()
+        snapshot = facts.contents()
         assert snapshot is not None and any(key[0] == family for key in snapshot.facts)
         columns = [
             row[1] for row in root._connection.execute(f"PRAGMA table_info({table})")
@@ -1927,18 +1934,23 @@ def test_configured_isbn_refusal_revalidates_exact_policy_lookup(
     reader = open_repository(
         effects.database_path, create=False, authority=root.authority
     )
-    store = ActivityFactStore()
+    store = ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
     reader.configure_activity_page_reader(store)
+    reader.initialize_activity_facts()
     try:
         assert page(reader, "no readable match")["total"] == 0
-        snapshot = store.snapshot()
+        snapshot = store.contents()
         assert snapshot is not None
         projected = []
         original = reader._field_effect_activity._project_activity_facts
+        # Only projection that follows a change is counted here.
+        from mechanical_librarian.adapters.persistence import activity_facts
 
-        def project(candidates, maximum):
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
+
+        def project(candidates):
             projected.append(candidates)
-            return original(candidates, maximum)
+            return original(candidates)
 
         monkeypatch.setattr(
             reader._field_effect_activity, "_project_activity_facts", project
@@ -1977,7 +1989,7 @@ def test_configured_isbn_refusal_revalidates_exact_policy_lookup(
                 assert page(reader, "no readable match") == page(
                     canonical, "no readable match"
                 )
-                current = store.snapshot()
+                current = store.contents()
                 assert current is not None
                 assert (
                     "isbn_refusal",
@@ -2058,7 +2070,9 @@ def test_configured_witness_utf8_failure_retains_query_scoped_canonical_admissio
     reader = open_repository(
         tmp_path / "activity.sqlite", create=False, authority=root.authority
     )
-    reader.configure_activity_page_reader(ActivityFactStore())
+    reader.configure_activity_page_reader(
+        ActivityFactStore(tmp_path / "activity-facts.sqlite")
+    )
 
     def page(source):
         return source.field_effect_activity_page(
@@ -2071,6 +2085,7 @@ def test_configured_witness_utf8_failure_retains_query_scoped_canonical_admissio
 
     try:
         if warm:
+            reader.initialize_activity_facts()
             assert page(reader)["total"] == 0
         columns = [
             row[1]
@@ -2087,6 +2102,8 @@ def test_configured_witness_utf8_failure_retains_query_scoped_canonical_admissio
             (b"\x80", unrelated.report_id),
         )
         root._connection.commit()
+        if not warm:
+            reader.initialize_activity_facts()
         assert page(root)["total"] == 0
         assert page(reader) == page(root)
         assert reader._field_effect_activity._activity_facts is None

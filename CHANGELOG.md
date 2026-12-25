@@ -21,6 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- The image carries the licence text of every third-party component in it, in
+  `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
+  inventory in `third-party-inventory.json` beside it;
+  [deployment](docs/operations/deployment.md#commands-in-the-image) says how
+  to read them. The image build writes both, and fails, naming the component,
+  when one has no licence text or is not accounted for. The release bundle
+  ships both files under `LICENSES/` (#2307).
 - A schema change to the catalogue, provider-recovery or session database no
   longer stops the container: the start moves that file into `/data/set-aside/`
   (deleted at a later start once 30 days old), logs `store_set_aside` and starts
@@ -351,6 +358,9 @@ brackets are GitHub issues.
   recommended model. A preflight prints the requests and the most the run can
   cost before anything is sent, and the run stops under a spending cap
   (ADR-0110, #2092, #2094).
+- The model qualifier can score a model that llama.cpp serves on your own Mac.
+  It reaches that server only on the same machine, and each result records the
+  server build and the model files. The app cannot use a local model (#2365).
 - **Ledger migration.** Through the reviewer access API, each AI task can use
   a pinned Claude or GPT model family directly, with a write-only key per
   service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
@@ -505,6 +515,11 @@ brackets are GitHub issues.
 - Activity now opens and searches on a library whose history has outgrown its
   in-memory copy. Before, the first such read filled the temporary space and every
   Activity page then failed until a restart (#2249).
+- Activity searches and pages no longer take over 30 seconds once the history
+  outgrows memory: its facts live in their own private file,
+  `/data/private/activity-facts.sqlite`, checked against the database at each
+  start. It needs no backup and no rebuild; a damaged or outdated file is
+  written again in the background while Activity answers as before (#2108).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1150,6 +1165,12 @@ brackets are GitHub issues.
   as long as the source asked, up to a day, before it tries that source again;
   a retry already scheduled keeps its time. Other lookups still go to the
   source at its usual pace (#2432).
+- An item whose tag, genre, narrator or series name in Audiobookshelf holds an
+  invisible character, such as the joiner inside some emoji or a soft hyphen,
+  now gets its proposals. Before, it got none. The character is ignored only
+  when values are compared, so a source value that differs by nothing else
+  counts as the same, and the value is still stored and written unchanged
+  (#2359).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

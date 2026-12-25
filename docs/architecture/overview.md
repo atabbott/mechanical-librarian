@@ -107,7 +107,7 @@ Background work runs as threads in the same process:
   restart such as a policy or consent change makes it read them all again,
   and it reads them all unprompted at most every ten minutes, only when the
   database has changed.
-- **Activity projection.** A projector keeps the in-memory Activity facts
+- **Activity projection.** A projector keeps the Activity facts file
   current.
 
 Untrusted bytes are handled in short-lived child processes with fixed resource
