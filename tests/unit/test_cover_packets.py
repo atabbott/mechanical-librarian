@@ -3330,7 +3330,10 @@ def _omnibus_source(
 
 
 def _omnibus_stage(
-    title: str, sequence: str | None, library: str | None = None
+    title: str,
+    sequence: str | None,
+    library: str | None = None,
+    volume: str = _VOLUME,
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Adjudicate a real ebook report with an empty cover and seven candidates.
 
@@ -3389,10 +3392,10 @@ def _omnibus_stage(
                 ProviderStatus.CANDIDATES,
                 candidates=(
                     _omnibus_record(1, _TRILOGY),
-                    _omnibus_record(2, _VOLUME),
-                    _omnibus_record(3, _VOLUME, _TRILOGY),
-                    _omnibus_record(4, _TRILOGY, _VOLUME),
-                    _omnibus_record(6, _VOLUME, _TRILOGY),
+                    _omnibus_record(2, volume),
+                    _omnibus_record(3, volume, _TRILOGY),
+                    _omnibus_record(4, _TRILOGY, volume),
+                    _omnibus_record(6, volume, _TRILOGY),
                 ),
                 query_kind=ProviderQueryKind.DISCOVERY,
                 authority="hardcover",
@@ -3458,6 +3461,31 @@ def test_the_omnibus_rule_reads_the_library_title_and_the_bound_records(
     else:
         assert stage["exclusions"] == []
         assert stage["choice"] == (volume if outcome == "fill" else None)
+
+
+@pytest.mark.parametrize(
+    "volume",
+    (
+        "The Example Trilogy, Book 1",
+        "The Example Trilogy, Book One",
+        "Example Book One (The Example Trilogy #1)",
+        "The Example Trilogy, Vol. 1",
+    ),
+)
+def test_a_volume_record_that_names_its_set_still_titles_one_volume(
+    volume: str,
+) -> None:
+    """#2385: a record title is read as the library title is, so a title that
+    names its set and one volume in it titles that volume (ADR-0093 rule 5)."""
+    stage, (whole, first, _edition, member, _own, work, related) = _omnibus_stage(
+        _TRILOGY, None, volume=volume
+    )
+    assert stage["outcome"] == "fill"
+    assert sorted(stage["exclusions"], key=lambda item: item["reference"]) == [
+        {"exclusion": "omnibus_volume", "reference": reference}
+        for reference in sorted((first, member, work, related))
+    ]
+    assert stage["choice"] == whole
 
 
 @pytest.mark.parametrize(

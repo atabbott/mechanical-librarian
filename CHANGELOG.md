@@ -1102,7 +1102,8 @@ brackets are GitHub issues.
   when its title says so, as in "omnibus", "trilogy", "box set" or
   "Books 1-3", unless the title names one volume, such as "Book 2", or its
   series gives one position. A cover is one volume's when every source that
-  titles it gives a title with no such word. You can still choose it (#2385).
+  titles it gives a title with no such word, or one that names one volume,
+  such as "The Example Trilogy, Book 1". You can still choose it (#2385).
 - **Derived regeneration required.** When a current cover's only fault is a
   short side under 300 px, Mechanical Librarian now suggests a copy of the
   same picture of at least 300 px before any different picture. Until now, it

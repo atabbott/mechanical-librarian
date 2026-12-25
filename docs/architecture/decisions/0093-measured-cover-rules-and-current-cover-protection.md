@@ -355,16 +355,22 @@ closed word list that
 [ADR-0096](0096-owner-chosen-work-identity-strictness.md) uses to keep an
 omnibus apart from its volumes: omnibus, trilogy, collection, box set,
 complete, books, volumes, a number range such as 1-3, and others. It is not
-one when the title names one volume (book, volume, vol., part or # followed
-by a single number, number word or Roman numeral, such as "Book 2" or
-"Part II"), or when the library's series, the file, its tags or its sidecars
-state a single series position, such as 2 or 2.5.
+one when the title names one volume, or when the library's series, the file,
+its tags or its sidecars state a single series position, such as 2 or 2.5. A
+title names one volume when it has book, volume, vol., part or # followed by a
+single number, a number word from one to twelve, or a Roman numeral, such as
+"Book 2", "Book One" or "Part II". The number must not start a range, so "Book
+1-3" does not name one volume.
 
 A candidate cover is one volume's when every provider record it comes from
-that states a title has one the word list does not mark. For a cover of an
-exact or related edition the record's edition title is read first, then its
-work title; any other cover is read by its work title. A cover with no titled
-record behind it, such as the file's own cover, is never one volume's.
+that states a title has one volume's title. A record's title is one volume's
+when the word list does not mark it, or when it names one volume in the same
+way as a library title. So "The Example Trilogy, Book 1" and "Example Book One
+(The Example Trilogy #1)" are one volume's titles, though both contain
+"trilogy". For a cover of an exact or related edition the record's edition
+title is read first, then its work title; any other cover is read by its work
+title. A cover with no titled record behind it, such as the file's own cover,
+is never one volume's.
 
 For an omnibus, the stage leaves one volume's cover out, so it never fills,
 replaces or is suggested. The owner can still choose it by hand.

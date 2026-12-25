@@ -61,7 +61,6 @@ from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_r
 from mechanical_librarian.domain.work_identity_levels import (
     WorkIdentityLevel,
     collection_of_volumes,
-    omnibus_against_volume,
 )
 
 if TYPE_CHECKING:
@@ -608,7 +607,7 @@ def _measured_inputs(
                 edition_outside_library_languages=_edition_language(report, bound)
                 is not None,
                 omnibus_volume=omnibus_title is not None
-                and _omnibus_volume(report, bound, omnibus_title),
+                and _omnibus_volume(report, bound),
                 title_differs=_title_differs(report, bound, target_title),
             )
         )
@@ -665,15 +664,14 @@ def _omnibus(report: MetadataReport, target_title: str | None) -> bool:
     )
 
 
-def _omnibus_volume(
-    report: MetadataReport, sources: list[CoverSource], omnibus_title: str
-) -> bool:
+def _omnibus_volume(report: MetadataReport, sources: list[CoverSource]) -> bool:
     """Whether every titled record the sources bind to titles one member volume.
 
     An exact or related edition cover's record names the manifestation by its
     edition title, read before its work title; any other cover's record by its
-    work title. A candidate with no bound titled record is never one volume's
-    (#2385).
+    work title. A title titles one volume as the library title does: the word
+    list does not mark it, or it names a single volume. A candidate with no
+    bound titled record is never one volume's (#2385).
     """
     titles: list[str] = []
     for source in sources:
@@ -687,9 +685,7 @@ def _omnibus_volume(
                 title = _record_title(record)
             if title is not None:
                 titles.append(title)
-    return bool(titles) and all(
-        omnibus_against_volume(omnibus_title, title) for title in titles
-    )
+    return bool(titles) and not any(collection_of_volumes(title) for title in titles)
 
 
 def _unread_current(
