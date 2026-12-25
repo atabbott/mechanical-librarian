@@ -1060,11 +1060,11 @@ brackets are GitHub issues.
   in non-ASCII digits, such as fullwidth or superscript ones, is never read
   as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
 - **Derived regeneration required.** An EPUB whose title or subtitle holds an
-  invisible formatting character no longer ends as "internal failure" or
-  "unknown", and an audiobook's companion EPUB (one held beside the audio
-  tracks) with such a title is no longer skipped, so its facts now arrive and
-  existing reports are rebuilt. A soft hyphen is dropped; any other such
-  character, as in some Persian or Indic titles, leaves the title out (#2522).
+  invisible formatting character no longer ends as "internal failure",
+  "unknown" or "unreadable media", and an audiobook's companion EPUB with such
+  a title is no longer skipped, so its facts now arrive and existing reports
+  are rebuilt. A soft hyphen is dropped; any other such character, as in some
+  Persian or Indic titles, leaves the title out (#2522).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
