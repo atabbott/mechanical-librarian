@@ -360,7 +360,7 @@ def test_a_watcher_that_fails_does_not_stop_the_check() -> None:
 
 def test_a_watcher_that_fails_to_clear_its_step_does_not_stop_the_check() -> None:
     class Unclearable(ClockSteps):
-        def renewed(self) -> None:
+        def renewed(self, through: int | None = None) -> None:
             raise OSError("lost")
 
     clocks = _Clocks()
@@ -509,3 +509,68 @@ def test_a_step_the_start_sees_stays_for_the_first_check(
     ).check()
     assert calls == ["restamp", "lapse"]
     assert restore_point_lapse.process_clock_stepped() is False
+
+
+def test_a_step_while_the_check_waits_for_the_gate_is_renewed_before_the_delete() -> (
+    None
+):
+    """The step question, the renewal and the delete run in one gate hold, so
+    a step that comes while the check waits for the gate is seen before the
+    delete decides."""
+    clocks = _Clocks()
+    steps = clocks.steps()
+    steps.forward_step()
+    calls: list[str] = []
+
+    def serialized(work: Callable[[], bool | None]) -> bool | None:
+        # The clock steps while this check waits for the gate.
+        clocks.move(40 * 86_400, 1)
+        calls.append("gate")
+        return work()
+
+    def lapse() -> bool:
+        calls.append("lapse")
+        return False
+
+    RestorePointLapse(
+        lapse=lapse,
+        deletes_at=lambda: None,
+        restamp=lambda: calls.append("restamp"),
+        clock=lambda: _NOW,
+        serialized=serialized,
+        steps=steps,
+    ).check()
+    assert calls == ["gate", "restamp", "lapse"]
+
+
+def test_a_step_seen_while_a_renewal_runs_stays_pending() -> None:
+    """A renewal covers only the steps seen when it began: a newer step seen
+    by another caller while it ran is renewed at the next check."""
+    clocks = _Clocks()
+    steps = clocks.steps()
+    steps.forward_step()
+    clocks.move(86_400, 0)
+    calls: list[str] = []
+
+    def restamp() -> None:
+        calls.append("restamp")
+        if calls.count("restamp") == 1:
+            # Another generation sees a second step meanwhile.
+            clocks.move(86_400, 0)
+            assert steps.forward_step()
+
+    def lapse() -> bool:
+        calls.append("lapse")
+        return False
+
+    check = RestorePointLapse(
+        lapse=lapse,
+        deletes_at=lambda: None,
+        restamp=restamp,
+        clock=lambda: _NOW,
+        steps=steps,
+    )
+    check.check()
+    check.check()
+    check.check()
+    assert calls == ["restamp", "lapse", "restamp", "lapse", "lapse"]

@@ -21,8 +21,9 @@ store opens while an earlier move may still be undone by a crash. Copies set
 aside 30 or more days earlier are deleted, counting from the later of the
 time in their name and when their folder arrived on this volume, its
 status-change time, so a clock that was behind at the move never deletes a
-copy early. After a clock step forward the server renews that time
-(`restamp_set_aside`), so each copy counts 30 days from the step.
+copy early. After a clock step forward the start, before it deletes any,
+and the server renew that time (`restamp_set_aside`), so each copy counts 30
+days from the step.
 
 Each start also removes what a stopped creation of the application database
 left (`database_creation.py`), so first boot finds the volume as empty as it
@@ -368,7 +369,7 @@ def restamp_set_aside(
 ) -> None:
     """Renew the status-change time of each copy's folder in the set-aside
     folder under the opened volume, so it counts 30 days from now: the
-    server calls this after the clock stepped forward. Each folder is set to
+    start and the server call this after the clock stepped forward. Each folder is set to
     the mode it has, so nothing else changes. A folder whose status-change
     time is already now or later, as after the clock stepped back, is left as
     it is, so a renewal never shortens its wait. Only the private folders

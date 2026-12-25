@@ -3120,10 +3120,11 @@ def compose_review_application(
             clock=clock,
         ),
         restore_point_lapse=RestorePointLapse(
-            lapse=lambda: serialized(lambda: state_owner.lapse_restore_point(clock())),
+            lapse=lambda: state_owner.lapse_restore_point(clock()),
             deletes_at=lambda: serialized(state_owner.restore_point_deletes_at),
-            restamp=lambda: serialized(state_owner.restamp_kept_copies),
+            restamp=state_owner.restamp_kept_copies,
             clock=clock,
+            serialized=serialized,
         )
         if restore_point_lapse
         else None,

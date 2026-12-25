@@ -72,7 +72,9 @@ class ClockSteps:
         self._elapsed = elapsed
         self._lock = Lock()
         self._previous: tuple[float, float] | None = None
-        self._pending = False
+        # Steps seen, and how many of them a renewal has covered.
+        self._seen = 0
+        self._covered = 0
 
     def forward_step(self) -> bool:
         """Take a sample; True while a step, this one or an earlier one, is
@@ -83,13 +85,21 @@ class ClockSteps:
             if previous is not None:
                 moved = sample[0] - previous[0]
                 if moved - (sample[1] - previous[1]) > _STEP_SECONDS:
-                    self._pending = True
-            return self._pending
+                    self._seen += 1
+            return self._seen > self._covered
 
-    def renewed(self) -> None:
-        """The kept copies were renewed after the pending step."""
+    def seen(self) -> int:
+        """How many steps have been seen; a renewal begun now covers them."""
         with self._lock:
-            self._pending = False
+            return self._seen
+
+    def renewed(self, through: int | None = None) -> None:
+        """The kept copies were renewed after the steps counted `through`
+        (every step seen, when None). A step seen while the renewal ran
+        stays pending."""
+        with self._lock:
+            covered = self._seen if through is None else through
+            self._covered = max(self._covered, covered)
 
 
 # One watcher for the process, so a generation served after a settings save
@@ -121,8 +131,11 @@ class RestorePointLapse:
     """Delete the restore point once its day has come, while a generation
     serves. `lapse` deletes it if due under the gate and says whether it
     did; `deletes_at` reads its day, None when it has none; `restamp` renews
-    when the kept copies arrived, after a clock step `steps` sees. `steps`
-    is the process's watcher unless a test gives its own."""
+    when the kept copies arrived, after a clock step `steps` sees. Each
+    check runs the step question, the renewal and the delete in one
+    `serialized` hold, the application's admission and gate, so a step while
+    the check waits for the gate is still seen before the delete decides.
+    `steps` is the process's watcher unless a test gives its own."""
 
     def __init__(
         self,
@@ -131,8 +144,12 @@ class RestorePointLapse:
         deletes_at: Callable[[], int | None],
         restamp: Callable[[], None],
         clock: Callable[[], int],
+        serialized: Callable[[Callable[[], bool | None]], bool | None] = (
+            lambda work: work()
+        ),
         steps: ClockSteps | None = None,
     ) -> None:
+        self._serialized = serialized
         self._lapse = lapse
         self._deletes_at = deletes_at
         self._restamp = restamp
@@ -175,22 +192,8 @@ class RestorePointLapse:
     def check(self) -> int:
         """One check: delete the restore point if its day has come. Returns
         the seconds until the next check."""
-        # A watcher that fails counts as no step and never stops the check.
         try:
-            stepped = self._steps.forward_step()
-        except Exception:
-            stepped = False
-        if stepped:
-            try:
-                self._restamp()
-            except Exception:
-                # The step stays pending for the next check, and nothing is
-                # deleted before it is renewed. Nothing is logged.
-                return _HOUR
-            with contextlib.suppress(Exception):
-                self._steps.renewed()
-        try:
-            deleted = self._lapse()
+            deleted = self._serialized(self._renew_then_lapse)
         except AdmissionClosedError:
             # A drain closed admission before the delete began: nothing was
             # attempted, so nothing is logged.
@@ -203,6 +206,11 @@ class RestorePointLapse:
         except Exception:
             outcome = "failed"
         else:
+            if deleted is None:
+                # A step not yet renewed: the step stays pending for the next
+                # check, and nothing is deleted before it is renewed. Nothing
+                # is logged.
+                return _HOUR
             if deleted:
                 emit_restore_point_lapse("deleted")
             # A failed read waits the hour rather than end the thread.
@@ -216,6 +224,24 @@ class RestorePointLapse:
         # A delete that began is logged even when a drain stops the lapse.
         emit_restore_point_lapse(outcome)
         return _HOUR
+
+    def _renew_then_lapse(self) -> bool | None:
+        """Renew the kept copies after a step not yet renewed, then delete
+        the restore point if due; None when the renewal failed."""
+        # A watcher that fails counts as no step and never stops the check.
+        try:
+            stepped = self._steps.forward_step()
+            through = self._steps.seen()
+        except Exception:
+            stepped = False
+        if stepped:
+            try:
+                self._restamp()
+            except Exception:
+                return None
+            with contextlib.suppress(Exception):
+                self._steps.renewed(through)
+        return self._lapse()
 
 
 __all__ = [

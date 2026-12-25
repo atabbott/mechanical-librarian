@@ -2131,8 +2131,9 @@ the copy was deleted at once.
    each set-aside folder to the permissions it already has. That renews the
    status-change time and nothing else, so each counts 30 days from then. A
    start that sees such a step renews the set-aside folders the same way
-   before it deletes any. Until a renewal after a step succeeds, the restore
-   point is not deleted.
+   before it deletes any. The question, the renewal and the delete run as one
+   step under the application's gate. A check whose renewal fails deletes
+   nothing, and the next check renews first.
 4. A renewal never moves a time earlier: a copy or folder whose status-change
    time is already ahead of the clock is left as it is. A clock that ran
    ahead, or steps back, only moves the day later.
