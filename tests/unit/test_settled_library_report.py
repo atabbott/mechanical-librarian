@@ -2205,6 +2205,15 @@ def test_the_owner_holds_are_the_product_s_own_terms() -> None:
     # safety holds it (#2338), which the report splits into its two owner
     # holds; a stopped write is held by the same safety term.
     assert settled._AUTOMATIC_DEFERRED_TERM_SQL in _FIELD_EFFECT_DEFERRED_SQL
+    # The deferral reads the origin once, so its automatic branch spells the
+    # same holds without it (#2709).
+    assert (
+        "WHEN 'automatic_policy' THEN ((NOT "
+        + settled._AUTOMATIC_POSTURE_SQL
+        + " OR "
+        + _AUTOMATIC_EFFECT_HELD_SQL
+        + ")"
+    ) in _FIELD_EFFECT_DEFERRED_SQL
     assert "OR " + _AUTOMATIC_EFFECT_HELD_SQL + ")" in _STOPPED_WRITE_BLOCKED_SQL
     # A refusal holds a stopped write on its field, or on the subtitle it
     # carries, as the stopped write's hold pairs them.

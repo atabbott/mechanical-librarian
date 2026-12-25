@@ -1833,10 +1833,6 @@ _FIELD_EFFECT_HELD_SQL = (
     "AND (held.destination=effect.destination OR (held.destination='subtitle' "
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
 )
-# An automatic plan waits, unclaimed, while Automatic is off, or is paused
-# or suspended for its decision, as the claim would refuse it: selection
-# passes it by, so the next ready plan, the owner's own included, goes out
-# (#2338).
 _EFFECT_ORIGIN_SQL = "json_extract(effect.document,'$.plan.authority.origin')"
 _EFFECT_CASE_SQL = "json_extract(effect.document,'$.plan.authority.review_case_id')"
 
@@ -1881,13 +1877,20 @@ _FIELD_EFFECT_AUTHORITY_WAITS_SQL = (
     + " OR "
     + _READING_REPLACED_EFFECT_SQL
 )
-# The same waits, with the origin read once (#2709): every wait above but the
-# hold starts by reading it, and each read parses the whole document again,
-# which SQLite before 3.45 does every time, so a count over every planned
-# effect parsed each document six times. For either origin its branch runs the
-# waits that origin's guards admit, in the same order; any other origin, or
-# none, runs them all as written. So SQLite evaluates what it did before, and
-# every branch is true or false as each wait was.
+# An automatic plan waits, unclaimed, while Automatic is off, or is paused
+# or suspended for its decision, as the claim would refuse it: selection
+# passes it by, so the next ready plan, the owner's own included, goes out
+# (#2338).
+#
+# The waits above read the origin once (#2709). Each of them starts by reading
+# it, and each read parses the whole document again, which SQLite before 3.45
+# does every time. For either origin its branch holds the waits that origin's
+# guards admit, in the same order; any other origin, or none, takes them all as
+# written. Every wait is true or false there, so the value is the same for
+# every row. SQLite before 3.46 evaluated both sides of AND and OR, so the old
+# form also ran the other origin's subqueries, as newer SQLite does not; that
+# changes an answer only on a store whose safety row's category suspensions
+# are not JSON, which no write makes, and which newer SQLite already answered.
 _FIELD_EFFECT_DEFERRED_SQL = (
     "(CASE WHEN json_valid(effect.document) THEN COALESCE((CASE "
     + _EFFECT_ORIGIN_SQL
