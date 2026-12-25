@@ -56,6 +56,8 @@ _CLEAN = frozenset(
         ProviderStatus.INSUFFICIENT_INPUT,
     }
 )
+# The statuses that say an answer arrived and could not be read.
+_REFUSED = frozenset({ProviderStatus.MALFORMED, ProviderStatus.OVERSIZED})
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -165,7 +167,7 @@ class ProviderResponseReuse:
         if digest is not None:
             self._store.discard(self._adapter, digest)
 
-    def settle(self, clean: bool) -> None:
+    def settle(self, clean: bool, refused: bool = False) -> None:
         """Commit a clean observation's answers and end it.
 
         A clean re-search also removes the answer held for each request the
@@ -173,7 +175,14 @@ class ProviderResponseReuse:
         has: the next observation would read the old answer in place of what
         the re-search found (#2529). A request that only failed, which an
         adapter may tolerate for an optional read, removes nothing.
+
+        A refused observation that asked nothing live removes every answer it
+        was served: one of them reads differently from when it was kept, and
+        would be refused the same way at every later reading.
         """
+        if refused and not self._answered and not self._failed:
+            for digest in sorted(set(self._served.values())):
+                self._store.discard(self._adapter, digest)
         held = tuple(row for row in self._held.values() if row[0] not in self._failed)
         kept = {digest for digest, _, _ in held}
         gone = (
@@ -205,14 +214,12 @@ class RetainingProvider:
     ) -> ProviderResult:
         try:
             result = self._provider.observe(plan, deadline=deadline)
-        except BaseException:
-            self._reuse.settle(False)
+        except BaseException as error:
+            self._reuse.settle(False, refused=isinstance(error, Exception))
             raise
         observation = result.observation
-        self._reuse.settle(
-            observation.status in _CLEAN
-            and all(lane.status in _CLEAN for lane in observation.lanes)
-        )
+        statuses = {observation.status, *(lane.status for lane in observation.lanes)}
+        self._reuse.settle(statuses <= _CLEAN, refused=bool(statuses & _REFUSED))
         return result
 
 
