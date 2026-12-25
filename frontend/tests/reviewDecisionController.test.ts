@@ -781,6 +781,61 @@ describe('a pin after a value command', () => {
     },
   )
 
+  it.each([
+    ['the description', 'candidate-b', 'Your choice is recorded.', false],
+    [
+      'an earlier description',
+      'candidate-a',
+      'This field was already decided. The page shows that choice.',
+      true,
+    ],
+  ] as const)(
+    'says what stands when a server error follows a description and the field shows %s',
+    async (_, standing, words, alert) => {
+      const described = readCaseDetail(descriptionAdviceFixture).fields.find(
+        (item) => item.destination === 'description',
+      )
+      const advice = described?.descriptionAdvice
+      if (!described || !advice?.candidate) throw new Error('description fixture requires advice')
+      const { http, state } = store(ordinary, () => {
+        state.field = {
+          ...described,
+          editable: false,
+          descriptionAdvice: {
+            ...advice,
+            application_outcome: 'verified',
+            selection: {
+              application: 'guarded',
+              binding: advice.binding,
+              candidate_id: standing,
+              decision_id: 'decision-description',
+              destination: 'description',
+              idempotency_digest: '0'.repeat(64),
+              occurred_at: 2,
+              origin: 'human',
+              outcome: 'accept',
+              qualification_manifest_sha256: '0'.repeat(64),
+              resolved_policy_id: 'policy',
+            },
+          },
+        }
+        return new ApiError(503, 'persistence')
+      })
+      state.field = described
+      const { hook } = await mount(http)
+      act(() => {
+        hook.result.current.submit({
+          ...command('accept', 'value-key'),
+          destination: 'description',
+          authoredDescription: { candidateId: 'candidate-b', binding: advice.binding },
+        })
+      })
+      await waitFor(() => expect(hook.result.current.statusFor('description')).toBe(words))
+      expect(hook.result.current.alertFor('description')).toBe(alert)
+      expect(hook.result.current.canRetry).toBe(false)
+    },
+  )
+
   it('says a withdrawal refused over a pin in the owner’s words', () => {
     expect(ownerRefusalCopy(new ApiError(409, 'pinned'), offered)).toBe(
       'This field is pinned. Unpin it to withdraw your choice.',

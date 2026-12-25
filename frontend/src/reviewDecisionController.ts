@@ -69,7 +69,8 @@ const choiceStands = (command: DecisionCommand, field: CaseDetailView['fields'][
   command.outcome === 'withdraw'
     ? field.humanDecision === null
     : command.authoredDescription
-      ? authoredOwnerRecorded(field)
+      ? authoredOwnerRecorded(field) &&
+        field.descriptionAdvice?.selection?.candidate_id === command.authoredDescription.candidateId
       : field.humanDecision?.outcome === command.outcome &&
         sameSelectedValue(field.humanDecision.selected_value, command.selectedValue)
 const alreadyDecided = 'This field was already decided. The page shows that choice.'

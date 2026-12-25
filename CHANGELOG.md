@@ -148,6 +148,20 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A page no longer keeps older content after a change in the background asked
+  it to refresh. The refresh could be lost when you pressed Load more while
+  it ran, when the page was fetched before you opened it, or when a view was
+  closed or switched off and on meanwhile. A page that refreshes on a timer
+  also keeps doing so after the computer's clock is set back (#2754).
+- An AudioSilo or Audnexus chapter list with a chapter that cannot be read is
+  still ignored, and is now counted once in the book's report diagnostics, as
+  other unreadable parts of a source's answer are. Nothing on the page
+  changes (#2747).
+- When the server failed after saving a choice and the field no longer
+  offered one, the page told you to press Try the same choice again, a button
+  that was not there. It now reads the field again and says that your choice
+  is recorded, that the field was already decided, or only that your choice
+  could not be confirmed (#2755).
 
 ## 0.39.0 — Owner trust (in progress)
 
