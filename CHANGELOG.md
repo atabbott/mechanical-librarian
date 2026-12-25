@@ -21,6 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A new install needs only `compose.yaml`: the address, trusted proxies, TLS
+  files and media folders are `ML_` variables there, read when
+  `review-bootstrap.json` is not mounted. The file still works alone. The file
+  with a variable, or a variable with an unknown name, stops startup. An
+  install that mounts the file moves its values or keeps it, as
+  [Upgrades](docs/operations/upgrades.md) says. The release bundle is now
+  `compose.yaml`, `INSTALL.md` and the licences (#2370).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;
@@ -162,6 +169,42 @@ brackets are GitHub issues.
 - Entering Preview mode while an earlier policy change is still being applied
   now says that the update is still running and to try again once it finishes.
   It used to say that no answer came back, although nothing had changed (#2715).
+- When Open Library or Google Books limits requests and names a time to come
+  back, recovery now waits that long, up to a day, before it tries the source
+  again, as it already does for every other source. The time was ignored, so
+  the next try came after 2 to 24 hours whatever the source asked. Find this
+  book now gives that time as when to search again. Google Books' burst and
+  daily limits keep their own fixed waits (#2442).
+- A field left to you now says why in five more cases, such as "No source
+  value meets the rules for choosing one for you.", instead of "No value was
+  chosen for you, and no more specific reason is known." A cover, and a title,
+  subtitle or series not settled together, no longer shows that line and
+  shows no other in its place (#2326).
+- When Audiobookshelf's certificate is refused, or its address answers without
+  TLS, preparation now says the secure connection failed and waits for you. It
+  said Audiobookshelf did not answer and kept checking by itself. A connection
+  that drops during the handshake is still checked again by itself (#2716).
+- A connection to a source that is reset or refused, or a source that cannot
+  be reached, is now tried again within the request, as a timeout already
+  was. It ended the lookup at once, and recovery tried the source again only
+  two hours later (#2726).
+- Activity now says "Waiting for preparation" on a change Automatic chose
+  when its work has been read again and is not prepared yet. The change read
+  "Planned" with no reason, or "Waiting to retry" although it was not tried
+  again. Where preparation failed, that lasted for days (#2346).
+- When Library's counts could not be loaded, Try again now stays on screen,
+  with its keyboard focus, while the page reads them again on its own. It
+  disappeared until that read answered, in the finished run's box and in
+  Activity's Library progress (#2330).
+- Five requests that named something gone, malformed or not ready no longer
+  answer 503, the status of a fault: acknowledging a replaced policy change
+  (409), activating a policy that does not exist (404), suspending with a
+  malformed category (422), returning a field to Automatic with nothing held
+  (409) and giving write permission with nothing prepared (409) (#2579).
+- An API request whose body cannot be read now answers 400 in the published
+  error form. It answered 400 in a form of its own. The published API now
+  lists on every operation the statuses answered before its route is
+  reached, such as 400 and 413, which some operations left out (#2580).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -562,6 +605,11 @@ brackets are GitHub issues.
   kept in memory until the database changes, so only the first request after
   a change takes that time and later ones take under a millisecond. Pages,
   counts and results are the same as before, and no rebuild is needed (#2440).
+- The first Activity request after a change is faster. Its status counts leave
+  out writes that are waiting, and that check read each write's stored record
+  several times, now once where it can. With 50,000 writes waiting on a test
+  library of 10,000 works, the count took 0.9 to 1.0 s, now 0.6 to 0.7 s. Counts
+  and which write goes next are the same, and no rebuild is needed (#2709).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -596,7 +644,7 @@ brackets are GitHub issues.
   each other. When the titles matched only once something was removed or
   ignored, such as a series name in brackets, it says what. A Title choice
   that removes that series name when the case offers no Series choice says so,
-  and says whether Series already has the name (#1300).
+  and says whether Series already has the name (#1300, #2746).
 
 ## 0.33.0 — First library (in progress)
 
@@ -841,6 +889,11 @@ brackets are GitHub issues.
   nothing else about the audiobook. An iTunes failure never puts an audiobook
   under "Some lookups gave no usable answer" in Library. An audiobook that only
   iTunes found stays in the Not matched lens (#1779).
+- **Derived regeneration required.** Audiobooks can get iTunes covers again.
+  The store sends more listings than asked for, and nearly every answer was
+  refused for its length. The listings whose title and authors match the
+  audiobook are now picked out, at most five, and a listing's closing
+  "(Unabridged)" is ignored. Ebooks are searched as before (#2640).
 - The review case page says what happened in your words: history reads "You
   chose a proposed value." and "Automatic kept the current value." instead of
   "Owner selected…" and "Automatic policy…", entries no longer repeat their
@@ -1351,9 +1404,10 @@ brackets are GitHub issues.
   The added library now waits until preparation is resumed (#2471).
 - Settings no longer saves an Audiobookshelf endpoint that has no `http://`
   or `https://`, or names no host, such as `192.168.1.10:13378` or `http://`.
-  It refuses the save and nothing is saved. Before, the first was answered as
-  settings being unavailable, and `http://` alone was saved. An endpoint
-  saved before this check does not block saving other settings (#2576).
+  Nothing is saved, and the field says what an endpoint needs, with an example.
+  Before, the first was answered as settings being unavailable, and `http://`
+  alone was saved. An endpoint saved before this check does not block saving
+  other settings (#2576).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1583,6 +1637,18 @@ brackets are GitHub issues.
   build, holds saved choices the check itself refuses, or is held by another
   container, nothing is changed, the earlier restore point stays and the
   start stops as before (#2462).
+- A container start that finds the database needs a regeneration, a ledger
+  migration or an index update now logs
+  `{"event":"derived_regeneration","outcome":"checking"}` before it checks
+  the whole database. Before, nothing was logged until the run itself
+  started. On a large library that is minutes later, and the check is where
+  a start uses the most memory, about 650 MiB on a library of 10,000 works.
+  A container stopped for lack of memory, for example under a 512 MiB limit,
+  restarted for ever with an empty `docker logs`. Now a start that keeps
+  restarting with only the `checking` line is most likely running out of
+  memory, so check the container's memory limit. The supplied `compose.yaml`
+  sets 2 GiB. `regenerate-derived` logs the same line, and a database that
+  is up to date logs nothing (#2574).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -2102,6 +2168,21 @@ brackets are GitHub issues.
   miss a series, or write a title, author or genre that is otherwise left to
   you. A source that repeats a name is counted the same in whatever order it
   lists them (#2670).
+- **Derived regeneration required.** A title or an author's name that differs
+  from the library's only by a straight or curly apostrophe is the same, and the
+  library's form is kept. Before, Automatic could swap the apostrophe, drop a
+  title's "The" with it, and swap it back at the next check (#2638).
+- **Derived regeneration required.** A library date that agrees with the sources
+  and is more exact is kept. Before, one source that gave only the year could
+  replace a full date with it (#2674).
+- **Derived regeneration required.** A source's plain-text description may hold
+  line breaks, and they are kept. Before, such a description was refused whole
+  as unreadable, so it could neither fill nor support a description (#2637).
+- **Derived regeneration required.** A library title that carries a label, such
+  as "An Orchard of Bells (epub)", keeps its "The", "A" or "An" when Automatic
+  takes the label off. Before, a source without the article could take the
+  article away too. A series label on such a title is now left to you when the
+  series itself is not filled, as on any other title (#2724).
 - One audiobook record no longer counts as two sources that agree on the
   narrators when the same source is connected twice. The narrators stay your
   choice, as with one connection (#2697).

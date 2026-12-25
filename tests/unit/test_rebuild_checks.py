@@ -31,6 +31,9 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.cold_start_stores import STORE_SECRETS as _STORE_SECRETS
 from tests.support.cold_start_stores import write_bootstrap as _write_bootstrap
+from tests.support.cold_start_stores import (
+    write_environment as _write_environment,
+)
 from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
 from tests.support.review_cases import _report as _plain_report
 
@@ -41,7 +44,9 @@ _SKIPPED = (
     "Skipped partial-author-replay.json: this checkout has no "
     "scripts/partial_author_replay.py."
 )
-_NO_SETTINGS = "the --copies folder has neither config.json nor review-bootstrap.json."
+_NO_SETTINGS = (
+    "the --copies folder has no config.json, environment.txt or review-bootstrap.json."
+)
 
 
 def _store_copies(copies: Path) -> None:
@@ -202,7 +207,7 @@ def _record_checks(
         monkeypatch.setattr(module, "main", _recording(calls, name))
 
 
-@pytest.mark.parametrize("mode", ("config", "bootstrap"))
+@pytest.mark.parametrize("mode", ("config", "bootstrap", "environment"))
 def test_checks_receive_the_install_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -217,10 +222,15 @@ def test_checks_receive_the_install_settings(
             "owner_password_hash_file": "/synthetic/owner.hash",
         }
         (copies / "config.json").write_text(json.dumps(source), encoding="utf-8")
-        # config.json decides even beside a bootstrap copy.
+        # config.json decides even beside both bootstrap sources.
         _write_bootstrap(copies / "review-bootstrap.json")
+        _write_environment(copies / "environment.txt")
         settings = ["--config", str(copies / "config.json")]
         origin = "http://review.test"
+    elif mode == "environment":
+        _write_environment(copies / "environment.txt")
+        settings = ["--environment", str(copies / "environment.txt")]
+        origin = "http://localhost:8080"
     else:
         _write_bootstrap(copies / "review-bootstrap.json")
         (copies / "provider-recovery.sqlite").write_bytes(b"")
@@ -402,6 +412,81 @@ def test_a_copies_folder_without_settings_still_runs_the_measurements(
         f"3 of 6 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
+
+
+def test_both_bootstrap_sources_stop_only_the_checks_that_need_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = tmp_path / "copies"
+    _store_copies(copies)
+    _write_environment(copies / "environment.txt")
+    results = tmp_path / "results"
+    _no_replay(monkeypatch)
+
+    code, printed = _run(["--copies", str(copies), "--output", str(results)])
+
+    both = (
+        "the --copies folder has both environment.txt and review-bootstrap.json. "
+        "Keep only the one this install starts with."
+    )
+    assert code == 1
+    lines = printed.splitlines()
+    assert lines[0] == f"Did not write cold-start-report.json: {both}"
+    assert lines[1] == f"Did not write settled-library-report.json: {both}"
+    assert lines[5] == f"Did not write hardcover-series-sample.txt: {both}"
+
+
+def test_a_dangling_environment_link_is_named_like_a_dangling_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = tmp_path / "copies"
+    _store_copies(copies)
+    (copies / "review-bootstrap.json").unlink()
+    (copies / "environment.txt").symlink_to(tmp_path / "nowhere.txt")
+    _no_replay(monkeypatch)
+
+    code, printed = _run(["--copies", str(copies), "--output", str(tmp_path / "r")])
+
+    assert code == 1
+    assert printed.splitlines()[0] == (
+        "Did not write cold-start-report.json: No file at the --environment "
+        "path. Save the container's variables there with the docker inspect "
+        "command in docs/operations/cold-start-report.md."
+    )
+    assert printed.splitlines()[1] == printed.splitlines()[0].replace(
+        "cold-start-report.json", "settled-library-report.json"
+    )
+    assert printed.splitlines()[5] == (
+        "Did not write hardcover-series-sample.txt: this checkout cannot read "
+        "the address in environment.txt."
+    )
+
+
+def test_an_unreadable_environment_file_names_the_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = tmp_path / "copies"
+    _store_copies(copies)
+    (copies / "review-bootstrap.json").unlink()
+    _write_environment(copies / "environment.txt", "ML_X=secret")
+    _no_replay(monkeypatch)
+
+    code, printed = _run(["--copies", str(copies), "--output", str(tmp_path / "r")])
+
+    assert code == 1
+    assert printed.splitlines()[0] == (
+        "Did not write cold-start-report.json: The --environment file has a "
+        "setting this checkout refuses. ML_X is not a setting "
+        "Mechanical Librarian reads, so correct its name or remove it."
+    )
+    assert printed.splitlines()[1] == printed.splitlines()[0].replace(
+        "cold-start-report.json", "settled-library-report.json"
+    )
+    assert printed.splitlines()[5] == (
+        "Did not write hardcover-series-sample.txt: this checkout cannot read "
+        "the address in environment.txt."
+    )
+    assert "secret" not in printed
 
 
 def test_an_unreadable_bootstrap_stops_only_the_checks_that_need_it(

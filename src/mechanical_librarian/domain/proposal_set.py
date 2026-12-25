@@ -7,10 +7,22 @@ import hashlib
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Callable, Final, Literal, Mapping, Self, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Final,
+    Iterable,
+    Iterator,
+    Literal,
+    Mapping,
+    Self,
+    Sequence,
+    cast,
+)
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
@@ -53,11 +65,13 @@ from mechanical_librarian.domain.field_value_comparison import (
     one_text_form,
     plain_audiobook_synopsis,
     recognized_synopsis_placeholder,
+    stated_calendar_date,
     title_article_key,
     title_has_leading_article,
     title_identity_key,
     title_leading_article,
     values_match,
+    with_library_apostrophes,
     without_format_characters,
 )
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
@@ -465,7 +479,7 @@ class ProposalValue:
                 if re.fullmatch(r"^cover_[0-9a-f]{64}$", self.value) is None:
                     raise ProposalValueError("proposal cover value is invalid")
             else:
-                _projection(self.value, 16_384)
+                _projection(self.value.replace("\n", " "), 16_384)
         elif self.kind is ProposalValueKind.BOOLEAN:
             if type(self.value) is not bool:
                 raise ProposalValueError("proposal boolean value is invalid")
@@ -760,6 +774,14 @@ class ProposalResult:
             not in _DESTINATION_VALUE_SCOPES[self.destination]
             for alternative in self.alternatives
         ):
+            raise ProposalValueError(
+                "proposal alternative is incompatible with destination"
+            )
+        if self.destination is not TargetDestination.DESCRIPTION and any(
+            type(alternative.value.value) is str and "\n" in alternative.value.value
+            for alternative in self.alternatives
+        ):
+            # Only a description holds line breaks (#2637).
             raise ProposalValueError(
                 "proposal alternative is incompatible with destination"
             )
@@ -5701,7 +5723,7 @@ def _publication_results(
     date_result = _evaluate(
         TargetDestination.PUBLISHED_DATE,
         date_target,
-        dates,
+        _keeping_fuller_date(date_target, dates, publication_values),
         report,
     )
     year_result = ProposalResult(
@@ -5727,6 +5749,40 @@ def _publication_results(
         TargetDestination.PUBLISHED_DATE: date_result,
         TargetDestination.PUBLISHED_YEAR: year_result,
     }
+
+
+def _keeping_fuller_date(
+    target: TargetField, dates: tuple[_Observed, ...], stated: tuple[_Observed, ...]
+) -> tuple[_Observed, ...]:
+    """State the library's own date where it agrees and is more exact (#2674).
+
+    A year or month the sources agree on says nothing against the fuller date
+    the library holds, so it preserves that date rather than replacing it. The
+    library's date agrees only when nothing `stated` names another month or
+    day, which the shared year in `dates` no longer shows.
+    """
+    held = (
+        stated_calendar_date(target.value)
+        if target.state is TargetFieldState.VALUE
+        else None
+    )
+    if held is None:
+        return dates
+    text, precision = held
+    if not all(
+        _date_compatible_with_projection(value, text, precision) for value in stated
+    ):
+        return dates
+    return tuple(
+        replace(
+            value,
+            value=ProposalValue(ProposalValueKind.TEXT, text),
+            date_precision=precision,
+        )
+        if type(value.value.value) is str and text.startswith(f"{value.value.value}-")
+        else value
+        for value in dates
+    )
 
 
 def _strongest_independently_corroborated_date(
@@ -6549,19 +6605,19 @@ def _alternatives(
                 canonical_json(value.to_data()),
             ),
         )
+        article_kept = False
         if (
             destination is TargetDestination.TITLE
-            and target.state is TargetFieldState.VALUE
-            and type(target.value) is str
-            and type(proposal_value.value) is str
-            and (target_fold := _title_article_fold(_value(destination, target.value)))
-            is not None
-            and target_fold[1] is not None
-            and _title_article_fold(proposal_value) == (target_fold[0], None)
+            and (own := _library_article_title(target, proposal_value)) is not None
+            and (
+                _matches(destination, target.value, _value(destination, own))
+                or not _states_an_article(proposal_value, grouped.values())
+            )
         ):
-            # Only the current title carries the article: the bare form
-            # preserves it rather than replacing it (#1496).
-            proposal_value = _value(destination, target.value)
+            # Only the current title carries the article, so its form stands
+            # for the bare one (#1496).
+            proposal_value = _value(destination, own)
+            article_kept = True
         if destination is TargetDestination.SERIES:
             # One list in several orders keeps the order the most distinct
             # sources give (#2216).
@@ -6583,7 +6639,16 @@ def _alternatives(
         proposal_value, people_respelled = _respelled_people(
             destination, target, proposal_value, values, report
         )
-        respelled = respelled or people_respelled
+        respelled = respelled or people_respelled or article_kept
+        if target.state is TargetFieldState.VALUE:
+            kept = with_library_apostrophes(
+                destination, target.value, proposal_value.value
+            )
+            if kept != proposal_value.value:
+                proposal_value = _value(
+                    destination, cast("str | tuple[str, ...]", kept)
+                )
+                respelled = True
         if (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str
@@ -6976,6 +7041,77 @@ def _series_label_text(segment: str, keys: set[str], seen: dict[str, bool]) -> b
     )
 
 
+def _title_runs(current: str, wanted: frozenset[str]) -> Iterator[tuple[str, str, str]]:
+    """Each contiguous run of a title's segments that reads as a wanted title.
+
+    A run comes with the text before it and the text after it, in order of its
+    first then last segment. It stops growing once its normalized text outgrows
+    the longest wanted key, so keying stays near linear in the breaks of a
+    crafted title.
+    """
+    longest = max(map(len, wanted))
+    # Each break is the span a segment boundary drops: a separator itself, or
+    # nothing before an opening and after a closing enclosure mark.
+    breaks = [
+        (0, 0),
+        *(
+            (boundary.start(), boundary.start())
+            if boundary.group() in "(["
+            else (boundary.end(), boundary.end())
+            if boundary.group() in ")]"
+            else boundary.span()
+            for boundary in _TITLE_PART_BOUNDARY.finditer(current)
+        ),
+        (len(current), len(current)),
+    ]
+    for first in range(len(breaks) - 1):
+        for last in range(first + 1, len(breaks)):
+            run = current[breaks[first][1] : breaks[last][0]]
+            # The key drops format characters, so they never count here (#2515).
+            # Past that, normalization and casefolding never shorten a run, and
+            # extending it never shortens it either, so a longer run cannot match.
+            shown = unicodedata.normalize("NFC", without_format_characters(run))
+            if len(" ".join(shown.split())) > longest:
+                break
+            if _part_key(run, title_identity_key) in wanted:
+                yield current[: breaks[first][0]], run, current[breaks[last][1] :]
+
+
+def _states_an_article(
+    bare: ProposalValue, groups: Iterable[Sequence[_Observed]]
+) -> bool:
+    """Whether any source states a bare title with an article."""
+    rest = _title_article_fold(bare)
+    return rest is not None and any(
+        (fold := _title_article_fold(values[0].value)) is not None
+        and fold[1] is not None
+        and fold[0] == rest[0]
+        for values in groups
+    )
+
+
+def _library_article_title(target: TargetField, bare: ProposalValue) -> str | None:
+    """The current title's own form of a bare title, when only it has an article.
+
+    The current title may carry the article alone or beside other text, such as
+    a series label or a format note, which the form leaves out (#1496, #2724).
+    A current title that leads the same words with two articles names neither.
+    """
+    if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
+        return None
+    fold = _title_article_fold(bare)
+    if fold is None or fold[1] is not None:
+        return None
+    current = " ".join(target.value.split())
+    forms = {
+        title_identity_key(run): run.strip()
+        for _, run, _ in _title_runs(
+            current, frozenset(f"{article} {fold[0]}" for article in ("the", "a", "an"))
+        )
+    }
+    return next(iter(forms.values())) if len(forms) == 1 else None
+
+
 def title_strip_series_label(
     current: object, desired: object, series_names: tuple[str, ...]
 ) -> str | None:
@@ -7002,34 +7138,11 @@ def title_strip_series_label(
     wanted = _part_key(desired, title_identity_key)
     if not wanted:
         return None
-    # Each break is the span a segment boundary drops: a separator itself, or
-    # nothing before an opening and after a closing enclosure mark.
-    breaks = [
-        (0, 0),
-        *(
-            (boundary.start(), boundary.start())
-            if boundary.group() in "(["
-            else (boundary.end(), boundary.end())
-            if boundary.group() in ")]"
-            else boundary.span()
-            for boundary in _TITLE_PART_BOUNDARY.finditer(current)
-        ),
-        (len(current), len(current)),
+    removed = [
+        side
+        for before, _, after in _title_runs(current, frozenset({wanted}))
+        for side in (before, after)
     ]
-    removed: list[str] = []
-    for first in range(len(breaks) - 1):
-        for last in range(first + 1, len(breaks)):
-            run = current[breaks[first][1] : breaks[last][0]]
-            # The key drops format characters, so they never count here (#2515).
-            # Past that, normalization and casefolding never shorten a run, and
-            # extending it never shortens it either, so a longer run cannot match.
-            shown = unicodedata.normalize("NFC", without_format_characters(run))
-            if len(" ".join(shown.split())) > len(wanted):
-                break
-            if _part_key(run, title_identity_key) == wanted:
-                removed.extend(
-                    (current[: breaks[first][0]], current[breaks[last][1] :])
-                )
     keys = {
         key
         for name in series_names

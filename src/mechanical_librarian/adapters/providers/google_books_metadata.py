@@ -22,6 +22,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     hold_spent_quota,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -37,6 +38,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
     trimmed_text,
@@ -627,7 +629,12 @@ def _owner_search_record(
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
     """Read Google's own status and reason vocabulary off one response."""
-    return _provider_error(facts.status_code, facts.payload, now=facts.now)
+    return _provider_error(
+        facts.status_code,
+        facts.payload,
+        now=facts.now,
+        retry_after=facts.headers.get("retry-after"),
+    )
 
 
 def _candidates(
@@ -957,7 +964,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
         if kind is ClaimKind.ISBN and isbn_family(text) is None:
@@ -978,7 +985,11 @@ def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
     )
 
 
-def _provider_error(status_code: int, payload: bytes, *, now: float) -> ProviderFailure:
+def _provider_error(
+    status_code: int, payload: bytes, *, now: float, retry_after: str | None
+) -> ProviderFailure:
+    """Name one refusal. Only a rate limit that is neither the daily nor the
+    burst limit takes the response's own wait; those two have fixed ones."""
     if status_code == 401:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_401")
     reasons = _error_reasons(payload)
@@ -1011,7 +1022,11 @@ def _provider_error(status_code: int, payload: bytes, *, now: float) -> Provider
         "userRateLimitExceeded",
         "quotaExceeded",
     }:
-        return ProviderFailure(ProviderStatus.RATE_LIMITED, category="http_429")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED,
+            category="http_429",
+            retry_after=retry_after_seconds(retry_after, now=now),
+        )
     if reasons & {"keyInvalid", "ipRefererBlocked"}:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_403")
     if status_code == 403:

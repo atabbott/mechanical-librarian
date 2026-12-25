@@ -8394,6 +8394,32 @@ def test_a_failed_discovery_fails_the_open_resumes_on_its_scan(
     repository.close()
 
 
+@pytest.mark.parametrize(
+    ("resume", "state"),
+    ((True, "queued"), (False, "completed_with_failures")),
+    ids=("open_resume", "no_resume"),
+)
+def test_a_failed_discovery_asked_for_again_runs_again_for_an_open_resume(
+    application_path: Path, resume: bool, state: str
+) -> None:
+    """A scan asked for again while its library was being read runs again when
+    that reading fails, as long as a Resume on it is still open (ADR-0108):
+    the Resume waits for the new run instead of failing with this one."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    if resume:
+        _open_resume_on(repository, discovery.scan_id)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 12)
+    repository.fail_review_pipeline_action(discovery, "failed", False, 13)
+    progress = repository.review_pipeline_progress("primary", "fiction")
+    assert progress is not None
+    assert progress.state == state
+    assert _failed_resumes(repository) == []
+    repository.close()
+
+
 @pytest.mark.parametrize("ending", ("failed", "stale", "requeued"))
 def test_a_scan_settled_with_failures_fails_the_open_resumes_on_it(
     application_path: Path, ending: str

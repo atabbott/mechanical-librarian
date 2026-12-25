@@ -76,6 +76,7 @@ from mechanical_librarian.application.cover_policy import (
 )
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
+    PolicyDraftNotFoundError,
     PolicyPreviewCapture,
     PolicyPreviewCover,
     PolicyPreviewLibraryCapture,
@@ -443,7 +444,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 "SELECT document FROM metadata_policy_drafts WHERE policy_id=?",
                 (policy_id,),
             ).fetchone()
-            if row is None or type(row[0]) is not str:
+            if row is None:
+                raise PolicyDraftNotFoundError("metadata policy draft is not found")
+            if type(row[0]) is not str:
                 raise MetadataReportError("metadata policy draft is unavailable")
             profile = MetadataPolicyProfile.from_data(json.loads(row[0]))
             if profile.policy_id != policy_id or profile.canonical_json != row[0]:
@@ -1403,12 +1406,20 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 (acknowledged_at, transition_id),
             ).rowcount
             if updated != 1:
-                raise MetadataReportError(
-                    "metadata policy transition acknowledgement is unavailable"
+                running = self._connection.execute(
+                    "SELECT 1 FROM metadata_policy_transitions "
+                    "WHERE transition_id=? AND state='processing'",
+                    (transition_id,),
+                ).fetchone()
+                raise PolicyContentionError(
+                    "stale" if running is None else "processing",
+                    "metadata policy transition cannot be acknowledged",
                 )
             result = self.metadata_policy_transition()
             if result is None or result.transition_id != transition_id:
-                raise MetadataReportError("metadata policy transition is unavailable")
+                raise PolicyContentionError(
+                    "stale", "metadata policy transition is stale"
+                )
             transaction.commit()
             return result
         except (sqlite3.Error, MetadataReportError) as error:

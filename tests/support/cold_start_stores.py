@@ -35,6 +35,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.infrastructure.settings_authority import (
+    MOUNT_VARIABLE_PREFIX,
+    ORIGIN_VARIABLE,
     REVIEW_BOOTSTRAP_SCHEMA,
 )
 from tests.support.cover_producers import _qualified_cover_report
@@ -219,6 +221,29 @@ def write_bootstrap(path: Path, mounts: list[dict[str, object]] | None = None) -
     return path
 
 
+def write_environment(path: Path, *lines: str) -> Path:
+    """The container's variables as ``docker inspect`` prints them: the
+    image's own beside the bootstrap's, and a trailing empty line."""
+    path.write_text(
+        "\n".join(
+            [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin",
+                *(
+                    lines
+                    or (
+                        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+                        f"{MOUNT_VARIABLE_PREFIX}BOOKS=/library/books:/media/books",
+                    )
+                ),
+                "HOME=/nonexistent",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 def seed_store_with_one_work(database: Path) -> None:
     repository, _ = seed_full_store(database)
     store = cast(SQLiteMetadataReportRepository, repository)
@@ -257,11 +282,34 @@ def refusal_arguments(case: str, root: Path) -> list[str]:
         database.write_bytes(b"")
     config = root / "config.json"
     bootstrap_path = root / "review-bootstrap.json"
+    environment = root / "environment.txt"
     if case in {"C5", "C7"}:
         config.write_text("{", encoding="utf-8")
         bootstrap_path.write_text("{", encoding="utf-8")
+    if case == "C12":
+        write_environment(environment, f"{ORIGIN_VARIABLE}=http://secret.test/path")
+    if case == "C13":
+        environment.write_bytes(b"\xff")
+    if case == "C15":
+        write_environment(
+            environment,
+            f"{ORIGIN_VARIABLE}=http://localhost:8080",
+            "secret second line",
+        )
+    if case == "C16":
+        write_environment(
+            environment,
+            f"{ORIGIN_VARIABLE}=http://secret.test",
+            f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        )
     settings = {
         "C1": ["--config", str(config), "--bootstrap", str(bootstrap_path)],
+        "C11": ["--environment", str(environment)],
+        "C12": ["--environment", str(environment)],
+        "C13": ["--environment", str(environment)],
+        "C14": ["--environment", str(environment), "--bootstrap", str(bootstrap_path)],
+        "C15": ["--environment", str(environment)],
+        "C16": ["--environment", str(environment)],
         "C2": [],
         "C3": ["--config", str(config)],
         "C4": ["--config", str(config)],

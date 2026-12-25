@@ -4557,11 +4557,13 @@ def test_openapi_is_deterministic_and_secret_free(
     }
     assert response_statuses[("get", "/api/v1/restore-point")] == {
         "200",
+        "400",
         "401",
         "503",
     }
     assert response_statuses[("delete", "/api/v1/restore-point")] == {
         "204",
+        "400",
         "401",
         "403",
         "409",
@@ -4585,6 +4587,7 @@ def test_openapi_is_deterministic_and_secret_free(
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
@@ -4605,12 +4608,23 @@ def test_openapi_is_deterministic_and_secret_free(
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[
         ("post", "/api/v1/review-cases/{review_case_id}/decisions")
-    ] == {"200", "400", "401", "403", "404", "409", "413", "422", "503"}
+    ] == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     for operation in _REVIEWER_MUTATIONS:
         assert "413" in response_statuses[operation]
     for path in (
@@ -4628,14 +4642,22 @@ def test_openapi_is_deterministic_and_secret_free(
             "422",
         }
     for path in ("/api/v1/library", "/api/v1/attention"):
-        assert response_statuses[("get", path)] == {"200", "400", "401", "422", "503"}
+        assert response_statuses[("get", path)] == {
+            "200",
+            "400",
+            "401",
+            "422",
+            "503",
+        }
     assert response_statuses[("get", "/api/v1/review-preparation")] == {
         "200",
+        "400",
         "401",
         "503",
     }
     assert response_statuses[("get", "/api/v1/field-effects/{plan_id}")] == {
         "200",
+        "400",
         "401",
         "404",
         "422",
@@ -4647,10 +4669,12 @@ def test_openapi_is_deterministic_and_secret_free(
     ):
         assert response_statuses[("post", path)] == {
             "200",
+            "400",
             "401",
             "403",
             "404",
             "409",
+            "413",
             "422",
             "503",
         }
@@ -4660,18 +4684,22 @@ def test_openapi_is_deterministic_and_secret_free(
     ):
         assert response_statuses[("post", path)] == {
             "204",
+            "400",
             "401",
             "403",
             "409",
+            "413",
             "422",
             "503",
         }
     assert response_statuses[("post", "/api/v1/field-effects/{plan_id}/retry")] == {
         "204",
+        "400",
         "401",
         "403",
         "404",
         "409",
+        "413",
         "422",
         "503",
     }
@@ -4680,29 +4708,63 @@ def test_openapi_is_deterministic_and_secret_free(
             "post",
             "/api/v1/review-preparation/{connection}/{library_name}/scan",
         )
-    ] == {"202", "400", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "202",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     assert response_statuses[("post", "/api/v1/review-preparation/pause")] == {
         "200",
+        "400",
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[("post", "/api/v1/review-preparation/resume")] == {
         "200",
+        "400",
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[
         ("post", "/api/v1/review-preparation/{connection}/{library_name}/retry")
-    ] == {"202", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "202",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     assert response_statuses[
         ("post", "/api/v1/review-preparation/{connection}/check-connection")
-    ] == {"200", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     headers = {
         value["name"]: value
         for value in decision_operation["parameters"]
@@ -4934,7 +4996,7 @@ def test_store_composition_fault_preserves_pending_restart_acknowledgement(
             side_effect=FileNotFoundError,
         ),
         patch(
-            "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
+            "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
             return_value=SimpleNamespace(
                 tls_certificate_file=Path(tls.certificate_file),
                 tls_private_key_file=Path(tls.private_key_file),

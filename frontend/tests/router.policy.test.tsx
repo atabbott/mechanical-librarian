@@ -2341,6 +2341,10 @@ describe('Policy route', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  const noAnswer =
+    'No answer came back. Check whether the policy was activated before activating it again.'
+  const notActivated = 'The policy was not activated. Try again.'
+
   it.each([
     // An answer the client could not decode (#1692, #1729).
     [
@@ -2351,12 +2355,21 @@ describe('Policy route', () => {
         at: '/transition',
         reason: 'required',
       }),
+      noAnswer,
+      notActivated,
     ],
-    ['gateway timeout', new ApiError(504, 'gateway_timeout')],
-    ['post-response build mismatch', new BuildMismatchError()],
+    ['gateway timeout', new ApiError(504, 'gateway_timeout'), noAnswer, notActivated],
+    ['post-response build mismatch', new BuildMismatchError(), noAnswer, notActivated],
+    // The policy is gone, so nothing was changed (#2579).
+    [
+      'a policy that does not exist',
+      new ApiError(404, 'policy_draft_is_not_found'),
+      notActivated,
+      noAnswer,
+    ],
   ])(
-    'treats a potentially committed activation with %s as uncertain',
-    async (_name, activationError) => {
+    'says what a failed activation left, after %s',
+    async (_name, activationError, shown, unsaid) => {
       const user = userEvent.setup()
       const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
         if (path === 'drafts') return { policy_id: 'policy-draft' }
@@ -2383,12 +2396,8 @@ describe('Policy route', () => {
       await user.click(await screen.findByRole('button', { name: 'Review activation' }))
       await user.click(screen.getByRole('button', { name: 'Activate policy' }))
 
-      expect(
-        await screen.findByText(
-          'No answer came back. Check whether the policy was activated before activating it again.',
-        ),
-      ).toBeVisible()
-      expect(screen.queryByText('The policy was not activated. Try again.')).toBeNull()
+      expect(await screen.findByText(shown)).toBeVisible()
+      expect(screen.queryByText(unsaid)).toBeNull()
     },
   )
 

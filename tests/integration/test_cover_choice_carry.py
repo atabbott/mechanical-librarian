@@ -101,7 +101,11 @@ from tests.support.cover_producers import _preview
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import copied_store, rewrite
-from tests.support.owner_field_record import assert_record_recomputes, request_resume
+from tests.support.owner_field_record import (
+    assert_record_recomputes,
+    request_resume,
+    resume,
+)
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
@@ -1384,6 +1388,59 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
             (carried_again,),
         ).fetchone()
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
+
+
+def test_a_carried_cover_starts_from_the_cover_its_case_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's first cover is written and Resume hands the cover back,
+    then the owner chooses another on the same case. When a reviewer change
+    compares the case again, the carried choice follows the first write, as
+    the choice did, so its own write replaces the cover that one left."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        first, larger = _choose(prepared, "larger_copy")
+        _write(prepared, first)
+        assert resume(repository, prepared.review_case_id, "cover", 45)
+        second, chosen = _choose(
+            prepared, at=60, key="synthetic-owner-carried-cover-0002"
+        )
+        assert second.follows == first.decision_id
+
+        review = _pipeline_configuration().review
+        assert review is not None
+        _reprepare(
+            composition._compose_cover_considerations(
+                repository,
+                prepared.root / "artifacts",
+                review,
+                _test_reviewer_access(
+                    repository, _observer_result, "synthetic/cover-reviewer-1"
+                ),
+            ),
+            prepared,
+        )
+        ((answer, _, _, outcome, carried_id),) = _outcomes(repository)
+        assert (answer, outcome) == (second.decision_id, "carried")
+        (document,) = repository._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?", (carried_id,)
+        ).fetchone()
+        carried = HumanDecision.from_json(document)
+        assert carried.follows == first.decision_id
+        written = _write(prepared, carried).plan
+        assert (written.pre_value, written.desired_value) == (
+            larger["artifact_id"],
+            chosen["artifact_id"],
+        )
+        assert_record_recomputes(repository._connection)
 
 
 def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(

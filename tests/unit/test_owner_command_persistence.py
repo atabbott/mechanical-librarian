@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -1647,6 +1648,30 @@ def test_resume_is_refused_where_the_hold_holds_no_decision(
         application.return_to_automatic(store.case.review_case_id, "genres")
     assert error.value.code == "manual_hold"
     # Nothing was requested or released.
+    assert scans == []
+    assert _record_row(store) == before
+
+
+def test_resume_reports_a_case_it_cannot_read_as_unavailable(
+    held: tuple[OwnerStore, str], tmp_path: Path
+) -> None:
+    """An unreadable case is the store's failure (503), not a refused resume
+    (409): nothing is requested or released."""
+    from mechanical_librarian.application.review_web import ReviewWebError
+
+    store, _token = held
+    application, _, scans = _resume_service(store, tmp_path, [0])
+    before = _record_row(store)
+
+    def unreadable(_review_case_id: str) -> dict[str, object]:
+        raise ReviewWebError("unavailable")
+
+    with (
+        patch.object(application._cases, "run", unreadable),  # noqa: SLF001
+        pytest.raises(ReviewWebError) as error,
+    ):
+        application.return_to_automatic(store.case.review_case_id, "genres")
+    assert error.value.code == "unavailable"
     assert scans == []
     assert _record_row(store) == before
 

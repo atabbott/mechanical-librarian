@@ -3129,10 +3129,9 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
             )
         assert all(isinstance(reason, str) and reason for reason in reasons.values())
         if mode == "human":
-            assert (
-                reasons["title"]
-                == "No value was chosen for you, and no more specific reason is known."
-            )
+            # Not settled with its other details, so the title keeps its own
+            # words and opens with no line (#2326).
+            assert "title" not in reasons
     repository.close()
 
 

@@ -2441,8 +2441,9 @@ def test_a_decorated_title_admits_its_plain_tight_recording(tmp_path: Path) -> N
     )
 
 
+@pytest.mark.parametrize("space", (" ", "\u2003", "\u00a0"))
 def test_an_inverted_series_prefix_says_which_series_it_removed(
-    tmp_path: Path,
+    tmp_path: Path, space: str
 ) -> None:
     from mechanical_librarian.domain.audiobook_corroboration import (
         recording_match_basis,
@@ -2455,7 +2456,8 @@ def test_an_inverted_series_prefix_says_which_series_it_removed(
                 _HINT_ASIN, "Plain Work", authors=_BAND_AUTHORS, series=_BAND_SERIES
             )
         ],
-        title="Example Saga Book 1 - Plain Work",
+        # Discovery reads any width of space as one (#2746).
+        title=f"Example Saga Book{space}1 - Plain Work",
     )
 
     assert ("proposal", "queued", None) == work

@@ -295,9 +295,11 @@ is in the [ProposalSet](../operations/proposal-set.md#titles). Disagreement
 among file, package and Audiobookshelf titles cannot by itself veto stronger
 evidence. A title that differs only by a dropped leading `The`, `A` or `An` is
 the same title. The form with the article is kept or chosen, and the bare form
-is never offered. "The" and "A" still make different titles. Subtitle and
-series are decided in their own fields. Material conflicts over the work,
-authors or title go to you.
+is never offered. "The" and "A" still make different titles. Titles and author
+names that differ only by a straight or curly apostrophe are the same, and the
+library's form is kept. Other spelling stays as it is when alternatives are
+formed. Subtitle and series are decided in their own fields. Material conflicts
+over the work, authors or title go to you.
 
 Ebook automatic title replacement has three qualified operations:
 
@@ -426,7 +428,9 @@ separate option and refuses conflicting series numbers.
 Ebook dates follow the
 [publication date rule](../operations/proposal-set.md): local evidence plus two
 independent sources that agree with it at the selected precision. Year, month
-and day precision survive both date options, the write and later reads.
+and day precision survive both date options, the write and later reads. A
+library date that already agrees with the sources and is more exact, such as
+1997-10-11 beside 1997, is kept.
 
 For audiobooks, publication means original work publication. Recording release,
 copyright and edition dates do not vote. Year-only has no automatic effect.

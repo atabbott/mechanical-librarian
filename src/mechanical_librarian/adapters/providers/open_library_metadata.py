@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -34,6 +35,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
+    claim_text,
     stated_description,
     trimmed_text,
 )
@@ -1088,9 +1090,18 @@ def _owner_search_record(
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
-    """Map Open Library's non-success statuses; the session owns 503."""
+    """Map Open Library's non-success statuses; the session owns 503.
+
+    A 429 is never retried here; the wait it names is kept for recovery.
+    """
     if facts.status_code == 429:
-        return ProviderFailure(ProviderStatus.RATE_LIMITED, category="http_429")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED,
+            category="http_429",
+            retry_after=retry_after_seconds(
+                facts.headers.get("retry-after"), now=facts.now
+            ),
+        )
     if facts.status_code in {500, 502, 504}:
         return ProviderFailure(
             ProviderStatus.UNAVAILABLE,
@@ -1595,9 +1606,11 @@ def _candidate(
     ):
         if field in edition and edition[field] is not None:
             try:
-                described = trimmed_text(_description(edition[field]))
-                if type(described) is not str:
-                    raise ValueError("provider description is malformed")
+                described = claim_text(
+                    ClaimKind.DESCRIPTION,
+                    _description(edition[field]),
+                    MAX_SCALAR_CHARACTERS,
+                )
                 evidence.append(ProviderEvidence(kind, described, scope))
             except (ValueError, EvidenceValueError):
                 pass
@@ -2004,9 +2017,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(
-            trimmed_text(value), "provider claim value", maximum
-        )
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
