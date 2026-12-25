@@ -146,7 +146,7 @@ class SQLiteReviewSessionRepository:
                     connection.execute(_REVIEW_SESSIONS_SQL)
                     connection.execute(_REVIEW_LOGIN_FAILURES_SQL)
                     connection.execute("COMMIT")
-                except sqlite3.Error:
+                except BaseException:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
                     raise
@@ -158,7 +158,9 @@ class SQLiteReviewSessionRepository:
             if created_identity is not None:
                 _unlink_created(path, created_identity)
             raise
-        except (OSError, sqlite3.Error) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
+        except (OSError, sqlite3.Error, UnicodeError) as error:
             if connection is not None:
                 connection.close()
             if created_identity is not None:
@@ -213,12 +215,12 @@ class SQLiteReviewSessionRepository:
                     )
                 self._connection.execute("COMMIT")
                 return permitted
-            except MetadataReportError:
-                self._rollback()
-                raise
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review login is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def create_review_session(
         self,
@@ -245,6 +247,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def authenticate_review_session(
         self, session_digest: str, now: int
@@ -287,12 +292,12 @@ class SQLiteReviewSessionRepository:
                     raise MetadataReportError("review session is unavailable")
                 self._connection.execute("COMMIT")
                 return "rotated"
-            except MetadataReportError:
-                self._rollback()
-                raise
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def revoke_review_session(
         self, session_digest: str, csrf_digest: str, now: int
@@ -316,6 +321,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def end_review_sessions_except(self, session_digest: str) -> int:
         """Delete every session but ``session_digest``, and every failed attempt.
@@ -338,6 +346,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def end_other_review_sessions(
         self, session_digest: str, csrf_digest: str, now: int
@@ -373,6 +384,9 @@ class SQLiteReviewSessionRepository:
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review session is unavailable") from error
+            except BaseException:
+                self._rollback()
+                raise
 
     def _rollback(self) -> None:
         if self._connection.in_transaction:

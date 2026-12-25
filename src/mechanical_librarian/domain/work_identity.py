@@ -1550,6 +1550,28 @@ def comparison_author(value: str) -> str:
     return value if split is None else split[0]
 
 
+# The words a source puts after a name in its authors to say the name is the
+# translator, folded as `split_credit_suffix` folds them (#1878). Only words
+# seen in retained Audible and Audnexus responses are here; an illustrator,
+# introduction or foreword suffix stays part of an author.
+TRANSLATOR_CREDIT_SUFFIXES: Mapping[str, str] = MappingProxyType(
+    {
+        "translator": "translator",
+        "traducteur": "translator",
+        "übersetzer": "translator",
+        "tradução": "translator",
+    }
+)
+
+
+def listed_translator_name(value: object) -> str | None:
+    """Return the name an author credit lists as translator, or `None` (#1878)."""
+    if type(value) is not str:
+        return None
+    split = split_credit_suffix(value, TRANSLATOR_CREDIT_SUFFIXES)
+    return None if split is None else split[0]
+
+
 def work_dispatch_lineage_from_data(value: object) -> WorkDispatchLineage:
     if type(value) is not dict or set(value) != {
         "candidate_limit_narrowing_retry",
@@ -2020,6 +2042,14 @@ def _closed_author_multiset_equal(
         else:
             return False
     return not unmatched
+
+
+def closed_author_multiset_equal(
+    local_authors: tuple[str, ...], provider_authors: tuple[str, ...]
+) -> bool:
+    """Whether two author lists name the same authors, each matched once
+    through the closed lexical equality relation (ADR-0018)."""
+    return _closed_author_multiset_equal(local_authors, provider_authors)
 
 
 _MIDDLE_INITIAL = re.compile(r"([A-Za-z])\.?")

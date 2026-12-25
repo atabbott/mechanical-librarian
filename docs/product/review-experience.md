@@ -197,19 +197,19 @@ Finished runs show [Library progress](library-progress.md).
 ### Counts and lenses
 
 Every library-wide count comes from one summary and names its unit. The
-Attention button counts works that need a decision. Under a search the status
+Attention button counts works that need you. Under a search the status
 reads `Found m
 of n works` and the lens. A search narrows the list and Attention, never the
 totals.
 
 The lenses are All (default),
 [New](library-progress.md#new-since-your-last-visit) while works are new,
-[Looks wrong](looks-wrong.md), Needs attention, No attention needed, Not
+[Looks wrong](looks-wrong.md), Needs you, Settled, Not
 matched and Could not finish, in one row that scrolls sideways. Lens, search,
 page, selected work and field live in the URL. An empty list says so; with
 no library connected it links to Settings.
 
-Works that need a decision come first, under "Every lookup finished" and then
+Works that need you come first, under "Every lookup finished" and then
 "Some lookups gave no usable answer". Then come Could not finish, Not
 matched and the rest. The other
 lenses, except Looks wrong, are alphabetical.
@@ -228,9 +228,9 @@ it under "Some lookups gave no usable answer".
 
 A work whose latest preparation could not finish reads Could not finish, counted
 beside Works as `2 could not finish`, even with an earlier report. A decision
-still open on its earlier case keeps it in Needs attention. An ebook that a
-source matched without offering a change worth proposing stays in No attention
-needed.
+still open on its earlier case keeps it in Needs you. An ebook that a
+source matched without offering a change worth proposing stays in
+Settled.
 
 ### Rows and selection
 
@@ -255,7 +255,7 @@ record that is its book.
 Attention is the queue of undecided fields inside Library. Each work appears
 once with its field count, then its fields. The open work shows its Needs you
 and Automatic counts. The queue follows the search, reading
-`Matching: f of a works needing a decision`, and keeps its own place. An empty
+`Matching: f of a works needing you`, and keeps its own place. An empty
 queue says so, naming any search beside Clear search, which keeps Attention
 open. Load more attention moves focus to the first new row. A field asked
 again says why, with your earlier answer and its day. So does a cover, beside
@@ -272,8 +272,8 @@ Each tab names the field's status:
 - Pinned means Audiobookshelf shows the value you pinned.
 - Automatic means Automatic decided the field, and it is not in Attention.
 - Optional means you can choose, but the field is not counted and the canvas
-  skips it when it moves on. Its one reason says why no review is needed; it
-  shows no condition asking you to choose.
+  skips it when it moves on. Its one reason says why it does not ask; no
+  condition asks you to choose.
 - No change means the field is there for reference. Keeping the current value
   is a choice only beside another eligible value or description advice. Each
   such field shows its value, never a selectable `Not set`. In Preview, a
@@ -294,7 +294,7 @@ two boxes on a phone. A proposed card adds its sources when known. Each card's
 foot holds its Evidence control and its pin. `Recommended` (or,
 once Automatic chooses it, `Chosen automatically`) and its reason appear only
 on the value your settings choose. Other source values appear only when the field has some or
-they could not be read. The Writing to the library box appears only when a
+they could not be read. The Writing to your library box appears only when a
 change for the field is recorded. A notice never restates a shown
 reason, and a decision carries no reminder that writes are protected. A
 disclosure never chooses a value.
@@ -324,7 +324,7 @@ field is recorded, the work lists each field and its outcome and offers Review
 next work.
 
 If a choice could not be confirmed, the page keeps it, and Try the same
-decision again resends it, never recording it twice. Nothing
+choice again resends it, never recording it twice. Nothing
 resends it unasked. If no answer comes back, the page
 reloads the case once and never says the choice was not recorded. If the work
 changed first, the page moves to the current case and says nothing was
@@ -372,12 +372,13 @@ need the same checks
 Until its recording qualifies
 ([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)),
 an undecided field outside Attention offers its choices and reads
-Optional. Tag and ASIN fills never enter Attention on their own. A narrator fill
-enters it only when Authors and narrators is set to Ask me.
+Optional. Tag and ASIN fills, a confirmed ASIN and an existing date never
+enter Attention alone. A narrator fill enters it only under "Authors and
+narrators: Ask me".
 
 When the evidence supports only the book, Recording match says the exact
-recording is not known and that this evidence cannot set recording
-identifiers or make automatic changes. The canvas then offers choices only for series, title,
+recording is not known and that a book match cannot set its
+identifiers or be used by Automatic. The canvas then offers choices only for series, title,
 description, genre, publication date, cover and an empty Narrators field, never
 subtitle. When the book is the first in its series and shares the series' title,
 the canvas keeps the title and offers the series name and position separately.
@@ -421,9 +422,9 @@ Three covers or fewer show side by side, equally. With more, the current cover
 is pinned beside a gallery headed Other covers. At 1024 pixels or narrower they
 form one scrolling row. Each image sits whole in a 5:8 frame.
 
-When the visual review has run, each cover sums up its defect checks: none
+When the cover review has run, each cover sums up its defect checks: none
 found, the defects found, uncertain checks or no result. Other notes sit under
-Visual check details. Nothing the visual review finds confirms a match, changes
+Cover review details. Nothing the cover review finds confirms a match, changes
 the order or lets Automatic choose a cover.
 
 You can choose any other cover whose image loads, even a lower-quality one or
@@ -444,8 +445,11 @@ Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
 Your choice, with the cover Audiobookshelf holds now. It stays your choice
-while each new reading offers the same cover; otherwise it moves to To
-decide.
+while each new reading offers the same cover and the cover in Audiobookshelf
+is unchanged. Otherwise it moves to To decide, and your choice is not
+written. While the work's latest reading offers no covers, for example soon
+after the work was written to, it does not show as Your choice. The choice is
+kept, and the next reading that offers covers checks it.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
@@ -453,7 +457,7 @@ but Current covers or the missing qualification keeps from switching itself,
 or one your [taste profile](cover-taste-profile.md#suggestions) prefers.
 A rule's switch shows its fault in a pill; its work says why. To decide counts
 the works whose cover field is in Attention plus the suggested switches;
-Library's Needs attention counts only the first, and both follow each decision.
+Library's Needs you counts only the first, and both follow each decision.
 A readable, fault-free cover, confirmed or not, is kept without asking under
 Kept unless your taste profile suggests another. A held cover's row under
 Choose names the hold in a pill. A current cover Audiobookshelf did not return
@@ -478,8 +482,9 @@ beside the list, showing Before and Now with their sizes; a fill reads "No cover
 Before. A replacement names its fault in a pill and says why in one line; an
 unreadable one says whether Audiobookshelf had no image or the old cover could
 not be read. A taste switch names its profile version and rules, and a Show menu under the
-search narrows the page to one version or one fault; a fill has neither, so it appears
-only under All. A replacement stays listed only while Mechanical Librarian keeps
+search narrows every page of the list to one version or one fault; a fill has
+neither, so it appears only under All.
+A replacement stays listed only while Mechanical Librarian keeps
 a copy of the old cover. Keep keeps the current cover, releases that copy and
 marks it Kept; Others opens the comparison. Both need another cover.
 
@@ -503,23 +508,25 @@ shows internal identifiers.
   result under Sources. When source answers are no longer available, it says
   how many and never calls a field empty. The ISBN lookup for an audiobook's
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
-  and in the comparison footer. An audiobook's iTunes lookup
+  and comparison footer. An audiobook's iTunes lookup
   is for a cover only, so a listing it finds reads "Cover found".
 - History lists your choices and automatic outcomes for the case, each with its
   time, showing a value only where the record links it exactly. An answer kept
-  from an earlier read names that read's day and adds no Activity row.
+  from an earlier read names that read's day and adds no Activity row. A
+  cover choice shows the cover chosen or kept.
 
 Both keep your place in Library, and Back to work returns to the same work and
 field. In Library, History is under More; Activity holds it across
 works.
 
-An audiobook can carry a Media health section about its audio, such as an
-unexpected container or format, encrypted audio, or a running time missing or
-shorter than the edition. The section blocks no choice and offers no action
-([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
-It appears only with something to report: in a work's Recorded evidence, a
-review case's Evidence, and beside a Library row whose latest preparation
-stopped, including Could not finish rows.
+Media health covers audiobook audio, such as an unexpected container or format,
+encryption, or a running time missing or shorter than the edition. It blocks no
+choice, offers no action
+([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
+and appears only with something to report: in Recorded evidence, a case's
+Evidence, and beside a Library row whose latest preparation stopped, including
+Could not finish rows. The first two name each metadata file not fully used,
+and why.
 
 ## Policy
 
@@ -533,7 +540,7 @@ Left to you or No change. Each sets the current value beside both policies'
 results. Results that read the same under both policies are listed apart,
 uncounted. "Not previewed" holds what the preview could not reach, each with its
 reason. An edited draft is named "Custom policy". Activation names the libraries
-that keep write permission, or says none has it and activating grants none.
+that keep write permission, or says none has it and activating gives none.
 Retry failed works shows only while some remain.
 
 ## Activity
@@ -546,7 +553,7 @@ the new version also writes, until dismissed.
 
 ### Write permission
 
-Review write permissions opens one panel, from Activity or from Library's
+Review write permissions opens one panel, from Activity or Library's
 write handoff, and opening it grants nothing. Mechanical Librarian then checks
 that its own database is consistent and shows the prepared work, the fields
 each library can write and the [write plan](write-plan.md). You can confirm
@@ -561,11 +568,11 @@ grants nothing and says so. Library and Activity state a lapsed
 permission, and neither says no action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
-### The ledger
+### Events
 
-The ledger shows one row per change: the work or setting, the field, the exact
+Events shows one row per change: the work or setting, the field, the exact
 before and after, who chose it, and whether Audiobookshelf confirmed it.
-Categories are your choice, automatic choice, policy change and recovery.
+Categories are your choice, automatic choice, policy change, and hold or retry.
 Values come from the record made then. A write that stopped trying offers
 Try again in Details. Details on an answer asked again say why. A record that was no
 change, such as a paused preparation, says what happened. Automatic checks

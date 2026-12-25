@@ -32,13 +32,20 @@ from mechanical_librarian.application.review_covers import (
     REVIEW_COVERS_SCHEMA,
     CalibrationRow,
     CoverRow,
+    _cover_binding,
     cover_calibration,
     cover_page,
     replaced_cover_preview,
     select_calibration,
 )
-from mechanical_librarian.application.review_web import ReviewWebError
+from mechanical_librarian.application.review_web import (
+    ReviewWebError,
+    _cursor_binding,
+)
 from mechanical_librarian.domain import field_effect
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -95,9 +102,12 @@ def _page(
     cursor: Any,
     cover: str | None = None,
     query: str | None = None,
+    show: str | None = None,
 ) -> dict[str, Any]:
     """``cover_page``'s document, typed for the assertions below."""
-    return cast(dict[str, Any], cover_page(store, view, cursor, cover, query=query))
+    return cast(
+        dict[str, Any], cover_page(store, view, cursor, cover, query=query, show=show)
+    )
 
 
 # A calibration library's base report offers up to three more candidates,
@@ -334,9 +344,14 @@ def _switch(
     original: str | None,
     sequence: int | None = None,
     desired: str | None = None,
+    reason: str | None = None,
 ) -> str:
-    """Record a verified automatic cover write, and its listed binding if any."""
-    plan_id = "effect_plan_" + plan * 64
+    """Record a verified automatic cover write, and its listed binding if any.
+
+    With ``reason``, its automatic decision is recorded too, naming that
+    reason, as a measured switch's does (#2383)."""
+    digits = (plan * 64)[:64]
+    plan_id = "effect_plan_" + digits
     connection = library.repository._connection
     connection.execute(
         "INSERT INTO field_effects(plan_id,decision_id,connection_name,library_name,"
@@ -344,7 +359,7 @@ def _switch(
         "VALUES(?,?,?,?,?,'cover','verified',0,?,?)",
         (
             plan_id,
-            "automatic_decision_" + plan * 64,
+            "automatic_decision_" + digits,
             "primary",
             "ebooks",
             item,
@@ -367,7 +382,7 @@ def _switch(
             "VALUES(?,?,?,?,?,?,1,?)",
             (
                 plan_id,
-                "automatic_decision_" + plan * 64,
+                "automatic_decision_" + digits,
                 "primary",
                 "ebooks",
                 item,
@@ -378,6 +393,37 @@ def _switch(
         connection.execute(
             "INSERT INTO retained_cover_listings(plan_id,sequence) VALUES(?,?)",
             (plan_id, sequence),
+        )
+    if reason is not None:
+        (consideration,) = connection.execute(
+            "SELECT consideration_id FROM current_cover_considerations "
+            "WHERE review_case_id=?",
+            (library.cases[item],),
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO automatic_cover_selections(selection_id,connection_name,"
+            "library_name,item_id,decision_id,consideration_id,"
+            "supersedes_selection_id,occurred_at,document) "
+            "VALUES(?,'primary','ebooks',?,?,?,NULL,?,?)",
+            (
+                "cover_selection_" + digits,
+                item,
+                "automatic_decision_" + digits,
+                consideration,
+                at,
+                json.dumps(
+                    {
+                        "decision_document": json.dumps(
+                            {
+                                "schema_version": COVER_AUTOMATIC_DECISION_SCHEMA,
+                                "reason": reason,
+                                "taste_version": None,
+                                "verdict_id": None,
+                            }
+                        )
+                    }
+                ),
+            ),
         )
     connection.commit()
     return plan_id
@@ -419,7 +465,7 @@ def test_an_unreadable_current_cover_with_a_candidate_is_suggested(
     ) as library:
         decide = _page(library.repository, "decide", None)
         kept = _page(library.repository, "kept", None)
-        # A suggestion is To decide, never Library's Needs attention (#1363, S9).
+        # A suggestion is To decide, never Library's Needs you (#1363, S9).
         assert (
             library.repository.read_review_library(
                 None, 25, 0, "needs_attention"
@@ -725,6 +771,122 @@ def test_switched_reads_back_newest_first_and_counts_the_works_before(
     assert back.before == 0
 
 
+def test_show_keeps_the_switches_of_one_reason_over_every_page(
+    tmp_path: Path,
+) -> None:
+    """Switched's Show reads on the server (#2383): it filters the whole tab,
+    pages through what it keeps and names its options over the whole tab."""
+    size = COVER_PAGE_SIZE["switched"]
+    items = tuple(f"item-{index}" for index in range(1, size + 8))
+    # The oldest switch is the one Shape switch, past the first page; two
+    # sharpened and two fills; the rest under the size floor.
+    reasons = {"item-1": "wrong_shape", "item-2": None, "item-3": None}
+    reasons |= {"item-4": "sharper_copy", "item-5": "sharper_copy"}
+    with _library(tmp_path, items) as library:
+        original = _abs_digest(library.report)
+        for index, item in enumerate(items, start=1):
+            reason = reasons.get(item, "below_floor")
+            _switch(
+                library,
+                item,
+                plan=f"{index:02x}",
+                at=100 * index,
+                original=None if reason is None else original,
+                sequence=None if reason is None else index,
+                reason=reason,
+            )
+        store = library.repository
+        whole = _page(store, "switched", None)
+        assert len(whole["items"]) == size
+        assert whole["counts"]["switched"] == len(items)
+        # The Shape switch is not on the first page, and Show still lists it.
+        assert all(
+            item["switched"]["reason"] != "wrong_shape" for item in whole["items"]
+        )
+        options = {
+            "reasons": [
+                {"media_kind": "epub", "reason": "below_floor"},
+                {"media_kind": "epub", "reason": "sharper_copy"},
+                {"media_kind": "epub", "reason": "wrong_shape"},
+            ],
+            "versions": [],
+        }
+        assert whole["show_options"] == options
+        first = _page(store, "switched", None, show="below_floor")
+        below_floor = len(items) - 5
+        assert len(first["items"]) == size
+        assert (first["page"], first["previous_cursor"]) == (1, None)
+        # The tab counts stay the whole tab's, and the options too.
+        assert first["counts"]["switched"] == len(items)
+        assert first["show_options"] == options
+        second = _page(store, "switched", first["next_cursor"], show="below_floor")
+        assert (second["page"], second["next_cursor"]) == (2, None)
+        assert len(second["items"]) == below_floor - size
+        kept = first["items"] + second["items"]
+        assert {item["switched"]["reason"] for item in kept} == {"below_floor"}
+        assert [item["switched"]["at"] for item in kept] == sorted(
+            (item["switched"]["at"] for item in kept), reverse=True
+        )
+        back = _page(store, "switched", second["previous_cursor"], show="below_floor")
+        assert back["items"] == first["items"]
+        sharper = _page(store, "switched", None, show="sharper_copy")
+        assert [item["review_case_id"] for item in sharper["items"]] == [
+            library.cases["item-5"],
+            library.cases["item-4"],
+        ]
+        assert sharper["next_cursor"] is None
+        # A fill records no reason and no taste profile: no Show keeps it.
+        assert _page(store, "switched", None, show="taste-1")["items"] == []
+        # A cursor is bound to its Show, and a cursor with none keeps its
+        # binding from before Show read on the server.
+        for cursor, show in (
+            (first["next_cursor"], "sharper_copy"),
+            (first["next_cursor"], None),
+            (whole["next_cursor"], "below_floor"),
+        ):
+            with pytest.raises(ReviewWebError) as refused:
+                _page(store, "switched", cursor, show=show)
+            assert refused.value.code == "request"
+        assert _page(store, "switched", whole["next_cursor"])["page"] == 2
+        assert _cover_binding("switched", "x", None) == _cursor_binding(
+            "covers", "switched", "x"
+        )
+        # Show's options belong to Switched pages only.
+        assert _page(store, "all", None)["show_options"] is None
+        linked = _page(store, "switched", None, library.cases["item-1"])
+        assert linked["show_options"] is None
+
+
+@pytest.mark.parametrize(
+    ("view", "show", "cover"),
+    (
+        ("all", "below_floor", False),
+        ("decide", "taste-1", False),
+        ("switched", "below_floor", True),
+        ("switched", "taste-0", False),
+        ("switched", "taste-01", False),
+        ("switched", "taste-1234567890", False),
+        ("switched", "taste-", False),
+        ("switched", "Below_floor", False),
+        ("switched", "x" * 65, False),
+        ("switched", "", False),
+    ),
+)
+def test_show_is_refused_outside_switched_or_unknown(
+    tmp_path: Path, view: str, show: str, cover: bool
+) -> None:
+    with _library(tmp_path) as library:
+        linked = library.cases["item-1"] if cover else None
+        with pytest.raises(ReviewWebError) as refused:
+            _page(library.repository, view, None, linked, show=show)
+        assert refused.value.code == "request"
+        # The largest version Show names reads, with nothing to keep.
+        assert (
+            _page(library.repository, "switched", None, show="taste-999999999")["items"]
+            == []
+        )
+
+
 def test_all_holds_fifty_covers_a_page(tmp_path: Path) -> None:
     items = tuple(f"item-{index}" for index in range(1, 31))
     with _library(tmp_path, items) as library:
@@ -918,6 +1080,13 @@ def test_the_covers_route_is_private_bounded_and_serves_previews_only(
             assert client.get("/api/v1/covers?view=everything").status_code == 422
             assert client.get("/api/v1/covers?cursor=bogus").status_code == 400
             assert client.get("/api/v1/covers?q=" + "x" * 129).status_code == 422
+            # Show reads under Switched only, and names a version or a reason.
+            assert body["show_options"] == {"reasons": [], "versions": []}
+            shown = client.get("/api/v1/covers?view=switched&show=below_floor")
+            assert (shown.status_code, shown.json()["items"]) == (200, [])
+            for refused in ("view=kept&show=below_floor", "view=switched&show=bogus"):
+                assert client.get("/api/v1/covers?" + refused).status_code == 400
+            assert client.get("/api/v1/covers?show=" + "x" * 65).status_code == 422
             searched = client.get("/api/v1/covers?view=all&q=nothing+here").json()
             assert (searched["items"], searched["query"]) == ([], "nothing here")
             assert searched["counts"]["all"] == 2

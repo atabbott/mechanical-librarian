@@ -3,14 +3,16 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import patch
 
 import pytest
@@ -189,6 +191,60 @@ def test_job_rejects_noncanonical_dispatch_types_with_domain_error(
 ) -> None:
     with pytest.raises(ProviderRecoveryError, match="job is invalid"):
         replace(_job("member"), **{field: value})
+
+
+def test_a_writable_open_refuses_a_recovery_database_another_user_owns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "recovery.sqlite"
+        SQLiteProviderRecoveryStore.open(path).close()
+        path.chmod(0o666)
+        owner = os.geteuid()
+        monkeypatch.setattr(
+            "mechanical_librarian.adapters.persistence.provider_recovery.os.geteuid",
+            lambda: owner + 1,
+        )
+        with pytest.raises(ProviderRecoveryStoreError):
+            SQLiteProviderRecoveryStore.open(path)
+        assert 0o666 == stat.S_IMODE(path.stat().st_mode)
+
+
+def test_the_recovery_database_is_owner_only_whatever_the_umask() -> None:
+    previous = os.umask(0o022)
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recovery.sqlite"
+            store = SQLiteProviderRecoveryStore.open(path)
+            try:
+                assert 1 == store.enqueue_jobs((_job("member"),), enqueued_at=3)
+            finally:
+                store.close()
+            assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            # A umask that takes owner bits off still leaves a usable 0600 file.
+            os.umask(0o400)
+            tight = Path(directory) / "tight.sqlite"
+            store = SQLiteProviderRecoveryStore.open(tight)
+            try:
+                assert 1 == store.enqueue_jobs((_job("member"),), enqueued_at=3)
+            finally:
+                store.close()
+            assert 0o600 == stat.S_IMODE(tight.stat().st_mode)
+            os.umask(0o022)
+            # A database an earlier build left readable is made owner-only on
+            # open; a read-only open changes nothing.
+            path.chmod(0o644)
+            SQLiteProviderRecoveryStore.open(path, read_only=True).close()
+            assert 0o644 == stat.S_IMODE(path.stat().st_mode)
+            SQLiteProviderRecoveryStore.open(path).close()
+            assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            store = SQLiteProviderRecoveryStore.open(path)
+            try:
+                assert 0 == store.enqueue_jobs((_job("member"),), enqueued_at=4)
+            finally:
+                store.close()
+    finally:
+        os.umask(previous)
 
 
 def test_enqueue_enrolls_an_unseen_member_and_health_before_its_job() -> None:
@@ -729,7 +785,7 @@ def test_cover_fetching_is_exact_and_treats_retry_wait_as_quiescent() -> None:
         store.close()
 
 
-@pytest.mark.parametrize("enqueued_at", (True, -1, MAX_TIMESTAMP - 7_199))
+@pytest.mark.parametrize("enqueued_at", (True, -1, MAX_TIMESTAMP - 86_399))
 def test_enqueue_rejects_noncanonical_or_overflowing_admission_timestamps(
     enqueued_at: object,
 ) -> None:
@@ -737,6 +793,151 @@ def test_enqueue_rejects_noncanonical_or_overflowing_admission_timestamps(
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
         with pytest.raises(ProviderRecoveryStoreError, match="jobs are invalid"):
             store.enqueue_jobs((_job("invalid-time"),), enqueued_at=enqueued_at)
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "due"),
+    (
+        (None, 7_210),
+        ({}, 7_210),
+        ({("open_library", "rate_limited"): 3_600}, 7_210),
+        ({("google_books", "transient"): 3_600}, 7_210),
+        ({("google_books", "rate_limited"): 3_600}, 3_610),
+        ({("google_books", "rate_limited"): 86_400}, 86_410),
+    ),
+)
+def test_enqueue_enrols_a_new_scope_at_the_wait_its_source_asked(
+    retry_after: dict[tuple[str, str], int] | None, due: int
+) -> None:
+    """Only the enrolled scope's own adapter replaces the fallback (#2432)."""
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        job = _job("held")
+        assert 1 == store.enqueue_jobs(
+            (job,),
+            enqueued_at=10,
+            outcomes={job: "rate_limited"},
+            retry_after=retry_after,
+        )
+        assert [("waiting", 1, due)] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at FROM provider_recovery_health"
+        ).fetchall()
+        assert [
+            ("waiting", 1, due, 10, None),
+            ("waiting", 1, due, 10, "rate_limited"),
+        ] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at,occurred_at,outcome "
+            "FROM provider_recovery_events ORDER BY sequence"
+        ).fetchall()
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "retry_after",
+    (
+        {("google_books", "rate_limited"): 0},
+        {("google_books", "transient"): 86_401},
+        {("google_books", "rate_limited"): True},
+        {("google_books", "rate_limited"): 3_600.0},
+        {("google_books", "burst_throttled"): 3_600},
+        {("google_books", "rate_limited", "x"): 3_600},
+        {(1, "rate_limited"): 3_600},
+        {"google_books": 3_600},
+        [(("google_books", "rate_limited"), 3_600)],
+    ),
+)
+def test_enqueue_refuses_a_wait_outside_one_second_to_a_day(
+    retry_after: object,
+) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        with pytest.raises(ProviderRecoveryStoreError, match="jobs are invalid"):
+            store.enqueue_jobs(
+                (_job("invalid-wait"),),
+                enqueued_at=10,
+                retry_after=cast(Any, retry_after),
+            )
+        assert (
+            []
+            == store._connection.execute(
+                "SELECT * FROM provider_recovery_health"
+            ).fetchall()
+        )
+        store.close()
+
+
+def test_enqueue_holds_each_job_only_at_its_own_outcomes_source_wait() -> None:
+    """A 429's hold never schedules a transient job, nor a 503's a rate
+    limit, and an unnamed job keeps the fallback (#2432)."""
+    limited = _job("limited")
+    transient = replace(_job("transient"), scope="covers")
+    unnamed = replace(_job("unnamed"), scope="series")
+    unavailable = replace(_job("unavailable"), scope="authors")
+    only_limited = replace(_job("only-limited"), adapter="inventaire")
+    only_transient = replace(_job("only-transient"), adapter="hardcover")
+    jobs = tuple(
+        sorted(
+            (limited, transient, unnamed, unavailable, only_limited, only_transient),
+            key=lambda job: (job.connection, job.adapter, job.scope),
+        )
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        assert 6 == store.enqueue_jobs(
+            jobs,
+            enqueued_at=10,
+            outcomes={
+                limited: "rate_limited",
+                transient: "transient",
+                unavailable: "transient",
+                only_limited: "transient",
+                only_transient: "rate_limited",
+            },
+            retry_after={
+                ("google_books", "rate_limited"): 3_600,
+                ("google_books", "transient"): 86_400,
+                ("inventaire", "rate_limited"): 3_600,
+                ("hardcover", "transient"): 86_400,
+            },
+        )
+        assert [
+            ("google_books", "authors", 86_410),
+            ("google_books", "books", 3_610),
+            ("google_books", "covers", 86_410),
+            ("google_books", "series", 7_210),
+            ("hardcover", "books", 7_210),
+            ("inventaire", "books", 7_210),
+        ] == store._connection.execute(
+            "SELECT adapter,scope,next_eligible_at FROM provider_recovery_health "
+            "ORDER BY adapter,scope"
+        ).fetchall()
+        store.close()
+
+
+def test_enqueue_wait_never_moves_a_current_observation() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        store.record(
+            ProviderRecovery.failed(
+                connection="google",
+                adapter="google_books",
+                scope="books",
+                generation=1,
+                failure="transient",
+                now=7,
+                retry_after=19,
+            ),
+            occurred_at=7,
+        )
+        assert 1 == store.enqueue_jobs(
+            (_job("current"),),
+            enqueued_at=10,
+            retry_after={("google_books", "rate_limited"): 3_600},
+        )
+        assert [("waiting", 1, 26)] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at FROM provider_recovery_health"
+        ).fetchall()
         store.close()
 
 
@@ -861,7 +1062,7 @@ def test_drain_retains_a_failing_row_and_delivers_a_younger_row() -> None:
         observers=cast(object, lambda *_args: None),
         provider_resolver=cast(object, lambda *_args: None),
         pipeline=lambda: None,
-        enqueue=lambda _jobs, _enqueued_at, _outcomes: 0,
+        enqueue=lambda _jobs, _enqueued_at, _outcomes, _holds: 0,
         clock=lambda: 2,
     )
 
@@ -934,8 +1135,8 @@ def test_activation_replay_after_ack_failure_keeps_recovery_state_idempotent() -
             observers=cast(object, lambda *_args: None),
             provider_resolver=cast(object, lambda *_args: None),
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 7,
         )
@@ -4817,6 +5018,49 @@ def test_expired_pacer_deferral_never_pulls_forward_an_earned_backoff() -> None:
         store.close()
 
 
+@pytest.mark.parametrize("failure", ("rate_limited", "transient"))
+def test_a_repeated_retry_after_never_reschedules_a_waiting_scope(
+    failure: str,
+) -> None:
+    """ADR-0053: repeated transient or rate-limited observations do not
+    reschedule a waiting scope, whatever wait they name (#2432).
+
+    The source's wait sets the scope's first wait; a later one, longer or
+    shorter, leaves it and its attempt unchanged and writes no event.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        identity = {
+            "connection": "inventaire",
+            "adapter": "inventaire",
+            "scope": "books",
+            "generation": 1,
+        }
+        store.observe_failure(**identity, failure=failure, now=0, retry_after=3_600)
+        assert [("waiting", 1, 3_600)] == _health(store)
+        events = store._connection.execute(
+            "SELECT COUNT(*) FROM provider_recovery_events"
+        ).fetchone()
+        for now, retry_after in ((10, 86_400), (20, 60), (30, None)):
+            store.observe_failure(
+                **identity, failure=failure, now=now, retry_after=retry_after
+            )
+        store.observe_failure(
+            **identity,
+            failure="transient" if failure == "rate_limited" else "rate_limited",
+            now=40,
+            retry_after=86_400,
+        )
+        assert [("waiting", 1, 3_600)] == _health(store)
+        assert (
+            events
+            == store._connection.execute(
+                "SELECT COUNT(*) FROM provider_recovery_events"
+            ).fetchone()
+        )
+        store.close()
+
+
 def test_failed_canary_backoff_survives_a_carried_burst_deferral() -> None:
     """The production path: enqueue, canary failure, then the carried fold."""
     with tempfile.TemporaryDirectory() as directory:
@@ -5234,9 +5478,8 @@ def _store_over(
 
 # Pin the shared commit/rollback epilogue the helper's adopters reuse.
 #
-# Not every write path is one.  ``resume_fanout`` and ``enqueue_jobs`` keep
-# their epilogue longhand, for the reasons ``_rollback_on_failure`` records,
-# and neither is covered here.
+# Not every write path is one.  ``resume_fanout`` keeps its epilogue longhand,
+# for the reason ``_rollback_on_failure`` records, and is not covered here.
 def test_commit_failure_rolls_back_and_reports_persistence_unavailable() -> None:
     with tempfile.TemporaryDirectory() as directory:
         store, proxy = _store_over(
@@ -5271,8 +5514,8 @@ def test_store_failure_rolls_back_and_keeps_its_own_identity() -> None:
 # ``_rollback_on_failure`` now takes the extra types explicitly, so there are
 # three distinct sets in the module and one test per set below.  Each drives
 # a real write path over the commit seam and asserts both halves: that the
-# named types are wrapped and rolled back, and that the types the set does
-# *not* name still escape untouched.  Without the negative half a widening
+# named types are wrapped, and that the types the set does *not* name escape
+# as they are; both are rolled back.  Without the negative half a widening
 # could re-scope the six narrow sites and every assertion would still pass.
 def test_narrow_set_lets_a_domain_failure_escape_unwrapped() -> None:
     """``_rollback_on_failure()`` — the six sites #662 consolidated."""
@@ -5284,7 +5527,8 @@ def test_narrow_set_lets_a_domain_failure_escape_unwrapped() -> None:
         )
         with pytest.raises(ProviderRecoveryError):
             store.reconcile_generation(generation=2, now=10)
-        assert "ROLLBACK" not in proxy.statements
+        assert "ROLLBACK" in proxy.statements
+        assert not proxy.in_transaction
         store.close()
 
 
@@ -5331,7 +5575,8 @@ def test_domain_set_lets_an_attribute_error_escape_unwrapped() -> None:
                 failure="transient",
                 now=10,
             )
-        assert "ROLLBACK" not in proxy.statements
+        assert "ROLLBACK" in proxy.statements
+        assert not proxy.in_transaction
         store.close()
 
 
@@ -5395,6 +5640,8 @@ def test_every_call_site_names_the_set_it_wrapped_before() -> None:
         "complete_job": [["ProviderRecoveryError"]],
         "complete_stale_job": [[]],
         "release_target_hold": [[]],
+        # Adopted with the rollback of every failure (#2594).
+        "enqueue_jobs": [[]],
         # The ten this change adopted.
         "complete_missing_jobs": [["ProviderRecoveryError"]],
         "_complete": [["ProviderRecoveryError"]],
@@ -7185,7 +7432,9 @@ def test_drain_names_only_an_ebook_non_terminal_provider_failure(
 
     recorded: list[list[str]] = []
 
-    def enqueue(_jobs: object, _at: int, outcomes: dict[object, str]) -> int:
+    def enqueue(
+        _jobs: object, _at: int, outcomes: dict[object, str], _holds: object
+    ) -> int:
         recorded.append(list(outcomes.values()))
         return 1
 

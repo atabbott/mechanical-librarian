@@ -12,7 +12,7 @@ import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from '
 beforeAll(loadRouteModules)
 
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v4',
+  schema_version: 'upgrade-notice-v5',
   notice,
 })
 const notice = (
@@ -34,6 +34,7 @@ const notice = (
   writes_kept_for_readback: 0,
   added_destinations: added,
   restore_point_kept: true,
+  reset: [],
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -748,5 +749,73 @@ describe('what the upgrade set aside (#2155)', () => {
     expect(
       await noticeText(setAside([], { ...notice(0, 0), policy_check_settled: true }), true, true),
     ).toBe('The upgrade set aside 1 thing you had started. Activity lists it.')
+  })
+})
+
+describe('what the upgrade reset (#2156)', () => {
+  const shelf = 'the test shelf and its labels'
+  const notes = 'notes you made on test items'
+  const resetting = (reset: string[], rest: Partial<Notice> = {}): Notice => ({
+    ...notice(0, 0),
+    restore_point_kept: false,
+    reset,
+    ...rest,
+  })
+  const settled = async (current: Notice, brief = false) => {
+    const rendered = renderNotice(httpWith(current), undefined, brief)
+    await waitFor(() =>
+      expect(rendered.queryClient.getQueryState(['upgrade-notice'])?.status).toBe('success'),
+    )
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    return rendered.container
+  }
+
+  it('lists the words on Activity under its lead, first, as a list', async () => {
+    const container = await settled(
+      resetting([shelf, notes], {
+        ...setAside([item('cover_asked', 1)]),
+        restore_point_kept: false,
+        reset: [shelf, notes],
+      }),
+    )
+    const first = container.querySelector('.cm-upgrade-notice > div:first-child')
+    if (!first) throw new Error('no notice')
+    const reset = first.firstElementChild
+    expect(reset).toHaveClass('cm-upgrade-notice-group')
+    expect(reset?.querySelector('p')?.textContent).toBe('The upgrade reset:')
+    expect([...(reset?.querySelectorAll('li') ?? [])].map((li) => li.textContent)).toEqual([
+      shelf,
+      notes,
+    ])
+    // The words are a list, never a sentence that joins them.
+    expect(first.textContent).not.toContain(`${shelf} and ${notes}`)
+    expect(reset?.nextElementSibling?.textContent).toBe(
+      'The upgrade set aside 1 thing you had started. It is listed below. ' + counts,
+    )
+  })
+
+  it('is said when it is all the notice has to say', async () => {
+    expect(await noticeText(resetting([]))).toBeNull()
+    const container = await settled(resetting([shelf]))
+    expect(container.querySelectorAll('li')).toHaveLength(1)
+    expect(container).toHaveTextContent(`The upgrade reset:${shelf}`)
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+  })
+
+  it.each([
+    [resetting([shelf]), 'The upgrade reset 1 thing. Activity lists it.'],
+    [resetting([shelf, notes]), 'The upgrade reset 2 things. Activity lists them.'],
+    [
+      setAside([item('cover_asked', 1)], { reset: [shelf, notes] }),
+      'The upgrade reset 2 things. Activity lists them.',
+    ],
+    [
+      resetting([shelf], { added_destinations: ['narrators'] }),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+  ])('says one sentence of %o in the Attention rail: %s', async (current, said) => {
+    expect(await noticeText(current, undefined, true)).toBe(said)
+    const container = await settled(current, true)
+    expect(container.querySelectorAll('li')).toHaveLength(0)
   })
 })

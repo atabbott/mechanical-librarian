@@ -47,6 +47,12 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.name_variants import (
+    NameGroupsPage,
+    NameRole,
+    NameVariantCount,
+    NameWorksPage,
+)
 from mechanical_librarian.application.owner_search import OwnerSearchRefused
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
@@ -261,6 +267,10 @@ class FakeReviewRepository:
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
         self.duplicate_candidates = DuplicateCandidates((), (), ())
+        self.name_variant_counts: tuple[NameVariantCount, ...] = ()
+        self.name_groups = NameGroupsPage(0, 0, ())
+        self.name_works = NameWorksPage(None, 0, ())
+        self.name_reads: list[tuple[object, ...]] = []
         # The durable safety posture a fresh store starts with (#780). The
         # double previously had none, so every safety read through it was
         # "automatic safety is unavailable" whether or not a test meant it.
@@ -1218,10 +1228,11 @@ class FakeReviewRepository:
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         # The served double holds no cover groups; the Covers view's own
         # suite reads them from real reports (tests/unit/test_review_covers.py).
-        del view, limit, after, review_case_id, before, search
+        del view, limit, after, review_case_id, before, search, show
         return CoverPageSnapshot((), {"decide": 0, "kept": 0, "switched": 0, "all": 0})
 
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
@@ -1237,9 +1248,40 @@ class FakeReviewRepository:
         del review_case_id
         return None
 
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        # No cover comparisons here, so History names no cover picture.
+        del review_case_id, consideration_id, decision_id
+        return None
+
     def read_duplicate_candidates(self) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates
+
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
+        # The counts a test sets; a fresh double holds none (#1522).
+        return self.name_variant_counts
+
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage:
+        self.name_reads.append(("groups", connection, library, role, limit, offset))
+        return self.name_groups
+
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage:
+        self.name_reads.append(
+            ("works", connection, library, role, form_digest, limit, offset)
+        )
+        return self.name_works
 
 
 class FakePreparation:

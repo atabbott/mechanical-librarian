@@ -19,6 +19,7 @@ import type {
   ReviewerTask,
   ScanState,
   SettingsView,
+  SidecarSetAsideView,
   PreviewDisposition,
   SuspensionReason,
   TargetDestination,
@@ -54,12 +55,12 @@ const destinationLabels = {
   cover: 'Cover',
 } satisfies Record<TargetDestination, string>
 export const destinationLabel = (destination: TargetDestination) => destinationLabels[destination]
-// The same name inside a sentence: `Which ISBN should this work use?`, `3
+// A label inside a sentence: `Which ISBN should this work use?`, `3
 // publication date changes`. An acronym keeps its capitals.
+export const inSentence = (label: string) =>
+  /^[A-Z]{2,}$/u.test(label) ? label : label.toLowerCase()
 export const destinationPhrase = (destination: TargetDestination) =>
-  /^[A-Z]{2,}$/u.test(destinationLabels[destination])
-    ? destinationLabels[destination]
-    : destinationLabels[destination].toLowerCase()
+  inSentence(destinationLabels[destination])
 // Whom a write hold stops: one field, or every field of a connection, which
 // is stored with no destination (#2188).
 export const writeHoldSubject = (destination: string | null) => {
@@ -111,8 +112,7 @@ const materialReasonLabels = {
   field_policy_conflict:
     'Your policy for this field and the sources point different ways. Choose the value yourself',
   insufficient_independent_corroboration: 'Not enough independent sources agree on this value',
-  no_safe_bibliographic_combination:
-    'No combination of these details is safe to apply automatically',
+  no_safe_bibliographic_combination: 'No combination of these details can be chosen for you',
   populated_subjective_field: 'This field already has a value of yours, so a change needs you',
   provider_consensus_title_bracket_source_tag:
     'Independent sources agree once the tag in square brackets is removed',
@@ -176,7 +176,7 @@ export const materialComparisonReasons = Object.keys(
   materialReasonLabels,
 ) as readonly MaterialComparisonReason[]
 // The conditions whose words ask the owner to choose. An optional choice
-// already says no review is needed, so these are left off it; every other
+// already says there is nothing to decide, so these are left off it; every other
 // condition still explains the choice (#1450, #1557).
 export const choiceRequestReasons: ReadonlySet<string> = new Set<MaterialComparisonReason>([
   'isbn_title_material_conflict',
@@ -254,11 +254,11 @@ export const sourceLookupLabel = (source: {
 export const sourceStatusLabels = {
   candidates: 'Matches found',
   no_match: 'No match',
-  disabled: 'Not enabled',
+  disabled: 'Turned off',
   insufficient_input: 'Too little to search with',
-  authentication: 'Credentials refused',
+  authentication: 'API key refused',
   authorization: 'Access denied',
-  rate_limited: 'Rate limited',
+  rate_limited: 'Limiting requests',
   unavailable: 'Unavailable',
   incomplete: 'Incomplete answer',
   malformed: 'Unreadable answer',
@@ -302,6 +302,52 @@ export const claimKindLabels = {
   performance_type: 'Performance',
   adult_product: 'Adult content',
 } satisfies Record<ClaimKind, string>
+
+// Why Media health says files beside the audio were set aside (#1795), for one
+// file and for several. Another edition's file loses `_EDITION_FIELDS` in
+// `audio_sidecar_association.py`; a sidecar's contributors are its narrators.
+const sidecarSetAsideSentences = {
+  target_record: [
+    'Not used because Audiobookshelf writes it from its own record of this audiobook.',
+    'Not used because Audiobookshelf writes them from its own record of this audiobook.',
+  ],
+  shared_folder: [
+    'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+    'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+  ],
+  other_file: [
+    'Not used because the file name this CUE sheet gives does not match an audio file in this audiobook.',
+    'Not used because the file name each CUE sheet gives does not match an audio file in this audiobook.',
+  ],
+  other_book: [
+    'Not used because it does not give both this audiobook’s title and one of its authors or narrators.',
+    'Not used because none of them gives both this audiobook’s title and one of its authors or narrators.',
+  ],
+  initials_spelling: [
+    'Not used because its authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
+    'Not used because their authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
+  ],
+  collection: [
+    'Not used because it describes a collection that includes this audiobook.',
+    'Not used because each describes a collection that includes this audiobook.',
+  ],
+  other_edition: [
+    'Its ASIN is not in the audio files’ tags, so its ASIN, narrators, performance and language were not used.',
+    'Their ASINs are not in the audio files’ tags, so their ASINs, narrators, performance and language were not used.',
+  ],
+} satisfies Record<
+  Exclude<SidecarSetAsideView['code'], 'sidecars_disagree'>,
+  readonly [string, string]
+>
+export const sidecarSetAsideSentence = (entry: SidecarSetAsideView, count: number) => {
+  if (entry.code !== 'sidecars_disagree')
+    return sidecarSetAsideSentences[entry.code][count > 1 ? 1 : 0]
+  const field =
+    entry.field === 'contributor' ? 'narrators' : inSentence(claimKindLabels[entry.field])
+  return count > 2
+    ? `These files disagree on the ${field}, so no file’s value was used.`
+    : `The two files disagree on the ${field}, so neither file’s value was used.`
+}
 
 // A recorded performance claim's canonical value, as the screen says it (#2073).
 // Anything outside this vocabulary keeps its recorded text.
@@ -356,9 +402,9 @@ export const audioSurfaceLabels = {
 
 export const preparationStatusLabels = {
   provider: 'A source failed',
-  configuration: 'Source settings need attention',
-  authentication: 'Source credentials need attention',
-  stale: 'The item changed during preparation',
+  configuration: 'A source’s settings need a change',
+  authentication: 'A source refused its API key',
+  stale: 'The work changed during preparation',
   transient: 'Retries ran out',
   projection: 'The review could not be prepared',
   failed: 'Preparation failed',
@@ -427,10 +473,10 @@ export const writeStateLabels = {
   interrupted: 'Interrupted',
   planned: 'Planned',
   claimed: 'Preparing',
-  applying: 'Applying',
+  applying: 'Writing',
   reconciling: 'Checking',
   retryable: 'Waiting to retry',
-  verified: 'Verified',
+  verified: 'Written and checked',
   // A guarded write that closed for one of several reasons; Activity names the
   // reason beside it, work history does not yet. "stale" is the store's word,
   // not the owner's (#1542).
@@ -726,7 +772,7 @@ export const reviewerStateLabels = {
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
   quota_exhausted: 'quota used up',
-  rate_limited: 'rate limited',
+  rate_limited: 'limiting requests',
   model_unavailable: 'model unavailable',
   model_text_only: 'model reads text only',
   malformed_response: 'unreadable response',
@@ -741,7 +787,7 @@ export const reviewerStateLabels = {
 export const reviewerFailureCopy = {
   invalid_key: 'The reviewer’s API key was refused. Replace it in Settings → Reviewer, then retry.',
   quota_exhausted: 'The reviewer has no quota left. Add quota, then retry.',
-  rate_limited: 'The reviewer is rate limited. Wait, then retry.',
+  rate_limited: 'The reviewer’s service is limiting requests. Wait, then retry.',
   model_unavailable:
     'The reviewer model is unavailable. Choose another model in Settings → Reviewer.',
   model_text_only:

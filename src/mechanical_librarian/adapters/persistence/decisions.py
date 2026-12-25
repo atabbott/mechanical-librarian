@@ -1023,9 +1023,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
         except HumanDecisionError:
             transaction.rollback()
             raise
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (
             sqlite3.Error,
             ReviewCaseValueError,
@@ -1034,6 +1031,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise MetadataReportError("human decision persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _insert_owner_decision(
         self,
@@ -1399,12 +1399,12 @@ class SQLiteDecisionRepository(ConnectionScoped):
                     review_case_id=review_case_id,
                 )
             transaction.commit()
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("human decision persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
         if not bound:
             raise HumanDecisionError("link_changed")
         if unreconciled:
@@ -1683,6 +1683,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
             raise MetadataReportError(
                 "automatic safety state is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def pause_automatic_safety(

@@ -97,11 +97,6 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     recording_unmatched,
 )
 from mechanical_librarian.domain.human_decision import HumanDecisionError
-from mechanical_librarian.domain.metadata_policy import (
-    MetadataPolicyProfile,
-    human_review_destinations,
-    resolve_policy,
-)
 from mechanical_librarian.domain.metadata_report import (
     AudioChapter,
     ClaimKind,
@@ -140,6 +135,7 @@ from tests.support.close_recordings import (
     _audible,
     _audnexus,
     _beside_another_listing,
+    _case,
     _Covers,
     _local,
     _own_cover_beside,
@@ -208,48 +204,6 @@ def _automatic(
 ) -> tuple[set[str], dict[str, tuple[str, str]]]:
     """What is decided with every qualified category Automatic, and the routes."""
     return _case(path, report)[:2]
-
-
-def _case(
-    path: Path, report: MetadataReport, covers: Any = None
-) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, dict[str, Any]]]:
-    """The same, and each field as its case's page reads it."""
-    path.mkdir(mode=0o700)
-    profile = _profile("automatic")
-    resolved = resolve_policy(profile, report.target.library)
-    with closing(open_repository(path / "state.sqlite3")) as repository:
-        repository.enter_shadow_preview(1, ())
-        repository.create_metadata_policy_draft(profile.canonical_json)
-        repository.activate_metadata_policy(
-            profile.policy_id,
-            MetadataPolicyProfile.builtin().policy_id,
-            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
-            2,
-            expected_active_generation=1,
-        )
-        repository.activate_qualified_automatic(3)
-        proposal = evaluate_report(
-            report, resolved.resolved_id, human_review_destinations(resolved)
-        )
-        repository.publish(report, lambda: True)
-        repository.publish_proposal(proposal)
-        case = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-        if case is None:
-            return set(), {}, {}
-        outcomes = json.loads(repository.persist_shadow_outcome(case, 4))["outcomes"]
-        decided = {
-            json.loads(raw)["destination"]
-            for raw in repository.get_review_case_decisions(case)
-        }
-        fields = InspectCurrentReviewCase(repository, covers).run(case)["fields"]
-    return (
-        decided,
-        {
-            value["destination"]: (value["disposition"], value["reason_code"])
-            for value in outcomes
-        },
-        {value["destination"]: value for value in fields},
-    )
 
 
 # --- B1 and B2: the card ----------------------------------------------------
@@ -1156,9 +1110,9 @@ def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
         assert close[name][:2] == ("manual_fallback", "This field needs your choice.")
     # No field says both that nothing is asked and that a value is left over.
     for _, reason, withheld in close.values():
-        assert "No review is needed" not in str(reason) or "left to you" not in str(
-            withheld
-        )
+        assert "Nothing to decide. You can still" not in str(
+            reason
+        ) or "left to you" not in str(withheld)
 
 
 _FALLBACK = "No value was chosen for you, and no more specific reason is known."
@@ -1196,7 +1150,9 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
     )
     for field in fields.values():
         if "left to you" in str(field["automatic_withheld_reason"]):
-            assert "No review is needed" not in field["classification_reason"]
+            assert (
+                "Nothing to decide. You can still" not in field["classification_reason"]
+            )
     # Nothing else held them: the same outcome decides them all where the
     # recording may.
     with (
@@ -1473,7 +1429,9 @@ def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
             _stored_choose(considered, "item")
             repository.bind_cover_taste_switching("automatic")
             judge = repository.cover_taste_judge_store()
-            CoverTasteSwitching(lambda: judge).wake(NOW + 6)
+            switching = CoverTasteSwitching(lambda: judge)
+            if not switching.retire(NOW + 6):
+                switching.admit(NOW + 6)
             walk = taste_preview_walk(
                 repository._connection,
                 repository._current_cover_authority,
@@ -1510,7 +1468,7 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
         "owner_choosable" if optional else "needs_attention"
     )
     assert cover["automatic_withheld_reason"] == reason
-    assert ("No review is needed" in cover["classification_reason"]) is (
+    assert ("Nothing to decide. You can still" in cover["classification_reason"]) is (
         optional and reason == _FALLBACK
     )
 

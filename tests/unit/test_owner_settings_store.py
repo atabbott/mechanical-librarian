@@ -1655,3 +1655,20 @@ def test_taste_switching_is_stored_closed_and_applied_live() -> None:
         value["cover_preferences"]["taste_switching"] = bad
         with pytest.raises(ValidationError):
             OwnerSettingsDocument.model_validate(value)
+
+
+@pytest.mark.parametrize("value", [0, 0.0], ids=["zero", "zero_point_zero"])
+def test_a_number_is_not_a_providers_constant_cover_setting(value: float) -> None:
+    """A `Literal[False]` compares by equality, which 0 and 0.0 pass; the
+    stored document and the browser's settings body admit the boolean alone."""
+    from mechanical_librarian.interfaces.web.app import _OwnerSettingsDocumentCopy
+
+    document = _document().model_dump()
+    document["providers"][0]["cover_enabled"] = False
+    OwnerSettingsDocument.model_validate(document)
+    document["providers"][0]["cover_enabled"] = value
+    with pytest.raises(ValidationError):
+        OwnerSettingsDocument.model_validate(document)
+    del document["schema_version"]
+    with pytest.raises(ValidationError):
+        _OwnerSettingsDocumentCopy.model_validate(document)

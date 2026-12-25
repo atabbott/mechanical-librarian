@@ -54,6 +54,14 @@ from mechanical_librarian.application.duplicate_works import (
 )
 from mechanical_librarian.application.metadata_policy import PolicyTransition
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.name_variants import (
+    HeldNameForm,
+    HeldNameGroup,
+    NameGroupsPage,
+    NameVariantCount,
+    NameWork,
+    NameWorksPage,
+)
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.operations import (
     OperationalStatus,
@@ -78,6 +86,8 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     OwnerSessionService,
     ReviewWebError,
+    _encode_cursor,
+    library_work_id,
 )
 from mechanical_librarian.bootstrap.composition import run_review_server
 from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
@@ -1296,7 +1306,9 @@ def _signed_in_updates(
     _signed_in(web)
     # A closed channel ends an admitted stream at once, so the read is finite.
     web.client.app.state.review_application.updates.close()
-    return web.client.get("/api/v1/updates", headers=headers)
+    return web.client.get(
+        "/api/v1/updates", headers={"Accept": "text/event-stream", **headers}
+    )
 
 
 def _expired_read(web: ReviewWebContext[FakeReviewRepository]) -> object:
@@ -2311,6 +2323,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         (
@@ -2324,6 +2337,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2340,6 +2354,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2404,6 +2419,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "writes_kept_for_readback": 4,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # The fields the upgrade's build writes for the first time (#2184).
@@ -2420,6 +2436,29 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": ["explicit", "narrators"],
                 "restore_point_kept": False,
+                "reset": [],
+            },
+        ),
+        # What the upgrade's ledger migrations reset, in the steps' words
+        # (#2156).
+        (
+            replace(
+                _regeneration(kept=0, asked_again=0),
+                reset=("the test shelf and its labels", "notes you made on test items"),
+            ),
+            {
+                "regeneration_id": "7-900",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
+                "restore_point_kept": False,
+                "reset": [
+                    "the test shelf and its labels",
+                    "notes you made on test items",
+                ],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
@@ -2781,6 +2820,264 @@ def test_duplicates_answer_unavailable_when_the_store_fails(
     )
     response = web.client.get("/api/v1/library/duplicates")
     assert response.status_code == 503
+
+
+_NAME_LABELS = {("primary", "ebooks"): "Ebooks"}
+_NAME_TOKEN = "a" * 64
+_NAME_ROUTES: tuple[tuple[str, dict[str, str]], ...] = (
+    ("/api/v1/library/names", {}),
+    (
+        "/api/v1/library/names/groups",
+        {"connection": "primary", "library": "ebooks", "role": "authors"},
+    ),
+    (
+        "/api/v1/library/names/works",
+        {
+            "connection": "primary",
+            "library": "ebooks",
+            "role": "narrators",
+            "form": _NAME_TOKEN,
+        },
+    ),
+)
+
+
+@pytest.fixture
+def names_web(
+    web: ReviewWebContext[FakeReviewRepository], monkeypatch: pytest.MonkeyPatch
+) -> ReviewWebContext[FakeReviewRepository]:
+    """The transport application with one configured library (#1522)."""
+    monkeypatch.setattr(
+        web.client.app.state.review_application,
+        "_library_labels",
+        lambda: dict(_NAME_LABELS),
+    )
+    return web
+
+
+def test_name_routes_are_read_only_signed_in_and_private(
+    names_web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1522: three signed-in GETs, never cached, over the store's reads."""
+    web = names_web
+    for path, params in _NAME_ROUTES:
+        signed_out = web.client.get(path, params=params)
+        assert signed_out.status_code == 401, path
+    web.login()
+    web.repository.name_variant_counts = (
+        NameVariantCount("primary", "ebooks", "narrators", 1, 2),
+        # A library no longer configured is not listed.
+        NameVariantCount("primary", "retired", "authors", 4, 9),
+    )
+    web.repository.name_groups = NameGroupsPage(
+        1,
+        2,
+        (
+            HeldNameGroup(
+                2,
+                (
+                    HeldNameForm("Given Family", "b" * 64, 1),
+                    HeldNameForm("GIVEN FAMILY", "c" * 64, 1),
+                ),
+            ),
+        ),
+    )
+    web.repository.name_works = NameWorksPage(
+        "Reader One",
+        1,
+        (NameWork("item-1", "A Title", ("Given Family",), None),),
+    )
+    bodies = []
+    for path, params in _NAME_ROUTES:
+        response = web.client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store, private"
+        bodies.append(response.json())
+    summary, groups, works = bodies
+    assert summary == {
+        "schema_version": "review-name-variants-v1",
+        "libraries": [
+            {
+                "connection": "primary",
+                "library": "ebooks",
+                "label": "Ebooks",
+                "authors": {"groups": 0, "works": 0},
+                "narrators": {"groups": 1, "works": 2},
+            }
+        ],
+    }
+    (group,) = groups["groups"]
+    assert group == {
+        "token": "c" * 64,
+        "works": 2,
+        "forms": [
+            {
+                "form": "GIVEN FAMILY",
+                "token": "c" * 64,
+                "works": 1,
+                "composition_only": False,
+            },
+            {
+                "form": "Given Family",
+                "token": "b" * 64,
+                "works": 1,
+                "composition_only": False,
+            },
+        ],
+        "more_forms": 0,
+        "folds": ["case"],
+    }
+    assert (groups["role"], groups["next_cursor"], groups["previous_cursor"]) == (
+        "authors",
+        None,
+        None,
+    )
+    assert works["form"] == {"form": "Reader One", "works": 1}
+    assert works["works"] == [
+        {
+            "title": "A Title",
+            "authors": ["Given Family"],
+            "review_case_id": None,
+            "work_id": library_work_id("primary", "ebooks", "item-1"),
+        }
+    ]
+    # Each page is read at its bound plus one, from the cursor's offset.
+    assert web.repository.name_reads == [
+        ("groups", "primary", "ebooks", "authors", 51, 0),
+        ("works", "primary", "ebooks", "narrators", _NAME_TOKEN, 21, 0),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "status", "code"),
+    [
+        ("/api/v1/library/names", {"q": "Given Family"}, 422, "invalid"),
+        ("/api/v1/library/names", {"library": "ebooks"}, 422, "invalid"),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "name": "Given Family"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "limit": "500"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "role": "publishers"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {"connection": "primary", "library": "ebooks"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            [*_NAME_ROUTES[1][1].items(), ("role", "narrators")],
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "library": "unconfigured"},
+            400,
+            "request",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "cursor": "not-a-cursor"},
+            400,
+            "request",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "form": "Given Family"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "form": "A" * 64},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "item": "item-1"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "connection": "other"},
+            400,
+            "request",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {
+                **_NAME_ROUTES[2][1],
+                "cursor": _encode_cursor(20, "name-groups", "narrators", None),
+            },
+            400,
+            "request",
+        ),
+    ],
+    ids=[
+        "summary_text_search",
+        "summary_takes_no_parameter",
+        "groups_name_text",
+        "groups_limit",
+        "groups_role",
+        "groups_missing_role",
+        "groups_repeated_role",
+        "groups_unconfigured_library",
+        "groups_malformed_cursor",
+        "works_form_text",
+        "works_token_alphabet",
+        "works_item",
+        "works_unconfigured_connection",
+        "works_foreign_cursor",
+    ],
+)
+def test_name_routes_refuse_anything_outside_their_closed_parameters(
+    names_web: ReviewWebContext[FakeReviewRepository],
+    path: str,
+    params: object,
+    status: int,
+    code: str,
+) -> None:
+    names_web.login()
+    response = names_web.client.get(path, params=params)
+    assert response.status_code == status, response.text
+    assert response.json() == {
+        "error": {"code": code},
+        "schema_version": "review-error-v1",
+    }
+    assert names_web.repository.name_reads == []
+
+
+def test_name_routes_answer_unavailable_when_the_store_fails(
+    names_web: ReviewWebContext[FakeReviewRepository],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names_web.login()
+
+    def fail(*_args: object) -> object:
+        raise MetadataReportError("review library is unavailable")
+
+    for method in ("read_name_variant_counts", "read_name_groups", "read_name_works"):
+        monkeypatch.setattr(names_web.repository, method, fail)
+    for path, params in _NAME_ROUTES:
+        response = names_web.client.get(path, params=params)
+        assert response.status_code == 503, path
+        assert response.json()["error"] == {"code": "unavailable"}
 
 
 def _locked_read(*_args: object, **_kwargs: object) -> object:
@@ -4072,6 +4369,9 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/library"),
         ("get", "/api/v1/library/cover"),
         ("get", "/api/v1/library/duplicates"),
+        ("get", "/api/v1/library/names"),
+        ("get", "/api/v1/library/names/groups"),
+        ("get", "/api/v1/library/names/works"),
         ("get", "/api/v1/library/progress"),
         ("get", "/api/v1/library/report"),
         ("post", "/api/v1/library/visit"),
@@ -4089,6 +4389,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/covers/calibration"),
         ("get", "/api/v1/covers/replaced"),
         ("get", "/api/v1/covers/earlier-choice"),
+        ("get", "/api/v1/covers/history-choice"),
         ("get", "/api/v1/covers/taste"),
         ("get", "/api/v1/covers/taste/preview"),
         ("post", "/api/v1/covers/taste/retry"),
@@ -4829,6 +5130,11 @@ def test_browser_transport_hsts_in_early_failures(mode: str, failure: str) -> No
             ("x-forwarded-host", "review.test"),
             ("x-forwarded-proto", "https"),
             ("forwarded", "proto=https"),
+        ],
+        [
+            ("host", "review.test"),
+            ("x-forwarded-host", "review.test"),
+            ("x-forwarded-proto", "http"),
         ],
     ],
 )

@@ -20,7 +20,7 @@ type Phase =
   | { kind: 'done'; text: string }
 
 const noneRemain = 'No links from this import remain.'
-const uncertain = 'No answer came back. The ledger below shows whether the links were withdrawn.'
+const uncertain = 'No answer came back. The list below shows whether the links were withdrawn.'
 
 /** The import's current state, read once for the Details and their button. */
 function useImportStatus(importId: string) {

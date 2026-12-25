@@ -190,7 +190,9 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
       {data.evidenceTruncated ? (
         <p role="status">Only the first {String(data.evidence.length)} values are shown.</p>
       ) : null}
-      {data.mediaHealth.length ? <MediaHealth observations={data.mediaHealth} /> : null}
+      {data.mediaHealth.length || data.sidecarsSetAside.length ? (
+        <MediaHealth observations={data.mediaHealth} setAside={data.sidecarsSetAside} />
+      ) : null}
       <p className="library-work-cover-presence">
         {data.coverPresent
           ? `Embedded cover art is present${
@@ -269,7 +271,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
         {summary?.reason ?? 'Nothing to decide for this work.'}
       </p>
       {work.preparation ? (
-        <aside className="comparison-notice" aria-label="Preparation condition">
+        <aside className="comparison-notice" aria-label="Preparation notice">
           <p>
             <strong>
               {preparationStatusLabels[work.preparation.status]}

@@ -1,8 +1,8 @@
 # SQLite topology
 
-Mechanical Librarian keeps its state in seven SQLite databases under the
+Mechanical Librarian keeps its state in eight SQLite databases under the
 `/data` volume. Each database has one owner, its own connections and its own
-exact schema. The application database holds all review state; the other six
+exact schema. The application database holds all review state; the other seven
 hold state that must not queue behind it or that can be rebuilt.
 
 | Database | Path | Holds | If it is lost |
@@ -13,6 +13,7 @@ hold state that must not queue behind it or that can be rebuilt.
 | Provider responses | `/data/private/provider-responses.sqlite` | Provider answers kept for reuse | A fresh empty store is created on start; providers are asked again |
 | Reviewer answers | `/data/private/reviewer-answers.sqlite` | Reviewer answers kept for reuse | A fresh empty store is created on start; the reviewer is asked again |
 | Cover downloads | `/data/private/cover-downloads.sqlite` | Cover images sources offered, kept for reuse | A fresh empty store is created on start; covers are downloaded again |
+| Activity facts | `/data/private/activity-facts.sqlite` | Activity's rendered events and the witnesses they were rendered from | Rebuilt in the background; Activity answers from the canonical path until it is |
 | Catalogue | `/data/catalogue.sqlite3` | The current bounded Audiobookshelf catalogue generation | A refresh rebuilds it |
 
 Cover originals and previews live in the artifact store at `/data/artifacts`,
@@ -35,7 +36,8 @@ tables stay separate is recorded in
   or a failed integrity check refuses before any mutation; kept-answer stores
   check each row when read instead. Nothing is migrated, imported or repaired
   ([ADR-0013](decisions/0013-pre-release-clean-schema.md)), apart from the
-  application database's ledger migrations. Open-time admission is stated in
+  application database's ledger migrations; the Activity-facts file is
+  discarded and made again instead. Open-time admission is stated in
   [Schema admission](security.md#schema-admission).
   The container entry point runs `regenerate-derived` before the server
   opens the application database: it updates plain indexes on derived
@@ -48,9 +50,9 @@ tables stay separate is recorded in
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
   also moves every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-response and
-  catalogue databases are created `0600` and must be owned by the runtime
-  user. The application and catalogue databases refuse a parent directory
+- **Owner-only files.** The application, session, provider-response,
+  provider-recovery and catalogue databases are created `0600` and must be
+  owned by the runtime user. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and
@@ -80,26 +82,22 @@ The root connection and its dependent writers run with:
 - `busy_timeout=5000` (milliseconds)
 
 The connection that serves owner requests also holds a 64 MiB page cache
-(`cache_size`), so a browse read can reuse the application database's pages
-that an earlier read left in it. A page the cache has evicted is read from the
-filesystem again, and the catalogue, attached for one read and then detached,
-keeps nothing between reads. SQLite discards a connection's cache when
-another connection commits, so the cache helps between writes, not during
-preparation. SQLite sizes a sort's memory from the same setting, so a sort on
-this connection may hold as much again before it spills to `/tmp`. Each
-generation has its own such connection: after a Settings change an older
-generation keeps its cache until its requests drain and it closes. Every
-other connection keeps SQLite's 2 MiB default.
+(`cache_size`), so a browse read can reuse pages an earlier read left in it;
+the catalogue, attached for one read, keeps nothing. SQLite discards the cache
+when another connection commits, so it helps between writes, not during
+preparation, and sizes a sort's memory from the same setting, so a sort may
+hold as much again before it spills to `/tmp`. Each generation has its own
+such connection, closed when its requests drain. Every other connection keeps
+SQLite's 2 MiB default.
 
 The Activity reader and the shadow preview use their own settings, described
 below.
 
-Three Python SQL functions are registered on every connection: `ml_casefold`,
-which folds case and spacing for search and browse keys,
-`ml_cover_consideration_current`, which decides cover currentness inside SQL,
-and `ml_value_flags`, which applies the Looks wrong rules to one report. The
-report browse-fact trigger calls `ml_casefold` and `ml_value_flags`, so a
-connection that has not registered them cannot insert a report.
+Connections register SQL functions: `ml_casefold` folds search and browse
+keys, `ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
+`ml_name_form_digest` key a name form, `ml_cover_consideration_current`
+decides cover currentness and `ml_pin_fingerprint` fingerprints a pin. A
+report insert needs the first four.
 
 ### Opening and file binding
 
@@ -136,7 +134,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Canonical immutable documents | Insert only; triggers refuse `UPDATE` and `DELETE` | `metadata_reports`, `metadata_report_cover_references`, `proposal_sets`, `level_proposal_sets`, `review_cases`, `review_case_level_offers`, `metadata_policy_drafts`, `description_advice_candidates` |
 | Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events` |
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
-| Derived facts | Written only by triggers, in the same statement or transaction as their source | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `proposal_set_browse_facts`, `review_attention_facts` |
+| Derived facts | Written only by triggers, in the same statement or transaction as their source | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control` |
 | Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_hold_steps`, `field_effect_authorities`, `field_effect_consents`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
 
@@ -235,7 +233,9 @@ canonical documents, not a cache and not an alternate authority.
   report (folded title, format, provider-limited flag and provider match
   state), one row per distinct folded author, and one
   `metadata_report_value_flags` row per Looks wrong finding (destination and
-  rule) on the report's title, authors or narrators.
+  rule) on the report's title, authors or narrators, and one
+  `metadata_report_name_forms` row per author or narrator form held as a
+  value, with its key and token.
 - `proposal_sets_project_browse_facts` records each proposal's resolved
   policy id.
 - `review_attention_facts` holds one row per current package, report and field
@@ -246,11 +246,11 @@ canonical documents, not a cache and not an alternate authority.
   currentness check
   ([ADR-0084](decisions/0084-persisted-attention-facts.md)).
 
-`browse_fact_identity` records the Unicode version the facts were folded
-under and the Looks wrong rule list the flags were derived by. Its one row is
-derived: open refuses any other version of either as another build's derived
-partition and names `regenerate-derived`, whether a Python upgrade changed
-Unicode data or a build changed the rule list.
+`browse_fact_identity` records the Unicode version the facts and name keys
+were folded under and the Looks wrong rule list the flags were derived by.
+Its one row is derived: open refuses any other version of either as another
+build's derived partition and names `regenerate-derived`, whether a Python
+upgrade changed Unicode data or a build changed the rule list.
 
 Open compares every derived relation with its canonical documents. A partial
 write, manual edit or interrupted projection refuses the database rather than
@@ -280,10 +280,9 @@ comparisons, their selections and events, and its description candidates, so
 opening a work reads only that work's rows.
 `review_cases_listing` and `cover_considerations_currentness` cover the narrow
 columns Library, Attention, their counts and progress join on, so those reads
-never load a wide case or comparison row. The SQLite the image ships keeps the
-primary-key index for those joins unless told otherwise, so the joins name
-these two with `INDEXED BY`; open refuses a schema that lacks them, so such a
-statement never meets a database without its index. The join from a current
+never load a wide case or comparison row. The image's SQLite would pick the
+primary-key index for those joins, so they name these two with `INDEXED BY`,
+and open refuses a schema that lacks them. The join from a current
 package to its case is a `CROSS JOIN`, so a case is always searched from its
 package and the append-only case history is never walked.
 `field_effects_companion_decision` is a partial expression index using
@@ -301,6 +300,10 @@ All application persistence goes through one re-entrant transaction scope
 - A consistent read uses a deferred `BEGIN`, so one response reads one
   snapshot. Library, Attention, Activity, policy preview and shadow preview
   read this way.
+- Any exception that ends the work rolls its scope back, not only the ones a
+  handler translates. An architecture test refuses a handler that rolls back
+  for some exceptions and lets others past. The other stores follow the same
+  rule.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
   proven. A full disk or an I/O fault makes SQLite end the whole transaction
@@ -337,20 +340,18 @@ recovery and scheduling are classified as background. Classification itself
 holds no permit, so it can span external work; no network or device operation
 holds admission.
 
-Generation shutdown refuses new reads, waits for accepted and queued reads,
-then closes the generation's own connections before the root. Only final root
-shutdown closes the shared coordinator. A drain timeout keeps the reader and
-its dependencies open for a later stop rather than closing them under a read.
+Generation shutdown refuses new reads, waits for accepted and queued ones,
+then closes its own connections before the root; only final root shutdown
+closes the shared coordinator. A drain timeout keeps the reader and its
+dependencies open for a later stop rather than closing them under a read.
 
 ### Shared connections
 
-A connection shared across threads runs every statement under that
-connection's serialization lock. CPython holds SQLite's connection mutex while
-it retakes the GIL to call a registered SQL function, while binding a parameter
-takes that mutex with the GIL held.
-Two threads using one connection at once can therefore deadlock the process.
-Any statement run on a shared connection without its lock reintroduces that
-hang. After changing how a shared connection is used, run:
+A connection shared across threads runs every statement under its
+serialization lock: CPython holds SQLite's connection mutex while it retakes
+the GIL to call a registered SQL function, while binding a parameter takes that
+mutex with the GIL held, so two threads using one connection at once can
+deadlock the process. After changing how a shared connection is used, run:
 
 ```text
 .venv/bin/python -m pytest tests/integration/test_shared_connection_serialization.py
@@ -365,62 +366,70 @@ removes the derived rows a ledger row was made against, Activity reads that
 row through its display copies
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
-Activity reads a root-owned serialized fact store of at most 64 MiB
-([ADR-0082](decisions/0082-runtime-activity-facts.md)). It never grants
-authority and never feeds a write path. Its rules:
+Activity's facts live in their own private file
+([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md),
+amending [ADR-0082](decisions/0082-runtime-activity-facts.md)): each rendered
+event with its SHA-256, search text and order key, and the witnesses it was
+rendered from. It grants no authority and feeds no write.
 
-- A new reader generation witnesses every source row once. The store is then
-  reused only while the database revision, file identity and store version are
-  unchanged; a change refreshes only the affected candidates.
-- Mutable source tables are re-witnessed in full. Insert-only tables (those
-  whose triggers refuse update and delete) record `max(rowid)` and `count(*)`;
-  a refresh streams only rows above that mark. A lower mark, a reused key or an
-  unexplained count re-witnesses the whole table.
-- Every refresh, and every Activity read whose revision is unchanged,
-  re-verifies the next 256 insert-only rows in a rolling sweep, so an in-place
-  edit that keeps mark and count is still found.
-- One refresh projects at most 512 affected candidates. A snapshot with
-  pending candidates is never served. A read that leaves candidates pending
-  ends its read transaction, projects them in further bounded read
-  transactions, and retries; the third attempt serves the canonical query
-  instead. A waiting writer can commit between steps.
-- A background projector runs the same bounded steps between requests. Each
-  step is one read transaction under the reader's own admission, never the
-  root's, and runs only when no request holds the reader. It waits for
-  nothing, so a request, a stop or a writer waits at most for the step in
-  progress. It takes no step until its generation is admitted, after Book
-  matching alignment commits, because its first full witness is unbounded and
-  could hold the database past alignment's busy timeout (#2122).
-- Overflow or schema drift falls back to the canonical query path. It ranks,
-  counts and orders short keys, then reads full rows for one page, or 64 keys
-  at a time in a search, which spares the container's 64 MiB of temporary
-  space.
+- It opens like the kept-answer stores; its header names its format, build
+  and the application database's ledger binding, and any other file is
+  discarded and made again.
+- A new reader generation checks every stored witness against its source
+  row, in reads of at most 2,048 rows, and renders again only events whose
+  witnesses differ. After a restore, witnesses of missing rows are swept out
+  the same way. Until then Activity serves the canonical query, and
+  each request first takes about a quarter second of those steps.
+- Mutable tables are re-witnessed whole at each changed revision.
+  Insert-only tables (whose triggers refuse update and delete) record
+  `max(rowid)` and `count(*)`, and a refresh reads only rows above that mark;
+  a lower mark, a reused key or an unexplained count re-witnesses the table.
+- Each read re-verifies the next 256 insert-only rows in a rolling sweep,
+  finding an in-place edit that keeps mark and count; a clean step also
+  renders 16 stored events again.
+- One refresh projects at most 512 affected candidates and later bounded
+  reads the rest; a state with any pending is never served, and a third
+  attempt serves the canonical query.
+- Publication compare-and-swaps the file's version; a page and its count are
+  read at that version.
+- Each event is checked against its digest when read; one over 12 MiB is
+  refused unread. Damage found while serving discards the file, built again
+  in the background once per process; a second damage, a full disk or a
+  failed write leaves Activity on the canonical query until restart. A backup
+  or other process locking the file sends only that request to the canonical
+  query.
+- A background projector takes the same bounded steps, each one read
+  transaction under the reader's admission, while no request holds the
+  reader, so a request, stop or writer waits for one step at most. It starts
+  once its generation is admitted (#2122).
+- Schema drift or a disabled store falls back to the canonical query: short
+  keys ranked, counted and ordered, then full rows for one page, or 64 keys at
+  a time in a search.
 
-Trigger classification is read from the live schema with `pragma_table_list`,
-which needs SQLite 3.37 or later.
+Trigger classification reads the live schema with `pragma_table_list`
+(SQLite 3.37 or later).
 
 Activity also keeps its last prepared counts and the permission check's plan
 examples (a read of at most 100 rows) on that connection and serves them only
 while the revision and file identity are unchanged. A refusal is never kept.
 
 The write plan file has its own query-only reader, beside the history and
-permission readers, so a download never waits for, or holds up, either. The store
-keeps a rollback journal, so an open read transaction refuses every other
-connection's commit, and a download can last minutes. The export reader
-therefore reads in bounded deferred transactions and holds none while bytes are
-sent. One reads the total and the ordered list of changes, at most 20,000. Each
-chunk then has its own, of at most 100 rows and about a quarter of a second of
-work, which checks that each listed change is still prepared. A commit waits at
-most for the read in progress, the list or one chunk. A busy begin is retried for
-up to 30 seconds and holds no lock meanwhile, so a writer that keeps
-committing delays the next chunk and does not fail the file. The file is not
-one snapshot: a change no longer prepared after the list was read is left out
-and counted, and one prepared later is absent. A fault, a lost browser or a
-closing application ends the file at the next chunk. An unread download stops
-after a minute, and the page says the file was not downloaded; a second
-download waits for the first to end. Besides the process's shared document
-store, keyed by exact text (#1231, #2115), parsed documents are reused only
-inside one such transaction, in bounded caches cleared when it ends (#1336).
+permission readers, so a download neither waits for nor holds up either. A
+download can last minutes, and the store's rollback journal makes an open read
+refuse every other commit, so the export reader holds no transaction while
+bytes are sent. One bounded read takes the total and the ordered list of
+changes, at most 20,000; each chunk of at most 100 rows, about a quarter of a
+second of work, checks that its changes are still prepared. A commit
+waits at most for one such read. A busy begin is retried for up to 30 seconds
+without holding a lock, so a writer that keeps committing delays the next chunk
+and does not fail the file. The file is not one snapshot: a change no longer
+prepared after the list was read is left out and counted, and one prepared
+later is absent. A fault, a lost browser or a closing application ends the
+file at the next chunk; an unread download stops after a minute, and the page
+says so; a second download waits for the first. Besides the process's shared
+document store, keyed by exact text (#1231, #2115), parsed documents are reused
+only inside one such transaction, in bounded caches cleared when it ends
+(#1336).
 
 ### Library and Attention
 
@@ -440,8 +449,9 @@ they were validated from; the limits are in
 
 ### Other stores
 
-The session, provider-recovery, provider-response and catalogue databases each
-have their own connection and lock and never wait on the application database. Their
+The session, provider-recovery, provider-response, Activity-facts and catalogue
+databases each have their own connection and lock and never wait on the
+application database. Their
 admission is independent; a recovery call that enters the application
 repository uses the application coordinator.
 
@@ -482,7 +492,7 @@ alone, so a killed server's journal is rolled back even when the derived state
 is another build's: SQLite's own rollback, leaving the last committed database
 if the start then waits. Recovery ignores `regeneration-backup`.
 
-Scratch copies left by an interrupted recovery are cleaned up first.
+Scratch copies of an interrupted recovery are cleaned up first.
 Anything unknown or malformed refuses with
 "database recovery state is unsupported"; it is never repaired.
 
@@ -568,8 +578,7 @@ request text, header or credential.
   every request live, with one value-free event; it never stops startup or a
   preparation. A refused file is not changed.
 
-Several processes may share it. Two Settings generations, or the server and
-a recovery command, can hold it at once.
+Two Settings generations, or the server and a recovery command, may share it.
 
 ## Reviewer-answer database
 
@@ -686,10 +695,9 @@ cannot see update-only changes or rolled-back work.
   aside, and `regeneration_notice_dismissals` records one dismissal of each
   run's notice.
 - The server's open reads `ledger_meta` first. Derived state from another
-  build refuses and names the offline `regenerate-derived` command, and an
-  earlier ledger format this build's migrations reach also names it, and so
-  does a database whose only difference is its plain indexes on derived
-  tables; a later ledger format refuses and says a newer build upgraded the
+  build, an earlier ledger format this build's migrations reach, and plain
+  indexes on derived tables that alone differ each refuse and name the
+  offline `regenerate-derived` command; a later ledger format refuses and says a newer build upgraded the
   database; a missing record or any other ledger format refuses as needing a
   clean rebuild; any other extra or altered object refuses as before. The
   server's open never drops, creates, regenerates or migrates; the container

@@ -5,6 +5,7 @@ import html
 import io
 import json
 import re
+import struct
 import time
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -214,6 +215,30 @@ def test_plain_chapter_heading_never_becomes_a_book_title() -> None:
     report = _extract(_single(_xhtml("<h1>Chapter One</h1><p>Story prose.</p>")))
     assert report.outcome == EpubInspectionOutcome.NO_APPLICABLE_EVIDENCE
     assert not report.claims
+
+
+def _corrupt_member_stream(value: bytes, member: str) -> bytes:
+    """Flip the first byte of a member's compressed payload to break its stream."""
+    info = zipfile.ZipFile(io.BytesIO(value)).getinfo(member)
+    name_length, extra_length = struct.unpack_from(
+        "<2H", value, info.header_offset + 26
+    )
+    payload = info.header_offset + 30 + name_length + extra_length
+    return value[:payload] + b"\x07" + value[payload + 1 :]
+
+
+def test_corrupt_content_stream_refuses_cleanly_without_internal_failure() -> None:
+    # A damaged compressed stream in a selected opening document must refuse
+    # through a documented outcome, never escape as an unclassified internal
+    # failure. The package pass already classifies the identical damage in a
+    # metadata member as an integrity failure; the opening pass must not be
+    # harsher for the same cause in a content member.
+    opening = _single(_xhtml("<h1>Chapter One</h1><p>Story prose.</p>"))
+    content = _extract(_corrupt_member_stream(opening, "EPUB/opening.xhtml"))
+    assert content.outcome != EpubInspectionOutcome.INTERNAL_FAILURE
+    assert content.outcome == EpubInspectionOutcome.NO_APPLICABLE_EVIDENCE
+    metadata = _extract(_corrupt_member_stream(opening, "EPUB/package.opf"))
+    assert metadata.outcome == EpubInspectionOutcome.INTEGRITY_FAILURE
 
 
 @pytest.mark.parametrize(

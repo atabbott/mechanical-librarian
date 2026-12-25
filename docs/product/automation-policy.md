@@ -38,7 +38,7 @@ chosen, and one of these settings:
   Otherwise Policy will not turn Automatic on for that option, and the Policy
   page says Automatic is not offered.
 - Ask me offers you every eligible choice. The field joins Attention only when
-  a real choice remains.
+  a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
   `policy_ignored`, with no Attention row and no automatic decision.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
@@ -124,8 +124,8 @@ suspended, work that would be automatic waits in Attention. If recording
 automatic decisions fails for one category, only that category is suspended
 (`automatic_admission_failed`). Any other recording failure causes a global
 suspension (`automatic_authority_failed`), which stops Automatic for every
-field. You recover a suspension in Policy, and recovering applies nothing by
-itself ([review case operation](../operations/review-case.md)).
+field. In Policy, Release the hold on Automatic or on one category ends it,
+which writes nothing by itself ([review case operation](../operations/review-case.md)).
 
 ### Policy preview
 
@@ -266,12 +266,14 @@ silently. One lookup never blocks unrelated local evidence or another lookup.
 When Automatic chooses nothing for a field, it records the first reason that
 applies. The reasons are missing evidence, a value for another work, an
 unproved link to this work, no evidence for this edition, an unusable current
-value and an unreadable source. For ISBN the order is unreadable or incomplete
-evidence, conflicting ISBNs, a weak link to the recording, an unreadable
-source, then no ISBN. Library and Evidence show this recorded reason without
-working it out again. When no specific reason was recorded, Library and
-Evidence say so. That never means evidence is missing or the sources conflict.
-A current suspension is said first, in its own sentence.
+value, a current value no source confirms and an unreadable source. For ISBN
+the order is unreadable or incomplete evidence, conflicting ISBNs, a weak link
+to the recording, an unreadable source, then no ISBN. Library and Evidence
+show this recorded reason without working it out again. Where the sources
+disagree, neither shows a reason: the field's note in Library says so
+instead. Otherwise, when no specific reason was recorded, they say so. That
+never means evidence is missing or the sources conflict. A current suspension
+is said first, in its own sentence.
 
 ## Title
 
@@ -369,6 +371,9 @@ Novel" or "Saga 4". A series name is stated when the book's series field, a
 source or a proposed series gives it. Other wording is left alone, so "A Tale
 of Saga" can still be written.
 
+An empty subtitle from one source, which nothing in the file confirms, does
+not ask, even when it repeats the title or restates the series.
+
 A confirmed title and subtitle split needs `title_layout` and `subtitle` both
 Automatic, each with a current decision and write permission. One request
 writes the pair, and both read-backs must match. A partial or uncertain result
@@ -377,13 +382,16 @@ is read back and settled like any interrupted write.
 ## Series
 
 Automatic series fills empty fields only and keeps existing memberships. One
-metadata source can tie the series to the work. A missing number stays missing.
+metadata source can tie the series to the work. A missing or blank number stays
+missing.
 Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
 abstain. Unrelated sources cannot veto. When exactly one source's list contains
 each other proposal as a compatible subset, it may be chosen, also in Ask me,
 with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
-on a tie, the same order is kept on every read. Other lists are never merged.
+on a tie, the same order is kept on every read. A list that only reorders the
+current series and numbers keeps the current value. Other lists are never
+merged.
 Leading articles and a trailing `Series` or `Trilogy` follow the series name
 rules. Known positions must agree exactly or as unsigned decimals. Names are
 never fuzzy-matched, sources never ranked and numbers never guessed. The
@@ -408,6 +416,7 @@ and day precision survive both date options, the write and later reads.
 
 For audiobooks, publication means original work publication. Recording release,
 copyright and edition dates do not vote. Year-only has no automatic effect.
+An audiobook that has a publication date keeps it without asking.
 Publisher fills; imprint does not. Publisher and imprint roles are compared
 separately and real conflicts stay visible.
 
@@ -484,10 +493,33 @@ omnibus or cross-media conflicts stay unresolved. A spoken ISBN is audio
 evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
+An empty ebook ISBN has a second rule. It takes the ISBN the file itself
+states when a source record for the same book states it too. The same holds
+when the file states it in both its package details and copyright page. The
+ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
+The file must never label it print, hardcover or paperback, or label it
+unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
+must not state it for another format, such as an audiobook or Kindle. The rule
+takes no ISBN when the back of the book states a different ISBN, or names any
+format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
+digits not starting 978 or 979. No source record carrying it may belong to another book, or go
+unchecked because this work lacks a title or a complete author list. The rule
+never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
+does not write these
+fills until you have checked a
+[private random sample](../operations/owner-labels.md#file-stated-isbns) of
+about 40 of them and a
+[qualification record](rich-metadata-qualification.md#separate-records) is
+added. Until then the field needs you, and the page says why.
+
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
 ISBN is not publisher-verified. Evidence also lists identifiers that do not
 vote, with their source and state. They never confirm a value.
+
+An empty ebook ISBN does not ask when sources offer two or more editions'
+ISBNs and the file does not single one out. An audiobook ASIN that a source
+confirms for the recording is kept without asking, even under Ask me.
 
 ## Cover
 
@@ -637,6 +669,9 @@ Attention holds only what you can improve:
   do
 - a destructive action that needs your permission
 - a pinned field whose value changed in Audiobookshelf
+
+A value only one source proposes, with nothing to confirm it, does not ask.
+A choice that does not ask stays yours on the work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
 decide; it joins Attention only for a pinned field whose value changed.

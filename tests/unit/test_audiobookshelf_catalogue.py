@@ -14,6 +14,7 @@ import pytest
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
     AudiobookshelfCatalogueReader,
     _get,
+    _item_path,
 )
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
     _entry as catalogue_entry,
@@ -241,8 +242,8 @@ def test_untrimmed_title_is_retained_as_attention_without_hiding_valid_sibling()
     assert [
         (entry.item_id, entry.title, entry.classification) for entry in entries
     ] == [
-        ("invalid", "Untitled item requiring attention", "needs-attention"),
-        ("surrogate", "Untitled item requiring attention", "needs-attention"),
+        ("invalid", "Untitled work", "needs-attention"),
+        ("surrogate", "Untitled work", "needs-attention"),
         ("untrimmed", "Needs attention", "needs-attention"),
         ("valid", "Title", "singular-supported"),
     ]
@@ -820,7 +821,7 @@ def test_an_unread_item_is_named_from_the_detail_then_the_listing() -> None:
     ] == [
         ("detail", "Detail title", ("Ada",), 4, "no_media"),
         ("listing", "Listing title", (), 0, "changed"),
-        ("unnamed", "Untitled item requiring attention", (), 1, "changed"),
+        ("unnamed", "Untitled work", (), 1, "changed"),
     ]
 
 
@@ -1855,3 +1856,22 @@ def test_an_item_at_the_mount_root_keeps_no_path_and_the_catalogue_publishes(
         assert repository.inspect("a" * 64) == (entry,)
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/library/Author/Book", "Author/Book"),
+        ("/library", None),
+        ("/library/Author/Book\n/library/Other", None),
+        ("/library/Author/\u202eBook", None),
+    ],
+    ids=["ordinary", "mount-root", "line-break", "direction-override"],
+)
+def test_an_item_path_that_does_not_read_plainly_is_unknown(
+    path: str, expected: str | None
+) -> None:
+    # An unknown path leaves the copy out of Duplicates, counted, and out of
+    # identifiers-file matching; it never changes how the item is classified.
+    mount = MediaMountConfiguration("media", "/media", "/library", True)
+    assert _item_path({"path": path, "isFile": False}, mount) == expected

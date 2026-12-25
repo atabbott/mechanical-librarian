@@ -1087,7 +1087,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             result = call()
             transaction.commit()
             return result
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -1218,7 +1218,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("cover consideration is unavailable") from error
-        except MetadataReportError:
+        except BaseException:
             transaction.rollback()
             raise
         return document

@@ -1434,12 +1434,12 @@ def test_a_kept_scheduled_search_leaves_the_written_work_failed_for_retry(
         file=changed.file,
         local_claims=changed.local_claims,
         local_reasons=changed.local_reasons,
+        # The source that answered before could not be reached (#2357).
         providers=(
-            *changed.providers,
             ProviderObservation(
-                "open_library_primary",
+                "hardcover_primary",
                 ProviderStatus.UNAVAILABLE,
-                authority="open_library",
+                authority="hardcover",
             ),
         ),
     )
@@ -2401,6 +2401,56 @@ def test_replay_and_a_processing_refusal_carry_nothing(state_path: Path) -> None
             follow_up.policy_id, draft.policy_id, 27, expected_active_generation=2
         )
     assert carried == _consents(repository)
+    repository.close()
+
+
+def test_a_library_an_activation_leaves_unresolved_keeps_its_consent_lapsed(
+    state_path: Path,
+) -> None:
+    """A consent whose library the active policy does not resolve is not
+    current, and a later activation that resolves the library again does not
+    revive it: only a consent current for the outgoing policy is carried."""
+    repository = open_repository(state_path)
+    repository.grant_field_effect_consents(
+        "primary", ("audio", "books"), ("title",), 24
+    )
+    unresolved = repository.current_field_effect_consent("primary", "audio", "title")
+    draft = _draft()
+    repository.create_metadata_policy_draft(draft.canonical_json)
+    books = resolve_policy(draft, "books")
+    repository.activate_metadata_policy(
+        draft.policy_id,
+        MetadataPolicyProfile.builtin().policy_id,
+        (("books", books.resolved_id, books.canonical_json),),
+        30,
+        expected_active_generation=1,
+    )
+
+    assert not repository.field_effect_consent_is_current(unresolved)
+
+    follow_up = _follow_up(repository, draft)
+    resolved = {
+        library: resolve_policy(follow_up, library) for library in ("audio", "books")
+    }
+    resolutions = tuple(
+        (library, item.resolved_id, item.canonical_json)
+        for library, item in resolved.items()
+    )
+    repository.activate_metadata_policy(
+        follow_up.policy_id,
+        draft.policy_id,
+        resolutions,
+        40,
+        expected_active_generation=2,
+    )
+
+    assert (
+        repository.current_field_effect_consent("primary", "books", "title").granted_at
+        == 40
+    )
+    with pytest.raises(FieldEffectError, match="consent"):
+        repository.current_field_effect_consent("primary", "audio", "title")
+    assert not repository.field_effect_consent_is_current(unresolved)
     repository.close()
 
 
