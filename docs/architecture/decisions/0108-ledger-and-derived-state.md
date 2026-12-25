@@ -1696,8 +1696,8 @@ not be built as written:
    `review_preparation_owner_control`, the tables every reset keeps;
    `field_effect_consents`, because no upgrade asks for write permission
    again (#2184), or `metadata_policy_resolutions`, which carrying it reads;
-   `field_effect_suspensions` or `field_effect_hold_steps`, Automatic's
-   holds and their steps, which ADR-0039 keeps across upgrades; or write
+   `field_effect_suspensions` or `field_effect_hold_steps`, the write
+   holds and their back-off steps, which ADR-0039 keeps across upgrades; or write
    history, which is `field_effects`, every table
    whose foreign keys reach it, `field_effect_authorities` and
    `field_effect_no_changes`. A test also holds every step to four rules

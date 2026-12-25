@@ -352,7 +352,7 @@ def reset_faults(
     its source format, at least one and each once, with words, none blank
     or over its length, and at most `RESET_WORDS_MAX` in the chain; never
     the ledger's record, a seeded table, the run's own record, what every
-    reset keeps, consent or the resolutions its carry reads, Automatic's
+    reset keeps, consent or the resolutions its carry reads, the write
     holds and their steps, or write history; every table that references a
     named one named before it; and no kept table replaced or created."""
     faults = []

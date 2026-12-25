@@ -29,8 +29,9 @@ format's tables it empties (`resets`, each child before its parent) and the
 words the owner reads for them (`reset_words`). The runner empties them at
 the step's own place in the chain, before the step runs, and the checks of
 what the chain keeps skip exactly those tables. No reset ever names the
-ledger's own record, what every reset keeps (`RESET_KEPT`), consent or write
-history, and around each reset step the kept tables' rows stay exactly as
+ledger's own record, what every reset keeps (`RESET_KEPT`), consent or the
+policy resolutions its carry reads, the write holds and their back-off steps,
+or write history, and around each reset step the kept tables' rows stay exactly as
 they were. A run only resets once the owner confirmed it. This build's chain
 resets nothing.
 """
@@ -76,7 +77,7 @@ RESET_KEPT = (
 )
 # What no reset names: the ledger's own record, what every reset keeps,
 # consent, which no upgrade asks for again (#2184), the policy resolutions
-# its carry reads, Automatic's holds and their back-off steps, which ADR-0039
+# its carry reads, the write holds and their back-off steps, which ADR-0039
 # keeps across upgrades, and write history, a durable audit record
 # (AGENTS.md, "Product contract"). Every table that references
 # `field_effects` is write history too, found at the source format.
