@@ -289,6 +289,22 @@ the console script or a container shows as "reached by no test". Survivors in
 `help=`, `metavar=` or `description=` strings, and in error messages no seam
 exposes, need no test.
 
+## Overlapping requests
+
+`tests/integration/test_request_races.py` runs the real service in the test
+process and switches between owner requests and the background lanes at chosen
+points: before a product lock, a database turn or a call to Audiobookshelf. The
+same order always gives the same run. A change to a runtime handover, a claim or
+a write runs it wider than the gate does:
+
+```bash
+export ML_RACE_ORDERS=all ML_RACE_SEEDS=50      # every single overlap, 50 seeds
+uv run python -m pytest tests/integration/test_request_races.py
+```
+
+A failure names the order or seed that repeats it. A new overlap is one scenario
+there. `tests/support/interleaving.py` explains the scheduler.
+
 ## Test economy
 
 These rules apply to every new test, beside the code economy rules in
