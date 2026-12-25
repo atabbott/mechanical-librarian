@@ -38,6 +38,9 @@ from mechanical_librarian.domain.kindle_inspection import (
 
 DATABASE_HEADER_BYTES = 78
 _TYPE_CREATOR = b"BOOKMOBI"
+# The Palm database layout puts two bytes of gap between the record table
+# and the first record.
+_RECORD_GAP_BYTES = 2
 # Record 0: the 16-byte PalmDOC header, then the MOBI header at offset 16.
 _MOBI_AT = 16
 # The last MOBI header field read is the EXTH flag word at offset 128, so a
@@ -91,7 +94,7 @@ def _record_zero(
         raise _Malformed
     table = _exact(read, DATABASE_HEADER_BYTES, 8 * count)
     offsets = [_u32(table, 8 * index) for index in range(count)]
-    previous = table_end - 1
+    previous = table_end + _RECORD_GAP_BYTES - 1
     for offset in offsets:
         if offset <= previous or offset >= size:
             raise _Malformed

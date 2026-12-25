@@ -322,6 +322,16 @@ def test_decoded_text_past_the_header_bound_is_a_resource_limit() -> None:
     assert result == KindleInspection(KindleInspectionOutcome.RESOURCE_LIMIT)
 
 
+def _without_gap_bytes(data: bytes, removed: int) -> bytes:
+    """The same well-formed book with `removed` bytes of its table gap cut."""
+    offsets = record_offsets(data)
+    table_end = 78 + 8 * len(offsets)
+    copy = bytearray(data[:table_end] + data[table_end + removed :])
+    for index, offset in enumerate(offsets):
+        struct.pack_into(">I", copy, 78 + 8 * index, offset - removed)
+    return bytes(copy)
+
+
 def _hostile() -> dict[str, bytes]:
     good = full_book().build()
     offsets = record_offsets(good)
@@ -340,6 +350,8 @@ def _hostile() -> dict[str, bytes]:
         "offset_past_file": patched(good, 78 + 8 * (count - 1), ">I", len(good) + 10),
         "decreasing_offsets": patched(good, 78 + 8, ">I", offsets[0] - 1),
         "overlapping_offsets": patched(good, 78 + 8, ">I", offsets[0]),
+        "no_gap_before_record_zero": _without_gap_bytes(good, 2),
+        "one_byte_gap_before_record_zero": _without_gap_bytes(good, 1),
         "missing_mobi_magic": record_zero_field(good, 16, ">I", 0),
         "wrong_mobi_magic": record_zero_field(
             good, 16, ">I", int.from_bytes(b"MOBX", "big")
