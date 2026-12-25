@@ -86,9 +86,23 @@ export const seriesSetAside = (detail: CaseDetailView): SeriesSetAside | null =>
     : { name: basis.seriesName, numbered: basis.seriesNumbered, kept: basis.seriesKept }
 }
 
-/** Whether a proposed title leaves out the series name, case aside. */
-export const titleDropsSeries = (title: string, series: string) =>
-  !title.toLocaleLowerCase('en').includes(series.toLocaleLowerCase('en'))
+const wordCharacter = /[\p{L}\p{M}\p{N}]/u
+
+/**
+ * Whether a proposed title leaves out the series name, case aside. The name
+ * counts as kept only as whole words: "It" is not kept inside "City".
+ */
+export const titleDropsSeries = (title: string, series: string) => {
+  const text = title.toLocaleLowerCase('en')
+  const name = series.toLocaleLowerCase('en')
+  if (name === '') return false
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const before = text.charAt(at - 1)
+    const after = text.charAt(at + name.length)
+    if (!wordCharacter.test(before) && !wordCharacter.test(after)) return false
+  }
+  return true
+}
 
 /**
  * The Title card line, as the text before and after the series name, which

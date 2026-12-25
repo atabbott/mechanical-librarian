@@ -191,6 +191,35 @@ def test_activity_counts_them_beside_awaiting_permission(
     assert destination_prepared(consent) == after_prepared
 
 
+def test_the_permission_plan_leaves_out_what_an_earlier_version_decided(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decision = library.automatic()
+    _owner_accept_without_consent(library)
+    reader = _reader(library)
+
+    def plan_groups() -> tuple[int, dict[tuple[str, str], int]]:
+        plan = cast(dict[str, object], reader.activity_permission_readiness()["plan"])
+        return int(cast(int, plan["total"])), {
+            (str(group["kind"]), str(group["destination"])): int(
+                cast(int, group["count"])
+            )
+            for group in cast(list[dict[str, object]], plan["groups"])
+        }
+
+    total, groups = plan_groups()
+    assert total == 2 and groups[("automatic", "authors")] == 1
+
+    _make_stale(monkeypatch, decision)
+
+    # The plan beside each field says what permission would write: the owner's
+    # value, and no automatic group for the decision that never writes.
+    total, groups = plan_groups()
+    assert total == 1
+    assert ("automatic", "authors") not in groups
+    assert sum(groups.values()) == 1
+
+
 def test_a_stale_manifest_holds_up_nothing_behind_it(
     library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -13,7 +13,7 @@ import type {
   ReviewHttp,
 } from '../src/api/http'
 import { RecordingIdentityBasis } from '../src/components/RecordingIdentityBasis'
-import { seriesSetAside } from '../src/recordingMatch'
+import { seriesSetAside, titleDropsSeries } from '../src/recordingMatch'
 import { createHttp, detail, loadRouteModules, renderRoute } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -187,6 +187,18 @@ describe('the series a title choice removes', () => {
     ],
   ])('is not named for %s', (_label, value) => {
     expect(seriesSetAside(value)).toBeNull()
+  })
+})
+
+describe('whether a title drops the series name', () => {
+  it.each([
+    ['City', 'It', true],
+    ['City (It)', 'It', false],
+    ['Plain Work (Example Saga)', 'example saga', false],
+    ['Plain Work', 'Example Saga', true],
+    ['Example Sagas', 'Example Saga', true],
+  ])('%s with series %s: %s', (title, series, drops) => {
+    expect(titleDropsSeries(title, series)).toBe(drops)
   })
 })
 
