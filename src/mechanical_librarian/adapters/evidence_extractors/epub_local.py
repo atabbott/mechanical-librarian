@@ -717,12 +717,20 @@ def rear_facts(
                     )
                 except EvidenceValueError:
                     continue
+                indicia_canonical = (
+                    # A subtitle this product cannot keep is left out (#2522).
+                    normalize_file_title(indicia_value)
+                    if inspection_field is EpubInspectionField.SUBTITLE
+                    else opening._normal(indicia_value, indicia.field)
+                )
+                if indicia_canonical is None:
+                    continue
                 facts.append(
                     EpubInspectionFact(
                         inspection_field,
                         report.source_fingerprint,
                         indicia_value,
-                        opening._normal(indicia_value, indicia.field),
+                        indicia_canonical,
                         supporting_context,
                         "not_applicable",
                         "not_applicable",

@@ -8256,7 +8256,12 @@ def comparison_links(
             method := _comparison_method(
                 provider.kind,
                 provider.value,
-                claim.observed,
+                # A book file's title is compared as it reads, without its
+                # soft hyphens (#2522).
+                claim.observed.replace(SOFT_HYPHEN, "")
+                if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+                and claim.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                else claim.observed,
             )
         ) is not ComparisonMethod.NONE:
             outcome = Comparison.AGREEMENT
