@@ -68,8 +68,11 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring).
-    "container.py": 114,
+    # one import and one call (straight-line wiring). 121 since #2156 hands
+    # the upgrade and the waiting page to wait_for_upgrade, which gives a
+    # reset's confirmation one more attempt: one import, the store named once
+    # and two lambdas (straight-line wiring).
+    "container.py": 121,
     "container_health.py": 110,
 }
 CEILING = {
@@ -148,7 +151,21 @@ CEILING = {
     # generations' provider recovery rows to status: one keyword each. 3390
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
-    "composition.py": 3391,
+    # 3258 since #1700 built file mode's generation with the store's builder,
+    # _compose_review_generation, instead of its own copy. Then +3 since
+    # #2432 passes each source's Retry-After hold to the stages and the
+    # recovery activation: one import and two keywords, no decision added.
+    # Then +17 since #2156 builds a reset's confirmation for the waiting page from
+    # the listener's owner password, stops the server through the dispatcher
+    # and returns the confirmed digest, in serve_upgrade_waiting: three
+    # imports, one constructor call, the dispatcher named once and one
+    # return. It adds three conditional expressions, which the measure does
+    # not count as decisions: the hash file in file mode or none in store
+    # mode, a reset's confirmation or the plain reason as the page, and the
+    # confirmed digest or None as the return. It also adds one closure, the
+    # lambda that stops the server through the dispatcher. Each picks or
+    # passes a value already decided elsewhere, so we count them as wiring.
+    "composition.py": 3278,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -162,8 +179,9 @@ DEF_COUNT = {
     # _open_cover_taste_repository, one-call constructors. 103 since #2056
     # removed the Codex bindings, runners and lease. 105 since #2163's
     # _review_listener and serve_upgrade_waiting. 104 since #2225 moved the
-    # description identity to application.
-    "composition.py": 104,
+    # description identity to application. 103 since #1700 shared one
+    # generation builder between the store and file modes.
+    "composition.py": 103,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -213,11 +231,13 @@ RESIDUAL: dict[str, int | None] = {
     # closes the reviewer-answer store and passes it to three stages: wiring.
     # 271 since #2151 opens and closes the cover-download store the same way
     # and passes it to the report composer: wiring. 272 since #2289 passes
-    # the cover observer's readiness to the stages: one keyword.
-    _C + "create_review_pipeline": 272,
+    # the cover observer's readiness to the stages: one keyword. 273 since
+    # #2432 passes each source's Retry-After hold to the stages: one keyword.
+    _C + "create_review_pipeline": 273,
     # Wires recovery to the built pipeline; catches an adapter error type.
-    # 96 since #1064 passes the response store to the retry constructor.
-    _C + "_provider_recovery_wiring": 96,
+    # 96 since #1064 passes the response store to the retry constructor. 97
+    # since #2432 passes each source's Retry-After hold to the activation.
+    _C + "_provider_recovery_wiring": 97,
     # CLI entries: each opens its own stores and adapters for one command and
     # shapes the result for the CLI (the CLI projections A-U4 kept).
     # run_batch also checks its manifest against configuration and catalogue.
@@ -241,12 +261,20 @@ RESIDUAL: dict[str, int | None] = {
     # since #2151 opens the cover-download store for its owner search, passes
     # it, and closes it with the generation. 280 since #2187 asks it to delete
     # the restore point after 30 days: one keyword. 281 since #2208 hands
-    # status the provider recovery rows: one keyword.
-    _C + "compose_store_runtime_generation": 281,
+    # status the provider recovery rows: one keyword. 97 since #1700 moved
+    # the generation's body to _compose_review_generation, shared with file
+    # mode: what stays opens the store and reads its settings.
+    _C + "compose_store_runtime_generation": 97,
+    # One generation's pipeline, guarded writes, Activity readers and review
+    # application over an open repository, for the store and the configuration
+    # file alike; all adapter construction (#1700, owner's instruction,
+    # 2026-12-24).
+    _C + "_compose_review_generation": 227,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
-    # Server entry. Its file-authority branch still duplicates
-    # compose_store_runtime_generation: the residual A-U4 kept.
+    # Server entry. Its file branch reads the configuration file's
+    # credentials, settings and password and builds its generation with
+    # _compose_review_generation (#1700); A-U4 had left it a copy.
     # 360 since #1372 passed the taste build service to the review application.
     # 363 since #1336 passed the write plan's export reader to it.
     # 373 since #1477 built the pacers once and passed the owner search to it.
@@ -259,8 +287,9 @@ RESIDUAL: dict[str, int | None] = {
     # it with the generation. 368 since #2163 moved its listener loading
     # into _review_listener. 369 since #2187 asks file mode's generation to
     # delete the restore point after 30 days: one keyword. 370 since #2208
-    # hands status the provider recovery rows: one keyword.
-    _C + "run_review_server": 370,
+    # hands status the provider recovery rows: one keyword. 189 since #1700
+    # shares the store's generation builder.
+    _C + "run_review_server": 189,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

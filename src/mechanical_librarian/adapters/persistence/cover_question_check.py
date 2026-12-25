@@ -7,8 +7,10 @@ the case it was chosen on once that comparison is replaced, after a reviewer
 change for one (#2289).
 `check_cover_answer` runs inside the comparison's own transaction, before
 Automatic's admission, and writes the answer's `carry_outcomes` row: `carried`
-where the comparison offers the same picture, by its transport digest, and
-the carried decision, formed by the decision store's recorder, moves the
+where the comparison offers the same picture, by its transport digest, over
+the cover the owner chose it over (by the bytes Audiobookshelf served, as
+the reading they chose on recorded them, or by its file once that reading is
+gone), and the carried decision, formed by the decision store's recorder, moves the
 pointer to its own owner selection; otherwise the cover is asked again on the
 case, with the pointer kept and settling nothing there. While a write of the
 answer is under way or a Resume over it is open, or after a published case's
@@ -21,6 +23,7 @@ carried answer is the record's answer then, and is checked in its turn.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Final, cast
@@ -43,7 +46,9 @@ from mechanical_librarian.adapters.persistence.question_check_runner import (
     _chain_plan,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.human_decision import HumanDecisionError
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_field_answer import ItemKey
 from mechanical_librarian.domain.question_check import (
     PROVISIONAL_CARRY_OUTCOMES,
@@ -102,8 +107,9 @@ _ANSWERED_HERE_SQL = (
 # accept not yet written, not answered here (`_ANSWERED_HERE_SQL`), with no
 # final outcome on the case and episode; with the case's document, its chosen
 # picture's digest, whether it took the cover over, whether its owner
-# confirmed an unverified match, and its provisional outcome there. Bound by
-# the comparison's case and that case's episode.
+# confirmed an unverified match, its provisional outcome there, the
+# comparison it was chosen on and the work as read then. Bound by the
+# comparison's case and that case's episode.
 _OWED_SQL = (
     "SELECT record.answer_id,record.connection_name,record.library_name,"
     "record.item_id,record.carry_eligible,review.document,"
@@ -111,7 +117,9 @@ _OWED_SQL = (
     "json_extract(selection.document,'$.confirmation.confirm_unverified_match') "
     "IS 1,(SELECT waiting.outcome FROM carry_outcomes waiting "
     "WHERE waiting.answer_id=record.answer_id AND waiting.review_case_id=:case "
-    "AND waiting.episode=:episode) FROM current_review_case_lineages lineage "
+    "AND waiting.episode=:episode),selection.consideration_id,"
+    "json_extract(selection.document,'$.target') "
+    "FROM current_review_case_lineages lineage "
     "JOIN review_cases review ON review.review_case_id=lineage.review_case_id "
     "JOIN owner_field_answers record ON record.connection_name=lineage.connection_name "
     "AND record.library_name=lineage.library_name "
@@ -191,17 +199,24 @@ def check_cover_answer(
     connection.execute("SAVEPOINT cover_question_check")
     try:
         plan, _written = _chain_plan(connection, answer_id, "cover")
+        case = ReviewCase.from_json(str(row[5]))
         answer = CheckedCover(
             resume=resume_state(connection, key),
             carry_eligible=bool(row[4]),
             plan=plan,
             transport_sha256=cast("str | None", row[6]),
             confirmed_unverified=bool(row[8]),
+            chosen_over=_served_cover(connection, str(row[10])),
+            cover_file_same=_cover_file(json.loads(str(row[11])))
+            == _cover_file(case.target),
         )
         candidates = cast(
             "list[Mapping[str, object]]", consideration.get("candidates") or []
         )
-        step = check_cover_question(answer, candidates)
+        served = _served_cover(connection, str(consideration["consideration_id"]))
+        if served is None:
+            raise MetadataReportError("cover comparison report is unavailable")
+        step = check_cover_question(answer, candidates, served[0])
         outcome: CarryOutcome | None = step.outcome
         if outcome is None or outcome == row[9]:
             connection.execute("RELEASE cover_question_check")
@@ -212,7 +227,7 @@ def check_cover_answer(
         if outcome == "carried":
             outcome, carried = _carry(
                 connection,
-                ReviewCase.from_json(str(row[5])),
+                case,
                 consideration,
                 (answer_id, key),
                 (answer, bool(row[7])),
@@ -234,6 +249,53 @@ def check_cover_answer(
         connection.execute("ROLLBACK TO cover_question_check")
         connection.execute("RELEASE cover_question_check")
         put_off_refused_check(connection, case_id, at)
+
+
+def _served_cover(
+    connection: sqlite3.Connection, consideration_id: str
+) -> tuple[str | None] | None:
+    """What Audiobookshelf served as the work's cover for the reading that
+    comparison ``consideration_id`` compared: ``(digest,)``, the SHA-256 of
+    the bytes, decoded or refused, as a cover write binds them
+    (`cover_pre_value`), None in it where none were served; None where the
+    comparison is no longer stored, as after `regenerate-derived`, which
+    keeps an owner's choice and not the comparison it was made on."""
+    row = connection.execute(
+        "SELECT report.document FROM cover_considerations consideration "
+        "JOIN metadata_reports report ON report.report_id=consideration.report_id "
+        "WHERE consideration.consideration_id=?",
+        (consideration_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    report = MetadataReport.from_json(str(row[0]))
+    return (
+        next(
+            (
+                source.bytes_digest
+                for source in report.cover_sources
+                if source.kind is CoverSourceKind.ABS
+            ),
+            None,
+        ),
+    )
+
+
+def _cover_file(target: object) -> object:
+    """The cover field of ``target``, a work as read: the cover file
+    Audiobookshelf names, by its path's digest, and its state; None where
+    ``target`` names none."""
+    fields = target.get("fields") if isinstance(target, Mapping) else None
+    if not isinstance(fields, list):
+        return None
+    return next(
+        (
+            field
+            for field in fields
+            if isinstance(field, Mapping) and field.get("destination") == "cover"
+        ),
+        None,
+    )
 
 
 def put_off_refused_check(

@@ -518,7 +518,11 @@ def test_malformed_credit_members_remain_closed_set_evidence(field, member):
         {"name": "Second Cycle", "sequence": 7},
         {},
         {"name": "Second Cycle", "sequence": []},
+        # A blank position is an unnumbered membership (#2364).
+        {"name": "Second Cycle", "sequence": ""},
+        {"name": "Second Cycle", "sequence": "  "},
     ),
+    ids=("number", "empty", "list_sequence", "blank", "whitespace"),
 )
 def test_series_keeps_ordered_pairs_and_malformed_companions(companion):
     work = copy.deepcopy(payload("audiosilo_work"))
@@ -543,6 +547,8 @@ def test_series_keeps_ordered_pairs_and_malformed_companions(companion):
     assert claims[3].value == ("7" if companion.get("sequence") == 7 else None)
     if not companion or type(companion.get("sequence")) is list:
         assert any(claim.state.value == "malformed" for claim in claims[2:])
+    if type(companion.get("sequence")) is str:
+        assert [claim.state.value for claim in claims[2:]] == ["valid", "absent"]
 
 
 @pytest.mark.parametrize("key", ["title"])

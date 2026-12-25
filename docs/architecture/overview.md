@@ -77,7 +77,9 @@ migrates the ledger. It then moves every other database of another schema to
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-three-stores-set-aside-on-start-2202)).
 When an upgrade or a move cannot go ahead, it serves only the waiting page on
 port 8443 and goes no further
-([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)).
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)),
+unless the owner password confirms a reset there
+([amendment](decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
 Otherwise it selects the first-boot mode (guided setup, resumed setup, store
 mode or file mode;
 [ADR-0058](decisions/0058-settings-authority-and-first-boot.md)) and starts

@@ -14,10 +14,11 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -1034,13 +1035,16 @@ class InventaireMetadataProvider(SchemaRejections):
 
 def _classify_response(facts: ProviderResponseFacts) -> ProviderFailure | None:
     if facts.status_code == 429:
-        retry_after = bounded_retry_after(
+        retry_after = retry_after_seconds(
             facts.headers.get("retry-after"), now=facts.now
         )
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category="http_429",
-            retryable=retry_after is not None,
+            retryable=(
+                retry_after is not None
+                and retry_after <= IN_REQUEST_RETRY_AFTER_SECONDS
+            ),
             retry_after=retry_after,
         )
     if facts.status_code in {500, 502, 503, 504}:
