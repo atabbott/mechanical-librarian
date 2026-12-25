@@ -158,9 +158,8 @@ nothing has changed. Letting a match go is #1353's subject.
 - `tests/unit/test_unmatched_recording_research.py`: the slot arithmetic and
   its even spread; a matched work's mark and its slot search asking live; the
   legacy mark at the next scan; a search with the same proposals, with
-  different ones, that failed where every source had answered, where the
-  failing source had already failed, or where the report did not have that
-  source, and that identifies nothing over a case or over no case; an unmatched
+  different ones, that failed over a complete or an incomplete report, and
+  that identifies nothing over a case or over no case; an unmatched
   audiobook's weekly and slot searches, including a weekly mark that fires
   after the slot; a failed search over complete evidence, with or without a
   leftover lineage; a candidate limit counted as an answer; a recovery reset
@@ -173,18 +172,6 @@ nothing has changed. Letting a match go is #1353's subject.
   once; a changed search supersedes the case, closes the waiting write and
   carries the hold exactly as a requested refresh does, and meets a write in
   flight as a refresh does.
-- `tests/integration/test_scheduled_search_outage.py` (#2357): with two
-  sources naming two titles and Automatic on, a search in which one of them
-  cannot answer writes nothing, keeps the case and is asked again a week on,
-  whether or not a third source had already failed; the owner's waiting choice
-  stays queued; a source that had already failed holds nothing back, so two
-  sources that now agree take the ordinary path; `_newly_failed` lane by lane,
-  over a source whose status is a failing aggregate, over a title lost beside
-  a failing lane by a source that matched no record, and over a source that
-  had failed as a whole or was not in the report.
-- `tests/unit/test_record_lookup.py` (#2357): through the Hardcover adapter,
-  a carried book no longer admitted beside an ISBN lane that is down at both
-  searches fails anew, though its edition is still listed.
 
 ## Amendment: a search reads the current book link (#2246)
 
@@ -204,8 +191,12 @@ on, and questions the owner had answered were asked again. The owner chose to
 compare source by source: a source that answered before and cannot now leaves
 its fields as they were.
 
-The rule now reads as follows. A failure is still a status in
-`PROVIDER_RECOVERY_ELIGIBLE_STATUSES`, and any other status is an answer. A
+The rule now reads as follows. A failure is a status in
+`PROVIDER_RECOVERY_ELIGIBLE_STATUSES`, or `malformed` or `oversized`: an
+unreadable answer is never evidence that a value is absent
+([automation policy](../../product/automation-policy.md)). Provider recovery's
+own set is unchanged. Any other status, such as a candidate or query limit, is
+an answer. A
 source that answered in the prior report, on at least one lane or, if it asked
 none, by its status, fails anew when any of these holds:
 
@@ -236,3 +227,20 @@ One case changes the other way: a failing source that the prior report did not
 have used to keep everything, and no longer holds the other sources back. The
 rule applies only to the searches decision 5 covers; an ordinary re-read is
 unchanged. No schema, version or rebuild changes.
+
+Validation. `tests/unit/test_unmatched_recording_research.py`: a failed search
+where every source had answered, where the failing source had already failed,
+and where the report did not have that source.
+`tests/integration/test_scheduled_search_outage.py`: with two sources naming
+two titles and Automatic on, a search in which one of them cannot answer, or
+answers unreadably, writes nothing, keeps the case and is asked again a week
+on, whether or not a third source had already failed; the owner's waiting
+choice stays queued; a source that had already failed holds nothing back, so
+two sources that now agree take the ordinary path; `_newly_failed` lane by
+lane, over a source whose status is a failing aggregate, over a title lost
+beside a failing lane by a source that matched no record, over a source that
+had failed as a whole or was not in the report, and over a candidate limit.
+`tests/unit/test_record_lookup.py`: through the Hardcover adapter, a carried
+book no longer admitted beside an ISBN lane that is down at both searches, or
+beside a search answered with a maintenance page, fails anew, though its
+edition is still listed in the first.

@@ -105,6 +105,7 @@ from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     CarriedRecord,
     MetadataReport,
+    ProviderStatus,
 )
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
@@ -733,13 +734,24 @@ def _research_mark(work_id: str, completed_at: int, recording_unmatched: bool) -
     return next_research_slot(work_id, completed_at + RESEARCH_INTERVAL_SECONDS)
 
 
+# What a scheduled search counts as a source that could not answer: what
+# provider recovery retries, and an answer that could not be read (the
+# automation policy: malformed responses are never evidence of absence).
+# Provider recovery's own set stays as it is (#2357).
+_SEARCH_FAILURES = PROVIDER_RECOVERY_ELIGIBLE_STATUSES | {
+    ProviderStatus.MALFORMED,
+    ProviderStatus.OVERSIZED,
+}
+
+
 def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
     """Whether a source that answered in `prior` could not answer in `report`.
 
     The two reports are compared source by source (ADR-0102 decision 5, as
     amended by #2357). A failure is a status provider recovery retries,
-    because a later ask may answer differently; any other status is an
-    answer. A source that asked lanes is compared lane by lane, by lane
+    because a later ask may answer differently, or an unreadable answer,
+    which is never evidence that a value is absent; any other status, a
+    candidate or query limit among them, is an answer. A source that asked lanes is compared lane by lane, by lane
     identity, because its own status is an aggregate in which one failing
     lane can outrank another's `no_match`; a source that asked none is
     compared by its status. A source fails anew when it answered in `prior`
@@ -751,7 +763,7 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
     absent from `prior`, or one that answered nothing there, supported no
     value in it, so its failure now changes nothing.
     """
-    failing = PROVIDER_RECOVERY_ELIGIBLE_STATUSES
+    failing = _SEARCH_FAILURES
     before = {provider.provider: provider for provider in prior.providers}
     matched_before = admitted_source_records(prior)
     matched_now = admitted_source_records(report)

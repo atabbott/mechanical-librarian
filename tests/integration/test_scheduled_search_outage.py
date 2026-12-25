@@ -40,9 +40,14 @@ FIRST = "Example Title"  # what Hardcover says
 SECOND = "Another Title"  # what Open Library says
 
 
-def _unavailable(report: MetadataReport, name: str) -> MetadataReport:
-    """The same read with source `name` unreachable this time: its
-    observation is the one an outage leaves, with no record."""
+def _unavailable(
+    report: MetadataReport,
+    name: str,
+    status: ProviderStatus = ProviderStatus.UNAVAILABLE,
+) -> MetadataReport:
+    """The same read with source `name` unreachable this time, or answering
+    with something that cannot be read: its observation is the one that
+    leaves, with no record."""
     assert any(value.provider == name for value in report.providers)
     return MetadataReport.create(
         target=report.target,
@@ -50,7 +55,7 @@ def _unavailable(report: MetadataReport, name: str) -> MetadataReport:
         local_claims=report.local_claims,
         local_reasons=report.local_reasons,
         providers=tuple(
-            ProviderObservation(name, ProviderStatus.UNAVAILABLE, authority=name)
+            ProviderObservation(name, status, authority=name)
             if value.provider == name
             else value
             for value in report.providers
@@ -91,18 +96,24 @@ def _mark(work: Reader) -> int:
 
 
 @pytest.mark.parametrize(
+    "status",
+    [ProviderStatus.UNAVAILABLE, ProviderStatus.MALFORMED, ProviderStatus.OVERSIZED],
+    ids=str,
+)
+@pytest.mark.parametrize(
     "third_source_down", [False, True], ids=["complete", "earlier_failure"]
 )
 def test_a_scheduled_search_with_a_disagreeing_source_down_decides_nothing(
-    tmp_path: Path, third_source_down: bool
+    tmp_path: Path, third_source_down: bool, status: ProviderStatus
 ) -> None:
-    """Over a complete report this held before #2357. A third source that
-    was already unreachable when the work was first read, and stays so, no
-    longer switches the protection off."""
+    """Over a complete report an outage was held before #2357. A third source
+    that was already unreachable when the work was first read, and stays so,
+    no longer switches the protection off, and an answer that cannot be read
+    (a maintenance page served with status 200, say) is no answer either."""
     report = _two_sources_disagree(third_source_down=third_source_down)
     work = _automatic_title_reader(tmp_path, report)
     case_before = work.case_id()
-    work.read(_unavailable(report, "open_library"), scheduled=True)
+    work.read(_unavailable(report, "open_library", status), scheduled=True)
     _assert_nothing_decided_for_the_owner(work)
     assert work.case_id() == case_before
     assert work.automatic("title") == []
@@ -253,3 +264,32 @@ def test_a_source_down_as_a_whole_before_holds_nothing_back() -> None:
     assert not _newly_failed(_unavailable(_lanes(), "open_library"), missing)
     # A source that answered and now fails as a whole has failed anew.
     assert _newly_failed(_unavailable(_lanes(), "open_library"), _lanes())
+
+
+@pytest.mark.parametrize(
+    "status", [ProviderStatus.MALFORMED, ProviderStatus.OVERSIZED], ids=str
+)
+def test_an_unreadable_lane_is_a_failure(status: ProviderStatus) -> None:
+    """Both of Open Library's lanes come back unreadable and its title is
+    gone. That is no evidence the title is absent, so the source has failed
+    anew; the same lanes unreadable before as well hold nothing back."""
+    both = (("open_library", 0), ("open_library", 1))
+    now = isbn_title_report(
+        titles=(FIRST, SECOND),
+        isbns=_TWO_ISBNS,
+        lane_statuses=dict.fromkeys(both, status),
+    )
+    assert not now.providers[1].candidates
+    assert _newly_failed(now, _lanes())
+    assert not _newly_failed(now, now)
+
+
+def test_a_candidate_limit_is_an_answer() -> None:
+    """ADR-0102 decision 5: a candidate limit is an answer, and #2357 keeps
+    it one, so a lane that now hits it is not a failure."""
+    limited = isbn_title_report(
+        titles=(FIRST, SECOND),
+        isbns=_TWO_ISBNS,
+        lane_statuses={("open_library", 1): ProviderStatus.CANDIDATE_LIMIT_EXCEEDED},
+    )
+    assert not _newly_failed(limited, _lanes())

@@ -751,6 +751,38 @@ def test_a_carried_book_no_longer_admitted_beside_a_repeated_outage_keeps_the_ca
     assert not _same(path, prior, again)
 
 
+def test_a_carried_book_beside_an_unreadable_search_keeps_the_case(
+    tmp_path: Path,
+) -> None:
+    """Hardcover's title search answers with a maintenance page (status 200,
+    text/html). The unreadable lane stops the lookup that would have checked
+    the carried book, and an unreadable answer is no evidence the book is
+    gone, so the search fails anew and keeps the case (ADR-0102 decision 5,
+    #2357)."""
+
+    class _Maintenance(_Hardcover):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if json.loads(request.content)["operationName"] == "BooksByTitleAuthor":
+                return httpx.Response(
+                    200,
+                    content=b"<html>maintenance</html>",
+                    headers={"content-type": "text/html"},
+                )
+            return super().handle(request)
+
+    path = _store(tmp_path)
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
+    assert admitted_source_records(prior)
+    endpoint = _Maintenance([], [_hc_book()])
+    again = _prepare(path, endpoint.binding(), research=True)
+    hardcover = next(p for p in again.providers if p.provider == "hardcover")
+    assert hardcover.status is ProviderStatus.MALFORMED
+    assert endpoint.lookups == 0 and _record_lane(again, "hardcover") is None
+    assert admitted_source_records(again) == ()
+    assert _newly_failed(again, prior)
+    assert not _same(path, prior, again)
+
+
 def test_a_carried_edition_beside_a_sibling_is_carried_again(tmp_path: Path) -> None:
     """The search lists another edition of the work and the lookup keeps the
     carried one: the record this report carried is carried again."""
