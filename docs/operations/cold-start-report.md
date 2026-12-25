@@ -37,7 +37,7 @@ An install that mounts `review-bootstrap.json` gives a copy of that file with
 `--bootstrap` in place of `--environment`.
 
 It changes none of the copies, can run at any time, and prints one
-`cold-start-report-v10` JSON document. Reading a catalogue copy can leave
+`cold-start-report-v11` JSON document. Reading a catalogue copy can leave
 `catalogue.sqlite3-shm` and `catalogue.sqlite3-wal` beside it. Give only one
 of `--config`, `--environment` and `--bootstrap`. With either of the last two,
 a copy that holds no finished setup, a library whose media mount the file
@@ -86,8 +86,9 @@ Each library carries these blocks, defined fully in the script's docstrings.
 | `not_matched` | Library's Not matched works: `total` and `by_reason` (`refused`, `unavailable`, `no_match`). |
 | `timing` | First-ready latency, elapsed time, works per hour, projected remaining. |
 | `scan_fidelity` | Mount files by extension, catalogue items by classification and format, ledger works. |
-| `automatic_decision_corroboration` | Automatic decisions by corroborating provider sources (`0`, `1`, `2`, `3_plus`). |
-| `automatic_decisions` | Persisted automatic decisions on current cases, per destination and `outcome`. |
+| `automatic_decision_corroboration` | Automatic decisions by corroborating provider sources (`0`, `1`, `2`, `3_plus`), counted as in `automatic_decisions`. |
+| `automatic_decisions` | Automatic decisions on current cases, per destination and `outcome`. A field counts once, under the latest policy that decided it. |
+| `automatic_decisions_earlier_generations` | Decisions on the same fields that earlier policies left in the store. |
 | `audiobook_dispatch` | How each audiobook report's lanes ended, by kind, provider class, Audible ladder depth, runtime `band` and `near_miss`. |
 | `audiobook_outcomes` | Audiobook reports split into `recording_admitted`, `work_only` and `evidence_only`; `hardcover_witness` counts what Hardcover's audio editions say about each ([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)); `companion` counts reports whose item holds an EPUB (`reports`, `unreadable`), and how that EPUB was used: `isbn_lane_kept_book`, `linked_edition`, `title_alternative`, `work_fallback`, and `recording_admitted` for those whose recording was admitted by any route (#1468); `recording_admission_bases` counts, library-wide, the reports a stated runtime admitted a recording for by how it was found: `target` on the audiobook's own title and authors, otherwise `companion_isbn_work`, `companion_work`, `companion_title`, `path_leaf` or `title_tag`, the route the owner is told of; a report whose read names no route, because a product was kept on the target or none was left once the carried edition's precedence applied, counts as `target` (#1723). |
 | `audiobook_cover_reads` | Audiobookshelf cover read states; `without_read` counts reports with none. |

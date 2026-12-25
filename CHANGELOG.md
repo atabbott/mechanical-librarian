@@ -1107,6 +1107,14 @@ brackets are GitHub issues.
   read-only workbench script runs the cold-start report, the work-route
   measurement and the Hardcover series sample over one folder of copies,
   saving each result in a new owner-only folder (#1875).
+- Tooling: the cold-start report counts one automatic decision per field of a
+  work, the latest policy's, and gives the number earlier policies left
+  separately. Until now a policy change made it count both. Its format is now
+  `cold-start-report-v11` (#2342).
+- Tooling: a read-only probe signs in to a running install and measures how fast
+  its pages answer, cold and warm. It can send nothing but reads, the sign-in
+  and the sign-out. See
+  [settled-library report](docs/operations/settled-library-report.md) (#2341).
 - **Clean rebuild required.** An audiobook asks AudioSilo only when neither
   Audible nor Audnexus has already matched its recording by running time;
   otherwise Sources shows AudioSilo as **Not needed**. Open Library gets one
