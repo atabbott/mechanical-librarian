@@ -158,11 +158,13 @@ def test_reader_equals_recomputation_across_pending_changes(
     step()
     _effect(writer, "terminal", pending[2], "{}", "superseded")
     step()
-    # A decision the plan lists, other than those the steps above touched.
+    # A decision the plan lists, other than those the steps above touched and
+    # the one the no-change below names; which one comes first follows digests
+    # the versions enter (#2429).
     listed = next(
         entry[4]
         for entry in cast("tuple[tuple[str, ...], ...]", answers[-1]["plan"])
-        if entry[4] not in pending[:3]
+        if entry[4] not in pending[:4]
     )
     _effect(writer, "listed", listed, json.dumps({"plan": {}}))
     step()
