@@ -20,6 +20,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.field_value_comparison import (
+    canonical_text,
     mostly_quoted_praise,
     plain_audiobook_synopsis,
     recognized_synopsis_placeholder,
@@ -29,9 +30,17 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     FieldState,
     MetadataReport,
+    ProviderCandidate,
+    ProviderObservation,
+    TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_work,
+)
+from mechanical_librarian.domain.proven_record import (
+    EMPTY_TARGET_STATES,
+    proven_record_refusal,
+    record_proves_book,
 )
 from mechanical_librarian.domain.validation import shows_visible_character
 
@@ -93,9 +102,22 @@ class DescriptionAdviceInput(_Closed):
     def from_report(
         cls, report: MetadataReport, preferences: DescriptionPreferences
     ) -> DescriptionAdviceInput:
-        """Project only target-backed provider text; owner and target text stay out."""
+        """Project only target-backed provider text; owner and target text stay out.
+
+        For an empty description, a text takes part when the records stating
+        it pass the one-proven-record check (#1311); beside a held description
+        the input is every text a strictly proven record states.
+        """
         if report.audio is not None and not admitted_audiobook_identity(report):
             raise ValueError("description advice requires recording admission")
+        if any(
+            field.destination is TargetDestination.DESCRIPTION
+            and field.state in EMPTY_TARGET_STATES
+            for field in report.target.fields
+        ):
+            return cls(
+                descriptions=_proven_descriptions(report), preferences=preferences
+            )
         return cls(
             descriptions=tuple(
                 sorted(
@@ -116,6 +138,47 @@ class DescriptionAdviceInput(_Closed):
             ),
             preferences=preferences,
         )
+
+
+def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
+    """Each source text whose stating records pass `proven_record_refusal`.
+
+    Records state the same text when their canonical description text is
+    equal; the text the adviser reads is each proven record's own.
+    """
+    stated: dict[str, list[tuple[ProviderObservation, ProviderCandidate, str]]] = {}
+    for provider in report.providers:
+        for candidate in provider.candidates:
+            for claim in candidate.claims:
+                if (
+                    claim.kind is ClaimKind.DESCRIPTION
+                    and claim.scope is ClaimScope.WORK
+                    and claim.state is FieldState.VALID
+                    and type(claim.value) is str
+                ):
+                    try:
+                        key = canonical_text(TargetDestination.DESCRIPTION, claim.value)
+                    except ValueError:
+                        key = claim.value
+                    stated.setdefault(key, []).append(
+                        (provider, candidate, claim.value)
+                    )
+    return tuple(
+        sorted(
+            {
+                value
+                for records in stated.values()
+                if proven_record_refusal(
+                    report,
+                    ((provider, candidate) for provider, candidate, _ in records),
+                    "description",
+                )
+                is None
+                for provider, candidate, value in records
+                if record_proves_book(report, provider, candidate)
+            }
+        )
+    )
 
 
 class DescriptionAdviceOutput(_Closed):

@@ -80,7 +80,7 @@ status line that says who accepted it and when.
 | [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted | Form audiobook review cases and caseless terminals |
-| [0070](0070-isbn-backed-series-identity.md) | accepted | Format source-attested ISBN identity only for automatic series fill |
+| [0070](0070-isbn-backed-series-identity.md) | accepted; amendment 1 proposed | Format source-attested ISBN identity only for automatic series fill |
 | [0071](0071-book-media-guarded-application.md) | accepted; amended by 0108 | Extend guarded application to book-media fields and narrators |
 | [0072](0072-explicit-local-transport.md) | accepted; amended for #2109 | Admit explicit local HTTP and browser HTTPS |
 | [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093 | Qualify each audiobook decision tranche separately |
