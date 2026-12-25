@@ -900,6 +900,11 @@ def test_historical_automatic_queue_cannot_reach_scheduler_authority(effects):
         for p in sorted(root.glob("useful-automatic-*.json"))
     )
     assert len(documents) == 2
+    # Only manifest currency refuses them: an earlier version's qualification.
+    for document in documents:
+        with pytest.raises(AutomaticDecisionError):
+            AutomaticDecision.from_json(document)
+        AutomaticDecision.from_history_json(document)
     authority = PersistedFieldEffectAuthority(effects.repository)
     lane = ContinuousGuardedApplication(
         effects.repository,
@@ -921,8 +926,8 @@ def test_historical_automatic_queue_cannot_reach_scheduler_authority(effects):
             "resolve",
             side_effect=AssertionError("historical decision reached authority"),
         ),
-        pytest.raises(AutomaticDecisionError),
     ):
+        # The scheduler steps over them (#1261): nothing is planned or written.
         lane.schedule()
     assert effects.repository._connection.execute(
         "SELECT count(*) FROM field_effects"
