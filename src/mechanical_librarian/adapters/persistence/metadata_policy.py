@@ -94,7 +94,10 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import ProposalSet
+from mechanical_librarian.domain.proposal_set import (
+    ProposalSet,
+    ignored_policy_targets,
+)
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -136,6 +139,33 @@ _REQUEUE_SCAN_FOR_DISCOVERY_SQL = (
     "SELECT 1 FROM metadata_policy_transition_items i WHERE i.transition_id=? "
     "AND i.work_id=w.work_id AND i.state='pending'))))))"
 )
+
+
+# Each finished work of a library whose stored proposal set leaves alone a
+# target the policy being read no longer ignores (#2735). It has no case, so
+# the current-review join never lists it, and the change may give it something
+# to decide. The second parameter is the JSON list of the targets that policy
+# still ignores. Any other finished work has nothing to gain and is left as it
+# is. Work still in preparation reaches the current policy on its own.
+_FINISHED_WORK_TURNED_ON_FROM_SQL = (
+    "FROM current_review_packages c JOIN review_preparation_work w "
+    "ON w.connection_name=c.connection_name AND w.library_name=c.library_name "
+    "AND w.item_id=c.item_id AND w.state='complete' AND w.outcome='no_case' "
+    "AND w.report_id=c.report_id AND w.proposal_set_id=c.proposal_set_id "
+    "JOIN proposal_sets p ON p.proposal_set_id=c.proposal_set_id "
+    "JOIN metadata_reports mr ON mr.report_id=c.report_id "
+    "WHERE c.library_name=? AND c.review_case_id IS NULL "
+    "AND EXISTS (SELECT 1 FROM json_each(p.document,'$.results') result "
+    "WHERE json_extract(result.value,'$.reasons[0]')='policy_ignored' "
+    "AND json_extract(result.value,'$.destination') "
+    "NOT IN (SELECT value FROM json_each(?))) "
+)
+
+
+def _still_ignored(resolved: ResolvedMetadataPolicy) -> str:
+    """The targets a library's policy leaves alone, as a JSON list."""
+    ignored = ignored_policy_targets(human_review_destinations(resolved))
+    return json.dumps(sorted(target.value for target in ignored))
 
 
 class SQLiteMetadataPolicyRepository(ConnectionScoped):
@@ -486,9 +516,17 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
 
     @local_operation
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
-        """Capture policy, resolutions and ordered inputs in one deferred snapshot."""
+        """Capture policy, resolutions and ordered inputs in one deferred snapshot.
+
+        With the draft's resolution of a library in ``drafts``, the finished
+        works its activation would prepare again are counted beside the
+        library's current cases, and sampled after them.
+        """
         if type(limit) is not int or not 1 <= limit <= 20:
             raise MetadataReportError("policy preview is unavailable")
         transaction = self._transaction("capture_policy_preview", deferred=True)
@@ -501,6 +539,12 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             ).fetchone()
             if row is None or type(row[0]) is not int or row[0] < 1:
                 raise MetadataReportError("policy preview is unavailable")
+            # Activating the active policy changes nothing, so it returns none.
+            changed = {
+                draft.library: draft
+                for draft in drafts
+                if draft.profile_id != profile.policy_id
+            }
             captured = []
             remaining = limit
             for library, resolution in resolutions:
@@ -514,6 +558,11 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                     for _, proposal in pairs
                 ):
                     raise MetadataReportError("policy preview is unavailable")
+                if library in changed:
+                    finished, finished_pairs = self._finished_impact_pairs(
+                        changed[library], remaining - len(pairs)
+                    )
+                    total, pairs = total + finished, pairs + finished_pairs
                 captured.append(
                     PolicyPreviewLibraryCapture(
                         library,
@@ -911,6 +960,12 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             configured = {library for library, _, _ in parsed_resolutions}
             if any(row[1] not in configured for row in cohort):
                 raise MetadataReportError("metadata policy resolution scope changed")
+            # Reactivating the unchanged policy ignores what it ignored.
+            finished = (
+                []
+                if policy_id == state[0]
+                else self._finished_works_turned_on(parsed_resolutions)
+            )
             self._connection.execute(
                 "INSERT INTO metadata_policy_transitions(transition_id,from_policy_id,to_policy_id,generation,state,total,acknowledged,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
@@ -920,7 +975,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                     policy_id,
                     generation,
                     "processing",
-                    len(cohort),
+                    len(cohort) + len(finished),
                     0,
                     activated_at,
                     activated_at,
@@ -942,6 +997,10 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 refresh_policy_settled_field_facts(self._connection, resolved_id)
             for row in cohort:
                 self._retire_for_policy_transition(transition_id, row, activated_at)
+            for lineage, report_id in finished:
+                self._prepare_for_policy_transition(
+                    transition_id, lineage, report_id, activated_at
+                )
             # A plan waiting for its connection on a retired case would wait for
             # good when the case cannot authorize it again: a changed policy's
             # case never returns, and the unchanged policy's returns without
@@ -1064,6 +1123,40 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         ).rowcount
         if updated != 1 or retired != 1:
             raise MetadataReportError("metadata policy cohort changed")
+        self._prepare_for_policy_transition(
+            transition_id, (connection, library, item), report_id, activated_at
+        )
+
+    def _finished_works_turned_on(
+        self, resolutions: list[tuple[str, str, str]]
+    ) -> list[tuple[tuple[str, str, str], str]]:
+        """Each finished work an activated resolution may give something to
+        decide, with the report it was prepared from (#2735)."""
+        return [
+            ((connection, library, item), report_id)
+            for library, _, document in resolutions
+            for connection, item, report_id in self._connection.execute(
+                "SELECT c.connection_name,c.item_id,c.report_id "
+                + _FINISHED_WORK_TURNED_ON_FROM_SQL
+                + "ORDER BY c.connection_name,c.item_id",
+                (
+                    library,
+                    _still_ignored(
+                        ResolvedMetadataPolicy.from_data(json.loads(document))
+                    ),
+                ),
+            ).fetchall()
+        ]
+
+    def _prepare_for_policy_transition(
+        self,
+        transition_id: str,
+        lineage: tuple[str, str, str],
+        report_id: str,
+        activated_at: int,
+    ) -> None:
+        """Queue one work's preparation under an activation, and record its item."""
+        connection, library, item = lineage
         work = self._connection.execute(
             "SELECT work_id,scan_id,stage,state,report_id FROM review_preparation_work WHERE connection_name=? AND library_name=? AND item_id=?",
             (connection, library, item),
@@ -1407,6 +1500,32 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         except BaseException:
             transaction.rollback()
             raise
+
+    def _finished_impact_pairs(
+        self, draft: ResolvedMetadataPolicy, limit: int
+    ) -> tuple[int, tuple[tuple[MetadataReport, ProposalSet], ...]]:
+        """The finished works activating ``draft`` prepares again, and a sample.
+
+        Call it inside the preview's snapshot.
+        """
+        scope = (draft.library, _still_ignored(draft))
+        (total,) = self._connection.execute(
+            "SELECT count(*) " + _FINISHED_WORK_TURNED_ON_FROM_SQL, scope
+        ).fetchone()
+        rows = self._connection.execute(
+            "SELECT mr.document,p.proposal_set_id,p.report_id,p.policy_version,"
+            "p.document "
+            + _FINISHED_WORK_TURNED_ON_FROM_SQL
+            + "ORDER BY c.connection_name,c.item_id LIMIT ?",
+            (*scope, limit),
+        ).fetchall()
+        return total, tuple(
+            (
+                MetadataReport.from_json(row[0]),
+                ProposalSet.from_json(_validate_proposal_row(row[1:])),
+            )
+            for row in rows
+        )
 
     def _policy_destinations_for(
         self, report: MetadataReport, proposal: ProposalSet

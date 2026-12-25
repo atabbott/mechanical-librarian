@@ -1168,9 +1168,10 @@ class _Observed:
     corroborated_untyped_creator: bool = False
 
 
-def _ignored_policy_targets(
+def ignored_policy_targets(
     destinations: Mapping[str, str] | None,
 ) -> frozenset[TargetDestination]:
+    """The targets a policy's destinations leave alone, whatever is proposed."""
     if destinations is None:
         return frozenset()
     if (
@@ -1640,7 +1641,7 @@ def evaluate_report(
     if type(report) is not MetadataReport:
         raise ProposalValueError("proposal report is invalid")
     level = level_evidence(report, work_identity_level)
-    ignored = _ignored_policy_targets(policy_destinations)
+    ignored = ignored_policy_targets(policy_destinations)
     targets = canonical_target_fields(report.target.fields)
     results: dict[TargetDestination, ProposalResult] = {}
     observed_by_destination: dict[TargetDestination, tuple[_Observed, ...]] = {}
@@ -8423,6 +8424,7 @@ __all__ = [
     "case_series_names",
     "evaluate_report",
     "file_stated_isbn_witness",
+    "ignored_policy_targets",
     "mark_stripped_member",
     "provider_candidate_represents_target_work",
     "segment_corroboration",

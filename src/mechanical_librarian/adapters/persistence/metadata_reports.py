@@ -2921,9 +2921,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._metadata_policy.metadata_policy_resolution_for_preview(library)
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
-        return self._metadata_policy.capture_policy_preview(libraries, limit)
+        return self._metadata_policy.capture_policy_preview(libraries, limit, drafts)
 
     def metadata_policy_preview_baseline(
         self, libraries: tuple[str, ...]
@@ -3768,10 +3771,13 @@ class SQLiteShadowPreviewRepository:
         return value
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
         self._require_current()
-        value = self._reader.capture_policy_preview(libraries, limit)
+        value = self._reader.capture_policy_preview(libraries, limit, drafts)
         self._require_current()
         return value
 

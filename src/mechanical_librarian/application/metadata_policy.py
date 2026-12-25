@@ -390,7 +390,10 @@ class PolicyPreviewRepository(Protocol):
     """
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...],
     ) -> PolicyPreviewCapture: ...
 
 
@@ -896,7 +899,13 @@ def preview_policy(
         raise MetadataPolicyApplicationError("policy preview is invalid")
     impacts: list[LibraryPolicyImpact] = []
     try:
-        capture = repository.capture_policy_preview(libraries, MAX_RICH_PREVIEW_CASES)
+        drafts = tuple(
+            resolve_policy(profile, library, overrides.get(library))
+            for library in libraries
+        )
+        capture = repository.capture_policy_preview(
+            libraries, MAX_RICH_PREVIEW_CASES, drafts
+        )
         active_profile = capture.active
         if (
             type(capture) is not PolicyPreviewCapture
@@ -907,9 +916,8 @@ def preview_policy(
             > MAX_RICH_PREVIEW_CASES
         ):
             raise MetadataPolicyApplicationError("policy preview is unavailable")
-        for captured in capture.libraries:
+        for captured, resolved in zip(capture.libraries, drafts, strict=True):
             library = captured.library
-            resolved = resolve_policy(profile, library, overrides.get(library))
             configured_active = resolve_policy(
                 active_profile, library, overrides.get(library)
             )

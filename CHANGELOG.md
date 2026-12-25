@@ -148,6 +148,11 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A finished book comes back when you turn on a field you had set to Ignore. If
+  every change its sources proposed was on ignored fields, it stayed out of
+  review until its next scheduled search, up to 90 days later. Saving the policy
+  now prepares it again, and the policy preview counts it. See
+  [automation policy](docs/product/automation-policy.md) (#2735).
 
 ## 0.39.0 — Owner trust (in progress)
 
