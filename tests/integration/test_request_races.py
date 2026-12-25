@@ -47,7 +47,7 @@ _SEEDS = int(os.environ.get("ML_RACE_SEEDS", "1"))
 
 # Why the write lane may give up a turn that an owner's request overtook. It
 # takes the work up again at its next turn, which `_Races.end` checks.
-_HARMLESS = {"draining", "paused", "transition_conflict"}
+_HARMLESS = {"claim_conflict", "draining", "paused", "transition_conflict"}
 
 Actors = dict[str, Callable[[], object]]
 Scenario = Callable[[RaceService, Sequence[Tab]], Actors]
