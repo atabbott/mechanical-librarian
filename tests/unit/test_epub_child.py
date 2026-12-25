@@ -217,16 +217,19 @@ def test_snapshot_holds_the_source_once_as_a_read_only_view(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the address-space cap is Linux's")
-def test_an_epub_far_inside_the_archive_limit_is_read_by_the_real_child(
+def test_an_epub_just_inside_the_largest_archive_limit_is_read_by_the_real_child(
     tmp_path: Path,
 ) -> None:
     book = tmp_path / "book.epub"
     book.write_bytes(opening_epub3_landmarks())
     with zipfile.ZipFile(book, "a", zipfile.ZIP_STORED) as archive:
-        for number in range(150):
-            archive.writestr(f"extra/{number:03d}.bin", bytes([number]) * 1_000_000)
+        for number in range(267):
+            archive.writestr(
+                f"extra/{number:03d}.bin", bytes([number % 256]) * 1_000_000
+            )
     limits = EpubOpeningLimits()
-    assert book.stat().st_size < limits.package.source_archive_bytes
+    assert limits.package.source_archive_bytes == 268_435_456
+    assert 267_000_000 < book.stat().st_size < limits.package.source_archive_bytes
     digest = hashlib.sha256(book.read_bytes()).hexdigest()
     with book.open("rb") as file:
         report = run_epub_inspector_child(
