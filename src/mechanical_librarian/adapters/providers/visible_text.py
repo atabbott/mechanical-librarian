@@ -481,6 +481,31 @@ def read_description(value: str) -> tuple[object, bool, str | None, bool]:
     return (text, rendered, *_formatted_copy(parser, text))
 
 
+def reading_references_decode(value: str) -> bool:
+    """Whether every reference `read_description` decodes in `value` can be.
+
+    The reader decodes plain text once and then checks its result decodes no
+    further, so a reference escaped once more, as Audiobookshelf stores a
+    bare `&`, fails only at that second look (#2491). Its caller tells a
+    reading refused for that apart from one refused for its markup.
+    """
+    if len(value) > MAX_DESCRIPTION_CHARACTERS:
+        return True
+    if carries_markup(value):
+        text = _rendering(value)[0]
+    elif not references_decode(value):
+        return False
+    else:
+        text = decoded_description(value)
+        if type(text) is str and _TAG.search(text) is not None:
+            text = _rendering(text)[0]
+    return (
+        type(text) is not str
+        or _TAG.search(text) is not None
+        or references_decode(text)
+    )
+
+
 def carries_markup(value: object) -> bool:
     """Whether one provider value states markup this renderer would read."""
     return type(value) is str and ("<" in value or ">" in value)
@@ -568,6 +593,7 @@ __all__ = [
     "formatted_claim",
     "projected_description",
     "read_description",
+    "reading_references_decode",
     "shown_description",
     "stated_description",
     "visible_description",

@@ -1033,6 +1033,13 @@ brackets are GitHub issues.
 - Automatically apply ready description advice no longer writes adviser text
   with nothing visible in it, which could leave a description blank. You can
   still choose that text yourself (#2347).
+- A description holding a character code that Mechanical Librarian cannot
+  turn into a character no longer stops the reading. Description advice
+  holding one used to keep its book from opening in the advice view and from
+  being chosen; the book now opens, and the advice shows as text that can't be
+  read safely and cannot be chosen. A source description holding one is
+  recorded as unusable and the rest of that source's answer is still read,
+  where before none of it was (#2491).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its

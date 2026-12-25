@@ -560,10 +560,26 @@ def test_a_description_whose_reference_cannot_be_decoded_is_refused() -> None:
     assert read_description(_UNDECODABLE.replace("&#", "&amp;#"))[0] is None
 
 
-def test_a_stored_description_whose_reference_cannot_be_decoded_stays_malformed() -> (
-    None
-):
-    snapshot = target_snapshot({"title": "Title", "description": _UNDECODABLE})
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param(_UNDECODABLE, id="plain"),
+        pytest.param(_UNDECODABLE.removesuffix(";"), id="plain_without_semicolon"),
+        pytest.param(_UNDECODABLE.replace("&#", "&amp;#"), id="plain_escaped_again"),
+        pytest.param(
+            f"<p>{_UNDECODABLE.replace('&#', '&amp;#')}</p>",
+            id="markup_escaped_again",
+        ),
+        pytest.param(
+            _UNDECODABLE.replace("A story.", "2 &lt; 3").replace("&#", "&amp;#"),
+            id="escaped_beside_an_escaped_bracket",
+        ),
+    ],
+)
+def test_a_stored_description_whose_reference_cannot_be_decoded_stays_malformed(
+    stored: str,
+) -> None:
+    snapshot = target_snapshot({"title": "Title", "description": stored})
     field = next(
         field
         for field in snapshot.fields
