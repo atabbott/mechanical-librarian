@@ -1606,6 +1606,18 @@ _FIELD_EFFECT_CONSENTS_SQL = (
     "current INTEGER NOT NULL CHECK(current IN (0,1)), updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
     "document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 4096))"
 )
+# The Audiobookshelf library each library's write permission was given for
+# (ADR-0039, #2418): set when the owner grants it, or at the first start
+# (or write) after an upgrade from a build that kept none. Permission reads as lapsed
+# while Settings names another library id. Ledger.
+FIELD_EFFECT_CONSENT_LIBRARIES_SQL = (
+    "CREATE TABLE field_effect_consent_libraries ("
+    "connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), "
+    "library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), "
+    "library_id TEXT CHECK(library_id IS NULL OR (typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128)), "
+    "bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), "
+    "PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
+)
 _FIELD_EFFECTS_SQL = (
     "CREATE TABLE field_effects ("
     "plan_id TEXT PRIMARY KEY NOT NULL CHECK(plan_id GLOB 'effect_plan_[0-9a-f]*' AND length(plan_id)=76), "
@@ -2608,7 +2620,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 8
+LEDGER_FORMAT_VERSION = 9
 DERIVED_VERSION = 44
 
 
@@ -2877,6 +2889,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(FIELD_EFFECT_HOLD_STEPS_SQL)
     connection.execute(_FIELD_EFFECT_AUTHORITIES_SQL)
     connection.execute(_FIELD_EFFECT_CONSENTS_SQL)
+    connection.execute(FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
     connection.execute(_FIELD_EFFECTS_SQL)
     connection.execute(_FIELD_EFFECTS_DECISION_INDEX_SQL)
     connection.execute(_FIELD_EFFECTS_COMPANION_DECISION_INDEX_SQL)
@@ -3260,6 +3273,11 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("table", "field_effect_authorities", _FIELD_EFFECT_AUTHORITIES_SQL),
         ("table", "field_effect_cleanups", _FIELD_EFFECT_CLEANUPS_SQL),
         ("table", "field_effect_consents", _FIELD_EFFECT_CONSENTS_SQL),
+        (
+            "table",
+            "field_effect_consent_libraries",
+            FIELD_EFFECT_CONSENT_LIBRARIES_SQL,
+        ),
         ("table", "field_effect_events", _FIELD_EFFECT_EVENTS_SQL),
         ("table", "field_effect_no_changes", _FIELD_EFFECT_NO_CHANGES_SQL),
         ("table", "field_effects", _FIELD_EFFECTS_SQL),
@@ -3593,6 +3611,7 @@ LEDGER_TABLES = frozenset(
         "field_effect_actions",
         "field_effect_authorities",
         "field_effect_cleanups",
+        "field_effect_consent_libraries",
         "field_effect_consents",
         "field_effect_control",
         "field_effect_events",

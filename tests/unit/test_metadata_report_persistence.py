@@ -688,6 +688,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("field_effect_actions",),
             ("field_effect_authorities",),
             ("field_effect_cleanups",),
+            ("field_effect_consent_libraries",),
             ("field_effect_consents",),
             ("field_effect_control",),
             ("field_effect_events",),

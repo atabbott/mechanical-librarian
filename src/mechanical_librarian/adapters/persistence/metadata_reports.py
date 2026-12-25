@@ -174,6 +174,7 @@ from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
     CatalogueError,
 )
+from mechanical_librarian.application.configuration import LibraryConfiguration
 from mechanical_librarian.application.cover_consideration import (
     CoverCurrentnessFacts,
     cover_currentness_facts,
@@ -336,6 +337,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         # reports safely.
         _register_casefold(connection)
         self._setup_serialization_lock = RLock()
+        # The Audiobookshelf library Settings names for each library, bound
+        # by composition; until then no permission is checked against one.
+        self._consent_library_ids: dict[tuple[str, str], str] | None = None
         self._browse_failure_lock = RLock()
         self._browse_unavailable_exception_classes: tuple[str, ...] = ()
         self._binding = binding
@@ -490,6 +494,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            consent_library_ids=lambda: self._consent_library_ids,
         )
         # Each injected callable resolves through this repository at call time,
         # so tests substituting a seam here still bite (review_preparation.py).
@@ -615,6 +620,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_cover_policy_reference=(lambda: self._current_cover_authority[0]),
             current_cover_replay_reference=(lambda: self._current_cover_authority[1]),
             taste_switching=lambda: self.cover_taste_switching(),
+            consent_library_ids=lambda: self._consent_library_ids,
             require_owner_cover=lambda document, artifact: (
                 self._cover_considerations.require_owner_cover(document, artifact)
             ),
@@ -1056,6 +1062,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def field_effect_consent_is_current(self, consent: EffectConsent) -> bool:
         return self._field_effects.field_effect_consent_is_current(consent)
+
+    def bind_consent_library_ids(
+        self,
+        libraries: Iterable[LibraryConfiguration],
+        adopted_at: int | None = None,
+    ) -> None:
+        """Check write permission against the library Settings names (#2418).
+
+        ``adopted_at`` is given only for the Settings a process starts with,
+        which bind any permission an earlier build kept.
+        """
+        self._consent_library_ids = {
+            (library.connection, library.name): library.library_id
+            for library in libraries
+        }
+        if adopted_at is not None:
+            self._field_effects.adopt_consent_libraries(adopted_at)
 
     def field_effect_consent_envelope_identity(self, library: str) -> str:
         return self._field_effect_activity.field_effect_consent_envelope_identity(

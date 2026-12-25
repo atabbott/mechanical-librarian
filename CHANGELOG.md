@@ -1246,6 +1246,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** Write permission now belongs to the Audiobookshelf
+  library ID it was given for. If Settings names a different ID for a
+  library, on the same server or another, nothing is written there until you
+  give permission again, and Activity says why. A new server address with
+  the same library ID keeps permission, and so does this upgrade (#2418).
 - Tooling: a read-only workbench script says whether a copied install has
   finished its work and whether anything waits for you. It also counts, per
   library and medium, the questions asked per 100 books, the automatic

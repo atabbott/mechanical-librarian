@@ -13,6 +13,7 @@ loaded.
 
 from __future__ import annotations
 
+import dataclasses
 import ssl
 import stat
 import sys
@@ -54,6 +55,7 @@ from mechanical_librarian.interfaces.web.runtime_dispatch import (
     MutableRuntimeDispatcher,
     RuntimeGeneration,
 )
+from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.setup_server import real_setup_server
 
 
@@ -103,9 +105,18 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
         canonical_origin="https://library.invalid",
         owner_password_hash_file="/data/owner.hash",
     )
-    configuration = ApplicationConfiguration((), (), (), (), review=review)
+    # One configured library, so each generation composes its applier; the
+    # failure cases check what closes, so they keep none.
+    configuration = (
+        dataclasses.replace(_pipeline_configuration(), review=review)
+        if failure is None
+        else ApplicationConfiguration((), (), (), (), review=review)
+    )
 
     with (
+        patch.object(
+            composition, "compose_continuous_guarded_application"
+        ) as compose_applier,
         patch.object(composition, "open_repository", return_value=repository),
         patch.object(
             composition, "_open_review_session_store", return_value=session_store
@@ -235,6 +246,11 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
     assert application_arguments["session_digest"] == owner_password.session_digest
     assert application_arguments["client_digest"] == owner_password.client_digest
     assert owner_password.verify(_PASSWORD)
+    # Only the Settings the process starts with bind a permission an earlier
+    # build kept; a Settings cutover's candidate never does (#2418).
+    assert [call.kwargs["startup"] for call in compose_applier.call_args_list] == (
+        [True, False] if activated else [True]
+    )
     # One bind per composed generation.
     assert repository.bind_library_catalogue.call_count == (2 if activated else 1)
     repository.bind_library_catalogue.assert_called_with(
