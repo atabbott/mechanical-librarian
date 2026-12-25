@@ -7,21 +7,24 @@ of that install's files under these names (where each comes from is in
 
 - ``application.sqlite3`` (required);
 - ``catalogue.sqlite3``;
-- ``config.json`` when the install has one, otherwise ``review-bootstrap.json``;
+- ``config.json`` when the install has one, otherwise ``environment.txt``, the
+  container's variables as ``docker inspect`` prints them, or
+  ``review-bootstrap.json`` when the install mounts that file;
 - ``provider-recovery.sqlite``.
 
 Each check runs in this process through its own ``main`` and its output is
 saved under a fixed name in a new owner-only folder:
 
 - ``cold-start-report.json`` from ``cold_start_report.py``, with ``--config``
-  when the copies hold ``config.json``, otherwise ``--bootstrap``;
+  when the copies hold ``config.json``, otherwise ``--environment`` or
+  ``--bootstrap``;
 - ``settled-library-report.json`` from ``settled_library_report.py``, with the
   same arguments;
 - ``work-route-measurement.json`` and ``work-route-provenance.json`` from
   ``work_route_measurement.py``, plain and with ``--provenance``;
 - ``match-dropout-measurement.json`` from ``match_dropout_measurement.py``;
 - ``hardcover-series-sample.txt`` from ``hardcover_series_sample.py``, with the
-  address the install's own settings file records;
+  address the install's own settings record;
 - ``partial-author-replay.json`` from ``partial_author_replay.py`` when this
   checkout has that script; without it the check is skipped, not failed.
 
@@ -85,6 +88,7 @@ WORK_ROUTE_FILE = "work-route-measurement.json"
 PROVENANCE_FILE = "work-route-provenance.json"
 MATCH_DROPOUT_FILE = "match-dropout-measurement.json"
 HARDCOVER_FILE = "hardcover-series-sample.txt"
+ENVIRONMENT_FILE = "environment.txt"
 REPLAY_FILE = "partial-author-replay.json"
 SUMMARY_FILE = "summary.txt"
 
@@ -188,14 +192,16 @@ def _save(folder: Path, file: str, text: str) -> str:
 
 
 def _origin(settings: tuple[str, Path]) -> str | None:
-    """The address the install's settings file records, or None if unreadable."""
+    """The address the install's settings record, or None if unreadable."""
     option, path = settings
     try:
         if option == "--config":
             review = load_configuration_file(path).review
             return None if review is None else review.canonical_origin
+        if option == "--environment":
+            return cold_start_report.environment_bootstrap(path).canonical_origin
         return load_review_bootstrap(path).canonical_origin
-    except (ConfigurationError, OSError):
+    except (ConfigurationError, OSError, UnicodeError):
         return None
 
 
@@ -237,13 +243,31 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
 
     application = str(copies / "application.sqlite3")
     settings: tuple[str, Path] | None = None
+    no_settings = (
+        f"the --copies folder has no config.json, {ENVIRONMENT_FILE} or "
+        "review-bootstrap.json."
+    )
+    # As at startup: config.json alone decides, and the variables and a
+    # bootstrap file together are refused rather than one picked. Like
+    # config.json, an environment.txt that is only a dangling link still
+    # counts, so its own refusal names it.
+    startup = [
+        (option, copies / name)
+        for option, name, present in (
+            ("--environment", ENVIRONMENT_FILE, os.path.lexists),
+            ("--bootstrap", "review-bootstrap.json", os.path.exists),
+        )
+        if present(copies / name)
+    ]
     if os.path.lexists(copies / "config.json"):
         settings = ("--config", copies / "config.json")
-    elif (copies / "review-bootstrap.json").exists():
-        settings = ("--bootstrap", copies / "review-bootstrap.json")
-    no_settings = (
-        "the --copies folder has neither config.json nor review-bootstrap.json."
-    )
+    elif len(startup) == 1:
+        settings = startup[0]
+    elif startup:
+        no_settings = (
+            f"the --copies folder has both {ENVIRONMENT_FILE} and "
+            "review-bootstrap.json. Keep only the one this install starts with."
+        )
 
     lines: list[str] = []
     failed = 0

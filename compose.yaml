@@ -13,11 +13,21 @@ services:
     security_opt:
       - no-new-privileges:true
     # Loopback-only by default: reaching the review surface from another host
-    # is an explicit owner choice, made by overriding this line as described in
+    # is an explicit owner choice, made by changing this line as described in
     # docs/operations/deployment.md, not something the supported file does for
     # you.
     ports:
       - "127.0.0.1:8080:8443"
+    # The settings Mechanical Librarian reads when it starts. Every variable
+    # is listed in docs/reference/configuration.md. After a change, run
+    # `docker compose up -d`; a plain restart keeps the old values.
+    environment:
+      # The exact address your browser uses to open Mechanical Librarian.
+      ML_ORIGIN: http://localhost:8080
+      # One line for each media folder: the path Audiobookshelf reports for
+      # it, a colon, then its path in this container. The folder also needs
+      # its read-only line under volumes below.
+      # ML_MOUNT_BOOKS: /library/books:/media/books
     healthcheck:
       test:
         ["CMD", "/opt/mechanical-librarian/bin/mechanical-librarian-container-health"]
@@ -59,8 +69,7 @@ services:
     pids_limit: 128
     volumes:
       - mechanical-librarian-data:/data
-      # Prepare this owner-only deployment document before the first start.
-      - ./review-bootstrap.json:/run/secrets/review-bootstrap.json:ro
+      # - /path/to/books:/media/books:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=65532,gid=65532
     # Uvicorn may use the configured 300s maximum to drain HTTP work before

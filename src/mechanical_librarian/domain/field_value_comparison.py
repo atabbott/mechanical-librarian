@@ -12,13 +12,16 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Final, TypeGuard, cast
 
+from mechanical_librarian.domain.epub_inspection import DatePrecision
 from mechanical_librarian.domain.evidence_bounds import validate_incumbent_description
 from mechanical_librarian.domain.field_outcomes import language_outcomes_compatible
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
+    ReportValueError,
     TargetDestination,
     TargetSeries,
     isbn_family,
+    normalize_date_value,
     normalize_title,
 )
 
@@ -37,10 +40,54 @@ def one_text_form(value: object) -> object:
     return value
 
 
+# The fields whose text is the same whichever apostrophe it was typed with
+# (accepted 2026-12-25, #2638), and the curly marks that stand for one: the
+# opening mark is what a keyboard writes in "‘Salem’s Lot".
+_APOSTROPHE_FOLDED: Final = frozenset(
+    {TargetDestination.TITLE, TargetDestination.AUTHORS}
+)
+_STRAIGHT_APOSTROPHES: Final = str.maketrans({"\u2018": "'", "\u2019": "'"})
+
+
+def with_library_apostrophes(
+    destination: TargetDestination, current: object, candidate: object
+) -> object:
+    """A title or author list in the library's own apostrophes (#2638).
+
+    A candidate that differs from what the library holds only by a straight or
+    curly apostrophe is the same title or name, so the library's form stands.
+    Any other candidate is returned as it is.
+    """
+    if destination not in _APOSTROPHE_FOLDED:
+        return candidate
+    if type(candidate) is tuple and type(current) is tuple:
+        held = {
+            name.translate(_STRAIGHT_APOSTROPHES): name
+            for name in reversed(current)
+            if type(name) is str
+        }
+        return tuple(
+            held.get(name.translate(_STRAIGHT_APOSTROPHES), name)
+            if type(name) is str
+            else name
+            for name in candidate
+        )
+    if (
+        type(candidate) is str
+        and type(current) is str
+        and candidate.translate(_STRAIGHT_APOSTROPHES)
+        == current.translate(_STRAIGHT_APOSTROPHES)
+    ):
+        return current
+    return candidate
+
+
 def canonical_text(destination: TargetDestination, value: str) -> str:
     """Return the proposal evaluator's comparison form for one text field.
 
-    A synopsis compares without a leading boilerplate header line (#1317).
+    A synopsis compares without a leading boilerplate header line (#1317). A
+    title or an author's name compares with straight and curly apostrophes
+    alike (#2638).
     """
     if destination is TargetDestination.DESCRIPTION:
         return " ".join(
@@ -55,6 +102,8 @@ def canonical_text(destination: TargetDestination, value: str) -> str:
                 ),
             ).split()
         ).casefold()
+    if destination in _APOSTROPHE_FOLDED:
+        value = value.translate(_STRAIGHT_APOSTROPHES)
     return _comparison_title(value)
 
 
@@ -121,7 +170,7 @@ def title_identity_key(value: str) -> str:
 
     This comparison form never replaces an original candidate's stored text.
     """
-    return canonical_text(TargetDestination.TITLE, value.replace("’", "'"))
+    return canonical_text(TargetDestination.TITLE, value)
 
 
 _LEADING_TITLE_ARTICLES: Final = frozenset({"the", "a", "an"})
@@ -169,6 +218,8 @@ def values_match(
         return current_series is not None and current_series == candidate_series
     if destination is TargetDestination.ISBN:
         return _isbn_values_match(current, candidate)
+    if destination is TargetDestination.PUBLISHED_DATE:
+        return _calendar_date(current) == _calendar_date(candidate)
     current_sequence = _text_sequence(current)
     candidate_sequence = _text_sequence(candidate)
     if current_sequence is not None and candidate_sequence is not None:
@@ -197,6 +248,28 @@ def value_already_written(
     if destination is TargetDestination.LANGUAGE:
         return type(current) is str and type(candidate) is str and current == candidate
     return values_match(destination, current, candidate)
+
+
+def _calendar_date(value: object) -> object:
+    """A date without its time of day, or anything else as it stands.
+
+    A timestamp states its own calendar day without conversion, so a library
+    date holding one already is that day (#2674).
+    """
+    return dated[0] if (dated := stated_calendar_date(value)) else value
+
+
+def stated_calendar_date(value: object) -> tuple[str, DatePrecision] | None:
+    """The year, month or day a stored date states, and which of them it is."""
+    if type(value) is not str:
+        return None
+    try:
+        normalized, precision = normalize_date_value(value)
+    except ReportValueError:
+        return None
+    if precision is DatePrecision.TIMESTAMP:
+        return normalized[:10], DatePrecision.DAY
+    return normalized, precision
 
 
 def creator_list_reordered(current: object, candidate: object) -> bool:

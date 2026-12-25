@@ -16,8 +16,11 @@ import hmac
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,6 +100,9 @@ _REGENERATED = [
     {"event": "derived_regeneration", "outcome": "started"},
     {"event": "derived_regeneration", "outcome": "regenerated"},
 ]
+# A real store logs `checking` before admission's dry run (#2574).
+_CHECKING = {"event": "derived_regeneration", "outcome": "checking"}
+_CHECKED = [_CHECKING, *_REGENERATED]
 
 
 @pytest.fixture
@@ -257,8 +263,11 @@ class _Store:
         self.refusals = list(refusals)
         self.admitted = 0
 
-    def admit(self, *, refused: bool = False) -> _Session:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> _Session:
         assert refused is False
+        self.checking = checking
         self.admitted += 1
         if self.refusals:
             raise self.refusals.pop(0)
@@ -653,7 +662,8 @@ def test_only_plain_indexes_are_updated_on_start(
     capsys.readouterr()
     assert _start(path) is None
     assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
     assert _objects(path) == expected
     assert (_ledger(path), _derived(path)) == (ledger, derived)
@@ -680,7 +690,8 @@ def test_an_index_update_on_start_keeps_the_last_regenerations_restore_point(
     capsys.readouterr()
     assert _start(path) is None
     assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
     assert {name: _sha(backup / name) for name in sorted(os.listdir(backup))} == (
         earlier
@@ -858,7 +869,10 @@ def test_a_start_regenerates_and_migrates_then_serves(
     assert _start(path) is None
     events = _events(capsys)
     assert events[-2:] == _REGENERATED
-    assert events[:-2] in ([], [{"event": "derived_index_update", "outcome": "full"}])
+    assert events[:-2] in (
+        [_CHECKING],
+        [_CHECKING, {"event": "derived_index_update", "outcome": "full"}],
+    )
     monkeypatch.undo()
     assert opens(path)
     assert _rows(
@@ -941,7 +955,7 @@ def test_a_write_that_may_have_reached_audiobookshelf_is_read_back_after_the_sta
     _another_build(path)
     capsys.readouterr()
     assert _start(path) is None
-    assert _events(capsys) == _REGENERATED
+    assert _events(capsys) == _CHECKED
     assert _effect(path) == [
         ("applying", None, 1)
         if state == "applying"
@@ -1067,8 +1081,48 @@ def test_the_server_recovers_what_a_failed_release_left_after_an_update(
     assert opens(path)
     assert _ledger(path) == rows
     assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
+
+
+_KILLED_IN_THE_CHECK = """
+import os, signal, sys
+from pathlib import Path
+from mechanical_librarian.adapters.persistence import regeneration
+from mechanical_librarian.application.regenerate_derived import upgrade_on_start
+def killed(connection, binding):
+    os.kill(os.getpid(), signal.SIGKILL)
+def store_mode():
+    raise FileNotFoundError
+regeneration._validate_ledger_content = killed
+upgrade_on_start(
+    regeneration.SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_700_000_000),
+    configuration=store_mode,
+    grace_seconds=0,
+)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
+def test_a_start_killed_in_the_check_has_already_logged_it(tmp_path: Path) -> None:
+    """A start stopped from outside in admission's dry run, the memory peak
+    on a large library, has already logged `checking`, so a container that
+    starts over is recognisable in its log; the database is unchanged
+    (#2574)."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    child = subprocess.run(
+        [sys.executable, "-c", _KILLED_IN_THE_CHECK, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert child.returncode == -signal.SIGKILL, child.stderr
+    assert [json.loads(line) for line in child.stderr.splitlines()] == [_CHECKING]
+    assert _sha(path) == before
 
 
 def test_an_absent_database_is_left_to_todays_path(
@@ -1354,9 +1408,9 @@ def test_a_confirmed_reset_runs_once_and_its_replay_has_nothing_to_do(
     assert pending.owner_verifier == verifier[0]
     assert _volume(path) == volume
     assert not (path.parent / _BACKUP).exists()
-    assert _events(capsys) == [_waiting("reset")]
+    assert _events(capsys) == [_CHECKING, _waiting("reset")]
     assert _start(path, confirmation=pending.digest, store=store) is None
-    assert _events(capsys) == _REGENERATED
+    assert _events(capsys) == _CHECKED
     after = ledger_dump(path)
     assert all(after[table] == [] for table in _COVER_TASTE)
     assert all(before[table] for table in _COVER_TASTE)
@@ -1605,6 +1659,7 @@ def test_a_start_regenerates_derived_state_its_open_refuses(
     capsys.readouterr()
     assert _rebuild(path) is True
     assert _events(capsys) == [
+        _CHECKING,
         {"event": "derived_regeneration", "outcome": "refused"},
         *_REGENERATED,
     ]
@@ -1715,7 +1770,7 @@ def test_a_refused_database_on_a_full_volume_waits_and_changes_nothing(
     assert _rebuild(path) is Waiting.NO_SPACE
     assert _volume(path) == before
     assert not (path.parent / _BACKUP).exists()
-    assert _events(capsys) == [_waiting("no_space")]
+    assert _events(capsys) == [_CHECKING, _waiting("no_space")]
 
 
 def test_a_second_rebuild_by_the_same_build_waits_and_changes_nothing(
@@ -1733,7 +1788,7 @@ def test_a_second_rebuild_by_the_same_build_waits_and_changes_nothing(
     assert _rebuild(path) is Waiting.STOPPED
     assert _volume(path) == before
     assert _restore_points(path) == points
-    assert _events(capsys) == [_waiting("stopped")]
+    assert _events(capsys) == [_CHECKING, _waiting("stopped")]
 
 
 def test_a_newer_build_rebuilds_what_an_earlier_builds_rebuild_left(

@@ -15,15 +15,103 @@ the threat model is in [security](../architecture/security.md).
 ## Requirements
 
 - Docker Engine 25 or newer and Docker Compose v2.24.4 or newer. The health
-  checks use `start_interval`, which needs Docker Engine 25. Changing the
-  published port uses `ports: !override` in `compose.override.yaml`, which
-  needs Compose v2.24.4.
+  checks use `start_interval`, which needs Docker Engine 25. Running from
+  [the bootstrap file](#the-bootstrap-file) uses `environment: !reset` in
+  `compose.override.yaml`, which needs Compose v2.24.4.
 - An Audiobookshelf server and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
 
 ## Install
 
 From a clone of the repository:
+
+1. In `compose.yaml`, set `ML_ORIGIN` to the exact address your browser will
+   use. The supplied value, `http://localhost:8080`, is right for a browser on
+   the Docker host. For another machine or HTTPS, see
+   [network access](#network-access).
+
+2. Add your media folders: a read-only volume and an `ML_MOUNT_` variable for
+   each. See [media mounts](#media-mounts).
+
+3. Build and start:
+
+   ```text
+   docker compose up --build -d
+   ```
+
+4. Read the setup claim token from the log and open the address you set in
+   step 1. See [first-run setup](#first-run-setup).
+
+Stop with `docker compose down`. Do not add `-v` unless you mean to delete all
+application state.
+
+The variables are listed in
+[configuration: startup variables](../reference/configuration.md#startup-variables).
+None holds an owner credential: you create the password in the browser. After
+changing a variable, a port or a volume, run `docker compose up -d` again. It
+creates the container again with the new values; `docker compose restart`
+keeps the old ones. If a variable is misspelt or its value cannot be used, the
+container does not start, and `docker compose logs mechanical-librarian` names
+the variable.
+
+## Media mounts
+
+The container reads media through read-only bind mounts and never writes to
+them. Each mount needs two things in `compose.yaml`:
+
+1. A read-only volume:
+
+   ```yaml
+   volumes:
+     - mechanical-librarian-data:/data
+     - /srv/media/books:/media/books:ro
+   ```
+
+2. A variable that maps the path Audiobookshelf reports to the path inside
+   the container:
+
+   ```yaml
+   environment:
+     ML_ORIGIN: http://localhost:8080
+     ML_MOUNT_BOOKS: /library/books:/media/books
+   ```
+
+   When Audiobookshelf runs in Docker, the path it reports is the one inside
+   its own container, not the folder's path on the host.
+
+   The mount is named after the end of the variable's name, in lower case:
+   here, `books`. On a new install the name is yours to choose. When you move
+   from the bootstrap file, use the name the mount has in the file. When both
+   paths are the same, write the path once.
+
+With the [bootstrap file](#the-bootstrap-file), the mapping is an entry in its
+`mounts` list in place of the variable:
+
+```json
+"mounts": [
+  {
+    "name": "books",
+    "container_path": "/media/books",
+    "service_path": "/library/books",
+    "read_only": true
+  }
+]
+```
+
+Add both before setup: the setup wizard compares each library's folders with
+these mappings. To add a mount later, add both and run `docker compose up -d`.
+A book in a library without a mount is not prepared; see
+[mounts and media](../reference/configuration.md#mounts-and-media).
+
+Never mount media writable and never mount the Docker socket. All library
+changes go through Audiobookshelf's API.
+
+## The bootstrap file
+
+The same startup settings can come from a file in place of the variables. A
+mount name with a hyphen cannot be written as a variable, so an install that
+has one keeps its file. The fields are listed in
+[configuration: bootstrap file](../reference/configuration.md#bootstrap-file).
 
 1. Copy the [bootstrap example](../examples/review-bootstrap.json) beside
    `compose.yaml` and make it owner-only for the container user (UID 65532):
@@ -34,76 +122,22 @@ From a clone of the repository:
    sudo chmod 600 review-bootstrap.json
    ```
 
-   Compose mounts it read-only at `/run/secrets/review-bootstrap.json`. Compose
-   without this file is not supported.
-
-2. Add your media folders as read-only mounts. See
-   [media mounts](#media-mounts) below.
-
-3. If you will reach the service from another machine or through HTTPS, set
-   the origin first. See [network access](#network-access).
-
-4. Build and start:
-
-   ```text
-   docker compose up --build -d
-   ```
-
-5. Read the setup claim token from the log and open `http://localhost:8080`.
-   See [first-run setup](#first-run-setup).
-
-Stop with `docker compose down`. Do not add `-v` unless you mean to delete all
-application state.
-
-## The bootstrap document
-
-In store mode (the default) the deployment supplies only
-`review-bootstrap.json`, a closed `review-bootstrap-v2` document. It holds the
-canonical origin, optional TLS file paths, trusted proxy addresses, read-only
-mount mappings, and may still carry a reviewer profile path from an earlier
-build, which [has no effect](../reference/configuration.md#retired-reviewer-profile).
-It never holds an owner
-credential: you create the password in the browser. The fields are listed in
-[configuration: store mode](../reference/configuration.md#store-mode).
-
-The bootstrap is read at start. Changing it, or any port, volume or mount,
-needs a restart.
-
-## Media mounts
-
-The container reads media through read-only bind mounts and never writes to
-them. Each mount needs two things:
-
-1. A read-only volume in a Compose override, for example
-   `compose.override.yaml` beside `compose.yaml`:
+2. In `compose.override.yaml` beside `compose.yaml`, mount the file and clear
+   the variables:
 
    ```yaml
    services:
      mechanical-librarian:
+       environment: !reset {}
        volumes:
-         - /srv/media/books:/media/books:ro
+         - ./review-bootstrap.json:/run/secrets/review-bootstrap.json:ro
    ```
 
-2. A matching entry in the bootstrap's `mounts` list that maps the path
-   Audiobookshelf reports to the path inside the container:
-
-   ```json
-   "mounts": [
-     {
-       "name": "books",
-       "container_path": "/media/books",
-       "service_path": "/library/books",
-       "read_only": true
-     }
-   ]
-   ```
-
-Add both before setup: the setup wizard compares each library's folders with
-these mappings. A book in a library without a mount is not prepared; see
-[mounts and media](../reference/configuration.md#mounts-and-media).
-
-Never mount media writable and never mount the Docker socket. All library
-changes go through Audiobookshelf's API.
+Mechanical Librarian does not start while the file is mounted and an `ML_`
+variable is set, which is why the override clears them. `!reset` needs Docker
+Compose 2.24.4 or later. The file is read at start: restart after an edit. It
+may still carry a reviewer profile path from an earlier build, which
+[has no effect](../reference/configuration.md#retired-reviewer-profile).
 
 ## A data folder on the host
 
@@ -147,45 +181,46 @@ reachable only from the Docker host at `http://localhost:8080`. The listener
 inside the container is always port 8443. Choose one of three modes; the rules
 behind them are in
 [origin, TLS and proxies](../reference/configuration.md#origin-tls-and-proxies).
+The modes are set here with variables in `compose.yaml`. The bootstrap file
+and `config.json` have a field for each, named in
+[startup variables](../reference/configuration.md#startup-variables).
 
 ### Plain HTTP on a trusted network
 
 HTTP sends passwords, session cookies and metadata unencrypted. Use it only on
 a network you control, or over a VPN. Never expose it to the internet.
 
-To reach it from your LAN, replace the port binding in `compose.override.yaml`
-and set the matching `canonical_origin`. For a host at `192.0.2.10` (replace
-with your address), the origin is `http://192.0.2.10:8080` and the override is:
+To reach it from your LAN, change the `ports` line and `ML_ORIGIN` in
+`compose.yaml` together. For a host at `192.0.2.10` (replace with your
+address):
 
 ```yaml
-services:
-  mechanical-librarian:
-    ports: !override
-      - "192.0.2.10:8080:8443"
+ports:
+  - "192.0.2.10:8080:8443"
+environment:
+  ML_ORIGIN: http://192.0.2.10:8080
 ```
-
-`!override` needs Docker Compose 2.24.4 or later. Without it, Compose adds the
-entry as a second binding and keeps the supplied one.
 
 The browser's "not secure" indicator is accurate for HTTP; there is nothing to
 bypass.
 
 ### Direct HTTPS
 
-Set an `https://` canonical origin and both `tls_certificate_file` and
-`tls_private_key_file`. Mount those files read-only at the paths you name, and
-publish the host port you want. Use a certificate the browser already trusts.
+Set `ML_ORIGIN` to an `https://` address, and set both
+`ML_TLS_CERTIFICATE_FILE` and `ML_TLS_PRIVATE_KEY_FILE`. Mount those files
+read-only at the paths you name, and publish the host port you want in the
+`ports` line of `compose.yaml`. Use a certificate the browser already trusts.
 The key must be an unencrypted PEM; passphrases are not supported.
 
 ### HTTPS through a reverse proxy
 
-Set an `https://` canonical origin, leave both TLS paths `null`, and list the
-proxy's exact address as seen by the container in `trusted_proxy_ips`. The
-proxy must:
+Set `ML_ORIGIN` to an `https://` address, leave both TLS variables out, and
+list the proxy's exact address as seen by the container in
+`ML_TRUSTED_PROXIES`. The proxy must:
 
 - terminate browser-trusted TLS;
-- send exactly one `X-Forwarded-Host` and one `X-Forwarded-Proto`, matching the
-  canonical origin;
+- send exactly one `X-Forwarded-Host` and one `X-Forwarded-Proto`, matching
+  `ML_ORIGIN`;
 - set or append the client address in one `X-Forwarded-For` line, so sign-in
   throttling is per client;
 - stream responses without buffering (see [live updates](#live-updates)).
@@ -215,9 +250,9 @@ if the service ran at `nas.local:8080` beside Audiobookshelf at
 Sign-in allows five attempts per client address in any five minutes. The
 address is the one the container sees. If Docker's port publishing hands every
 connection the same gateway address, as its userland proxy and rootless Docker
-can, all browsers share one allowance, and someone guessing passwords locks you
-out for up to five minutes at a time. A reverse proxy listed in
-`trusted_proxy_ips` keeps clients apart through `X-Forwarded-For`.
+can, all browsers share one allowance, and someone guessing passwords locks
+you out for up to five minutes at a time. A reverse proxy listed in
+`ML_TRUSTED_PROXIES` keeps clients apart through `X-Forwarded-For`.
 
 ## First-run setup
 
@@ -253,7 +288,8 @@ unclaimed, protect the container log as you would the volume. The design is in
    using the paths Audiobookshelf reports, against the read-only
    [media mounts](#media-mounts).
 4. **Find library folders.** Shown only when a folder is not found. It lists
-   only those libraries, says why, and checks again after you add the mount.
+   only those libraries and says why. Add the mount, run
+   `docker compose up -d`, sign in with your password and check again.
 5. **Choose metadata sources.** The sources that suit your libraries start
    ticked. Hardcover and Google Books each need an API key while they are on;
    untick any source you do not want.
@@ -278,8 +314,8 @@ Activity. Until then the product only reads and proposes. See
 
 ## File mode
 
-If `/data/config.json` exists, it is the complete settings authority and the
-bootstrap and settings store are not read. This is the case even if the file is
+If `/data/config.json` exists, it is the complete settings authority. The
+startup variables, the bootstrap file and the settings store are not read. This is the case even if the file is
 invalid. The file is the `config-v14` document described in the
 [configuration reference](../reference/configuration.md#file-mode). Every
 secret, password-hash and TLS file it names must be an owner-only regular file,
@@ -294,7 +330,8 @@ to change them.
 empty volume (kept answers and covers aside), an interrupted first start, a
 resumable setup, or exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
-user, an invalid configuration or bootstrap file, or a permission failure. It
+user, an invalid configuration file, startup variable or bootstrap file, or a
+permission failure. It
 never falls back, imports or repairs. The exceptions are an upgrade that
 needs an index update, a regeneration or a ledger migration, which the
 container runs before the server starts, and a database other than the
@@ -443,8 +480,8 @@ but keeps its history.
 contained Codex reviewer. A task you had given to Codex is off until you choose
 a model for it in Settings → Reviewer; advice and history Codex
 wrote stay readable. The image no longer creates or uses `/data/reviewer`, so
-you may delete it, and a bootstrap's `cover_reviewer_profile_file` is accepted
-but has no effect.
+you may delete it, and a bootstrap file's `cover_reviewer_profile_file` is
+accepted but has no effect.
 
 **Description advice.** Configure this after setup:
 
@@ -532,7 +569,7 @@ docker run --rm --entrypoint cat mechanical-librarian:local /opt/mechanical-libr
 
 ## Backups
 
-Back up the stopped `/data` volume and keep your deploy-side files (the
-bootstrap or `config.json`, and every secret and TLS file they name) under your
-encrypted secret-backup policy. The procedure is in
+Back up the stopped `/data` volume and keep your deploy-side files (your
+`compose.yaml`, the bootstrap file or `config.json`, and every secret and TLS
+file they name) under your encrypted secret-backup policy. The procedure is in
 [backups and recovery](backups-and-recovery.md).
