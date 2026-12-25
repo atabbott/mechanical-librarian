@@ -21,7 +21,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -40,6 +41,11 @@ from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from tests.support.prepared_library import Library, accept
 from tests.support.prepared_library import library as library
 from tests.support.waiting_writes import FieldLane, decision_plans, owner_decision_id
+
+if TYPE_CHECKING:
+    from mechanical_librarian.application.continuous_field_effects import (
+        ContinuousFieldEffectRepository,
+    )
 
 
 def _make_stale(monkeypatch: pytest.MonkeyPatch, decision: AutomaticDecision) -> None:
@@ -287,37 +293,127 @@ def test_granting_permission_with_a_stale_decision_returns_activity(
     assert decision_plans(library.root, decision.decision_id) == []
 
 
-@pytest.mark.parametrize(
-    "manifest",
-    ["f" * 64, None, 7, ["f" * 64]],
-    ids=("other-digest", "null", "number", "list"),
-)
 def test_the_count_and_the_lane_agree_on_what_an_earlier_version_decided(
-    library: Library, manifest: object
+    library: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A manifest that is not a current digest string, null included, is
+    """A decision recorded under a manifest that is no longer current is
     counted as decided by an earlier version, as the lane steps over it."""
     decision = library.automatic()
-    data = json.loads(decision.to_json())
-    data["qualification_manifest_sha256"] = manifest
-    document = json.dumps(data, separators=(",", ":"), sort_keys=True)
     qualification = json.dumps(
-        [decision.policy_category, decision.policy_option, manifest]
-    )
-
-    stepped_over = ContinuousGuardedApplication._pending_decision(document)
-
-    assert stepped_over == (decision.occurred_at, decision.decision_id)
-    assert _earlier_qualification(qualification) is True
-    # The current manifest is neither.
-    current = json.dumps(
         [
             decision.policy_category,
             decision.policy_option,
             decision.qualification_manifest_sha256,
         ]
     )
-    assert _earlier_qualification(current) is False
+    assert _earlier_qualification(qualification) is False
     assert (
         ContinuousGuardedApplication._pending_decision(decision.to_json()) == decision
     )
+
+    _make_stale(monkeypatch, decision)
+
+    assert _earlier_qualification(qualification) is True
+    assert ContinuousGuardedApplication._pending_decision(decision.to_json()) == (
+        decision.occurred_at,
+        decision.decision_id,
+    )
+
+
+def _resealed(document: dict[str, object]) -> str:
+    return json.dumps(document, separators=(",", ":"), sort_keys=True)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        ("qualification_manifest_sha256", "e" * 64),
+        ("qualification_manifest_sha256", None),
+        ("qualification_manifest_sha256", 7),
+        ("qualification_manifest_sha256", ["f" * 64]),
+        ("occurred_at", 10**15),
+        ("occurred_at", -1),
+        ("decision_id", "automatic_decision_" + "0" * 64),
+        ("decision_id", "x"),
+    ],
+    ids=(
+        "manifest-not-sealed",
+        "manifest-null",
+        "manifest-number",
+        "manifest-list",
+        "far-future-timestamp",
+        "negative-timestamp",
+        "other-decision-id",
+        "malformed-decision-id",
+    ),
+)
+def test_the_lane_steps_over_only_an_intact_earlier_decision(
+    library: Library, monkeypatch: pytest.MonkeyPatch, damage: tuple[str, object]
+) -> None:
+    """Only manifest currency is relaxed. A stale document damaged in any
+    other way raises, so its key never moves the schedule cursor: a far-future
+    timestamp would otherwise skip every valid decision after it."""
+    decision = library.automatic()
+    _make_stale(monkeypatch, decision)
+    data = json.loads(decision.to_json())
+    key, value = damage
+    data[key] = value
+
+    with pytest.raises(automatic_decision.AutomaticDecisionError):
+        ContinuousGuardedApplication._pending_decision(_resealed(data))
+
+
+class _TwoConnections(ContinuousGuardedApplication):
+    def _capability_readiness(
+        self, libraries: tuple[str, ...], *, force: bool
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "connection": connection,
+                "library": library,
+                "destinations": [{"destination": "authors"}],
+            }
+            for connection, library in self._libraries
+        ]
+
+
+def test_same_named_libraries_on_two_connections_are_counted_apart() -> None:
+    """A stale decision in primary/books neither counts against nor leaves
+    unselectable the library of the same name on another connection."""
+    reader = object.__new__(_TwoConnections)
+    rows = tuple(
+        {
+            "connection": connection,
+            "library": "books",
+            "origin": "automatic",
+            "destination": "authors",
+            "count": 1,
+            "stale_manifest": stale,
+        }
+        for connection, stale in (("primary", 1), ("secondary", 0))
+    )
+    reader._repository = cast(
+        "ContinuousFieldEffectRepository",
+        SimpleNamespace(pending_field_effect_decision_counts=lambda: rows),
+    )
+    reader._libraries = (("primary", "books"), ("secondary", "books"))
+
+    permission, applicable = reader._permission_projection(
+        {"consented_destinations": [], "lapsed_consents": []}
+    )
+
+    assert applicable == {
+        ("primary", "books", "authors"): 0,
+        ("secondary", "books", "authors"): 1,
+    }
+    assert [
+        (value["connection"], cast(dict[str, int], value["prepared"])["stale_manifest"])
+        for value in cast(list[dict[str, object]], permission["configured_libraries"])
+    ] == [("primary", 1), ("secondary", 0)]
+    assert [
+        (
+            capability["connection"],
+            cast(list[dict[str, object]], capability["destinations"])[0]["prepared"],
+        )
+        for capability in cast(list[dict[str, object]], permission["capabilities"])
+    ] == [("primary", 0), ("secondary", 1)]

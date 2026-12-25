@@ -338,7 +338,7 @@ def _waiting_reasons(
     *,
     counts: dict[str, int],
     retry_waiting: int = 0,
-    prepared_by_destination: dict[tuple[str, str], int],
+    prepared_by_destination: dict[tuple[str, str, str], int],
     capabilities: list[dict[str, object]],
     suspensions: list[dict[str, object]],
     provider_recovery: list[dict[str, int | str | list[str] | None]],
@@ -356,7 +356,11 @@ def _waiting_reasons(
     the queue it describes.
     """
     consented_destinations = {
-        (str(capability["library"]), str(destination["destination"]))
+        (
+            str(capability["connection"]),
+            str(capability["library"]),
+            str(destination["destination"]),
+        )
         for capability in capabilities
         for destination in cast("list[dict[str, object]]", capability["destinations"])
         if destination["consented"] is True
@@ -2112,10 +2116,10 @@ class ContinuousGuardedApplication:
 
     def _permission_projection(
         self, data: dict[str, object]
-    ) -> tuple[dict[str, object], dict[tuple[str, str], int]]:
+    ) -> tuple[dict[str, object], dict[tuple[str, str, str], int]]:
         """Share the exact destination and prepared-work gates across both reads.
 
-        The second value counts, per library and destination, the prepared
+        The second value counts, per connection, library and destination, the prepared
         decisions consent could apply: those not qualified by an earlier
         version (#1261).
         """
@@ -2132,8 +2136,10 @@ class ContinuousGuardedApplication:
         }
         prepared_rows = self._repository.pending_field_effect_decision_counts()
         empty = {"automatic": 0, "human": 0, "total": 0, "stale_manifest": 0}
-        prepared_by_library: dict[str, dict[str, int]] = {
-            library: dict(empty) for _, library in self._libraries
+        # Keyed by connection and library: two connections can each configure
+        # a library of the same name.
+        prepared_by_library: dict[tuple[str, str], dict[str, int]] = {
+            pair: dict(empty) for pair in self._libraries
         }
         # Prepared work that no destination in the offer can carry is what an
         # owner is actually looking at when a screen says a number and an
@@ -2143,18 +2149,18 @@ class ContinuousGuardedApplication:
         # never writes, so it is counted on its own, per library, and neither
         # as waiting for permission nor in the offer's prepared changes
         # (#1261).
-        applicable_by_destination: dict[tuple[str, str], int] = {}
+        applicable_by_destination: dict[tuple[str, str, str], int] = {}
         for item in prepared_rows:
-            library = str(item["library"])
+            pair = (str(item["connection"]), str(item["library"]))
             origin = str(item["origin"])
             prepared_destination = str(item["destination"])
             count = int(cast(int, item["count"]))
             stale = int(cast(int, item["stale_manifest"]))
-            values = prepared_by_library.setdefault(library, dict(empty))
+            values = prepared_by_library.setdefault(pair, dict(empty))
             values[origin] += count
             values["total"] += count
             values["stale_manifest"] += stale
-            key = (library, prepared_destination)
+            key = (*pair, prepared_destination)
             applicable_by_destination[key] = (
                 applicable_by_destination.get(key, 0) + count - stale
             )
@@ -2177,7 +2183,7 @@ class ContinuousGuardedApplication:
                 name = str(destination["destination"])
                 destination["consented"] = (connection, library, name) in consented
                 destination["prepared"] = applicable_by_destination.get(
-                    (library, name), 0
+                    (connection, library, name), 0
                 )
         prepared = {
             name: sum(value[name] for value in prepared_by_library.values())
@@ -2188,7 +2194,7 @@ class ContinuousGuardedApplication:
                 {
                     "connection": connection,
                     "library": library,
-                    "prepared": prepared_by_library[library],
+                    "prepared": prepared_by_library[(connection, library)],
                 }
                 for connection, library in self._libraries
             ],
@@ -2977,17 +2983,19 @@ class ContinuousGuardedApplication:
         except AutomaticDecisionError:
             raw = json.loads(document)
             if (
-                type(raw) is dict
-                and raw.get("schema_version") == "automatic-decision-v1"
-                and type(raw.get("occurred_at")) is int
-                and type(raw.get("decision_id")) is str
-                and type(raw.get("policy_category")) is str
-                and type(raw.get("policy_option")) is str
-                and not qualification_manifest_is_current(
-                    raw["policy_category"],
-                    raw["policy_option"],
-                    raw.get("qualification_manifest_sha256"),
-                )
+                type(raw) is not dict
+                or raw.get("schema_version") != "automatic-decision-v1"
             ):
-                return raw["occurred_at"], raw["decision_id"]
-            raise
+                raise
+            # The history read keeps every check but manifest currency, so a
+            # document that is damaged in any other way still raises here and
+            # its key, which callers advance the schedule cursor by, is the
+            # validated one: its decision id digests its timestamp.
+            history = AutomaticDecision.from_history_json(document)
+            if qualification_manifest_is_current(
+                history.policy_category,
+                history.policy_option,
+                history.qualification_manifest_sha256,
+            ):
+                raise
+            return history.occurred_at, history.decision_id
