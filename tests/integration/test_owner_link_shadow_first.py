@@ -56,6 +56,8 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
+    TargetField,
+    TargetFieldState,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -721,13 +723,55 @@ def _genre_report(tmp_path: Path, basis: str) -> MetadataReport:
     return report
 
 
+def _with_genres(report: MetadataReport) -> MetadataReport:
+    """The same report with genres the library already holds.
+
+    From #1311 an empty genre list fills only from a record proven to be this
+    book, which the link's record is not; held genres keep the rule that only
+    a contradiction blocks, so the link gate is what holds the value back.
+    """
+    return MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                TargetField(
+                    TargetDestination.GENRES, TargetFieldState.VALUE, ("Existing",)
+                )
+                if field.destination is TargetDestination.GENRES
+                else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=report.cover_sources,
+        audio=report.audio,
+        companion=report.companion,
+        library_languages=report.library_languages,
+        cover_recovery=report.cover_recovery,
+        owner_link=report.owner_link,
+        carried_records=report.carried_records,
+    )
+
+
+_GENRES_ADD = {"genres": "add"}
+
+
 def _automatic_outcome(
-    tmp_path: Path, report: MetadataReport, category: str, destination: str
+    tmp_path: Path,
+    report: MetadataReport,
+    category: str,
+    destination: str,
+    options: dict[str, str] | None = None,
 ) -> tuple[Any, ...]:
     """Publish the case with one category Automatic and read what was decided."""
     tmp_path.mkdir(mode=0o700)
     with closing(open_repository(tmp_path / "policy.sqlite3")) as repository:
-        case_id, _ = publish_genre_case(repository, report, category=category)
+        case_id, _ = publish_genre_case(
+            repository, report, category=category, options=options
+        )
         outcomes = json.loads(repository.persist_shadow_outcome(case_id, 4))
         outcome = next(
             value
@@ -752,10 +796,10 @@ def test_automatic_genres_decide_nothing_only_the_link_reached(
 ) -> None:
     # The installed qualifier's link phase found an anchor-admitted Hardcover
     # genre decided and written automatically (#1477 increment 2).
-    report = _genre_report(tmp_path, basis)
+    report = _with_genres(_genre_report(tmp_path, basis))
     category = destination = "genres"
     outcome, decided, field = _automatic_outcome(
-        tmp_path / "gated", report, category, destination
+        tmp_path / "gated", report, category, destination, _GENRES_ADD
     )
     assert (outcome["policy_destination"], outcome["disposition"]) == (
         "automatic",
@@ -774,7 +818,7 @@ def test_automatic_genres_decide_nothing_only_the_link_reached(
     # Control: the same records with an ordinary admission decide.
     with _ungated():
         outcome, decided, field = _automatic_outcome(
-            tmp_path / "ungated", report, category, destination
+            tmp_path / "ungated", report, category, destination, _GENRES_ADD
         )
     assert (outcome["disposition"], outcome["reason_code"]) == (
         "candidate",
@@ -785,15 +829,39 @@ def test_automatic_genres_decide_nothing_only_the_link_reached(
     assert destination in decided
 
 
+@pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])
+def test_an_empty_genre_list_fills_nothing_only_the_link_reached(
+    tmp_path: Path, basis: str
+) -> None:
+    """A linked record that does not match the book fills no empty field (#1311).
+
+    As for a description, the fill's own check abstains with or without the
+    link gate, and the genres stay offered for the owner to choose.
+    """
+    report = _genre_report(tmp_path, basis)
+    for label, context in (("gated", ExitStack()), ("ungated", _ungated())):
+        with context:
+            outcome, decided, field = _automatic_outcome(
+                tmp_path / label, report, "genres", "genres"
+            )
+        assert (outcome["policy_destination"], outcome["reason_code"]) == (
+            "automatic",
+            "target_work_applicability_unproved",
+        )
+        assert outcome["candidate_id"] is None
+        assert "genres" not in decided
+        assert _GENRES in [option["value"] for option in field["proposed_values"]]
+
+
 def test_preview_results_load_with_a_value_only_the_link_supports(
     tmp_path: Path,
 ) -> None:
     """The route answers, without the stored note no page shows (#2231)."""
     (tmp_path / "state").mkdir(mode=0o700)
-    report = _genre_report(tmp_path, "owner_link")
+    report = _with_genres(_genre_report(tmp_path, "owner_link"))
     path = tmp_path / "state" / "policy.sqlite3"
     with closing(open_repository(path, cross_thread=True)) as repository:
-        case_id, _ = publish_genre_case(repository, report)
+        case_id, _ = publish_genre_case(repository, report, options=_GENRES_ADD)
         stored = json.loads(repository.persist_shadow_outcome(case_id, 4))
         notes = [value.pop("would_admit", None) for value in stored["outcomes"]]
         assert any(notes)

@@ -229,7 +229,10 @@ choose at every Book matching level. They take no part in an automatic choice,
 cover switch or description fill, and never supply an ISBN or ASIN, until the
 link rules pass their own qualification (#1479). A field set to Automatic
 then reads "Only the book you linked supports this value, so it is left to
-you." The shadow record notes what Automatic would have chosen. While a work is
+you." The shadow record notes what Automatic would have chosen. For an empty
+series, description or genre list whose linked record does not itself match
+the book, the fill's own check refuses first
+([Filling an empty field](#filling-an-empty-field)). While a work is
 linked to a recording whose running time only you accepted, nothing on it is
 decided automatically, and the policy preview shows no write for it
 ([Find this book](find-this-book.md#after-a-link-changes)).
