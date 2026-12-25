@@ -486,8 +486,9 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
 
         A marketplace that does not carry the product is not a failure: an ASIN
         is marketplace-scoped, so absence in one marketplace says nothing about
-        the next.  Any other outcome is terminal for the lane, because a quota
-        or service failure must never be reclassified as a no-match.
+        the next.  The store says so with a 404 or a product naming only an ASIN.
+        Any other outcome is terminal for the lane, because a quota or service
+        failure must never be reclassified as a no-match.
         """
         asin = _lane_asin(lane)
         for index, code in enumerate(self._marketplaces):
@@ -692,13 +693,12 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
                         deadline=deadline,
                         session=session,
                     )
+                    product = _lookup_product(payload, lambda _count: None)
                 except ProviderFailure as error:
                     if error.status is ProviderStatus.NO_MATCH:
                         return OwnerSearchAnswer()
                     raise
-                return owner_search_page(
-                    [_lookup_product(payload, lambda _count: None)], project
-                )
+                return owner_search_page([product], project)
             payload = self._request(
                 url,
                 {
@@ -968,6 +968,12 @@ def _lookup_product(
     product = payload.get("product")
     if type(product) is not dict:
         raise ValueError("provider product is malformed")
+    if canonical_asin(product.get("asin")) is not None and all(
+        product.get(name) is None for name in ("title", "authors", "runtime_length_min")
+    ):
+        # Asked for an ASIN a marketplace does not sell, the store answers 200
+        # and repeats the ASIN back, whether or not any marketplace sells it.
+        raise ProviderFailure(ProviderStatus.NO_MATCH)
     return product
 
 

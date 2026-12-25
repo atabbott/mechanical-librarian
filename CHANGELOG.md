@@ -1082,6 +1082,10 @@ brackets are GitHub issues.
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
+- A service killed in the moment after Start preparation is saved, before its
+  first scan is recorded, now shows the first preparation's progress when it
+  starts again. It prepared every book before too, but showed none of it
+  until the run ended (#2588).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
@@ -1333,7 +1337,8 @@ brackets are GitHub issues.
   The third was Mechanical Librarian stopping just after preparation picked
   up one of several works whose retries had come due at the same time. In
   each case it now starts normally and preparation carries on. An install
-  that already stops this way is not repaired by this build (#2444).
+  that already stops this way repairs itself the first time this build
+  starts, as the entry for #2462 says (#2444).
 - The app no longer reports its database as unavailable or incompatible at
   its next start after the host clock is set back during preparation, a
   rescan or Scan now in the second a book's failure is recorded, saving Book
@@ -1359,6 +1364,20 @@ brackets are GitHub issues.
   Another was a source's retry bringing back a new search result. The
   third was a Preview mode result for a work that had changed since. In
   each case it now starts normally and preparation carries on (#2445).
+- An install that stops at every start with `first boot state is
+  unavailable`, because the app's working data no longer fits together, now
+  repairs itself. Before the server starts, the container checks the
+  database, then rebuilds the app's working data once and keeps a restore
+  point. Your choices are kept. Preparation starts again from the beginning,
+  and a choice not yet written is kept or asked again, as in any
+  regeneration. The rebuild happens once per build. If the server still
+  refuses the database after it, that start stops as before, and later
+  starts show the waiting page instead of rebuilding again. A newer build
+  tries once more. If the volume is too full, the waiting page says so and
+  nothing is changed. Where the database was altered, comes from a newer
+  build, holds saved choices the check itself refuses, or is held by another
+  container, nothing is changed, the earlier restore point stays and the
+  start stops as before (#2462).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1777,6 +1796,22 @@ brackets are GitHub issues.
 - An OpenAI, Anthropic or OpenRouter reply that is nested too deeply, has a
   part of no named type or holds broken text is recorded as a reply that could
   not be used, instead of as a fault or an unavailable reviewer (#2584).
+- An audiobook's ASIN is looked up in the next Audible store when a store
+  doesn't sell it. Until now the lookup stopped at the first store, and a book
+  whose ASIN no store sells was never searched for by title (#2639).
+- A library is read in full when Audiobookshelf's own count of its books is too
+  low. Until now none of it was read until Audiobookshelf restarted or a book
+  was added or removed (#2621).
+- An answer to a choice now stays with the work you made it on. When you
+  opened another work before the answer arrived, that work could say your
+  choice was recorded or had failed, or show as complete, while the first
+  work said nothing, and a second choice for the same field could be sent.
+  Resume after fresh checks and Retry description advice now keep to their own
+  work in the same way (#2527).
+- Settings saved after a change in another tab no longer fails with no value
+  named when a source was turned off in one tab and used in the other, or a
+  source was added in both. The source that is off leaves every library and
+  adds no covers, as it does when you turn it off yourself (#2528).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
@@ -1824,6 +1859,10 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- Writes to Audiobookshelf no longer stop until a restart when one pass of the
+  write worker meets an error it did not expect, such as another task holding
+  the database. The next pass tries again; a change sent while its record could
+  not be saved is read back from Audiobookshelf, never sent twice (#2623).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
