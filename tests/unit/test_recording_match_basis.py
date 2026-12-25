@@ -14,10 +14,6 @@ from typing import Any, cast
 
 import pytest
 
-from mechanical_librarian.application.metadata_report import (
-    MetadataLookup,
-    qualify_provider_observation,
-)
 from mechanical_librarian.domain.audiobook_corroboration import (
     RUNTIME_BAND_TIGHT_SECONDS,
     CorroborationValueError,
@@ -28,157 +24,33 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 )
 from mechanical_librarian.domain.metadata_report import (
     TARGET_ADMISSION_BASIS,
-    ClaimKind,
     FileFacts,
-    LocalClaim,
     MetadataReport,
-    ProviderObservation,
     ProviderQueryKind,
-    ProviderStatus,
-    TargetDestination,
     TargetFacts,
-    TargetField,
-    TargetFieldState,
     TargetSeries,
-    WorkDispatchLineage,
     default_target_fields,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
     band_stripped_series,
-    work_query_ladder,
 )
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     audio_local_claims,
-    audiobook_candidate,
     chapter_runtime_report,
 )
+from tests.support.band_admission import (
+    DECORATED,
+    INVERTED,
+    band_claims,
+    band_report,
+)
 from tests.support.hardcover_work_route import hardcover_work_report
-from tests.support.metadata_report_doubles import single_track_audio_facts
-from tests.unit.test_recording_admission_basis import _companion_report
-
-_AUTHOR = "Corin Halloway"
-_DECORATED = "Plain Work (Example Saga)"
-_INVERTED = "Example Saga Book 3 - Plain Work"
-
-
-def _claims(title: str, seconds: str) -> tuple[LocalClaim, ...]:
-    return tuple(
-        LocalClaim.create(
-            kind=kind,
-            observed=value,
-            canonical=value,
-            excerpt=value,
-            applicability="not_applicable",
-            basis="embedded_tag",
-            checksum="not_applicable",
-            applicability_basis="not_applicable",
-            occurrence=occurrence,
-        )
-        for occurrence, (kind, value) in enumerate(
-            ((ClaimKind.TITLE, title), (ClaimKind.DURATION, seconds)), 1
-        )
-    )
-
-
-def _band_report(
-    title: str = _DECORATED,
-    *,
-    family: WorkTitleTransformationFamily = (
-        WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME
-    ),
-    series: tuple[str, str] = ("Example Saga", "1"),
-    local_seconds: str = "58244.201",
-    target_series: tuple[TargetSeries, ...] = (),
-    exact_beside: bool = False,
-) -> MetadataReport:
-    """One recording the band-first title production admitted (ADR-0067).
-
-    `exact_beside` puts a second source first in report order, whose own
-    product its exact title admitted at another running time.
-    """
-    claims = _claims(title, local_seconds)
-    audio = single_track_audio_facts("b" * 64)
-    ladder = work_query_ladder(title, (_AUTHOR,), audiobook=True)
-    rung = next(query for query in ladder if query.transformations == (family,))
-
-    def observe(
-        provider: str, authority: str, query: Any, candidate: Any
-    ) -> ProviderObservation:
-        return qualify_provider_observation(
-            ProviderObservation(
-                provider,
-                ProviderStatus.CANDIDATES,
-                (),
-                (candidate,),
-                ProviderQueryKind.WORK,
-                authority,
-                dispatch_lineage=WorkDispatchLineage.from_query(query),
-            ),
-            MetadataLookup(
-                ProviderQueryKind.WORK, claims, title, (_AUTHOR,), audio=audio
-            ),
-        )
-
-    observations = (
-        observe(
-            "catalogue",
-            "audible_catalog",
-            rung,
-            audiobook_candidate(claims, title="Plain Work", series=series),
-        ),
-        *(
-            (
-                observe(
-                    "atlas",
-                    "audnexus",
-                    ladder[0],
-                    audiobook_candidate(
-                        claims,
-                        provider="atlas",
-                        identity="audnexus-book-B0EXACT001",
-                        asin="B0EXACT001",
-                        duration="58260.000",
-                        title=title,
-                    ),
-                ),
-            )
-            if exact_beside
-            else ()
-        ),
-    )
-    replaced = {
-        TargetDestination.AUTHORS: TargetField(
-            TargetDestination.AUTHORS, TargetFieldState.VALUE, (_AUTHOR,)
-        ),
-        **(
-            {
-                TargetDestination.SERIES: TargetField(
-                    TargetDestination.SERIES, TargetFieldState.VALUE, target_series
-                )
-            }
-            if target_series
-            else {}
-        ),
-    }
-    fields = tuple(
-        replaced.get(field.destination, field) for field in default_target_fields(title)
-    )
-    return MetadataReport.from_json(
-        MetadataReport.create(
-            target=TargetFacts("primary", "audio", "item-1", fields),
-            file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
-            local_claims=claims,
-            local_reasons=("embedded_tag_duration",),
-            providers=tuple(sorted(observations, key=lambda value: value.provider)),
-            audio=audio,
-        ).to_json()
-    )
 
 
 def test_a_decorated_title_states_its_band_and_the_series_set_aside() -> None:
-    report = _band_report()
+    report = band_report()
 
     assert recording_match_basis(report) == {
         "provider": "catalogue",
@@ -200,11 +72,11 @@ def test_a_decorated_title_states_its_band_and_the_series_set_aside() -> None:
 
 def test_a_series_the_target_already_names_is_kept() -> None:
     basis = recording_match_basis(
-        _band_report(target_series=(TargetSeries("example  saga", "1"),))
+        band_report(target_series=(TargetSeries("example  saga", "1"),))
     )
     assert basis is not None and basis["series_kept"] is True
     other = recording_match_basis(
-        _band_report(target_series=(TargetSeries("Another Saga", "1"),))
+        band_report(target_series=(TargetSeries("Another Saga", "1"),))
     )
     assert other is not None and other["series_kept"] is False
 
@@ -213,7 +85,7 @@ def test_a_series_the_target_already_names_is_kept() -> None:
     ("title", "family", "series", "numbered"),
     (
         (
-            _DECORATED,
+            DECORATED,
             WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME,
             ("Example Saga", "1"),
             False,
@@ -231,7 +103,7 @@ def test_a_series_the_target_already_names_is_kept() -> None:
             True,
         ),
         (
-            _INVERTED,
+            INVERTED,
             WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX,
             ("Example Saga", "3"),
             True,
@@ -246,7 +118,7 @@ def test_a_series_production_says_whether_the_number_went_with_the_name(
     numbered: bool,
 ) -> None:
     """The case says the number left the title too, when it did (#1300)."""
-    basis = recording_match_basis(_band_report(title, family=family, series=series))
+    basis = recording_match_basis(band_report(title, family=family, series=series))
 
     assert basis is not None
     assert (f"band_{family.value}", "Example Saga", numbered) == (
@@ -258,7 +130,7 @@ def test_a_series_production_says_whether_the_number_went_with_the_name(
 
 def test_a_file_inside_the_band_only_by_whole_minutes_says_so() -> None:
     # 58330 s is 130 s past the stated 970 minutes, but 71 s past 970:59.
-    basis = recording_match_basis(_band_report(local_seconds="58330.000"))
+    basis = recording_match_basis(band_report(local_seconds="58330.000"))
 
     assert basis is not None
     assert (58330, 58200, True) == (
@@ -283,22 +155,9 @@ def test_an_exact_title_states_its_runtime_and_no_title_rule() -> None:
     )
 
 
-def test_an_alternative_route_names_the_recording_its_note_names() -> None:
-    report = _companion_report()
-    admission = recording_admission_basis(report)
-    basis = recording_match_basis(report)
-
-    assert admission is not None and basis is not None
-    assert (admission["provider"], admission["candidate"]) == (
-        basis["provider"],
-        basis["candidate"],
-    )
-    assert basis["title_match"] is None and basis["series_name"] is None
-
-
 def test_of_two_admitted_products_the_band_one_is_named_with_its_own_runtime() -> None:
     """The product a production admitted is named, though another comes first."""
-    report = _band_report(exact_beside=True)
+    report = band_report(exact_beside=True)
     # Both sources admitted their product, and the exact one is first.
     assert [value.provider for value in report.providers] == ["atlas", "catalogue"]
     assert all(value.candidates for value in report.providers)
@@ -373,10 +232,10 @@ def test_one_product_in_several_work_lanes_names_one_production_or_none(
 def test_an_ebook_or_a_work_scope_audiobook_states_no_match_basis() -> None:
     ebook = MetadataReport.create(
         target=TargetFacts(
-            "primary", "ebooks", "item-2", default_target_fields(_DECORATED)
+            "primary", "ebooks", "item-2", default_target_fields(DECORATED)
         ),
         file=FileFacts(0, "a" * 64, "b" * 64, "epub"),
-        local_claims=_claims(_DECORATED, "58244.201")[:1],
+        local_claims=band_claims(DECORATED, "58244.201")[:1],
         local_reasons=("embedded_tag_title",),
         providers=(),
     )

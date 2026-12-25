@@ -360,9 +360,9 @@ def _band_admission(item: str) -> MetadataReport:
     choice and the title card says the name is kept there.
     """
     from mechanical_librarian.domain.metadata_report import TargetSeries
-    from tests.unit.test_recording_match_basis import _band_report
+    from tests.support.band_admission import band_report
 
-    base = _band_report(target_series=(TargetSeries("Example Saga", "1"),))
+    base = band_report(target_series=(TargetSeries("Example Saga", "1"),))
     return MetadataReport.create(
         target=TargetFacts("primary", "ebooks", item, base.target.fields),
         file=base.file,

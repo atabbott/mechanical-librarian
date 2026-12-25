@@ -36,6 +36,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     carried_asin_precedence,
     recording_admission_basis,
     recording_identity_basis,
+    recording_match_basis,
 )
 from mechanical_librarian.domain.metadata_report import (
     ALTERNATIVE_ADMISSION_BASES,
@@ -1809,3 +1810,17 @@ def test_a_retry_keeps_a_work_lane_value_its_own_copy_never_earned() -> None:
     assert before.to_data() == after.to_data()
     successor = _report(claims, (merged,), _LEAF_AUDIO)
     assert _derived(_replayed(successor)) == _derived(source)
+
+
+def test_an_alternative_route_names_the_recording_its_note_names() -> None:
+    """Why the recording was accepted names the product the route note names (#1300)."""
+    report = _companion_report()
+    admission = recording_admission_basis(report)
+    basis = recording_match_basis(report)
+
+    assert admission is not None and basis is not None
+    assert (admission["provider"], admission["candidate"]) == (
+        basis["provider"],
+        basis["candidate"],
+    )
+    assert basis["title_match"] is None and basis["series_name"] is None

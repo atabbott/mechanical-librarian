@@ -4252,9 +4252,9 @@ def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
     """The case states the runtime agreement and the production (#1300)."""
     from mechanical_librarian.application.review_web import _report_detail
     from mechanical_librarian.interfaces.web.app import _CaseDetailResponse
-    from tests.unit.test_recording_match_basis import _band_report
+    from tests.support.band_admission import band_report
 
-    report = _band_report()
+    report = band_report()
     body = _band_case_body(web, report)
     expected = {
         "provider": "catalogue",
