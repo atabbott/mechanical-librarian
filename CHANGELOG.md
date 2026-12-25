@@ -1753,6 +1753,12 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- **Derived regeneration required.** Three kinds of title and number now match
+  as they should. "Example (Example Trilogy, #1)" is read as that volume, not
+  as the whole trilogy, in Duplicates, Book matching and the sidecar check
+  (#2545). A curly apostrophe after an accented letter matches however the
+  accent is stored (#2543). Duplicates counts an ISBN-10 and its ISBN-13 as
+  one ISBN, so such copies are the same edition (#2544).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).

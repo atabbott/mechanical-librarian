@@ -613,6 +613,13 @@ _PAREN_SERIES_POSITION = re.compile(
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?(?P<sequence>\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
+# A parenthetical that gives one marked position in a named series, "(Saga, #3)".
+# The marker is required, because "(Saga Trilogy, 1979)" states a year (#2545).
+MARKED_SERIES_PARENTHETICAL = re.compile(
+    r"\((?P<series>[^()\d]*[^()\d\s,])(?:,\s?|\s)"
+    rf"(?:{_SERIES_WORD}|#)\s?\d+(?:\.\d+)?\s?\)",
+    re.IGNORECASE,
+)
 # A leading position token: "3. Title", "Book 2: Title", "#4 - Title".  At
 # most three digits, so a year-shaped or four-digit title ("1984", "2001: A
 # Space Odyssey") never matches, and a colon or stop must be followed by a
@@ -2159,8 +2166,8 @@ def _balanced_typographic_preserving_case(
     return None if stack else "".join(result)
 
 
-# A typographic apostrophe with a letter on each side: "Journey’s" (#1307).
-_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
+# A right single quotation mark before a letter: "Journey’s" (#1307).
+_APOSTROPHE_BEFORE_LETTER = re.compile(r"\u2019(?=[^\W\d_])")
 
 
 def fold_lone_apostrophes(value: str) -> str:
@@ -2168,9 +2175,18 @@ def fold_lone_apostrophes(value: str) -> str:
 
     ADR-0018 step 4 as amended by #1307: between letters the mark is an
     apostrophe, never a closing quotation mark, so it needs no partner. A mark
-    anywhere else still pairs, and a lone or reversed one still disagrees.
+    anywhere else still pairs, and a lone or reversed one still disagrees. The
+    letter before may be stored apart from its combining marks (#2543).
     """
-    return _LONE_APOSTROPHE.sub("'", value)
+
+    def fold(mark: re.Match[str]) -> str:
+        before = mark.start() - 1
+        while before >= 0 and unicodedata.category(value[before]).startswith("M"):
+            before -= 1
+        letter = value[before] if before >= 0 else ""
+        return "'" if letter.isalnum() and not letter.isdecimal() else mark[0]
+
+    return _APOSTROPHE_BEFORE_LETTER.sub(fold, value)
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:
@@ -2518,6 +2534,7 @@ def _year(value: str) -> bool:
 
 
 __all__ = [
+    "MARKED_SERIES_PARENTHETICAL",
     "BAND_TITLE_PRODUCTIONS",
     "HARDCOVER_AUTHOR_STRINGS",
     "HARDCOVER_TITLE_SPELLINGS",
