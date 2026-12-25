@@ -57,6 +57,15 @@ Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
 
+A library whose scan failed is listed with scope `library` and the failure's
+code as its cause: `library_too_large`, `library_unavailable` and
+`response_too_large` need you, because the scan fails the same way until you
+act, while `response_unreadable`, `catalogue_unavailable`, `persistence` and
+`unknown` are automatic recovery, since the next scan can succeed (#2688).
+Either clears when a scan of that library succeeds, and neither is listed
+while a new scan of it runs. Each failed library is scanned again by itself,
+less and less often, down to once a day, and Scan now scans it at once.
+
 ## Activity
 
 `GET /api/v1/activity` (signed in) returns guarded-write state and a bounded,

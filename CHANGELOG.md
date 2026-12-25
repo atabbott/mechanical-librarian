@@ -158,6 +158,11 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A library whose scan fails until you act now makes `/health/owner` answer
+  `503 needs_owner` and shows in the status as owner action needed: the
+  libraries together pass 10,000 books, Audiobookshelf no longer has the
+  library, or an answer was over the Audiobookshelf response limit. Before,
+  both said all was well (#2688).
 - A choice you made on a field and that is not yet written is still written
   after you set the field to Ignore, as long as Audiobookshelf still holds the
   value you saw; it used to read as decided and never be written. A title,
