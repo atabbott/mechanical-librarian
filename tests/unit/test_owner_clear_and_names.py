@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -28,7 +29,11 @@ from mechanical_librarian.application.review_web import (
     ReviewWebError,
 )
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
-from mechanical_librarian.domain.human_decision import HumanDecisionError, owner_name
+from mechanical_librarian.domain.human_decision import (
+    HumanDecisionError,
+    owner_name,
+    validate_owner_value,
+)
 from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import hold_token
 from tests.support.owner_values import OwnerStore, rewritten
@@ -356,6 +361,54 @@ def test_a_mark_the_field_does_not_list_is_still_refused(marked: OwnerStore) -> 
             _names(*refused),
             destination="authors",
         )
+
+
+@pytest.mark.parametrize(
+    "stored",
+    (
+        "\u05e9\u05c1\u05bc\u05dc\u05d5\u05b9\u05dd\u200f",
+        "Jose\u0301\u200e",
+        "Ali  Re\u200cza",
+    ),
+    ids=("mark-order", "decomposed", "two-spaces"),
+)
+def test_a_marked_name_the_library_spells_loosely_is_kept(
+    tmp_path: Path, stored: str
+) -> None:
+    store = OwnerStore(
+        tmp_path, rewritten(genre_report(current=("Drama",)), authors=(stored,))
+    )
+    # What the form sends: the listed name as owner text is spelled.
+    sent = " ".join(unicodedata.normalize("NFC", stored).split())
+    assert sent != stored
+    try:
+        written = store.write(
+            store.decide(
+                "owner_entered", _names(sent, "Bo Writer"), destination="authors"
+            )
+        )
+        assert written.plan.desired_value == [sent, "Bo Writer"]
+    finally:
+        store.close()
+
+
+def test_a_marked_name_a_source_proposes_is_taken(store: OwnerStore) -> None:
+    proposed = "\u0639\u0644\u06cc\u200c\u0631\u0636\u0627"
+    proposal: dict[str, object] = {
+        "destination": "authors",
+        "result": {
+            "alternatives": [
+                {
+                    "assessment": "changes_target",
+                    "value": {"kind": "list", "value": [proposed]},
+                }
+            ]
+        },
+    }
+    entered = _names("Ada Example", proposed)
+    validate_owner_value(store.case, proposal, entered)
+    with pytest.raises(HumanDecisionError):
+        validate_owner_value(store.case, {**proposal, "result": {}}, entered)
 
 
 @pytest.mark.parametrize(

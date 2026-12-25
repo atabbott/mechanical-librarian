@@ -412,6 +412,11 @@ def owner_text(value: object) -> bool:
     return True
 
 
+def _canonical_text(value: str) -> str:
+    """The one spelling owner text has: composed, with single inner spaces."""
+    return " ".join(unicodedata.normalize("NFC", value).split())
+
+
 def owner_name(value: object) -> bool:
     """One name of the list an owner enters: owner text, or a name that is
     owner text but for its invisible spelling marks (ADR-0018).
@@ -425,13 +430,13 @@ def owner_name(value: object) -> bool:
     plain = without_spelling_marks(value)
     if plain == value:
         return owner_text(value)
-    if value != " ".join(unicodedata.normalize("NFC", value).split()):
+    if value != _canonical_text(value):
         return False
     try:
         validate_projection_text(value, "owner value", OWNER_TEXT_MAXIMUM)
     except EvidenceValueError:
         return False
-    return owner_text(" ".join(unicodedata.normalize("NFC", plain).split()))
+    return owner_text(_canonical_text(plain))
 
 
 def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
@@ -529,8 +534,8 @@ def genre_subset_available(
 def _name_key(name: str) -> str:
     """The form two names compare in: composed, case-folded and without the
     spelling marks nobody sees (ADR-0018)."""
-    plain = " ".join(without_spelling_marks(name).split())
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", plain).casefold())
+    plain = _canonical_text(without_spelling_marks(name))
+    return unicodedata.normalize("NFC", plain.casefold())
 
 
 def _validate_owner_command(
@@ -717,8 +722,13 @@ def validate_owner_value(
             raise HumanDecisionError("owner_value_invalid")
     if destination in OWNER_NAMES_DESTINATIONS and value is not None:
         # An invisible mark is written back only as the field lists the name.
+        # The library may hold that name in another composition or with wider
+        # blank space; the form sends it as owner text is spelled.
         assert type(value) is list
-        listed = {item for item, *_ in list_union(proposal, current, previous)}
+        listed = {
+            _canonical_text(item)
+            for item, *_ in list_union(proposal, current, previous)
+        }
         if any(not owner_text(item) and item not in listed for item in value):
             raise HumanDecisionError("owner_value_invalid")
     if field_value_version(destination, value) == field_value_version(
