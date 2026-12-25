@@ -39,9 +39,9 @@ environment and own session.
   `process_vm_writev`, `pidfd_open`, `pidfd_getfd`, `unshare`, `setns`, `bpf`,
   `perf_event_open`, `userfaultfd` and the kernel keyring calls.
 - It refuses the changes Landlock does not cover, by path or descriptor:
-  `truncate` (Landlock handles it only from ABI 3), and every permission,
-  owner, timestamp and extended-attribute change (the `chmod`, `chown`,
-  `utime` and `setxattr`/`removexattr` families).
+  `truncate` and `ftruncate` (Landlock handles truncation only from ABI 3), and
+  every permission, owner, timestamp and extended-attribute change (the
+  `chmod`, `chown`, `utime` and `setxattr`/`removexattr` families).
 - It refuses any new process: `fork`, `vfork` and `clone` without
   `CLONE_THREAD`. Threads still work; `clone3` answers "not implemented" so
   the C library falls back to `clone`.

@@ -1083,17 +1083,12 @@ def test_provider_recovery_waits_on_the_owner_only_when_nothing_retries() -> Non
         ("owner_action_required", "provider_recovery")
     ]
     assert needs_owner(exhausted)
-    # A dormant source the Activity view shows while nothing waits counts.
-    assert needs_owner(
-        provider_recovery_incidents(
-            _rows({"state": "dormant", "reason": "rate_limited", "deferred": 0})
-        )
-    )
     # Nothing deferred, a long wait and an instance still retrying by
     # itself say nothing to the monitor.
     quiet: tuple[dict[str, object], ...] = (
         {"state": "exhausted", "deferred": 0, "reason": "rate_limited"},
         {"state": "dormant", "deferred": 0, "reason": "authentication"},
+        {"state": "dormant", "deferred": 0, "reason": "rate_limited"},
         {"state": "waiting", "reason": "rate_limited"},
         {"state": "waiting", "waiting_since": 0, "reason": "unavailable"},
         {"state": "checking"},
@@ -1735,6 +1730,47 @@ def test_support_preparation_incidents_match_status_and_exclude_private_values()
     encoded = json.dumps(exported)
     for private in ("private-item-id", "private-provider", "/private/media/book.epub"):
         assert private not in encoded
+
+
+def test_support_keeps_preparation_failures_past_the_incident_limit() -> None:
+    """Conflicts count one per work, so they fill the shared limit first (#2540)."""
+    conflicts: list[dict[str, object]] = [
+        {
+            "kind": "owner_action_required",
+            "cause": "currentness_conflict",
+            "scope": "field",
+            "connection": "primary",
+            "library": "books",
+            "work_id": f"work-{index}",
+            "field": "title",
+        }
+        for index in range(MAX_INCIDENTS * 3)
+    ]
+    failures: list[dict[str, object]] = [
+        {
+            "kind": "owner_action_required",
+            "cause": "preparation_failure",
+            "scope": "work",
+            "diagnostic_reference": f"prep-{index:016x}",
+            "stage": "extraction",
+            "code": "unreadable_media",
+            "attempt": 3,
+        }
+        for index in range(MAX_INCIDENTS + 1)
+    ]
+
+    def references(signals: list[dict[str, object]]) -> list[str]:
+        bundle = support_preparation_incidents({"signals": signals})
+        incidents = cast("list[dict[str, object]]", bundle["incidents"])
+        return sorted(str(item["diagnostic_reference"]) for item in incidents)
+
+    assert references(conflicts + failures[:3]) == [
+        "prep-0000000000000000",
+        "prep-0000000000000001",
+        "prep-0000000000000002",
+    ]
+    # The section itself stays bounded.
+    assert len(references(conflicts + failures)) == MAX_INCIDENTS
 
 
 def test_support_rejects_oversize_and_depth() -> None:

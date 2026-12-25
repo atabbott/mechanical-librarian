@@ -26,10 +26,11 @@ export const RESTART_SENTENCE = 'If trying again does not help, restart Mechanic
  * by characters does not -- 127 ASCII plus one astral character is 128
  * characters but 129 units, which the route drops entirely. So the slice is by
  * units, and a trailing high surrogate left behind by it is dropped rather than
- * sent as half a character.
+ * sent as half a character. The name is composed first, so the slice never cuts
+ * a mark from its letter, which would match another word (#2556).
  */
 export const boundedSearchName = (name: string) => {
-  const bounded = name.slice(0, 128)
+  const bounded = name.normalize('NFC').slice(0, 128)
   const last = bounded.charCodeAt(bounded.length - 1)
   return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded
 }

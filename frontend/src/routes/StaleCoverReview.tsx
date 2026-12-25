@@ -85,7 +85,11 @@ export const useStaleCoverReview = ({
     staleCoverReview?.caseId === selectedReviewCaseId ? (
       <aside className="comparison-notice">
         <div role="alert">
-          {!identityShown || detailFailed ? <h2>{staleCoverReview.title}</h2> : null}
+          {!identityShown || detailFailed ? (
+            <h2>
+              <bdi>{staleCoverReview.title}</bdi>
+            </h2>
+          ) : null}
           <p>
             This cover comparison changed before your choice was recorded. No cover was changed.
           </p>
