@@ -944,13 +944,17 @@ def test_real_cover_producer_admission_http_and_strict_observer(model, result_ki
             )
             assert len(json.loads(report.document)["observations"]) == 2
         else:
-            with pytest.raises((ValueError, OpenRouterReviewerError)):
+            with pytest.raises((ValueError, OpenRouterReviewerError)) as refused:
                 observe_cover_packet(
                     openrouter_cover_profile(model),
                     packet.document.encode(),
                     images,
                     reviewer.run,
                 )
+            if result_kind == "duplicate_keys":
+                # Refused by the adapter's parse, not later by admission.
+                assert isinstance(refused.value, OpenRouterReviewerError)
+                assert refused.value.code == "malformed_response"
     finally:
         reviewer.close()
     assert len(posted) == 1

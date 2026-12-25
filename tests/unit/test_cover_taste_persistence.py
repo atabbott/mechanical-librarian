@@ -656,9 +656,11 @@ def test_cadence_skips_a_build_when_kept_rules_leave_no_characters(
     _built_version(repository)
     store = _store(repository)
     version = store.edit(1, "remove", 1, None, None, NOW + 1)
-    texts = ["a" * 399 + str(index % 10) for index in range(20)] + ["b" * 192]
+    texts = ["a" * 398 + f"{index:02d}" for index in range(20)] + ["b" * 192]
     for text in texts:
+        assert version is not None
         version = store.edit(version, "add", None, "drawn_to", text, NOW + 2)
+    assert version is not None
     kept, _removed = store.kept()
     assert sum(len(rule.text) for rule in kept) == 8_192
     _Seed(repository).many(10, start=7000)
