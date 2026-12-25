@@ -150,6 +150,11 @@ brackets are GitHub issues.
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
   the next try came after 2 to 24 hours whatever the source asked (#2442).
+- A field left to you now says why in five more cases, such as "No source
+  value meets the rules for choosing one for you.", instead of "No value was
+  chosen for you, and no more specific reason is known." A cover, and a title,
+  subtitle or series not settled together, keeps its own words with no line
+  above them (#2326).
 
 ## 0.39.0 — Owner trust (in progress)
 

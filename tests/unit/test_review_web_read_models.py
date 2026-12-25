@@ -5138,6 +5138,78 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 None,
             ),
         ),
+        # Each remaining reason states itself, or leaves the header out where
+        # the field says it already (#2326).
+        (
+            "title",
+            "bibliographic_combination_unresolved",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (None, None),
+        ),
+        (
+            "title",
+            "bibliographic_combination_unresolved",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            True,
+            ("Changes made for you are paused for this field.", None),
+        ),
+        (
+            "cover",
+            "unsupported_destination",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            (None, None),
+        ),
+        (
+            "narrators",
+            "unsupported_destination",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            ("No source confirms narrators for this recording.", None),
+        ),
+        (
+            "authors",
+            "no_eligible_action",
+            None,
+            {"current": _EMPTY, "proposed_values": []},
+            False,
+            ("No source value meets the rules for choosing one for you.", None),
+        ),
+        (
+            "authors",
+            "unique_supported_preservation",
+            None,
+            {"current": _EMPTY, "proposed_values": []},
+            False,
+            ("No change is needed, so the current value stays.", None),
+        ),
+        (
+            "title",
+            "ambiguous_eligible_actions",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "More than one source value meets the rules, so the choice is left to you.",
+                None,
+            ),
+        ),
+        (
+            "publisher",
+            "unique_supported_candidate",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            (
+                "This change is not made for you on this book, so it is left to you.",
+                None,
+            ),
+        ),
         # A paused field still states the condition after its prefix (#1802).
         (
             "title",

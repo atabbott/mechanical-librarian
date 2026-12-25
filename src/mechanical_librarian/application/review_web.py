@@ -239,6 +239,10 @@ _AUDIOBOOK_LANGUAGE_REGION_TEXT = (
     "yourself if you want it."
 )
 
+# The same reason leaves out a cover and an unconfirmed narrator credit. The
+# cover keeps its own words, so only the credit is named (#2326).
+_NARRATORS_UNCONFIRMED_TEXT = "No source confirms narrators for this recording."
+
 # Only the owner's link keeps the recording, so nothing it reaches is decided
 # for them (#2220).
 _OWNER_BAND_TEXT = (
@@ -4110,6 +4114,12 @@ def _automatic_withheld(
         # header leaves it to that note rather than say no reason is known
         # (#2321).
         message = None
+    elif outcome.reason_code == "bibliographic_combination_unresolved":
+        # Title, subtitle and series are not settled together, and the field
+        # keeps its own words (#2326).
+        message = None
+    elif outcome.reason_code == "unsupported_destination":
+        message = _NARRATORS_UNCONFIRMED_TEXT if destination == "narrators" else None
     else:
         message = AUTOMATIC_REFUSAL_TEXT.get(
             outcome.reason_code,
