@@ -1633,7 +1633,7 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     discovery = client.get(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
+        headers={"cookie": headers["cookie"], "content-type": "application/json"},
     )
     libraries = client.post(
         "/api/setup/libraries",
@@ -1664,7 +1664,7 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     suggestions = client.get(
         "/api/setup/libraries",
         params={"expected_revision": mounts.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
+        headers={"cookie": headers["cookie"], "content-type": "application/json"},
     )
     providers = client.post(
         "/api/setup/providers",
@@ -2649,18 +2649,50 @@ def test_sign_in_and_setup_state_the_workspace_inter_ranges_exactly() -> None:
 
 
 @pytest.mark.parametrize(
-    ("fetch_site", "status"),
+    ("request_headers", "status"),
     [
-        (None, 200),
-        ("same-origin", 200),
-        ("cross-site", 403),
-        ("same-site", 403),
-        ("none", 403),
+        ({}, 200),
+        ({"sec-fetch-site": "same-origin"}, 200),
+        ({"origin": "https://setup.invalid", "accept": "*/*"}, 200),
+        ({"sec-fetch-site": "cross-site"}, 403),
+        ({"sec-fetch-site": "same-site"}, 403),
+        ({"sec-fetch-site": "none"}, 403),
+        # Over plain HTTP a browser sends no Sec-Fetch-Site at all.
+        ({"origin": "https://setup.invalid:13378"}, 403),
+        ({"origin": "null"}, 403),
+        (
+            {
+                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
+                "*/*;q=0.8"
+            },
+            403,
+        ),
+        ({"content-type": "application/json; charset=utf-8"}, 200),
+        # Another page can load the address with no Origin and no
+        # Sec-Fetch-Site, but cannot add the setup page's own JSON
+        # Content-Type without a CORS preflight.
+        ({"content-type": "", "accept": "image/avif,image/webp,*/*"}, 403),
+        ({"content-type": "", "accept": "*/*"}, 403),
+        ({"content-type": "text/plain"}, 403),
     ],
-    ids=["no-header", "same-origin", "cross-site", "same-site", "typed-address"],
+    ids=[
+        "no-header",
+        "same-origin",
+        "own-origin",
+        "cross-site",
+        "same-site",
+        "typed-address",
+        "other-port",
+        "opaque-origin",
+        "navigation",
+        "json-with-charset",
+        "image",
+        "script",
+        "plain-text",
+    ],
 )
 def test_library_discovery_answers_only_the_setup_page_itself(
-    fetch_site: str | None, status: int
+    request_headers: dict[str, str], status: int
 ) -> None:
     # The session cookie is Lax (#2109): a navigation from another site would
     # carry it, and this read asks Audiobookshelf for its libraries.
@@ -2685,8 +2717,13 @@ def test_library_discovery_answers_only_the_setup_page_itself(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
         headers={
-            "cookie": headers["cookie"],
-            **({} if fetch_site is None else {"sec-fetch-site": fetch_site}),
+            name: value
+            for name, value in {
+                "cookie": headers["cookie"],
+                "content-type": "application/json",
+                **request_headers,
+            }.items()
+            if value
         },
     )
     assert discovery.status_code == status, discovery.text

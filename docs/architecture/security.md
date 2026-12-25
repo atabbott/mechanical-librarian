@@ -10,8 +10,8 @@ states the invariants the code must keep; exact shapes live in the
 - Media is read-only. The only writes are guarded metadata and cover updates
   through Audiobookshelf's supported API, each with a pre-read and a read-back.
 - No report, proposal, model output or policy preview carries write authority.
-  Only an owner decision or a qualified automatic decision does, through the
-  guarded effect pipeline.
+  Only the inputs [decision and write authority](#decision-and-write-authority)
+  lists do, through the guarded effect pipeline.
 - Secrets are write-only at the HTTP boundary and never appear in a report,
   log, diagnostic, support bundle, URL, browser cache or model input.
 - Every external input (provider response, media file, sidecar, image, model
@@ -185,8 +185,8 @@ vendored. Errors are fixed value-free codes.
 
 Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
-max-age=31536000, immutable`). Logout keeps the browser cache, which
-can show a viewed cover for up to a year. The library cover route serves only
+max-age=31536000, immutable`). Logout keeps the browser cache, so a viewed
+cover can show for a year. The library cover route serves only
 the preview the current report binds to the item's cover, the
 earlier-choice route only an asked, unwritten cover answer's, and the
 History route only the cover a History entry chose or kept, each
@@ -194,12 +194,12 @@ digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
-support bundles or reviewer input. `GET /api/v1/updates` streams
-invalidation, never state: each frame is a sequence, a topic and an optional
-case identity, and the session is re-checked throughout. A start whose
-`Sec-Fetch-Site` is present and not `same-origin` is refused, as is Setup's
-library discovery. `after`, a non-secret stream position, only picks exact
-replay or resync.
+support bundles or reviewer input. `GET /api/v1/updates` streams invalidation,
+never state: each frame is a sequence, a topic and an optional case identity,
+and the session is re-checked throughout. Only a request naming
+`text/event-stream` starts one, so no navigation can, even over plain HTTP
+without `Sec-Fetch-Site`; Setup's library discovery answers only its
+page's JSON request. `after`, a non-secret position, picks exact replay or resync.
 
 ### Settings API
 
@@ -649,7 +649,7 @@ private path, rejected provider value, response body or arbitrary EPUB text
 ebook's own EPUB creators may leave the host as query text: one to four
 distinct package creators with no role or an author role. Every enabled ebook
 provider in the [dispatch](../reference/configuration.md#dispatch) set receives
-them through the shared plan.
+them.
 
 ### Publication
 

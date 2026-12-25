@@ -534,7 +534,7 @@ def complete_setup(ml: Http, claim_token: str, library: Library) -> int:
             _, found = ml.call(
                 "GET",
                 f"/api/setup/libraries?expected_revision={revision}",
-                headers=origin,
+                headers={**origin, "Content-Type": "application/json"},
             )
             candidates = mapping(found, "setup_libraries_unreadable")["libraries"]
             match = [c for c in candidates if c["library_id"] == library.library_id]

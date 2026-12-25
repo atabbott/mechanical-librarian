@@ -528,7 +528,11 @@ def _active_preparation_stream(
         )
         request = urllib.request.Request(
             f"{scheme}://127.0.0.1:{port}/api/v1/updates",
-            headers={"Host": "review.test", "Origin": f"{scheme}://review.test"},
+            headers={
+                "Host": "review.test",
+                "Origin": f"{scheme}://review.test",
+                "Accept": "text/event-stream",
+            },
         )
         stream = opener.open(request, timeout=65)
         if stream.status != 200 or "text/event-stream" not in stream.headers.get(
@@ -785,7 +789,10 @@ def _qualify_first_run(
         if status != 200 or not isinstance(result, dict) or result.get("revision") != 3:
             raise QualificationError("first_run_step_failed")
         status, discovery = request_json(
-            opener, port, "/api/setup/libraries?expected_revision=3"
+            opener,
+            port,
+            "/api/setup/libraries?expected_revision=3",
+            headers={"Content-Type": "application/json"},
         )
         if (
             status != 200
