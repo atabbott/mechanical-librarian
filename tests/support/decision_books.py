@@ -80,7 +80,11 @@ from mechanical_librarian.domain.metadata_report import (
     isbn_family,
     normalize_title,
 )
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    ProposalAssessment,
+    ProposalSet,
+    evaluate_report,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
@@ -159,10 +163,16 @@ class FieldDecision:
     destination: str
     reason: str
     value: object = None
+    replaces: bool = False
 
     @property
     def writes(self) -> bool:
-        return self.destination == "automatic" and self.disposition == "candidate"
+        """Whether Automatic writes the field, not keeps what it holds."""
+        return (
+            self.destination == "automatic"
+            and self.disposition == "candidate"
+            and self.replaces
+        )
 
 
 @dataclass(frozen=True)
@@ -410,8 +420,8 @@ def _open_library(
             value["publish_date"] = record.date
         if record.publisher is not None:
             value["publishers"] = [record.publisher]
-        if record.language is not None:
-            code = _LANGUAGE_CODES.get(record.language, "eng")
+        if record.language in _LANGUAGE_CODES:
+            code = _LANGUAGE_CODES[record.language]
             value["languages"] = [{"key": f"/languages/{code}"}]
         return _json(value)
     work: dict[str, object] = {
@@ -683,21 +693,24 @@ def decide(book: Book) -> Decided:
     outcome = ShadowOutcomeSet.create(
         case, decisions, policy, 1, report, proposal, media_kind=case.media_kind
     )
-    values = {
-        alternative.alternative_id: alternative.value.to_data()["value"]
+    alternatives = {
+        alternative.alternative_id: alternative
         for result in proposal.results
         for alternative in result.alternatives
     }
+    fields = {}
+    for item in outcome.outcomes:
+        chosen = alternatives.get(item.candidate_id or "")
+        fields[item.destination] = FieldDecision(
+            item.disposition,
+            item.policy_destination,
+            item.reason_code,
+            None if chosen is None else chosen.value.to_data()["value"],
+            chosen is not None
+            and chosen.assessment is not ProposalAssessment.PRESERVES_TARGET,
+        )
     return Decided(
-        {
-            item.destination: FieldDecision(
-                item.disposition,
-                item.policy_destination,
-                item.reason_code,
-                values.get(item.candidate_id or ""),
-            )
-            for item in outcome.outcomes
-        },
+        fields,
         report,
         proposal,
         outcome,
@@ -739,7 +752,7 @@ _PEOPLE = (
     "Lucy Ng",
     "Harold Finch Jr.",
 )
-_NARRATORS = ("Ned Quill", "Imogen Strauß", "Zoë Castellane", "R. C. Bray-Holt")
+_NARRATORS = ("Ned Quill", "Imogen Strauß", "Zoë Castellane", "T. L. Fennimore-Oake")
 _SERIES = (
     "Harbour Tales",
     "The Salt Cycle",
