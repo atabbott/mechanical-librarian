@@ -1079,6 +1079,12 @@ brackets are GitHub issues.
   a title is no longer skipped, so its facts now arrive and existing reports
   are rebuilt. A soft hyphen is dropped; any other such character, as in some
   Persian or Indic titles, leaves the title out (#2522).
+- **Derived regeneration required.** A book whose title, author, narrator,
+  genre or series name holds an invisible spelling mark, such as a soft hyphen
+  or the joiners of Persian and Indic scripts, is now listed in the Library
+  and prepared. The name is kept as spelled, and matching and Library search
+  read it as if the mark were not there. Other invisible characters are still
+  refused, and existing reports are rebuilt (#2554, #2581).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).

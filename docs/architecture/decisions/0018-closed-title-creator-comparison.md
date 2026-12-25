@@ -219,3 +219,20 @@ three drama genres; a product's title is not read for it. The title-variant
 veto and every other floor are unchanged, and admitting a dramatised recording
 to a dramatised listing remains a separate decision. The report schema
 advances to `metadata-report-v84`.
+
+## Spelling marks amendment (#2554, #2581)
+
+- Status: proposed (waits on the owner's acceptance).
+
+The soft hyphen, zero-width non-joiner, zero-width joiner, word joiner and
+byte order mark (U+00AD, U+200C, U+200D, U+2060, U+FEFF) are part of how a
+name is spelled in several scripts. They are kept in a title, subtitle or name
+exactly as the library or a source spells it. Step 3 also removes them, so
+"Turmsaga" written with a soft hyphen agrees with "Turmsaga" without one; the
+same removal applies wherever a title or name is compared or keyed:
+work-identity admission, duplicate and owner-link checks, and the owner's
+Library search. A value made only of these marks shows nothing and is refused
+like an empty one. A title read from an EPUB file keeps the rule chosen for
+#2522: a soft hyphen is dropped, and a title with any other mark is left out.
+No other format character is admitted or folded. Because step 3 now calls more
+values agreement, the comparison policy moves from `-v6` to `-v7`.

@@ -524,15 +524,15 @@ live.
   through its admitted recording, with no ISBN. Other dates stay visible as
   incompatible.
 - Title and creator links record one comparison method: exact; normalized
-  (NFC, case, whitespace); typographic punctuation (non-breaking spaces, curly
-  quotes, en and em dashes); or single-author `Family, Given` inversion. Links
-  never strip diacritics.
-- A provider title or subtitle with a control or format character (such as
-  U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
-  Safe Unicode is kept exactly.
+  (NFC, case, whitespace, soft hyphens, joiners); typographic punctuation
+  (non-breaking spaces, curly quotes, en and em dashes); or single-author
+  `Family, Given` inversion. Links never strip diacritics.
+- A provider title or subtitle made only of those marks, or with another
+  control or format character (U+200B), is a value-free `malformed` claim;
+  over-long text is `oversized`. Other Unicode is kept.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
-  never create agreement.
+  never agree.
 
 ### Covers
 
@@ -545,8 +545,8 @@ cover is compared for an admitted recording. With no admitted recording, a
 portrait or square cover, at most twice as tall as wide, bound to the witnessed
 work is offered as an owner choice when the current cover is empty, or was read
 and is under 300 pixels on its shorter edge; every other cover stays evidence.
-The cover packet, and so the gallery and the owner's decision, then holds only
-the current cover and those offered covers. While no recording is admitted no
+The cover packet, which the gallery shows, then holds only the current cover
+and those offered covers. While no recording is admitted no
 cover is ranked, recommended or `selectable`, whatever its identity, so none is
 automatic: cover admission and its validation refuse such an audiobook.
 Choosing an unverified offered cover confirms the match. The review API marks

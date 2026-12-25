@@ -1,0 +1,264 @@
+"""Titles and names that hold an invisible spelling mark (#2554, #2581).
+
+A soft hyphen, a zero-width non-joiner or joiner, a word joiner or a byte
+order mark is part of how a name is spelled in several scripts. The value is
+kept as spelled; comparisons and keys read it as if the mark were not there;
+a value made of marks alone shows nothing and is refused like an empty one.
+"""
+
+from __future__ import annotations
+
+import json
+import unicodedata
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
+    _entry as catalogue_entry,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.review_cases import (
+    _review_search_pattern as search_pattern,
+)
+from mechanical_librarian.adapters.persistence.schema import _review_casefold
+from mechanical_librarian.adapters.providers import (
+    audnexus_metadata,
+    hardcover_metadata,
+)
+from mechanical_librarian.application.configuration import (
+    LibraryConfiguration,
+    MediaMountConfiguration,
+    ReportLimits,
+    TargetConnectionConfiguration,
+)
+from mechanical_librarian.application.metadata_report import (
+    GenerateMetadataReport,
+    InspectionResult,
+    TargetFile,
+    TargetSnapshot,
+)
+from mechanical_librarian.domain import proposal_set, work_identity
+from mechanical_librarian.domain.evidence_bounds import (
+    SPELLING_MARKS,
+    EvidenceValueError,
+    validate_projection_text,
+    without_spelling_marks,
+)
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
+    FieldState,
+    ReportValueError,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
+    normalize_file_title,
+    normalize_title,
+    title_key,
+)
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.evidence_led_titles import _fields as title_fields
+from tests.support.metadata_report_doubles import (
+    FakeInspector,
+    FakeReportRepository,
+    FakeTarget,
+)
+from tests.support.proposal_evidence import _claim, _fields, _provider, _report
+from tests.unit.test_audiobookshelf_catalogue import _item
+
+# One spelled name per mark, each beside the same name without it.
+_SPELLED = (
+    pytest.param("کتاب\u200cهای برج", "کتابهای برج", id="persian_non_joiner"),
+    pytest.param("ශ්\u200dරී ලංකා", "ශ්රී ලංකා", id="sinhala_joiner"),
+    pytest.param("Donau\u00addampf\u00adschiff", "Donaudampfschiff", id="soft_hyphen"),
+    pytest.param("Turm\u2060saga", "Turmsaga", id="word_joiner"),
+    pytest.param("\ufeffTurmsaga", "Turmsaga", id="byte_order_mark"),
+)
+
+_MOUNT = MediaMountConfiguration("books", "/library", "/media", True)
+_LIBRARY = LibraryConfiguration("books", "primary", "library-1", "ebook", "books", ())
+
+
+def test_the_marks_are_the_five_spelling_characters() -> None:
+    assert sorted(SPELLING_MARKS) == ["\u00ad", "\u200c", "\u200d", "\u2060", "\ufeff"]
+    assert all(unicodedata.category(mark) == "Cf" for mark in SPELLING_MARKS)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_a_spelled_title_is_kept_and_keys_as_the_plain_one(
+    spelled: str, plain: str
+) -> None:
+    assert normalize_title(spelled) == spelled
+    assert title_key(spelled) == title_key(plain)
+    assert title_key(spelled.upper()) == title_key(plain.lower())
+
+
+@pytest.mark.parametrize("value", ["\u200d", "\u00ad\u2060", " \u200c ", "\ufeff"])
+def test_marks_alone_show_nothing_and_are_refused(value: str) -> None:
+    with pytest.raises(ReportValueError):
+        normalize_title(value)
+    with pytest.raises(EvidenceValueError):
+        validate_projection_text(value, "value", 64)
+
+
+@pytest.mark.parametrize("mark", ["\u200b", "\u202e", "\u2066", "\u00a0\u200b"])
+def test_other_invisible_characters_are_still_refused(mark: str) -> None:
+    with pytest.raises(ReportValueError):
+        normalize_title(f"Turm{mark}saga")
+
+
+def test_an_epub_title_keeps_the_choice_made_for_files() -> None:
+    # Aidan's choice for EPUB titles (#2522): drop a soft hyphen, leave out a
+    # title holding any other mark.
+    assert normalize_file_title("Donau\u00addampf") == "Donaudampf"
+    assert normalize_file_title("کتاب\u200cهای") is None
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_a_library_title_with_a_mark_is_listed_as_spelled(
+    tmp_path: Path, spelled: str, plain: str
+) -> None:
+    detail = _item()
+    media = cast(dict, detail["media"])
+    cast(dict, media["metadata"])["title"] = spelled
+    cast(dict, cast(dict, media["ebookFile"])["metadata"])["path"] = (
+        "/media/books/title.epub"
+    )
+    entry = catalogue_entry(
+        "primary",
+        _LIBRARY,
+        _MOUNT,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+    repository = open_repository(tmp_path / "state.sqlite3")
+    try:
+        repository.request_review_scan("primary", "books", "library-1", "f" * 64, 10)
+        discovery = repository.claim_review_pipeline_action(11)
+        assert discovery is not None
+        repository.complete_review_discovery(discovery, 1, "a" * 64, (entry,), 12)
+        work = repository._connection.execute(
+            "SELECT item_id FROM review_preparation_work"
+        ).fetchall()
+    finally:
+        repository.close()
+    assert (entry.title, entry.eligible, len(work)) == (spelled, True, 1)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_a_library_author_with_a_mark_is_prepared(spelled: str, plain: str) -> None:
+    snapshot = TargetSnapshot(
+        "ebook",
+        "Turmsaga",
+        (TargetFile("a" * 64, "book.epub", "epub"),),
+        fields=title_fields(
+            "Turmsaga",
+            authors=TargetField(
+                TargetDestination.AUTHORS, TargetFieldState.VALUE, (spelled,)
+            ),
+        ),
+    )
+    reports = FakeReportRepository()
+    GenerateMetadataReport(
+        target=FakeTarget([snapshot, snapshot]),
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        repository_factory=lambda: reports,
+        providers=(),
+        connection=TargetConnectionConfiguration(
+            "primary", "https://example.invalid", "/private/target"
+        ),
+        library=LibraryConfiguration(
+            "ebooks", "primary", "library-id", "ebook", "books", ()
+        ),
+        mount=MediaMountConfiguration("books", "/media", "/library", True),
+        limits=ReportLimits(),
+    ).run("item-1", 0)
+    (stored,) = reports.values.values()
+    authors = next(
+        field
+        for field in json.loads(stored)["target"]["fields"]
+        if field["destination"] == "authors"
+    )
+    assert authors["value"] == [spelled]
+
+
+@pytest.mark.parametrize(
+    "kind,role",
+    [
+        (ClaimKind.CREATOR, "author"),
+        (ClaimKind.CONTRIBUTOR, "narrator"),
+        (ClaimKind.GENRE, None),
+        (ClaimKind.SERIES, None),
+    ],
+)
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_a_source_name_with_a_mark_is_weighed_not_failed(
+    kind: ClaimKind, role: str | None, spelled: str, plain: str
+) -> None:
+    claim = _claim(
+        "catalogue",
+        "edition-1",
+        kind,
+        spelled,
+        scope=ClaimScope.WORK,
+        role=role,
+    )
+    title = _claim(
+        "catalogue", "edition-1", ClaimKind.TITLE, "Turmsaga", scope=ClaimScope.WORK
+    )
+    report = _report(
+        fields=_fields("Turmsaga"),
+        providers=(_provider("catalogue", "edition-1", (title, claim)),),
+    )
+    # The source name is weighed; it no longer stops the whole book.
+    assert evaluate_report(report).results
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_providers_keep_a_name_as_spelled(spelled: str, plain: str) -> None:
+    assert audnexus_metadata._field(ClaimKind.GENRE, spelled) == (
+        FieldState.VALID,
+        spelled,
+    )
+    assert hardcover_metadata._text(spelled, 512) == spelled
+    with pytest.raises(ValueError):
+        hardcover_metadata._text("\u200d", 512)
+    with pytest.raises(ValueError):
+        hardcover_metadata._text("Turm\u200bsaga", 512)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_every_comparison_reads_the_spelled_name_as_the_plain_one(
+    spelled: str, plain: str
+) -> None:
+    assert work_identity._comparison_text(spelled) == work_identity._comparison_text(
+        plain
+    )
+    assert work_identity._identity_tokens(spelled) == work_identity._identity_tokens(
+        plain
+    )
+    assert work_identity._relation_tokens(spelled) == work_identity._relation_tokens(
+        plain
+    )
+    assert proposal_set._bibliographic_tokens(
+        spelled
+    ) == proposal_set._bibliographic_tokens(plain)
+    assert _review_casefold(spelled) == _review_casefold(plain)
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_library_search_finds_a_spelled_name_by_its_plain_spelling(
+    spelled: str, plain: str
+) -> None:
+    stored = _review_casefold(spelled)
+    for typed in (plain, spelled):
+        _, pattern = search_pattern(typed)
+        assert pattern.strip("%") in stored
+
+
+def test_two_authors_differing_only_by_a_mark_are_one_author() -> None:
+    names = ("Ada Bei\u00adspiel", "Ada Beispiel")
+    assert len({title_key(name) for name in names}) == 1
+    assert without_spelling_marks(names[0]) == names[1]
