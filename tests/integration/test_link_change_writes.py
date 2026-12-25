@@ -975,6 +975,42 @@ def test_a_decision_that_failed_is_checked_again_after_each_check(
             assert (application._last_failure, len(taken)) == (failure, count)
 
 
+@pytest.mark.parametrize(
+    ("read", "found_at"),
+    [("field_effect_revision", 1), ("field_effect_waiting_stamp", 2)],
+)
+def test_a_change_during_a_check_is_found_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str, found_at: int
+) -> None:
+    """The ten-minute check keeps the revision it read before the stamp. An
+    unannounced change that lands between the two is in the stamp, so this
+    check finds it; one that lands right after the stamp moved the revision
+    kept, so the next check does, though nothing else moves the database
+    (#2653)."""
+    with _unpermitted(tmp_path, monkeypatch, "owner_authors") as work:
+        application, repository = work.application, work.repository
+        application._run_until_idle()
+        taken = evaluated(application, monkeypatch)
+        _library_check(work)
+        real = getattr(repository, read)
+
+        def overtaken() -> object:
+            value = real()
+            monkeypatch.setattr(repository, read, real)
+            _committed_elsewhere(
+                work, "UPDATE current_review_packages SET checkpoint=checkpoint+1"
+            )
+            return value
+
+        monkeypatch.setattr(repository, read, overtaken)
+        for check in (1, 2):
+            _ten_minutes_on(work)
+            assert getattr(repository, read) == real
+            found = check >= found_at
+            assert application._last_failure == ("authority_binding" if found else None)
+            assert bool(taken) is found
+
+
 def test_a_chosen_cover_whose_file_is_lost_is_found_after_a_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

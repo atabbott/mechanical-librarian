@@ -2359,6 +2359,49 @@ def test_the_waiting_stamp_moves_with_each_table_it_lists(
     assert all(one != other for one, other in itertools.pairwise(stamps))
 
 
+def test_the_waiting_stamp_keeps_unlike_rows_apart(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """No two sets of rows share a stamp because their text runs together: a
+    missing value is not an empty one, a number is not its text, and it counts
+    where one value or row ends and the next begins (#2653)."""
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    stamps = []
+    # The item, its proposal set, its report and its case.
+    for rows in (
+        [("a", None, "b", "c")],
+        [("a", "", "b", "c")],
+        [("a", "None", "b", "c")],
+        [("a", "b", "c", None)],
+        [("a", None, "b", "7")],
+        [("a", None, "b", b"7")],
+        [("ab", "c", "d", "e")],
+        [("a", "bc", "d", "e")],
+        [("a', 'b", "c", "d", "e")],
+        [("a", "b', 'c", "d", "e")],
+        [("a,b", "c", "d", "e")],
+        [("a", "b,c", "d", "e")],
+        [("a", "b", "c", "d"), ("e", "f", "g", "h")],
+        [("a", "b", "c", "de"), ("", "f", "g", "h")],
+        [("a", "b", "c", "d")],
+        [],
+    ):
+        connection.execute("DELETE FROM current_review_packages")
+        connection.executemany(
+            "INSERT INTO current_review_packages(package_position,connection_name,"
+            "library_name,item_id,proposal_set_id,report_id,review_case_id,"
+            "checkpoint,outcome) VALUES(?,'primary','books',?,?,?,?,1,'ready')",
+            [(position, *row) for position, row in enumerate(rows, 1)],
+        )
+        connection.commit()
+        stamps.append(repository.field_effect_waiting_stamp())
+    assert None not in stamps
+    assert len(set(stamps)) == len(stamps)
+
+
 def test_the_waiting_stamp_claims_nothing_once_a_permission_is_given_or_unread(
     store: tuple[sqlite3.Connection, list[str]],
 ) -> None:
