@@ -619,6 +619,10 @@ brackets are GitHub issues.
   several times, now once where it can. With 50,000 writes waiting on a test
   library of 10,000 works, the count took 0.9 to 1.0 s, now 0.6 to 0.7 s. Counts
   and which write goes next are the same, and no rebuild is needed (#2709).
+- **Derived regeneration required.** After each change, Activity reads again
+  only the writes, policy changes and covers that changed, not every one, so
+  its pages stay quick however large the library grows. Pages, counts and
+  results are the same as before (#2108).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
