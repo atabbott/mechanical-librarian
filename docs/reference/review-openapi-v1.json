@@ -1672,6 +1672,13 @@
           "cost_evidence": {
             "$ref": "#/components/schemas/ReviewerCostView"
           },
+          "cover_daily_requests": {
+            "default": 5000,
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Cover Daily Requests",
+            "type": "integer"
+          },
           "cover_metadata": {
             "anyOf": [
               {
@@ -1696,6 +1703,13 @@
                 "type": "null"
               }
             ]
+          },
+          "description_daily_requests": {
+            "default": 5000,
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Description Daily Requests",
+            "type": "integer"
           },
           "description_mapping": {
             "anyOf": [
@@ -5165,6 +5179,10 @@
                   "spend_limit_reached",
                   "request_refused"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "daily_limit",
                 "type": "string"
               },
               {
@@ -13474,6 +13492,14 @@
             "title": "Recovery Required",
             "type": "boolean"
           },
+          "reviewer_limits": {
+            "items": {
+              "$ref": "#/components/schemas/_ReviewerLimit"
+            },
+            "maxItems": 2,
+            "title": "Reviewer Limits",
+            "type": "array"
+          },
           "reviewer_pauses": {
             "items": {
               "$ref": "#/components/schemas/_ReviewerPause"
@@ -15666,6 +15692,46 @@
           "uncertainty"
         ],
         "title": "_ReviewField",
+        "type": "object"
+      },
+      "_ReviewerLimit": {
+        "additionalProperties": false,
+        "description": "A reviewer task at its daily limit today (#2773): the limit, when a\nquestion was first refused at it, and the UTC midnight questions resume\nat.",
+        "properties": {
+          "limit": {
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "reached_at": {
+            "maximum": 8640000000000.0,
+            "minimum": 0.0,
+            "title": "Reached At",
+            "type": "integer"
+          },
+          "resumes_at": {
+            "maximum": 8640000000000.0,
+            "minimum": 0.0,
+            "title": "Resumes At",
+            "type": "integer"
+          },
+          "task": {
+            "enum": [
+              "cover_observation",
+              "description_rewrite"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "limit",
+          "reached_at",
+          "resumes_at"
+        ],
+        "title": "_ReviewerLimit",
         "type": "object"
       },
       "_ReviewerPause": {

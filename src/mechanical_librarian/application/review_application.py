@@ -461,6 +461,8 @@ class PreparationView:
     provider_throttling: dict[str, object] | None = None
     # Each reviewer service paused after a credit refusal (#2279).
     reviewer_pauses: tuple[dict[str, object], ...] = ()
+    # Each reviewer task at its daily limit today (#2773).
+    reviewer_limits: tuple[dict[str, object], ...] = ()
 
     def to_data(self) -> dict[str, object]:
         return {
@@ -478,6 +480,7 @@ class PreparationView:
             else dict(self.presentation),
             "provider_throttling": self.provider_throttling,
             "reviewer_pauses": [dict(item) for item in self.reviewer_pauses],
+            "reviewer_limits": [dict(item) for item in self.reviewer_limits],
             "schema_version": self.schema_version,
         }
 
@@ -2429,6 +2432,17 @@ class ReviewApplication:
         except Exception:  # noqa: BLE001 - the preparation answer stands
             return ()
 
+    def _reviewer_limits(self) -> tuple[dict[str, object], ...]:
+        """Each reviewer task at its daily limit today (#2773), advice for
+        the owner left out, like the pauses, when reviewer access cannot be
+        read."""
+        if self._reviewer_access is None:
+            return ()
+        try:
+            return self._reviewer_access.daily_limits()
+        except Exception:  # noqa: BLE001 - the preparation answer stands
+            return ()
+
     def preparation(self) -> PreparationView:
         presentation = self.serialized(
             lambda: self._state_owner.preparation_presentation(self._clock())
@@ -2437,6 +2451,7 @@ class ReviewApplication:
             None if self._provider_throttling is None else self._provider_throttling()
         )
         pauses = self._reviewer_pauses()
+        limits = self._reviewer_limits()
         if self._preparation is None:
             return PreparationView(
                 (),
@@ -2446,6 +2461,7 @@ class ReviewApplication:
                 presentation=None if presentation is None else presentation.to_data(),
                 provider_throttling=throttling,
                 reviewer_pauses=pauses,
+                reviewer_limits=limits,
             )
         progress_values, paused = self._preparation.status()
         if len(progress_values) != len(self._preparation.libraries):
@@ -2564,6 +2580,7 @@ class ReviewApplication:
             recovery_required=recovery_required,
             provider_throttling=throttling,
             reviewer_pauses=pauses,
+            reviewer_limits=limits,
         )
 
     def dismiss_preparation(self, run_id: str) -> PreparationView:

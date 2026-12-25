@@ -231,6 +231,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                             "judge_metadata": None,
                             "judge_daily_requests": 5000,
                             "judge_recommendations": ["openai/gpt-6-luna"],
+                            "cover_daily_requests": 5000,
+                            "description_daily_requests": 5000,
                         }
                     ),
                 )
