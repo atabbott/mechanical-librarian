@@ -483,6 +483,42 @@ def test_a_carried_answer_starts_from_the_write_its_case_landed_meanwhile(
     store.close()
 
 
+def test_an_answer_equal_to_the_write_its_case_landed_is_asked_again(
+    tmp_path: Path,
+) -> None:
+    """#1523 S5: an entry equal to the value the case's own write left is
+    refused as unchanged. The owner types that value on a later case while the
+    first case's write has no read-back; once it is confirmed, the entry is
+    not carried to the first case and the owner is asked again there."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    first = store.publish(report).review_case_id
+    (automatic,) = _automatic(store, "genres")
+    sent = store.plan(automatic).plan
+    store.target.fail_read_after_apply_for.add(sent.plan_id)
+    assert store.service.apply(sent.plan_id).state == "reconciling"
+
+    store.publish(_publisher_changed(report))
+    entered = store.decide(
+        "owner_entered",
+        {"kind": "list", "value": ["Fantasy", "Mystery"]},
+        destination="genres",
+    )
+    waiting = store.plan(entered, seed=False).plan
+    assert store.publish(report).review_case_id == first
+    store.target.fail_reads_for.clear()
+    store.service.recover_startup()
+    assert store.repository.get_field_effect(sent.plan_id).state == "verified"
+    assert store.service.apply(waiting.plan_id).state == "stale"
+
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (first, "invalid")
+    ]
+    store.close()
+
+
 def test_an_open_resume_waits_and_a_failed_one_hands_the_field_back(
     tmp_path: Path,
 ) -> None:
