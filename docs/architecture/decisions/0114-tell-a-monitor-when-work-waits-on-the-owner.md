@@ -7,7 +7,9 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer);
+  #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the
+  owner's own answer)
 
 ## Context
 
@@ -58,6 +60,9 @@ the product sends nothing.
      for no more tries, a description whose formatting can't be written, or a
      cover whose write failed, waits for Try again in Activity or for the
      field to be chosen again (#2245);
+   - a library's scan failed because the libraries together pass 10,000
+     books, Audiobookshelf no longer has the library, or an answer was over
+     the Audiobookshelf response limit (#2688);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,
