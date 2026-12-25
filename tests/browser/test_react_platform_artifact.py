@@ -2838,7 +2838,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         assert policy_file_requests.index("fetch") < len(policy_file_requests) - 1, (
             policy_file_requests
         )
-        page.get_by_role("button", name="Reload", exact=True).click()
+        # The reload follows the fresh requests for the preloaded files, so
+        # the heading is still the old document's until it lands.
+        with page.expect_navigation():
+            page.get_by_role("button", name="Reload", exact=True).click()
         page.get_by_role(
             "heading", name="The new version could not be loaded"
         ).wait_for()
