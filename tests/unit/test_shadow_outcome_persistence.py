@@ -7429,7 +7429,12 @@ def test_recording_guards_never_read_an_ebook_projection(
     assert (title.policy_destination, title.disposition) == ("automatic", "candidate")
 
 
-def test_decoration_tidy_title_persists_its_own_qualified_automatic_option() -> None:
+@pytest.mark.parametrize("subtitle", ("fill_empty", "corroborated_split"))
+def test_decoration_tidy_title_persists_its_own_qualified_automatic_option(
+    subtitle: str,
+) -> None:
+    """An ebook's title is decided whatever Subtitle is set to: only an
+    audiobook's title is held for its split (#2838)."""
     local = "Plain Work [retail]"
     report = _proposal_report(
         fields=_fields(
@@ -7446,7 +7451,12 @@ def test_decoration_tidy_title_persists_its_own_qualified_automatic_option() -> 
             _consensus_provider_title("hardcover", "Plain Work [retail]"),
         ),
     )
-    profile = _preview_automatic_profile()
+    automatic = _preview_automatic_profile()
+    profile = MetadataPolicyProfile.create(
+        "Preview automatic subtitle",
+        {**dict(automatic.options), "subtitle": subtitle},
+        {**dict(automatic.destinations), "subtitle": "automatic"},
+    )
 
     with tempfile.TemporaryDirectory() as temporary:
         repository = open_repository(Path(temporary) / "reports.sqlite")
