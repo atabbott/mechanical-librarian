@@ -181,13 +181,15 @@ _TRANSITIONS = {
     "reconciling": frozenset({"verified", "retryable", "stale"}),
     # `verified` only from an unknown outcome a pre-read shows landed,
     # `superseded` only when its authority or consent is withdrawn (#1402),
-    # and `reconciling` only when an upgrade keeps a write that may have been
-    # sent for its read-back (`restart_readback`, ADR-0108, #2200).
+    # and `reconciling` only to read back a write that may have been sent
+    # (`restart_readback`): one an upgrade keeps (ADR-0108, #2200), or one
+    # whose consent ended (#2812).
     "retryable": frozenset(
         {"claimed", "verified", "stale", "superseded", "abandoned", "reconciling"}
     ),
     # Only a connection stale, which waits on its authority and consent
-    # (#1402), or is kept for its read-back across an upgrade (#2200).
+    # (#1402), or is kept for its read-back across an upgrade (#2200), when
+    # its case is retired (#2566) or when its consent ends (#2812).
     "stale": frozenset({"superseded", "reconciling"}),
 }
 _HEX = re.compile(r"[0-9a-f]{64}")
