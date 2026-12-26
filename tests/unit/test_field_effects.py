@@ -7369,8 +7369,8 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     "revoked, expected",
     [
         (None, ("retryable", "not_applied")),
-        ("title", ("stale", "retry_exhausted")),
-        ("subtitle", ("stale", "retry_exhausted")),
+        ("title", ("stale", "consent")),
+        ("subtitle", ("stale", "consent")),
     ],
     ids=["consented", "title_revoked", "subtitle_revoked"],
 )
