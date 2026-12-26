@@ -2096,6 +2096,9 @@ class ActivityFactStore:
             with self._held() as db:
                 if (self._incarnation, self._version) != version:
                     return None
+                # The page and its count are of one snapshot, whatever another
+                # process writes; `_held` ends the read.
+                db.execute("BEGIN")
 
                 def read(page: int) -> list[tuple[object, ...]]:
                     # The page's rows are chosen first, so a document is read

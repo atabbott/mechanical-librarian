@@ -138,6 +138,36 @@ def test_a_search_reads_each_event_once(
         assert len(read) <= len(facts) * (3 if selected[1] else 2)
 
 
+def test_a_page_and_its_count_are_of_one_snapshot(store: ActivityFactStore) -> None:
+    """Another process's write cannot fall between the two."""
+    db = store._db
+    assert db is not None
+    refused: list[str] = []
+
+    def between(statement: str) -> None:
+        if not statement.startswith("SELECT count(*)"):
+            return
+        with closing(sqlite3.connect(store._path, timeout=0)) as other:
+            try:
+                other.execute("DELETE FROM facts_order WHERE occurred_at=100")
+                other.commit()
+            except sqlite3.OperationalError as error:
+                refused.append(str(error))
+
+    db.set_trace_callback(between)
+    served = store.page(
+        (store._incarnation, store._version),
+        search="",
+        event_type="all",
+        occurred_after=0,
+        page=1,
+        page_size=10,
+    )
+    db.set_trace_callback(None)
+    assert served is not None and served[1] == 240
+    assert refused == ["database is locked"] and not db.in_transaction
+
+
 @pytest.mark.parametrize("column", ["event_id", "search"])
 def test_a_damaged_order_row_is_refused_when_its_page_is_read(
     store: ActivityFactStore, column: str
