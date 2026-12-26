@@ -9,6 +9,7 @@ from threading import RLock
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
+    retry_description_preparations,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.review_preparation import (
@@ -335,10 +336,9 @@ class ReviewerAccessStore(ConnectionScoped):
                     if released
                     else []
                 )
-                for (case_id,) in failed:
-                    request_description_preparation(
-                        self._connection, now, review_case_id=case_id, retry=True
-                    )
+                retry_description_preparations(
+                    self._connection, now, (case_id for (case_id,) in failed)
+                )
                 transaction.commit()
                 return released
             except BaseException:
@@ -461,10 +461,7 @@ class ReviewerAccessStore(ConnectionScoped):
                         "WHERE task='description_rewrite' AND day=?",
                         (max(now, reached_at), day),
                     )
-                for case_id in sorted(cases):
-                    request_description_preparation(
-                        self._connection, now, review_case_id=case_id, retry=True
-                    )
+                retry_description_preparations(self._connection, now, sorted(cases))
                 transaction.commit()
                 return bool(days)
             except BaseException:

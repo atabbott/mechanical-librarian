@@ -484,8 +484,7 @@ def test_a_stored_ean_link_view_names_the_number(
     )
     assert view["link"] is not None
     assert {
-        key: view["link"][key]  # type: ignore[index]
-        for key in ("identifier", "reason", "scope", "state")
+        key: view["link"][key] for key in ("identifier", "reason", "scope", "state")
     } == {
         "identifier": ean,
         "reason": "not_an_isbn",

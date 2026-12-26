@@ -3501,6 +3501,8 @@ def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     assert projected["reviewer_status"] == "unavailable"
     assert projected["reviewer_engine"] == "anthropic"
     assert projected["reviewer_failure_code"] == exposed
+    # The refusal is an attempt, so a waiting Scan now is met by it (#2292).
+    assert json.loads(case.store.current[case_id])["reviewer_attempt_id"] is not None
     response = _CoverConsiderationResponse.model_validate(projected)
     assert response.reviewer_failure_code == exposed
     misshapen = json.loads(case.store.current[case_id])
@@ -3576,6 +3578,9 @@ def test_a_cover_its_runner_refuses_unsent_is_unavailable_and_not_asked(
         projected
     ).reviewer_failure_code == (exposed)
     assert asked == [False]
+    # The refusal is an attempt, so a waiting Scan now is met by it (#2292).
+    stored = json.loads(case.store.current["review_case_" + "q" * 64])
+    assert stored["reviewer_attempt_id"] is not None
     failures[0] = RuntimeError("reviewer fault")
     projected = service.ensure(
         "review_case_" + "r" * 64, case.report.to_json(), case.proposal

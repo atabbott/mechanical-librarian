@@ -410,8 +410,8 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 )
 
 
-# The fold collapses each run of whitespace to one space and trims the ends,
-# as a typed search is (#2238), then applies `search_fold`; both read the
+# The fold applies `search_fold`, then collapses each run of whitespace to one
+# space and trims the ends, as a typed search does (#2238); both read the
 # interpreter's Unicode database, so the facts are bound to the version they
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule

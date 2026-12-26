@@ -1812,6 +1812,7 @@ class CoverConsiderationService:
                     profile,
                     access_revision,
                     replay_reference,
+                    attempted=True,
                 )
             if not dispatched or observed:
                 # Two ends of the contained process, and this layer owns both.

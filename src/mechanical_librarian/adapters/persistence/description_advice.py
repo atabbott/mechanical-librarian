@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -1396,10 +1396,45 @@ def request_description_preparation(
     preserve_pending: bool = False,
 ) -> None:
     """Record intent and request only existing scans in the caller's transaction."""
-    from mechanical_librarian.adapters.persistence.review_scans import (
-        SQLiteReviewScanRepository,
+    _request_description_scans(
+        connection,
+        now,
+        _record_description_preparation(
+            connection,
+            now,
+            review_case_id=review_case_id,
+            retry=retry,
+            preserve_pending=preserve_pending,
+        ),
     )
 
+
+def retry_description_preparations(
+    connection: sqlite3.Connection, now: int, review_case_ids: Iterable[str]
+) -> None:
+    """Ask again the description of each case in the caller's transaction, and
+    each library's scan once, whatever the number of its cases."""
+    scans: set[_DescriptionScan] = set()
+    for review_case_id in review_case_ids:
+        scans |= _record_description_preparation(
+            connection, now, review_case_id=review_case_id, retry=True
+        )
+    _request_description_scans(connection, now, scans)
+
+
+# Connection, library name, library identity and producer fingerprint.
+type _DescriptionScan = tuple[str, str, str, str]
+
+
+def _record_description_preparation(
+    connection: sqlite3.Connection,
+    now: int,
+    *,
+    review_case_id: str | None,
+    retry: bool,
+    preserve_pending: bool = False,
+) -> set[_DescriptionScan]:
+    """Record that each case's description is wanted; the scans that write it."""
     # Only each library's latest scan row is asked again: an older row keeps
     # the producer it ran under, and asking under it while the latest runs
     # under another raises (#2080).
@@ -1423,7 +1458,7 @@ def request_description_preparation(
         "WHERE w.stage='projection' AND w.state='running' AND w.review_case_id=?",
         (review_case_id, review_case_id, review_case_id),
     ).fetchall()
-    scans = set()
+    scans: set[_DescriptionScan] = set()
     for case_id, target, library, library_id, producer in rows:
         connection.execute(
             "INSERT INTO description_preparation_pending VALUES(?,?,?) "
@@ -1436,6 +1471,16 @@ def request_description_preparation(
         )
         if library_id is not None and producer is not None:
             scans.add((target, library, library_id, producer))
+    return scans
+
+
+def _request_description_scans(
+    connection: sqlite3.Connection, now: int, scans: set[_DescriptionScan]
+) -> None:
+    from mechanical_librarian.adapters.persistence.review_scans import (
+        SQLiteReviewScanRepository,
+    )
+
     if connection.execute(
         "SELECT paused FROM review_preparation_owner_control WHERE singleton=1"
     ).fetchone() == (1,):
