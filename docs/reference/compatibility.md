@@ -167,7 +167,7 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `catalogue-v6` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
+| `catalogue-v7` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `kindle-inspection-v1` | The isolated AZW3 and MOBI header inspection protocol |

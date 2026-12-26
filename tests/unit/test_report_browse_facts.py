@@ -64,7 +64,11 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.name_variants import name_form_digest, needed_folds
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.search_fold import search_fold
-from tests.support.audiobook_reports import admitted_audiobook_report
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    asserted_asin_report,
+    numbered_audiobook_report,
+)
 from tests.support.provider_recovery_rail import provider_failure_report
 from tests.support.review_cases import _report
 from tests.unit.test_name_variants import GROUPED, NEVER_GROUPED, named_report
@@ -1247,6 +1251,7 @@ _DROP_BROWSE_FACTS_SQL = (
     "DROP TABLE metadata_report_browse_authors;"
     "DROP TABLE metadata_report_value_flags;"
     "DROP TABLE metadata_report_name_forms;"
+    "DROP TABLE metadata_report_media_health;"
     "DROP TABLE metadata_report_browse_facts;"
     "DROP TRIGGER proposal_sets_project_browse_facts;"
     "DROP TABLE proposal_set_browse_facts;"
@@ -1576,12 +1581,83 @@ def test_open_refuses_name_forms_that_disagree_with_reports(
     assert database.read_bytes() == before
 
 
+def test_an_audiobook_report_states_its_media_health_kinds_when_published(
+    tmp_path: Path,
+) -> None:
+    """Every kind the report supports, those a work's own page holds back
+    included, and nothing for an ebook or an audiobook with no problem (#1343)."""
+    numbered = numbered_audiobook_report(library="audio", item="item-1")
+    short = asserted_asin_report(
+        provider_duration="72000.000", local_asin="B0SYNE7P1K", item="item-2"
+    )
+    fine = admitted_audiobook_report(item="item-3", identity="c" * 64)
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        for report in (numbered, short, fine, _edge_report(1, "Ab")):
+            _publish(repository, report, propose=False)
+        rows = repository._connection.execute(
+            "SELECT report_id,kind FROM metadata_report_media_health"
+        ).fetchall()
+        # Reselecting a stored report compares its facts again.
+        repository.publish(numbered, lambda: True)
+    finally:
+        repository.close()
+    assert sorted(rows) == sorted(
+        (
+            *(
+                (numbered.report_id, kind)
+                for kind in (
+                    "container_unexpected",
+                    "track_sequence_disorder",
+                    "track_sequence_gap",
+                )
+            ),
+            (short.report_id, "runtime_short_of_provider"),
+        )
+    )
+    open_repository(tmp_path / "application.sqlite3", create=False).close()
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    (
+        "UPDATE metadata_report_media_health SET kind='codec_unexpected' "
+        "WHERE kind='container_unexpected'",
+        "DELETE FROM metadata_report_media_health WHERE kind='track_sequence_gap'",
+        "INSERT INTO metadata_report_media_health(report_id,kind) "
+        "SELECT report_id,'media_unreadable' FROM metadata_reports",
+    ),
+    ids=["changed", "missing", "invented"],
+)
+def test_open_refuses_media_health_that_disagrees_with_reports(
+    tmp_path: Path, corruption: str
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    report = numbered_audiobook_report(library="audio", item="item-1")
+    _publish(repository, report, propose=False)
+    repository.close()
+    connection = sqlite3.connect(database)
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE metadata_report_media_health SET kind='too_quiet'")
+    assert connection.execute(corruption).rowcount == 1
+    connection.commit()
+    connection.close()
+    before = database.read_bytes()
+    with pytest.raises(
+        MetadataReportError, match="database is unavailable or incompatible"
+    ):
+        open_repository(database, create=False)
+    assert database.read_bytes() == before
+
+
 def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
     """Register the derived-fact functions `_register_casefold` gives, but one."""
     for name, arity, call in (
         ("ml_casefold", 1, schema._review_casefold),
         ("ml_value_flags", 2, schema._review_value_flags),
         ("ml_pin_fingerprint", 2, schema._pin_fingerprint),
+        ("ml_media_health", 3, schema._review_media_health),
         ("ml_name_form_key", 1, schema._name_form_key),
         ("ml_name_form_digest", 1, schema._name_form_digest),
         ("ml_offer_rule", 5, schema._offer_rule),
@@ -1591,9 +1667,11 @@ def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "function", ["ml_name_form_key", "ml_name_form_digest"], ids=["key", "digest"]
+    "function",
+    ["ml_name_form_key", "ml_name_form_digest", "ml_media_health"],
+    ids=["key", "digest", "media-health"],
 )
-def test_connection_without_name_form_functions_writes_and_validates_nothing(
+def test_connection_without_a_fact_function_writes_and_validates_nothing(
     tmp_path: Path, function: str
 ) -> None:
     database = tmp_path / "application.sqlite3"

@@ -911,6 +911,42 @@ def test_an_audiobook_stopped_as_a_whole_names_no_track(status: str) -> None:
     assert summary["reason"] == preparation["reason"]
 
 
+@pytest.mark.parametrize(
+    ("status", "root", "reason", "recovery"),
+    (
+        pytest.param(
+            "multi_file_budget_exceeded",
+            "file_count",
+            "This audiobook has more than 512 audio files.",
+            "Split it into smaller works in Audiobookshelf, then scan this library "
+            "again.",
+            id="too-many-files",
+        ),
+        pytest.param(
+            "unsupported_media",
+            "encrypted",
+            "This EPUB is protected by DRM.",
+            "Replace it with a copy that has no DRM, then scan this library again.",
+            id="drm",
+        ),
+    ),
+)
+def test_a_recorded_cause_gives_its_own_reason_and_next_step(
+    status: str, root: str, reason: str, recovery: str
+) -> None:
+    """The status stays the wire's; only the two sentences are the cause's."""
+    item = _library_item(None, _terminal_document(status, root), ())
+
+    preparation = item["preparation"]
+    summary = item["summary"]
+    assert isinstance(preparation, dict)
+    assert isinstance(summary, dict)
+    assert (preparation["reason"], preparation["recovery"]) == (reason, recovery)
+    assert summary["reason"] == reason
+    assert (preparation["status"], preparation["provider"]) == (status, "provider")
+    assert preparation["media_health"] == []
+
+
 def test_a_terminal_without_a_recorded_track_reads_exactly_as_before() -> None:
     """A single-file item records no root, and its owner copy is unchanged."""
     item = _library_item(None, _terminal_document("unreadable_media", None), ())

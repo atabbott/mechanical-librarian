@@ -177,6 +177,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # Each manifest track states its declared disc, and its sequence is the
     # declared track number, not the play position (#1343; metadata-report-v95).
     58: ("d3342a22280c1167ae2caf17c60eddc5b675b455d75365d922ac8402b7f67477", 1343),
+    # Each audiobook report states the kinds of file problem it supports, and a
+    # failed preparation names an audiobook of too many files or an EPUB under
+    # DRM (#1343).
+    59: ("3b0f1216ba38788fb2033591ecbd1b9506e52a1ced90bf92c450e62bb144f192", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

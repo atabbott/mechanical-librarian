@@ -8,6 +8,8 @@ provider, because the derivation does neither.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -23,6 +25,7 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthKind,
     AudioHealthObservation,
     derive_audio_health,
+    document_audio_health,
     hours_minutes,
     media_unreadable_observation,
 )
@@ -40,10 +43,13 @@ from mechanical_librarian.domain.metadata_report import (
     MAX_PROVIDER_CHAPTER_DURATIONS,
     AudioFacts,
     ClaimKind,
+    ClaimScope,
+    FieldState,
     FileFacts,
     LocalClaim,
     MetadataReport,
     ProviderChapterStructure,
+    ProviderClaim,
     ProviderEvidenceKind,
     ProviderObservation,
     ProviderQueryKind,
@@ -53,12 +59,33 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
 )
 from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
     asserted_asin_report,
     audio_local_claims,
     audio_target_fields,
     audiobook_candidate,
+    chapter_runtime_report,
+    corroborated_audiobook_report,
+    manual_audiobook_observation,
+    numbered_audiobook_report,
     qualified_audiobook,
+    recorded_dispatch,
+    recording_lookup_hint_report,
+    recording_lookup_report,
+    synthetic_audiobook_bibliographic_report,
+    synthetic_audiobook_isbn_reason_report,
+    synthetic_audiobook_original_date_report,
 )
+from tests.support.audiobook_synopsis import (
+    recording_synopsis_report,
+    synopsis_report,
+)
+from tests.support.band_admission import band_report
+from tests.support.correctness_stores import audiobook_tags_report
+from tests.support.duplicate_library import Copy
+from tests.support.genre_reports import audiobook_genre_report
+from tests.support.hardcover_work_route import hardcover_work_report
+from tests.support.same_name_series import same_name_series_report
 
 # The running time `audio_local_claims` states, rounded as the corroboration
 # rules round it, and the running time a candidate has to state for the local
@@ -902,3 +929,193 @@ def test_the_rules_use_one_apostrophe() -> None:
     assert AUDIO_HEALTH_BOUNDS[AudioHealthKind.CODEC_UNEXPECTED].startswith(
         "Each file’s audio stream is "
     )
+
+
+def _read_document(report: MetadataReport) -> tuple[AudioHealthObservation, ...]:
+    document = json.loads(report.to_json())
+    return document_audio_health(
+        None if document["audio"] is None else json.dumps(document["audio"]),
+        json.dumps(document["local"]["claims"]),
+        json.dumps(document["providers"]),
+    )
+
+
+def _two_running_times() -> MetadataReport:
+    """An edition stating two running times states none that can be compared."""
+    claims = audio_local_claims()
+    candidate = audiobook_candidate(claims, duration=_LONG_PROVIDER_SECONDS)
+    second = ProviderClaim.create(
+        provider="catalogue",
+        candidate=candidate.identity,
+        kind=ClaimKind.DURATION,
+        value="73000.000",
+        state=FieldState.VALID,
+        scope=ClaimScope.EDITION,
+        applicability="not_applicable",
+        raw_order=max(claim.raw_order for claim in candidate.claims) + 1,
+    )
+    lane = manual_audiobook_observation(
+        "catalogue",
+        "audible_catalog",
+        replace(candidate, claims=(*candidate.claims, second)),
+    )
+    report = _report(
+        claims, audio=_single_track(), providers=(recorded_dispatch(lane),)
+    )
+    (retained,) = report.providers[0].candidates
+    assert [claim.kind for claim in retained.claims].count(ClaimKind.DURATION) == 2
+    return report
+
+
+def _cover_only_lane() -> MetadataReport:
+    """A cover-only authority's running time accuses nothing (#1779)."""
+    claims = audio_local_claims()
+    lane = manual_audiobook_observation(
+        "store",
+        "itunes_search",
+        audiobook_candidate(claims, duration=_LONG_PROVIDER_SECONDS, provider="store"),
+    )
+    return _report(claims, audio=_single_track(), providers=(recorded_dispatch(lane),))
+
+
+def _persisted_short() -> MetadataReport:
+    claims = audio_local_claims()
+    return _report(
+        claims,
+        audio=replace(
+            _single_track(),
+            observations=(
+                AudioObservation(
+                    AudioObservationKind.RUNTIME_SHORT_OF_PROVIDER,
+                    candidate="audible-product-B0DEMOTED1",
+                ),
+            ),
+        ),
+        providers=(_demoted_search_lane(claims, retain_runtime=False),),
+    )
+
+
+_DIVERGED = (
+    AudioChapter(1, 0, 100_000, "One"),
+    AudioChapter(2, 100_000, 300_000, "Two"),
+)
+_SHORT = {AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER}
+_MISMATCH = {AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH}
+
+
+@pytest.mark.parametrize(
+    ("build", "kinds"),
+    (
+        pytest.param(admitted_audiobook_report, set(), id="admitted"),
+        pytest.param(
+            lambda: admitted_audiobook_report(chapters=_DIVERGED),
+            _MISMATCH,
+            id="admitted-diverged",
+        ),
+        pytest.param(corroborated_audiobook_report, set(), id="corroborated"),
+        pytest.param(
+            lambda: asserted_asin_report(
+                provider_duration=_LONG_PROVIDER_SECONDS, local_asin=_LOCAL_ASIN
+            ),
+            _SHORT,
+            id="asserted-asin",
+        ),
+        pytest.param(chapter_runtime_report, None, id="chapter-runtime"),
+        pytest.param(recording_lookup_report, None, id="recording-lookup"),
+        pytest.param(recording_lookup_hint_report, None, id="recording-hints"),
+        pytest.param(
+            synthetic_audiobook_bibliographic_report, None, id="bibliographic"
+        ),
+        pytest.param(
+            lambda: synthetic_audiobook_isbn_reason_report("conflict"),
+            None,
+            id="product-lookup",
+        ),
+        pytest.param(
+            synthetic_audiobook_original_date_report, None, id="original-date"
+        ),
+        pytest.param(
+            lambda: numbered_audiobook_report(library="audio", item="item-1"),
+            {
+                AudioHealthKind.CONTAINER_UNEXPECTED,
+                AudioHealthKind.TRACK_SEQUENCE_GAP,
+                AudioHealthKind.TRACK_SEQUENCE_DISORDER,
+            },
+            id="numbered",
+        ),
+        pytest.param(
+            Copy("copy", audio=True, format="m4b", duration="3600").report,
+            set(),
+            id="no-provider",
+        ),
+        pytest.param(band_report, None, id="band"),
+        pytest.param(
+            lambda: same_name_series_report("audiobook"), None, id="same-name-series"
+        ),
+        pytest.param(hardcover_work_report, None, id="hardcover-work"),
+        pytest.param(
+            lambda: audiobook_genre_report(None, ("Fantasy",)), None, id="genres"
+        ),
+        pytest.param(synopsis_report, None, id="synopsis"),
+        pytest.param(recording_synopsis_report, None, id="recording-synopsis"),
+        pytest.param(audiobook_tags_report, None, id="tags"),
+        pytest.param(_two_running_times, set(), id="two-running-times"),
+        pytest.param(_cover_only_lane, set(), id="cover-only"),
+        pytest.param(
+            lambda: _corroborated_report(chapters=_DIVERGED, chapters_truncated=True),
+            set(),
+            id="truncated-chapters",
+        ),
+        pytest.param(
+            lambda: _corroborated_report(
+                chapters=_DIVERGED,
+                provider_chapters=ProviderChapterStructure(
+                    MAX_PROVIDER_CHAPTER_DURATIONS + 1,
+                    58_200,
+                    (10,) * MAX_PROVIDER_CHAPTER_DURATIONS,
+                    True,
+                ),
+            ),
+            set(),
+            id="truncated-edition-chapters",
+        ),
+        pytest.param(_persisted_short, _SHORT, id="persisted-short"),
+    ),
+)
+def test_a_reports_document_states_what_the_report_does(
+    build: Callable[[], MetadataReport], kinds: set[AudioHealthKind] | None
+) -> None:
+    """File health reads the document, a work's page the report (#1343).
+
+    ``kinds`` is what the shape is here for; None where the builder is only
+    one more real report the two readers have to agree about.
+    """
+    report = build()
+    derived = derive_audio_health(report)
+
+    assert report.audio is not None
+    assert _read_document(report) == derived
+    if kinds is not None:
+        assert {value.kind for value in derived} == kinds
+
+
+@pytest.mark.parametrize(
+    ("audio", "claims", "providers"),
+    (
+        pytest.param("{}", "[]", "[]", id="audio-without-its-members"),
+        pytest.param(None, "[]", "[]", id="no-audio"),
+        pytest.param("audio", '[{"kind":"duration"}]', "[]", id="partial-claim"),
+        pytest.param("audio", "[]", '[{"authority":null}]', id="partial-provider"),
+        pytest.param("audio", "[]", "{", id="not-json"),
+    ),
+)
+def test_a_document_part_that_does_not_read_is_refused(
+    audio: str | None, claims: str, providers: str
+) -> None:
+    if audio is None:
+        assert document_audio_health(audio, claims, providers) == ()
+        return
+    if audio == "audio":
+        audio = json.dumps(json.loads(admitted_audiobook_report().to_json())["audio"])
+    with pytest.raises(AudioHealthError):
+        document_audio_health(audio, claims, providers)

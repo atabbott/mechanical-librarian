@@ -1773,21 +1773,29 @@ def _audio_entry(files: list[object]) -> CatalogueEntry:
 
 
 @pytest.mark.parametrize(
-    ("count", "classification", "eligible"),
+    ("count", "classification", "eligible", "excluded"),
     (
-        pytest.param(MAX_AUDIO_TRACKS, "singular-supported", True, id="widest-set"),
-        pytest.param(MAX_AUDIO_TRACKS + 1, "needs-attention", False, id="one-too-wide"),
+        pytest.param(
+            MAX_AUDIO_TRACKS, "singular-supported", True, None, id="widest-set"
+        ),
+        pytest.param(
+            MAX_AUDIO_TRACKS + 1,
+            "needs-attention",
+            False,
+            "too_many_audio_files",
+            id="one-too-wide",
+        ),
     ),
 )
 def test_a_set_wider_than_composition_admits_is_attended_to_not_hidden(
-    count: int, classification: str, eligible: bool
+    count: int, classification: str, eligible: bool, excluded: str | None
 ) -> None:
     """An item this build cannot compose is a state the owner can act on.
 
     Classified `none` it left the library entirely, so the only way to learn
     the item existed was a scan racing the item reader's typed terminal. It
-    still carries no `file_identity`: nothing prepares it, and attention is
-    the whole outcome.
+    still carries no `file_identity`: discovery records it as a work that
+    could not finish, for the reason stated here (#2430).
     """
     entry = _audio_entry(
         [_audio_record(f"part-{index}.m4b") for index in range(1, count + 1)]
@@ -1795,6 +1803,31 @@ def test_a_set_wider_than_composition_admits_is_attended_to_not_hidden(
 
     assert (entry.classification, entry.eligible) == (classification, eligible)
     assert (entry.file_identity is None) is not eligible
+    assert entry.excluded == excluded
+
+
+@pytest.mark.parametrize(
+    ("count", "stated"),
+    (
+        # Counted over every included file, not the 513 the width scan reads.
+        pytest.param(MAX_AUDIO_TRACKS + 40, True, id="past-the-width-scan"),
+        pytest.param(MAX_AUDIO_FILE_RECORDS + 1, False, id="past-the-record-bound"),
+    ),
+)
+def test_a_set_too_wide_to_prepare_still_states_its_format_and_size(
+    count: int, stated: bool
+) -> None:
+    """The Duplicates view compares it by both (#1342)."""
+    dropped = {**_audio_record("extra.m4b"), "exclude": True}
+    records = [_audio_record(f"part-{index}.m4b") for index in range(1, count + 1)]
+    if stated:
+        records.insert(0, dropped)
+    entry = _audio_entry(records)
+
+    assert (entry.format, entry.size) == (
+        ("m4b", 7 * count) if stated else (None, None)
+    )
+    assert entry.excluded == "too_many_audio_files"
 
 
 def test_the_excluded_records_are_dropped_before_the_set_is_counted() -> None:
@@ -1860,21 +1893,6 @@ def test_a_mounted_single_file_audiobook_is_singular_supported() -> None:
         pytest.param(None, [_audio_record()], id="unmounted"),
         pytest.param(
             MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            [_audio_record("part-1.m4b"), _audio_record("book.wav", ".wav")],
-            id="one-unsupported-track",
-        ),
-        pytest.param(
-            MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            [_audio_record("book.wav", ".wav")],
-            id="unsupported-format",
-        ),
-        pytest.param(
-            MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            [_audio_record("part-1.m4b"), "not-a-record"],
-            id="not-a-record",
-        ),
-        pytest.param(
-            MediaMountConfiguration("audiobooks", "/media", "/library", True),
             [],
             id="no-audio-file",
         ),
@@ -1885,7 +1903,7 @@ def test_a_mounted_single_file_audiobook_is_singular_supported() -> None:
         ),
     ),
 )
-def test_audiobook_shapes_outside_the_slice_stay_uneligible_without_attention(
+def test_an_item_with_no_mounted_audio_file_needs_no_attention(
     mount: MediaMountConfiguration | None, files: object
 ) -> None:
     entry = catalogue_entry(
@@ -1901,9 +1919,177 @@ def test_audiobook_shapes_outside_the_slice_stay_uneligible_without_attention(
         False,
         False,
     )
+    assert entry.excluded is None
 
 
 _AUDIO_MOUNT = MediaMountConfiguration("audiobooks", "/media", "/library", True)
+
+
+def _wide(title: str = "Recorded title") -> dict[str, object]:
+    records = [_audio_record(f"{index}.m4b") for index in range(MAX_AUDIO_TRACKS + 1)]
+    return _titled(_audio_item(records), title)
+
+
+def _titled(detail: dict[str, object], title: str) -> dict[str, object]:
+    media = cast("dict[str, object]", detail["media"])
+    return {
+        **detail,
+        "media": {**media, "metadata": {"title": title, "authors": [{"name": "Ada"}]}},
+    }
+
+
+def _ebook(extension: str, relative: str = "books/title") -> dict[str, object]:
+    return {
+        **_item(),
+        "media": {
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
+            "ebookFile": {
+                "ebookFormat": extension,
+                "ino": "inode",
+                "metadata": {"relPath": f"{relative}.{extension}", "size": 7},
+            },
+        },
+    }
+
+
+def _several_ebooks() -> dict[str, object]:
+    return {
+        **_item(),
+        "media": {
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
+            "ebookFiles": [{}],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("detail", "excluded", "media_format", "digest"),
+    (
+        pytest.param(
+            _item(),
+            None,
+            "epub",
+            "0858270f838bc1d9b966c92b43514293ff531a310ccd41cac9f26537c67253d2",
+            id="prepared",
+        ),
+        pytest.param(
+            _wide(),
+            "too_many_audio_files",
+            "m4b",
+            "bc742cdfe5333137ce2b75c3efce31f774196d24598eb006caf6d15cc323b73c",
+            id="over-512",
+        ),
+        pytest.param(
+            _ebook("pdf"),
+            "format_not_prepared",
+            "pdf",
+            "f7a6379f21dbd656941364988af0548117eca409efd98364095d77304f751484",
+            id="pdf",
+        ),
+        pytest.param(
+            _audio_item([_audio_record("1.m4b"), _audio_record("2.wav", ".wav")]),
+            "format_not_prepared",
+            "wav",
+            "bdca62f895c7ddeab0cc01295e61d39e11698f9110d64c03bfe265cad149492c",
+            id="one-unsupported-track",
+        ),
+        pytest.param(
+            _ebook("epub", "../outside"),
+            "files_not_located",
+            None,
+            "f7a6379f21dbd656941364988af0548117eca409efd98364095d77304f751484",
+            id="ebook-not-located",
+        ),
+        pytest.param(
+            _audio_item([_audio_record("1.m4b"), "not-a-record"]),
+            "files_not_located",
+            None,
+            "bdca62f895c7ddeab0cc01295e61d39e11698f9110d64c03bfe265cad149492c",
+            id="track-not-located",
+        ),
+        pytest.param(
+            _audio_item([_audio_record("1.m4b"), _audio_record("1.m4b")]),
+            "files_not_located",
+            None,
+            "bdca62f895c7ddeab0cc01295e61d39e11698f9110d64c03bfe265cad149492c",
+            id="repeated-track",
+        ),
+        pytest.param(
+            _several_ebooks(),
+            "ebook_shape_not_prepared",
+            None,
+            "f7a6379f21dbd656941364988af0548117eca409efd98364095d77304f751484",
+            id="several-ebooks",
+        ),
+        pytest.param(
+            _titled(_item(), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title",
+        ),
+        pytest.param(
+            _wide(" Padded "),
+            "title_unreadable",
+            None,
+            "eec84b8cfb3c39d8199bab5629d0a2e8a5de71dbcca506850577bd82a63407ac",
+            id="title-over-too-many",
+        ),
+        pytest.param(
+            _titled(_ebook("pdf"), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title-over-format",
+        ),
+        pytest.param(
+            _titled(_ebook("epub", "../outside"), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title-over-location",
+        ),
+        pytest.param(
+            _titled(_several_ebooks(), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title-over-shape",
+        ),
+    ),
+)
+def test_an_item_not_prepared_states_its_one_reason_and_keeps_its_fingerprint(
+    detail: dict[str, object],
+    excluded: str | None,
+    media_format: str | None,
+    digest: str,
+) -> None:
+    """The reason is new; the source fingerprint is the one main gave (#1343)."""
+    entry = catalogue_entry(
+        "primary",
+        _library("audio"),
+        _AUDIO_MOUNT,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+
+    assert (entry.excluded, entry.format) == (excluded, media_format)
+    assert (entry.classification == "needs-attention") is (excluded is not None)
+    assert entry.unread is None
+    assert entry.source_fingerprint == digest
+
+
+def test_an_item_the_service_could_not_give_has_no_other_reason() -> None:
+    """Missing outranks a title and a shape that are also unusable (#2013)."""
+    with pytest.raises(CatalogueError) as raised:
+        catalogue_entry(
+            "primary",
+            _library("audio"),
+            _AUDIO_MOUNT,
+            {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+            {**_wide(" Padded "), "isMissing": True},
+        )
+    assert getattr(raised.value, "code", None) == "no_media"
 
 
 def _recorded_audio_item(revision: int, updated_at: int) -> dict[str, object]:

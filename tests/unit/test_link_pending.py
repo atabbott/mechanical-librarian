@@ -133,15 +133,17 @@ def _pending(store: OwnerStore) -> object:
     return pending
 
 
-def _preparation(store: OwnerStore, state: str, code: str | None) -> None:
+def _preparation(
+    store: OwnerStore, state: str, code: str | None, root: str | None = None
+) -> None:
     connection = _unchecked(store)
     connection.execute(
         "INSERT OR REPLACE INTO review_preparation_work(work_id,scan_id,ordinal,"
         "connection_name,library_name,library_id,item_id,file_identity,"
         "source_revision,source_fingerprint,producer_fingerprint,"
         "catalogue_generation,catalogue_fingerprint,stage,state,failure_code,"
-        "updated_at) VALUES(?,'scan',0,?,?,'library-1',?,?,0,?,?,1,?,'complete',"
-        "?,?,2000)",
+        "failure_root,updated_at) VALUES(?,'scan',0,?,?,'library-1',?,?,0,?,?,1,?,"
+        "'complete',?,?,?,2000)",
         (
             preparation_work_id(ITEM.connection_name, ITEM.library_name, ITEM.item_id),
             ITEM.connection_name,
@@ -153,6 +155,7 @@ def _preparation(store: OwnerStore, state: str, code: str | None) -> None:
             "e" * 64,
             state,
             code,
+            root,
         ),
     )
     connection.close()
@@ -248,6 +251,19 @@ def test_a_preparation_that_could_not_finish_is_said_until_the_next(
     again = _pending(store)
     assert isinstance(again, dict)
     assert again["recovery"] is None
+
+
+def test_a_named_cause_gives_the_next_step_its_library_row_gives(
+    tmp_path: Path,
+) -> None:
+    store = OwnerStore(tmp_path, UNLINKED)
+    _write(store, LINKED)
+    _preparation(store, "failed", "unsupported_media", "encrypted")
+    pending = _pending(store)
+    assert isinstance(pending, dict)
+    assert pending["recovery"] == (
+        "Replace it with a copy that has no DRM, then scan this library again."
+    )
 
 
 def test_a_failed_preparation_alone_leaves_nothing_pending(tmp_path: Path) -> None:

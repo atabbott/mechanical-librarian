@@ -8,7 +8,7 @@ import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from itertools import pairwise
-from typing import Any, TypeGuard, cast
+from typing import Any, NamedTuple, TypeGuard, cast
 from urllib.parse import quote
 
 import httpx
@@ -379,7 +379,12 @@ def _entry(
     # corroborating evidence (#1319), so its revision is fingerprinted beside
     # the tracks': an edited EPUB changes that evidence.
     companion: object = None
+    classification = "needs-attention"
+    file_identity: str | None = None
+    service_path: str | None = None
+    format_value: str | None = None
     size: int | None = None
+    excluded: str | None = None
     if has_audio and has_ebook:
         companion = _companion_fingerprint(ebook, plural, mount, detail)
     if has_audio or not has_ebook:
@@ -389,7 +394,7 @@ def _entry(
         # already holds. An unmounted audiobook library keeps exactly the
         # disposition it had before F43: nothing to prepare, and nothing to
         # attend to.
-        audio_mount = mount
+        #
         # Each audio file carries its own revision exactly as an EPUB does, and
         # those are the signals that move when the media changes.  Without them
         # the fingerprint falls back to the item timestamp, which Audiobookshelf
@@ -397,41 +402,12 @@ def _entry(
         # re-prepare it, re-hashing multiple gigabytes for files nobody wrote.
         audio_revisions = _audio_set_metadata(audio_records)
         audio_parts = _audio_set_part_numbers(audio_records)
-        audio_locations = (
-            ()
-            if audio_mount is None or audio_records is None
-            else _audio_set_locations(audio_records, audio_mount, detail)
-        )
-        if (
-            audio_mount is not None
-            and audio_records is not None
-            and len(audio_records) > MAX_AUDIO_TRACKS
-        ):
-            # A mounted item this build cannot compose is a state the owner
-            # can act on -- by splitting the item on the service -- so it is
-            # attended to rather than made invisible. It stays unprepared:
-            # there is no `file_identity` a report could be bound to.
-            classification = "needs-attention"
-            file_identity = service_path = None
-            # Its format and size are still facts the Duplicates view
-            # compares (#1342); neither is preparation input.
-            format_value = audio_locations[0].format if audio_locations else None
-            size = sum(value.size for value in audio_locations)
-        elif not audio_locations or audio_mount is None:
+        if mount is None or not audio_records:
             classification = "none"
-            file_identity = service_path = format_value = mount_name = None
         else:
-            # One item is one preparable unit whether it holds one file or
-            # three hundred, so the classification is unchanged and the
-            # identity is the ordered set's.
-            classification = "singular-supported"
-            file_identity = audio_set_identity(
-                tuple(value.identity for value in audio_locations)
+            excluded, file_identity, service_path, format_value, size = _audio_set(
+                media["audioFiles"], audio_records, mount, detail
             )
-            service_path = audio_locations[0].relative_path
-            format_value = audio_locations[0].format
-            mount_name = audio_mount.name
-            size = sum(value.size for value in audio_locations)
     elif type(ebook) is dict and plural is None:
         audio_revisions = (ebook.get("metadata"),)
         try:
@@ -441,42 +417,32 @@ def _entry(
                 item=detail,
             )
         except ValueError:
-            classification = "needs-attention"
-            file_identity = service_path = format_value = mount_name = None
+            excluded = "files_not_located"
         else:
+            # A PDF or another ebook format is not prepared, but the Duplicates
+            # view still compares it by its format and size (#1342).
+            format_value = location.format
+            size = location.size
             # An EPUB, AZW3 or MOBI is prepared; an AZW3 or MOBI from its
             # own header (#751).
             if location.format not in PREPARED_EBOOK_FORMATS:
-                classification = "needs-attention"
-                file_identity = service_path = None
-                # A PDF or another ebook format is not prepared, but the
-                # Duplicates view still compares it by its format and size
-                # (#1342).
-                format_value = location.format
-                size = location.size
+                excluded = "format_not_prepared"
             else:
-                classification = "singular-supported"
                 file_identity = location.identity
                 service_path = location.relative_path
-                format_value = location.format
-                mount_name = None if mount is None else mount.name
-                size = location.size
     else:
-        classification = "needs-attention"
-        file_identity = service_path = format_value = mount_name = None
+        excluded = "ebook_shape_not_prepared"
         audio_revisions = (None,)
+    if file_identity is not None:
+        classification = "singular-supported"
     if invalid_title:
         # This is deliberately an item disposition, never a target-health
         # condition.  Dropping the usable location prevents report preparation
         # from rereading the untrimmed title through its stricter item boundary.
         classification = "needs-attention"
+        excluded = "title_unreadable"
         file_identity = service_path = format_value = None
         size = None
-    if classification != "singular-supported":
-        # The library's mount and the item's own folder hold for any listed
-        # item, so the Duplicates view can compare a copy that is not
-        # prepared (#1342). Preparation still takes only an eligible entry.
-        mount_name = None if mount is None else mount.name
     added_at = detail.get("addedAt")
     source_fingerprint = _source_fingerprint(
         item_id,
@@ -503,13 +469,72 @@ def _entry(
         file_identity,
         service_path,
         format_value,
-        mount_name,
+        # The library's mount and the item's own folder hold for any listed
+        # item, so the Duplicates view can compare a copy that is not
+        # prepared (#1342). Preparation still takes only an eligible entry.
+        None if mount is None else mount.name,
         source_fingerprint,
         _item_path(detail, mount),
         size=size,
         # Read only to say which copy the service added first (#1342); a
         # value of another shape is not stated.
         added_at=added_at if type(added_at) is int and added_at >= 0 else None,
+        excluded=excluded,
+    )
+
+
+class _AudioSet(NamedTuple):
+    """What one mounted item's audio set gives its entry.
+
+    It has either a reason it is not prepared or the identity preparation
+    binds to, never both.
+    """
+
+    excluded: str | None
+    file_identity: str | None = None
+    service_path: str | None = None
+    format: str | None = None
+    size: int | None = None
+
+
+def _audio_set(
+    stated: list[Any],
+    records: tuple[Any, ...],
+    mount: MediaMountConfiguration,
+    detail: dict[str, Any],
+) -> _AudioSet:
+    """Admit one item's whole ordered audio set, or say why it is not prepared.
+
+    One item is one preparable unit whether it holds one file or three
+    hundred, so the identity is the ordered set's.
+    """
+    if len(records) > MAX_AUDIO_TRACKS:
+        # The owner can act on an item too wide to compose, by splitting it on
+        # the service. Its format and size are still facts the Duplicates view
+        # compares (#1342), read over every file the service plays: `records`
+        # stops one past the bound.
+        played = (
+            tuple(value for value in stated if not _excluded_file(value))
+            if len(stated) <= MAX_AUDIO_FILE_RECORDS
+            else ()
+        )
+        located = _audio_set_locations(played, mount, detail)
+        if isinstance(located, _AudioSet) or not located:
+            return _AudioSet("too_many_audio_files")
+        return _AudioSet(
+            "too_many_audio_files",
+            format=located[0].format,
+            size=sum(value.size for value in located),
+        )
+    located = _audio_set_locations(records, mount, detail)
+    if isinstance(located, _AudioSet):
+        return located
+    return _AudioSet(
+        None,
+        audio_set_identity(tuple(value.identity for value in located)),
+        located[0].relative_path,
+        located[0].format,
+        sum(value.size for value in located),
     )
 
 
@@ -764,6 +789,10 @@ def _companion_fingerprint(
     }
 
 
+def _excluded_file(record: object) -> bool:
+    return type(record) is dict and record.get("exclude") is True
+
+
 def included_audio_records(value: object) -> tuple[Any, ...] | None:
     """Return the audio records the service itself plays, or none at all.
 
@@ -785,7 +814,7 @@ def included_audio_records(value: object) -> tuple[Any, ...] | None:
         return tuple(value[: MAX_AUDIO_TRACKS + 1])
     records: list[Any] = []
     for record in value:
-        if type(record) is dict and record.get("exclude") is True:
+        if _excluded_file(record):
             continue
         records.append(record)
         if len(records) > MAX_AUDIO_TRACKS:
@@ -913,20 +942,17 @@ def _file_revision(record: object) -> dict[str, object]:
 
 def _audio_set_locations(
     records: tuple[Any, ...], mount: MediaMountConfiguration, detail: dict[str, Any]
-) -> tuple[EbookLocation, ...]:
-    """Admit one item's whole ordered audio set, or nothing at all.
+) -> tuple[EbookLocation, ...] | _AudioSet:
+    """Locate every record of one item's ordered audio set, or say why not.
 
     The location grammar itself is format-neutral -- it agrees a service
     path, a format token, and an identity -- so the audio branch reuses it
     rather than restating it, and narrows only which formats it will accept.
     A set with one unusable member is admitted as nothing rather than as a
     shorter set: a report bound to a subset of the recording is bound to a
-    recording the owner does not have.  The records are the ones the service
-    plays; a set wider than composition admits is refused here and attended
-    to by the caller rather than passed on as an admitted item.
+    recording the owner does not have. The first unusable file decides the
+    reason.
     """
-    if not 1 <= len(records) <= MAX_AUDIO_TRACKS:
-        return ()
     locations: list[EbookLocation] = []
     for record in records:
         try:
@@ -934,13 +960,12 @@ def _audio_set_locations(
                 record, service_path=mount.service_path, item=detail
             )
         except ValueError:
-            return ()
+            return _AudioSet("files_not_located")
         if location.format not in AUDIO_FILE_FORMATS:
-            return ()
+            return _AudioSet("format_not_prepared", format=location.format)
         locations.append(location)
-    identities = {value.identity for value in locations}
-    if len(identities) != len(locations):
-        return ()
+    if len({value.identity for value in locations}) != len(locations):
+        return _AudioSet("files_not_located")
     return tuple(locations)
 
 

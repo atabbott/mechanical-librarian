@@ -20,7 +20,9 @@ Three rules hold the separation, and they are why this module exists beside
   track ordinal -- so an owner can check the statement against the report.
 
 ``derive_audio_health`` is pure over a published report: it reads what the
-report already retains and computes nothing new about the bytes.  A provider's
+report already retains and computes nothing new about the bytes.
+``document_audio_health`` states the same from three parts of the report's
+document, for a reader that cannot afford the whole report (#1343).  A provider's
 running time survives into the report only for the lanes that keep an
 edition-scope ``DURATION`` claim, so the truncation class is stated for those
 lanes and silent for the rest rather than guessed at.
@@ -28,9 +30,10 @@ lanes and silent for the rest rather than guessed at.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 from mechanical_librarian.domain.audio_inspection import (
     ADMITTED_AUDIO_CODECS,
@@ -41,11 +44,11 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     RUNTIME_BAND_TIGHT_SECONDS,
     CorroborationOutcome,
-    candidate_runtime_seconds,
     chapter_vector_agreement,
     first_divergent_chapter,
     local_chapter_durations_seconds,
     local_claim_runtime_seconds,
+    provider_claim_runtime_seconds,
 )
 from mechanical_librarian.domain.evidence_bounds import (
     MAX_SHORT_TEXT_LENGTH,
@@ -53,13 +56,20 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_text,
 )
 from mechanical_librarian.domain.metadata_report import (
+    COVER_ONLY_AUDIOBOOK_AUTHORITIES,
     AudioFacts,
     ClaimKind,
     FieldState,
     LocalClaim,
     MetadataReport,
-    ProviderCandidate,
+    ProviderChapterStructure,
+    ProviderClaim,
+    ProviderEvidence,
     ProviderEvidenceKind,
+    _audio_facts_from_data,
+    _local_claim_from_data,
+    _provider_claim_from_data,
+    _provider_evidence_from_data,
     field_evidence_providers,
 )
 
@@ -273,6 +283,42 @@ def media_unreadable_observation(track: int | None) -> AudioHealthObservation:
     )
 
 
+@dataclass(frozen=True)
+class _Edition:
+    """What one retained candidate states about the recording's length."""
+
+    identity: str
+    runtime_seconds: int | None
+    chapters: tuple[ProviderChapterStructure, ...]
+
+    @classmethod
+    def read(
+        cls,
+        identity: str,
+        claims: tuple[ProviderClaim, ...],
+        evidence: tuple[ProviderEvidence, ...],
+    ) -> _Edition:
+        return cls(
+            identity,
+            provider_claim_runtime_seconds(claims),
+            tuple(
+                value.chapters
+                for value in evidence
+                if value.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE
+                and value.chapters is not None
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class _HealthEvidence:
+    """Everything the derivation reads of a report, and nothing else of it."""
+
+    audio: AudioFacts
+    local_claims: tuple[LocalClaim, ...]
+    editions: tuple[_Edition, ...]
+
+
 def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation, ...]:
     """Read one published report into the media-health statements it supports.
 
@@ -283,13 +329,77 @@ def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation,
     """
     if type(report) is not MetadataReport:
         raise AudioHealthError("audio health input is invalid")
-    audio = report.audio
+    if report.audio is None:
+        return ()
+    return _observations(
+        _HealthEvidence(
+            report.audio,
+            report.local_claims,
+            tuple(
+                _Edition.read(value.identity, value.claims, value.evidence)
+                for observation in field_evidence_providers(report)
+                for value in observation.candidates
+            ),
+        )
+    )
+
+
+def document_audio_health(
+    audio: str | None, local_claims: str, providers: str
+) -> tuple[AudioHealthObservation, ...]:
+    """What ``derive_audio_health`` states, from a report document's own JSON.
+
+    Takes the document's ``$.audio``, ``$.local.claims`` and ``$.providers``,
+    and builds only what the derivation reads, so it costs a small part of
+    parsing the report. The document was validated whole when it was
+    published; a part that no longer reads raises rather than states nothing.
+    """
     if audio is None:
         return ()
+    try:
+        facts = _audio_facts_from_data(json.loads(audio))
+        if facts is None:
+            return ()
+        candidates: list[dict[str, Any]] = [
+            candidate
+            for observation in json.loads(providers)
+            if observation["authority"] not in COVER_ONLY_AUDIOBOOK_AUTHORITIES
+            for candidate in observation["candidates"]
+        ]
+        evidence = _HealthEvidence(
+            facts,
+            tuple(
+                _local_claim_from_data(claim)
+                for claim in json.loads(local_claims)
+                if claim["kind"] == ClaimKind.DURATION.value
+            ),
+            tuple(
+                _Edition.read(
+                    candidate["identity"],
+                    tuple(
+                        _provider_claim_from_data(claim)
+                        for claim in candidate["claims"]
+                        if claim["kind"] == ClaimKind.DURATION.value
+                    ),
+                    tuple(
+                        _provider_evidence_from_data(value)
+                        for value in candidate["evidence"]
+                        if value["kind"] == ProviderEvidenceKind.CHAPTER_STRUCTURE.value
+                    ),
+                )
+                for candidate in candidates
+            ),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise AudioHealthError("audio health input is invalid") from error
+    return _observations(evidence)
+
+
+def _observations(evidence: _HealthEvidence) -> tuple[AudioHealthObservation, ...]:
     observations = [
-        *_runtime_observations(report, audio),
-        *_chapter_observations(report, audio),
-        *_set_observations(audio),
+        *_runtime_observations(evidence),
+        *_chapter_observations(evidence),
+        *_set_observations(evidence.audio),
     ]
     return tuple(
         sorted(
@@ -299,9 +409,7 @@ def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation,
     )
 
 
-def _runtime_observations(
-    report: MetadataReport, audio: AudioFacts
-) -> list[AudioHealthObservation]:
+def _runtime_observations(evidence: _HealthEvidence) -> list[AudioHealthObservation]:
     """State every edition whose running time this recording is short of, once.
 
     Two lanes reach the same statement and the precedence between them is
@@ -329,11 +437,11 @@ def _runtime_observations(
     told twice that this recording is short of one edition learns nothing the
     second time and has no way to tell the repetition from two real findings.
     """
-    local = local_claim_runtime_seconds(report.local_claims)
+    local = local_claim_runtime_seconds(evidence.local_claims)
     references = tuple(
         sorted(
             claim.reference
-            for claim in report.local_claims
+            for claim in evidence.local_claims
             if _stated_local_runtime(claim)
         )
     )
@@ -343,8 +451,8 @@ def _runtime_observations(
     compared: set[str] = set()
     derived: set[str] = set()
     if local is not None and references:
-        for candidate in _retained_candidates(report):
-            provider = candidate_runtime_seconds(candidate)
+        for candidate in evidence.editions:
+            provider = candidate.runtime_seconds
             if provider is None:
                 continue
             compared.add(candidate.identity)
@@ -372,7 +480,7 @@ def _runtime_observations(
                     ),
                 )
             )
-    for observation in audio.observations:
+    for observation in evidence.audio.observations:
         if (
             observation.kind is not AudioObservationKind.RUNTIME_SHORT_OF_PROVIDER
             or observation.candidate is None
@@ -397,9 +505,7 @@ def _runtime_observations(
     return stated
 
 
-def _chapter_observations(
-    report: MetadataReport, audio: AudioFacts
-) -> list[AudioHealthObservation]:
+def _chapter_observations(evidence: _HealthEvidence) -> list[AudioHealthObservation]:
     """State every retained edition whose chapter cuts this recording does not have.
 
     The chapter structure a provider states survives publication only on a
@@ -415,30 +521,26 @@ def _chapter_observations(
     open the file on. The counts alone are what that item is told, which is
     exactly what the contradiction was made of.
     """
+    audio = evidence.audio
     local = local_chapter_durations_seconds(audio)
     if not local:
         return []
     stated: list[AudioHealthObservation] = []
-    for candidate in _retained_candidates(report):
-        for evidence in candidate.evidence:
-            if (
-                evidence.kind is not ProviderEvidenceKind.CHAPTER_STRUCTURE
-                or evidence.chapters is None
-            ):
-                continue
+    for candidate in evidence.editions:
+        for chapters in candidate.chapters:
             signal = chapter_vector_agreement(
                 local,
-                evidence.chapters,
+                chapters,
                 local_truncated=audio.chapters_truncated,
             )
             if signal.outcome is not CorroborationOutcome.CONTRADICTED:
                 continue
             observed = f"{len(local)} embedded chapters"
             expected = (
-                f"{len(evidence.chapters.durations_seconds)} chapters "
+                f"{len(chapters.durations_seconds)} chapters "
                 "stated by the matched edition"
             )
-            cut = first_divergent_chapter(local, evidence.chapters.durations_seconds)
+            cut = first_divergent_chapter(local, chapters.durations_seconds)
             if cut is not None:
                 ordinal, ran, stated_ordinal, stated_seconds = cut
                 # Chapters are compared within seconds, so both cuts keep
@@ -501,14 +603,6 @@ def _set_citations(
     return (*field, *cited) or ("this item's audio files",)
 
 
-def _retained_candidates(report: MetadataReport) -> tuple[ProviderCandidate, ...]:
-    return tuple(
-        candidate
-        for observation in field_evidence_providers(report)
-        for candidate in observation.candidates
-    )
-
-
 def _stated_local_runtime(claim: LocalClaim) -> bool:
     return (
         claim.kind is ClaimKind.DURATION
@@ -526,5 +620,6 @@ __all__ = [
     "AudioHealthKind",
     "AudioHealthObservation",
     "derive_audio_health",
+    "document_audio_health",
     "media_unreadable_observation",
 ]

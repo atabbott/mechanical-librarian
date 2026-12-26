@@ -52,6 +52,16 @@ _LIBRARY_ERROR_MESSAGES = {
 
 # Why an item the service lists could not be read into a usable entry (#2013).
 UNREAD_CODES = frozenset(("no_media", "unreadable", "oversized", "changed"))
+# Why an item the service gave usably is still not prepared (#1343).
+EXCLUDED_CODES = frozenset(
+    (
+        "too_many_audio_files",
+        "format_not_prepared",
+        "files_not_located",
+        "ebook_shape_not_prepared",
+        "title_unreadable",
+    )
+)
 # The title a listed item is catalogued under when the service gives none
 # usable; it names no work, so no two such items are the same one (#1342).
 UNTITLED_CATALOGUE_TITLE = "Untitled work"
@@ -129,6 +139,10 @@ class CatalogueEntry:
     # and never join the source fingerprint.
     listing_digest: str | None = field(default=None, compare=False)
     read_at: int | None = field(default=None, compare=False)
+    # Why this readable item is not prepared (#1343). A `needs-attention` entry
+    # the scan reads has exactly one of this and `unread`. It restates a
+    # disposition the source fingerprint already carries, so it does not join it.
+    excluded: str | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -144,6 +158,13 @@ class CatalogueEntry:
             or self.mount is not None
         ):
             raise CatalogueError("catalogue unread entry is invalid")
+        if self.excluded is not None and (
+            self.excluded not in EXCLUDED_CODES
+            or self.classification != "needs-attention"
+            or self.unread is not None
+            or self.file_identity is not None
+        ):
+            raise CatalogueError("catalogue excluded entry is invalid")
         if self.source_fingerprint is None:
             value = Fingerprint.from_canonical_value(
                 {
@@ -453,6 +474,7 @@ __all__ = [
     "CatalogueReader",
     "CatalogueRepository",
     "CatalogueStaleError",
+    "EXCLUDED_CODES",
     "RefreshCurrentCatalogue",
     "UNREAD_CODES",
     "catalogue_fingerprint",

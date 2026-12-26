@@ -19,18 +19,23 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.domain import human_decision
 from mechanical_librarian.domain.audio_inspection import (
     AudioChapter,
+    AudioChapterComposition,
     AudioInspectionField,
+    AudioObservation,
+    AudioObservationKind,
     AudioSidecarBinding,
     AudioSidecarByteOrderMark,
     AudioSidecarDigest,
     AudioSidecarKind,
     AudioSidecarRefusal,
+    AudioTrackDigest,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     AUDIOBOOK_PROVIDER_AUTHORITIES,
     TARGET_ADMISSION_BASIS,
+    AudioFacts,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -51,6 +56,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
     WorkDispatchLineage,
+    audio_set_content_digest,
     default_target_fields,
     edition_marketplace_evidence,
     finalize_candidate_comparisons,
@@ -72,6 +78,7 @@ __all__ = [
     "audiobook_candidate",
     "recorded_dispatch",
     "manual_audiobook_observation",
+    "numbered_audiobook_report",
     "qualified_audiobook",
     "recording_lookup_hint_report",
     "retained_recorded_only_decision",
@@ -325,6 +332,35 @@ def admitted_audiobook_report(
         audio=replace(
             single_track_audio_facts(content_digest, chapters=chapters),
             sidecars=sidecars,
+        ),
+    )
+
+
+def numbered_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted two-track recording whose audio states both numbering kinds.
+
+    A container observation rides beside them, so the gate is seen to hold back
+    exactly the two kinds awaiting qualification and nothing else.
+    """
+    admitted = admitted_audiobook_report(library=library, item=item)
+    digests = (f"{1:064x}", f"{2:064x}")
+    return MetadataReport.create(
+        target=admitted.target,
+        file=FileFacts(0, "a" * 64, audio_set_content_digest(digests), "m4b"),
+        local_claims=admitted.local_claims,
+        local_reasons=admitted.local_reasons,
+        providers=admitted.providers,
+        audio=AudioFacts(
+            composition=AudioChapterComposition.PER_TRACK,
+            tracks=(
+                AudioTrackDigest(1, "c" * 64, digests[0], "mp3", "01.mp3", 2),
+                AudioTrackDigest(2, "d" * 64, digests[1], "mp3", "02.mp3", 2),
+            ),
+            observations=(
+                AudioObservation(AudioObservationKind.TRACK_SEQUENCE_GAP, (1,)),
+                AudioObservation(AudioObservationKind.TRACK_SEQUENCE_DISORDER, (2,)),
+                AudioObservation(AudioObservationKind.CONTAINER_UNEXPECTED, (2,)),
+            ),
         ),
     )
 

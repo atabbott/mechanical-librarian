@@ -621,12 +621,12 @@ def owner_link_bound(connection: sqlite3.Connection, review_case_id: str) -> boo
 
 def pending_owner_link(
     connection: sqlite3.Connection, review_case_id: str
-) -> tuple[OwnerLinkTarget | None, str | None] | None:
+) -> tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None:
     """The link state a case's report was not prepared under, or None (#2219).
 
     The current link's target, or None where the link was withdrawn, and why
-    the work's latest preparation could not finish, if it could not, as
-    Library's row reads it. It answers exactly when the owner's decisions are
+    the work's latest preparation could not finish, if it could not: its
+    failure code and root, as Library's row reads them. It answers exactly when the owner's decisions are
     refused `link_changed`. The caller holds the read transaction.
     """
     if owner_link_bound(connection, review_case_id):
@@ -644,5 +644,7 @@ def pending_owner_link(
     except sqlite3.Error as error:
         raise OwnerLinkStoreError("persisted owner link is unavailable") from error
     link = current_owner_link_row(connection, OwnerLinkItem(*item))
-    failure = latest[5] if latest is not None and latest[4] == "failed" else None
+    failure = (
+        (latest[5], latest[6]) if latest is not None and latest[4] == "failed" else None
+    )
     return None if link is None else link.target, failure
