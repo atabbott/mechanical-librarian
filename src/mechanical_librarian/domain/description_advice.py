@@ -253,7 +253,7 @@ _WWW = re.compile(r"www\.[^.\-_]")
 # where nothing before it is a name already; a browser reads it as a dot inside
 # one.
 _STOP_WWW = re.compile(
-    r"(?<!\S)[^\s:/@.\uff0e]*(\w)[\u3002\uff61](?=www\.)", re.IGNORECASE
+    r"(?<!\S)[^\s:/@.\uff0e\u3002\uff61]*(\w)[\u3002\uff61](?=www\.)", re.IGNORECASE
 )
 _MAILBOX = re.compile(
     r"(?<![a-z0-9.+_\-])[a-z0-9.+_\-]++@[a-z0-9_\-]++(?:\.[a-z0-9_\-]++)++"
