@@ -304,6 +304,11 @@ brackets are GitHub issues.
   sent. The book is now read first, and Activity says whether the change was
   written. Nothing is sent without permission, and a change that was not
   written is written once you give permission again (#2812).
+- In Duplicates, Copy paths listed the folder of a copy you are not keeping
+  even when the copy to keep lies in that folder, so moving the folder would
+  have moved that copy too. Such a folder is now left out of the list and of
+  the number on the button, and a note says how many are left out. When every
+  folder is left out, there is nothing to copy (#2807).
 
 ## 0.39.0 — Owner trust (in progress)
 
