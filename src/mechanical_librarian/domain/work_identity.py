@@ -25,6 +25,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_projection_text,
     without_spelling_marks,
 )
+from mechanical_librarian.domain.script_spelling import matched_spelling
 from mechanical_librarian.domain.validation import exact_type, nonempty_text
 from mechanical_librarian.domain.validation import text as exact_text
 
@@ -57,6 +58,7 @@ class WorkTitleTransformationFamily(StrEnum):
     SUBTITLE_SEGMENT = "subtitle_segment"
     PUNCTUATION_AMPERSAND_FOLD = "punctuation_ampersand_fold"
     LATIN_COMBINING_MARKS = "latin_combining_marks"
+    SCRIPT_SPELLING = "script_spelling"
     INITIALS_FOLD = "initials_fold"
     LEADING_NUMBER = "leading_number"
     CORROBORATED_TITLE_RELATION = "corroborated_title_relation"
@@ -282,6 +284,14 @@ WORK_TITLE_TRANSFORMATION_RULES = (
         False,
         WorkDispatchRung.PUNCTUATION_FOLDED,
     ),
+    # Two spellings one script treats as the same ("ö" and "oe"): it shapes no
+    # query and admits only through its own production (#2790).
+    WorkTitleTransformationRule(
+        WorkTitleTransformationFamily.SCRIPT_SPELLING,
+        False,
+        False,
+        WorkDispatchRung.NORMALIZED,
+    ),
     # An authors-only fold that shapes no query and admits only through the
     # band-corroborated `band_initials_fold` production (#1260).
     WorkTitleTransformationRule(
@@ -479,6 +489,11 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
         (WorkTitleTransformationFamily.LATIN_COMBINING_MARKS,),
         True,
     ),
+    WorkTitleCompoundProduction(
+        WorkTitleTransformationFamily.SCRIPT_SPELLING.value,
+        (WorkTitleTransformationFamily.SCRIPT_SPELLING,),
+        True,
+    ),
     # Band-corroborated productions (ADR-0067, #1260): each admits only inside
     # the tight runtime band on an audiobook plan's asserted WORK lane.
     *(
@@ -494,6 +509,8 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
 CORROBORATED_TITLE_PRODUCTION = (
     f"band_{WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION.value}"
 )
+# The production another spelling of the same title and names records (#2790).
+SCRIPT_SPELLING_PRODUCTION = WorkTitleTransformationFamily.SCRIPT_SPELLING.value
 _ADMITTED_PRODUCTIONS_BY_FAMILIES = {
     production.families: production
     for production in WORK_TITLE_COMPOUND_PRODUCTIONS
@@ -576,6 +593,11 @@ def _lineage_production(
         for value in applications
     ):
         return "latin_combining_marks"
+    if all(
+        value.family is WorkTitleTransformationFamily.SCRIPT_SPELLING
+        for value in applications
+    ):
+        return SCRIPT_SPELLING_PRODUCTION
     if (
         len(applications) == 1
         and applications[0].family in _BAND_TITLE_FAMILIES
@@ -1156,6 +1178,11 @@ def admit_provider_work_identity(
     )
     if latin is not None:
         return WorkIdentityAdmission(True, latin)
+    spelled = _script_spelling_lineage(
+        local_title, local_authors, provider_title, provider_authors
+    )
+    if spelled is not None:
+        return WorkIdentityAdmission(True, spelled)
     if audiobook and runtime_tight and _closed_equal(local_title, provider_title):
         initials = _initials_fold_lineage(local_authors, provider_authors)
         if initials is not None:
@@ -2356,6 +2383,86 @@ def _latin_admission_lineage(
     )
 
 
+def _script_spelling_lineage(
+    local_title: str,
+    local_authors: tuple[str, ...],
+    provider_title: str,
+    provider_authors: tuple[str, ...],
+) -> WorkTitleTransformationLineage | None:
+    """The title and complete ordered authors as two spellings of the same.
+
+    `matched_spelling` says what each script treats as one spelling. A value
+    may drop its Latin combining marks as well ("Cafe Mueller" for "Café
+    Müller"), and every field whose own text did not agree is recorded. Marks
+    alone stay ADR-0068's to judge, so some value must be spelled another way.
+    """
+    applications: list[WorkTitleTransformationApplication] = []
+    spelled_another_way = False
+
+    def agrees(local: str, provider: str, ordinal: int | None) -> bool:
+        nonlocal spelled_another_way
+        name = ordinal is not None
+        ours = matched_spelling(local, name=name)
+        theirs = matched_spelling(provider, name=name)
+        # A veto word may be readable only in the usual form: "（Abridged）".
+        if (
+            not ours
+            or not theirs
+            or not name
+            and (
+                work_title_has_variant_marker(ours)
+                or work_title_has_variant_marker(theirs)
+            )
+        ):
+            return False
+        if _closed_equal(local, provider):
+            return True
+        spelled_another_way |= not (
+            _closed_equal(local, ours) and _closed_equal(provider, theirs)
+        )
+        if not _closed_equal(ours, theirs):
+            bare_ours = _latin_combining_marks_fold(ours)
+            bare_theirs = _latin_combining_marks_fold(theirs)
+            if (
+                bare_ours is None
+                or bare_theirs is None
+                or not _closed_equal(bare_ours, bare_theirs)
+            ):
+                return False
+            ours, theirs = bare_ours, bare_theirs
+        applications.extend(
+            WorkTitleTransformationApplication(
+                WorkTitleTransformationFamily.SCRIPT_SPELLING,
+                side,
+                WorkTitleTransformationField.AUTHORS
+                if name
+                else WorkTitleTransformationField.TITLE,
+                ordinal,
+            )
+            for side, value, form in (
+                (WorkTitleTransformationSide.LOCAL, local, ours),
+                (WorkTitleTransformationSide.PROVIDER, provider, theirs),
+            )
+            if not _closed_equal(value, form)
+        )
+        return True
+
+    if not agrees(local_title, provider_title, None) or not all(
+        agrees(local, provider, ordinal)
+        for ordinal, (local, provider) in enumerate(
+            zip(local_authors, provider_authors, strict=True)
+        )
+    ):
+        return None
+    return (
+        WorkTitleTransformationLineage(
+            tuple(sorted(applications, key=_application_ordinal))
+        )
+        if spelled_another_way
+        else None
+    )
+
+
 # Words that make a bracketed decoration a volume, part or collection of a
 # work rather than its series name (#1499).
 _EBOOK_PART_WORDS = frozenset(
@@ -2673,6 +2780,7 @@ __all__ = [
     "HARDCOVER_TITLE_SPELLINGS",
     "CORROBORATED_TITLE_APPLICATION",
     "CORROBORATED_TITLE_PRODUCTION",
+    "SCRIPT_SPELLING_PRODUCTION",
     "WORK_TITLE_COMPOUND_PRODUCTIONS",
     "WORK_TITLE_TRANSFORMATION_RULES",
     "WorkDispatchLineage",

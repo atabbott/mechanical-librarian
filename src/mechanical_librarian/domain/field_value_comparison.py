@@ -24,6 +24,7 @@ from mechanical_librarian.domain.metadata_report import (
     normalize_date_value,
     normalize_title,
 )
+from mechanical_librarian.domain.script_spelling import library_spelling_stands
 
 
 def one_text_form(value: object) -> object:
@@ -49,37 +50,55 @@ _APOSTROPHE_FOLDED: Final = frozenset(
 _STRAIGHT_APOSTROPHES: Final = str.maketrans({"\u2018": "'", "\u2019": "'"})
 
 
-def with_library_apostrophes(
+def with_library_spelling(
     destination: TargetDestination, current: object, candidate: object
 ) -> object:
-    """A title or author list in the library's own apostrophes (#2638).
+    """A title or author list in the library's own spelling (#2638, #2790).
 
     A candidate that differs from what the library holds only by a straight or
-    curly apostrophe is the same title or name, so the library's form stands.
-    Any other candidate is returned as it is.
+    curly apostrophe, or by a spelling its script treats as the same ("oe" for
+    "ö", another style of quotation marks), is the same title or name, so the
+    library's form stands. So it does where the candidate alone sets the
+    article behind the title or uses full-width letters, while one that puts
+    either right is returned as it is. Any other candidate is too, also one that
+    corrects nothing but small and capital letters.
     """
     if destination not in _APOSTROPHE_FOLDED:
         return candidate
     if type(candidate) is tuple and type(current) is tuple:
-        held = {
-            name.translate(_STRAIGHT_APOSTROPHES): name
-            for name in reversed(current)
-            if type(name) is str
-        }
-        return tuple(
-            held.get(name.translate(_STRAIGHT_APOSTROPHES), name)
-            if type(name) is str
-            else name
-            for name in candidate
-        )
+        # Each held name stands for one stated name, its exact match first.
+        free = [name for name in current if type(name) is str and name not in candidate]
+        kept: list[object] = []
+        for name in candidate:
+            held = next(
+                (
+                    held
+                    for held in free
+                    if type(name) is str
+                    and name not in current
+                    and _spelled_alike(held, name, name=True)
+                ),
+                None,
+            )
+            if held is not None:
+                free.remove(held)
+            kept.append(name if held is None else held)
+        return tuple(kept)
     if (
         type(candidate) is str
         and type(current) is str
-        and candidate.translate(_STRAIGHT_APOSTROPHES)
-        == current.translate(_STRAIGHT_APOSTROPHES)
+        and _spelled_alike(current, candidate, name=False)
     ):
         return current
     return candidate
+
+
+def _spelled_alike(held: str, stated: str, *, name: bool) -> bool:
+    ours, theirs = (value.translate(_STRAIGHT_APOSTROPHES) for value in (held, stated))
+    if ours == theirs:
+        return True
+    letters = [" ".join(value.split()).casefold() for value in (ours, theirs)]
+    return letters[0] != letters[1] and library_spelling_stands(ours, theirs, name=name)
 
 
 def canonical_text(destination: TargetDestination, value: str) -> str:

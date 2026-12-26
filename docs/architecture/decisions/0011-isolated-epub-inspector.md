@@ -27,7 +27,9 @@ registry are removed.
 Hostile archive and source-stability controls remain. A future format must earn
 any shared seam separately. Persisted `local_evidence_id` remains storage-only.
 
-## Amendment 1 (proposed): the Kindle header reader (#751)
+## Amendment 1: the Kindle header reader (#751)
+
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 An AZW3 or MOBI primary ebook is read by a second inspector built on this
 one's template. They share no seam: the child's process, limits and

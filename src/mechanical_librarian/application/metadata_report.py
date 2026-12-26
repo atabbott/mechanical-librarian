@@ -149,6 +149,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderRequestAccounting,
     ProviderStatus,
+    ProviderWorkIdentitySetAdmission,
     PublicationDateRelation,
     RecordingCorroboration,
     RecordingLookupHint,
@@ -187,6 +188,7 @@ from mechanical_librarian.domain.metadata_report import (
     provider_lane_candidate_reference,
     recording_corroboration,
     recording_variant_conflict,
+    spelled_another_way,
     starvation_backed,
     surviving_discovery_titles,
     target_performance_claims,
@@ -4058,6 +4060,12 @@ def qualify_provider_observation(
     listed-translation lift (#1878). Only the catalogue's ladder walk sets
     them, on its asserted lane: `corroborate` once its exact walk admitted
     nothing, `lift` once its whole walk did.
+
+    A title spelled another way (#2790) is the last reading of all, so an
+    answer admitted that way stands only where the replay, which reads with
+    everything, keeps it that way too. On the catalogue's asserted lane that
+    is the walk's last pass alone: an earlier one would end the walk before
+    the readings that come first.
     """
     observation = _requested_asin_checked(observation, lookup)
     if lookup.kind is ProviderQueryKind.RECORD:
@@ -4118,21 +4126,31 @@ def qualify_provider_observation(
     )
     rule = lookup.recording_corroboration
     catalogue = asserted_band and observation.authority == CORROBORATED_RULE_AUTHORITY
-    set_admission = provider_candidate_set_work_identity_admission(
-        observation.candidates,
-        lookup.title or "",
-        lookup.authors,
-        observation.dispatch_lineage,
-        audiobook=lookup.audio is not None,
-        band_claims=lookup.local_claims if asserted_band else None,
-        corroboration=rule if corroborate and catalogue else None,
-        lift=lift,
-        leading_number=catalogue,
-        library_languages=lookup.library_languages,
-        echoed_languages=lookup.echoed_languages,
-        narrators=() if rule is None else rule.narrators,
+
+    def read(
+        candidates: tuple[ProviderCandidate, ...], *, corroborate: bool, lift: bool
+    ) -> ProviderWorkIdentitySetAdmission:
+        return provider_candidate_set_work_identity_admission(
+            candidates,
+            lookup.title or "",
+            lookup.authors,
+            observation.dispatch_lineage,
+            audiobook=lookup.audio is not None,
+            band_claims=lookup.local_claims if asserted_band else None,
+            corroboration=rule if corroborate and catalogue else None,
+            lift=lift,
+            leading_number=catalogue,
+            library_languages=lookup.library_languages,
+            echoed_languages=lookup.echoed_languages,
+            narrators=() if rule is None else rule.narrators,
+        )
+
+    set_admission = read(observation.candidates, corroborate=corroborate, lift=lift)
+    premature = spelled_another_way(set_admission.transformation) and (
+        (catalogue and not (corroborate and lift))
+        or read(set_admission.candidates, corroborate=True, lift=True) != set_admission
     )
-    if not set_admission.admitted:
+    if premature or not set_admission.admitted:
         return _refused_work_answer(
             observation,
             tuple(
@@ -4452,15 +4470,21 @@ def observe_work_ladder(
                 )
         # Only once the walk as main made it admitted nothing is the lane
         # read again with the lift, from the same pages: every exact pass,
-        # then the rule's (#1878).
+        # then the rule's (#1878). A product spelled another way waits until
+        # no page admits another product (#2790).
+        spelled: QualifiedLaneObservation | None = None
         for ruling in (False, True):
             for index, physical in refused_pages:
                 lifted = _lifted_answer(physical, lookup, corroborate=ruling)
-                if lifted is not None:
-                    return _refused_page_admission(
-                        lifted, index, tight, exhausted, lookup
-                    )
-        return None
+                if lifted is None:
+                    continue
+                answer = _refused_page_admission(
+                    lifted, index, tight, exhausted, lookup
+                )
+                if not spelled_another_way(lifted.transformation_lineage):
+                    return answer
+                spelled = spelled or answer
+        return spelled
 
     return QualifiedLaneObservation(
         observation,
@@ -4712,7 +4736,11 @@ def _admitted_candidate_shape(
                 }
                 or (
                     recording_hints
-                    and value.kind is ProviderEvidenceKind.EDITION_STATEMENT
+                    and value.kind
+                    in {
+                        ProviderEvidenceKind.EDITION_STATEMENT,
+                        ProviderEvidenceKind.RECORDING_CUT,
+                    }
                 )
                 or (
                     value.scope is ClaimScope.EDITION

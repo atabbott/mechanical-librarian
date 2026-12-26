@@ -311,6 +311,13 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
             id="spelling_marks_in_the_source_and_the_series",
         ),
         pytest.param(
+            "سنگ\u200cنامه ۲",
+            ("سنگ نامه",),
+            "سنگ نامه",
+            "isbn_title_material_conflict",
+            id="a_space_for_a_joiner",
+        ),
+        pytest.param(
             "Stormfall (2)",
             ("Stormfall",),
             "Stone Saga",

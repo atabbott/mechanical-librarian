@@ -2932,8 +2932,9 @@ def no_change_works(
             clock=lambda: 10,
         )
         report, by_report, by_decision = base, "", ""
-        # Every id is a digest, so works are added until the orders disagree.
-        for number in range(2, 20):
+        # Every id is a digest, so works are added until the orders disagree. A
+        # policy version moves the ids: with n works they agree about once in n.
+        for number in range(2, 200):
             assert {value.destination for value in decisions} == {"isbn", "genres"}
             for decision in decisions:
                 assert repository.record_current_field_effect_no_change(decision, 5)

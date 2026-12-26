@@ -22,14 +22,14 @@ status line that says who accepted it and when.
 | [0008](0008-transient-epub-opening-parser.md) | accepted | Parse EPUB openings in the transient child |
 | [0009](0009-durable-epub-opening-evidence.md) | superseded by 0012; schema rules by 0013 | Bind EPUB opening evidence to inventory snapshots |
 | [0010](0010-0-4-neutral-evidence-baseline.md) | accepted | Set the clean-state neutral evidence baseline |
-| [0011](0011-isolated-epub-inspector.md) | accepted | Keep EPUB inspection private to an isolated child |
+| [0011](0011-isolated-epub-inspector.md) | accepted; amendment accepted 2026-12-25 | Keep EPUB inspection private to an isolated child |
 | [0012](0012-metadata-report-activation.md) | accepted; schema policy superseded by 0013 | Activate the two-table metadata-report runtime |
 | [0013](0013-pre-release-clean-schema.md) | accepted; superseded for the application database from the C-minus cutover by 0108; amended by 0103, 0104 and 0105 | Require clean schemas until the first production release |
 | [0014](0014-review-case-admission.md) | accepted; amended by 0105 and 0108 | Admit immutable review cases atomically |
 | [0015](0015-isolated-shadow-reviewer.md) | superseded by 0016 | Isolate one qualification-only shadow reviewer |
 | [0016](0016-freeze-explainable-shadow-reviewer.md) | partly superseded by 0019 and 0026 | Freeze explainable publication-date shadow review |
 | [0017](0017-bounded-failure-diagnostics.md) | accepted | Bound provider and reviewer failure diagnostics |
-| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878 and #2784; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
+| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790 and #2797; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
 | [0019](0019-publication-date-precision-comparison.md) | accepted | Compare publication dates by precision |
 | [0020](0020-field-specific-acceptable-outcomes.md) | accepted; language rule superseded by 0065 | Model acceptable outcomes per field |
 | [0021](0021-coherent-bibliographic-combinations.md) | accepted; amended by 0075 and 0097 | Bind dependent advice to coherent combinations |

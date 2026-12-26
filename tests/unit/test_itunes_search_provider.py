@@ -938,6 +938,18 @@ def test_an_audiobook_keeps_the_stores_first_five_matching_listings() -> None:
     )
 
 
+def test_a_listing_spelled_another_way_is_kept_only_alone() -> None:
+    spelled = _listing("Die Raeuber", 1)
+
+    assert (ProviderStatus.CANDIDATES, [1]) == _audiobook_covers(
+        spelled, title="Die Räuber"
+    )
+    for beside in ("Die Räuber", "Die Rauber"):
+        assert (ProviderStatus.CANDIDATES, [2]) == _audiobook_covers(
+            spelled, _listing(beside, 2), title="Die Räuber"
+        )
+
+
 def test_an_ebook_answer_longer_than_asked_is_still_refused() -> None:
     _seen, handle = _pages(
         _page(*(_listing(_SUBTITLED, 1_000 + index) for index in range(7)))

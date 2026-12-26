@@ -764,6 +764,9 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-file-banner { margin-top:1rem; padding:.85rem 1rem; border:1px solid var(--notice); background:var(--notice-soft); }
 .settings-file-banner strong { font:700 1rem/1.3 Georgia,'Times New Roman',serif; }
 .settings-file-banner p { max-width:75ch; margin:.25rem 0 0; overflow-wrap:anywhere; }
+.settings-restore-offer { margin-top:1rem; padding:.85rem 1rem; border:1px solid var(--notice); background:var(--notice-soft); }
+.settings-restore-offer p { max-width:75ch; margin:0; overflow-wrap:anywhere; }
+.settings-restore-offer div { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.6rem; }
 .settings-editor { display:grid; grid-template-columns:minmax(13rem,17rem) minmax(0,1fr); align-items:start; gap:1rem; margin-top:1rem; }
 .settings-compact-sections { display:none; }
 /* The section picker names its section whole: the value wraps rather than truncates, and with enlarged text on

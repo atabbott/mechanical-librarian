@@ -91,6 +91,7 @@ from mechanical_librarian.domain.human_decision import (
     list_union,
     offer_digest,
     owner_entry_admitted,
+    owner_names,
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
@@ -4339,10 +4340,7 @@ def _owner_control(
             "max_items": OWNER_NAMES_MAXIMUM,
             "max_characters": OWNER_TEXT_MAXIMUM,
             "previous": previous
-            if type(previous) is list
-            and previous != current
-            and 1 <= len(previous) <= OWNER_NAMES_MAXIMUM
-            and all(owner_text(item) for item in previous)
+            if previous != current and owner_names(previous)
             else None,
         }
     if (

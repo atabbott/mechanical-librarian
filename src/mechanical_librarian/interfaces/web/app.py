@@ -1398,6 +1398,7 @@ class _RecordingMatchBasis(_ClosedModel):
             "provider_associated_series_suffix",
             "author_prefix_then_underscores",
             "latin_combining_marks",
+            "script_spelling",
         ]
         | None
     )

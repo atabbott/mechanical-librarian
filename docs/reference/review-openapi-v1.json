@@ -14560,7 +14560,8 @@
                   "local_audiobook_unabridged",
                   "provider_associated_series_suffix",
                   "author_prefix_then_underscores",
-                  "latin_combining_marks"
+                  "latin_combining_marks",
+                  "script_spelling"
                 ],
                 "type": "string"
               },
