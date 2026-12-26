@@ -17,6 +17,7 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationError,
     CoverConsiderationService,
     ReviewRunner,
+    _dispatch_failure,
     cover_consideration_currentness,
     cover_consideration_currentness_document,
     cover_consideration_is_current,
@@ -254,6 +255,20 @@ def test_a_dispatch_fault_is_an_unavailable_answer_of_the_live_reviewer(
     stored = json.loads(case.store.current[case_id])
     assert stored["reviewer_failure"] == {"attempts": [], "code": "unavailable"}
     assert stored["reviewer_attempt_id"] is not None
+
+
+def test_an_access_refusal_is_recorded_against_the_reviewer_it_names() -> None:
+    live = (8, "openrouter", "example/vision", b"live-profile")
+    named = (7, "openrouter", "example/vision", b"named-profile")
+    refusal = ReviewerAccessApplicationError("unreachable", named)
+    assert _dispatch_failure(refusal, live) == (
+        {"attempts": [], "code": "unreachable"},
+        named,
+    )
+    assert _dispatch_failure(RuntimeError(), live) == (
+        {"attempts": [], "code": "unavailable"},
+        live,
+    )
 
 
 def _revisioned_service(
