@@ -37,7 +37,10 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
-from tests.support.audiobook_reports import publish_audiobook_preview
+from tests.support.audiobook_reports import (
+    publish_audiobook_preview,
+    synthetic_audiobook_bibliographic_report,
+)
 from tests.support.decision_books import (
     Book,
     FieldDecision,
@@ -267,3 +270,41 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
 
     assert previewed["title"] == _same("WINTER'S LEDGER")
     assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
+
+
+@pytest.mark.parametrize("subtitle", ("ask", "ignore"))
+@pytest.mark.parametrize(
+    "source_subtitle",
+    (
+        pytest.param("A Tale of Courage", id="confirmed"),
+        pytest.param("A Voyage Beyond", id="another_subtitle"),
+        pytest.param(None, id="no_subtitle"),
+    ),
+)
+def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
+    tmp_path: Path, source_subtitle: str | None, subtitle: str
+) -> None:
+    """Half a split is never decided, whatever Subtitle is set to (#2810)."""
+    report = synthetic_audiobook_bibliographic_report(source_subtitle=source_subtitle)
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, _ = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={
+            "title_layout": "title_and_subtitle",
+            "subtitle": "corroborated_split",
+        },
+        selected_destinations={"subtitle": subtitle},
+    )
+    outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
+    title = next(field for field in outcome.outcomes if field.destination == "title")
+    decided = repository.get_review_case_decisions(case_id)
+    repository.close()
+
+    assert title.disposition == "candidate"
+    assert not [
+        document
+        for document in decided
+        if AutomaticDecision.from_json(document).outcome == "candidate"
+    ]

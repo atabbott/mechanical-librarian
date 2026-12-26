@@ -18,7 +18,10 @@ from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_CATEGORY,
     F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION,
 )
-from mechanical_librarian.domain.field_value_comparison import title_identity_key
+from mechanical_librarian.domain.field_value_comparison import (
+    title_article_key,
+    title_identity_key,
+)
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
@@ -1223,6 +1226,33 @@ def _decision_field_outcome(
     return field_outcome
 
 
+_SPLIT_LEAVES_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_preserve"
+_TITLE_WORD: Final = re.compile(r"[^\W_]+")
+
+
+def _title_words(title: object) -> int:
+    """How many words a title has, without a leading article."""
+    if type(title) is not str:
+        return 0
+    return len(_TITLE_WORD.findall(title_article_key(title).replace("'", "")))
+
+
+def _title_may_be_split(
+    title: ShadowFieldOutcome | None, current: object, proposal: ProposalSet
+) -> bool:
+    """Whether the title elected has fewer words than the current one, so it may
+    be the title half of a split whose subtitle half is not written (#2810)."""
+    if title is None or title.candidate_id is None:
+        return False
+    return any(
+        _title_words(alternative.value.to_data()["value"]) < _title_words(current)
+        for result in proposal.results
+        if result.destination.value == "title"
+        for alternative in result.alternatives
+        if alternative.alternative_id == title.candidate_id
+    )
+
+
 def _rich_and_subtitle_outcomes(
     case: ReviewCase,
     routing: _RichRouting,
@@ -1232,6 +1262,7 @@ def _rich_and_subtitle_outcomes(
     catalogue_sha256: str,
     media_kind: str,
     title_layout_subtitle: ShadowFieldOutcome | None,
+    title_may_be_split: bool,
 ) -> list[ShadowFieldOutcome]:
     """The rich-field outcomes, then the subtitle's governing outcome."""
     rich, rich_fields, rich_routes = (
@@ -1275,6 +1306,11 @@ def _rich_and_subtitle_outcomes(
         )
     ):
         subtitle_destination, subtitle_option = rich_routes["subtitle"]
+        if subtitle_option == _SPLIT_LEAVES_SUBTITLE and title_may_be_split:
+            # The subtitle keeps its value because it is ignored or the split is
+            # not confirmed, not because there is nothing to split. The bare
+            # option holds the title back with it.
+            subtitle_option = options["subtitle"]
         fields.append(
             _rich_field_outcome(
                 rich["subtitle"],
@@ -1430,6 +1466,14 @@ class ShadowOutcomeSet:
                 catalogue_sha256=decisions.catalogue_sha256,
                 media_kind=media_kind,
                 title_layout_subtitle=title_layout_subtitle,
+                title_may_be_split=_title_may_be_split(
+                    next(
+                        (field for field in fields if field.destination == "title"),
+                        None,
+                    ),
+                    current_values["title"],
+                    proposal,
+                ),
             )
         )
         core = {

@@ -108,13 +108,26 @@ def audiobook_title_subtitle_bundle(members: tuple[ShadowFieldOutcome, ...]) -> 
 
 
 def audiobook_split_requested(members: tuple[ShadowFieldOutcome, ...]) -> bool:
-    """Whether the subtitle outcome asks to split a combined title, so title and
-    subtitle are decided together or not at all. A subtitle the split option
-    leaves as it is asks for nothing, and the title is decided alone (#2810)."""
+    """Whether an audiobook's subtitle outcome asks to split a combined title, so
+    title and subtitle are decided together or not at all. A subtitle that the
+    split leaves as it is, beside a title that loses no words, asks for nothing,
+    and the title is decided alone (#2810). The bare option marks a title that
+    may lose its subtitle where the subtitle is not written."""
+    audiobook = any(
+        member.destination == "title"
+        and ":audiobook_title_" in (member.policy_option or "")
+        for member in members
+    )
     return any(
         member.policy_category == "subtitle"
-        and (member.policy_option or "").startswith("corroborated_split:")
-        and member.policy_option != "corroborated_split:audiobook_subtitle_preserve"
+        and (
+            (audiobook and member.policy_option == "corroborated_split")
+            or (
+                (member.policy_option or "").startswith("corroborated_split:")
+                and member.policy_option
+                != "corroborated_split:audiobook_subtitle_preserve"
+            )
+        )
         for member in members
     )
 
