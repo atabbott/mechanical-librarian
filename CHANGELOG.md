@@ -256,6 +256,12 @@ brackets are GitHub issues.
 - When Anthropic or OpenAI did not offer the checked model to an API key, the
   message could name a different model, if your tasks on that service used
   more than one. It now names the model that was checked (#2761).
+- An edit to a work's tags alone in Audiobookshelf is now noticed: the next
+  scan prepares the work again, as it does for an edit to genres, series or
+  other details. Before, the work's page kept the earlier tags until something
+  else about it changed. Every work is prepared again once, at the first scan
+  after this upgrade, because each work's change check now covers its tags.
+  It needs no clean rebuild, ledger migration or command (#2374).
 
 ## 0.39.0 — Owner trust (in progress)
 
