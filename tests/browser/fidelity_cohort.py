@@ -2974,16 +2974,14 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
     short = AudioHealthObservation(
         AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER,
         ("audible-product-B000000001",),
-        observed="6 h 2 min of local audio, "
-        "3 h 39 min shorter than the matched edition",
-        expected="9 h 41 min stated by the matched edition",
+        observed="6 h 2 min of local audio, 3 h 39 min shorter than this edition",
+        expected="9 h 41 min stated by this edition",
     )
     every = AudioHealthObservation(
         AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
-        ("audible-product-B000000001", "audible-product-B000000002"),
-        observed="6 h 2 min of local audio, "
-        "3 h 39 min shorter than the shortest edition",
-        expected="9 h 41 min stated by the shortest of the 2 editions compared",
+        ("audible-product-B000000001",),
+        observed="6 h 2 min of local audio, 3 h 39 min shorter than the edition",
+        expected="9 h 41 min stated by the only edition compared",
     )
     longer = AudioHealthObservation(
         AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
@@ -2992,7 +2990,7 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
         expected="9 h 15 min stated by the only edition compared",
     )
     listed = [
-        _file_health_work("short", "Harbour Lights", observations=(short, every, gap)),
+        _file_health_work("short", "Harbour Lights", observations=(every, short, gap)),
         _file_health_work("longer", "Winter Signals", observations=(longer,)),
         _file_health_work("hostile", HOSTILE_TEXT, observations=(gap,)),
         _file_health_work(

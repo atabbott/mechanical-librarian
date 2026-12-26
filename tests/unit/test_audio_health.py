@@ -322,9 +322,9 @@ def test_a_short_recording_reads_short_of_its_provider_runtime() -> None:
     assert stated.tracks == ()
     # 58,244 s and 61,200 s, read in hours and minutes (#1286).
     assert stated.observed == (
-        "16 h 11 min of local audio, 49 min shorter than the matched edition"
+        "16 h 11 min of local audio, 49 min shorter than this edition"
     )
-    assert stated.expected == "17 h stated by the matched edition"
+    assert stated.expected == "17 h stated by this edition"
     assert stated.cited[-1] == "audible-product-B0SYNE7P1K"
     assert stated.cited[:-1] and all(
         value.startswith("local_") for value in stated.cited[:-1]
@@ -674,9 +674,9 @@ def test_a_persisted_truncation_is_stated_once_with_runtime_precedence(
     if retain_runtime:
         assert durations == (_LONG_PROVIDER_SECONDS,)
         assert stated.observed == (
-            "16 h 11 min of local audio, 49 min shorter than the matched edition"
+            "16 h 11 min of local audio, 49 min shorter than this edition"
         )
-        assert stated.expected == "17 h stated by the matched edition"
+        assert stated.expected == "17 h stated by this edition"
     else:
         assert durations == ()
         assert stated.observed == "16 h 11 min of local audio"
@@ -717,7 +717,7 @@ def test_one_candidate_short_of_this_recording_is_stated_exactly_once() -> None:
         AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER
     ]
     # The derived statement is the one kept: it carries both running times.
-    assert health[0].expected == "17 h stated by the matched edition"
+    assert health[0].expected == "17 h stated by this edition"
 
 
 def test_a_persisted_truncation_without_a_candidate_states_nothing() -> None:
@@ -874,7 +874,7 @@ def test_runtime_reads_in_hours_and_minutes_and_states_the_difference() -> None:
         return [value.observed for value in derive_audio_health(report)]
 
     assert stated(_LOCAL_SECONDS + 834) == [
-        "16 h 11 min of local audio, 14 min shorter than the matched edition"
+        "16 h 11 min of local audio, 14 min shorter than this edition"
     ]
     # Negative control: a recording within the band is not short of it.
     assert stated(_LOCAL_SECONDS + 90) == []
@@ -892,13 +892,13 @@ def test_runtime_reads_in_hours_and_minutes_and_states_the_difference() -> None:
         ),
         (
             AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
-            "The recording is less than 10 min, or less than 10%, shorter than "
-            "at least one edition.",
+            "A complete recording runs within 10 min or 10% of at least one "
+            "edition’s stated running time.",
         ),
         (
             AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
-            "The recording is less than 10 min, or less than 10%, longer than "
-            "at least one edition.",
+            "A complete recording runs within 10 min or 10% of at least one "
+            "edition’s stated running time.",
         ),
         (AudioHealthKind.TRACK_SEQUENCE_GAP, "The track numbers run without a gap."),
         (
@@ -1190,7 +1190,7 @@ def test_sources_naming_one_edition_state_a_shortfall_once() -> None:
     two = _short_of(_stated_by("18900.000", (_A, "37140.000"), (_B, "37080.000")))
 
     (value,) = one
-    assert value.expected == "10 h 18 min stated by the matched edition"
+    assert value.expected == "10 h 18 min stated by this edition"
     assert value.cited[-2:] == ("source-1-product", "source-2-product")
     assert len(two) == 2
 

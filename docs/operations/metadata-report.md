@@ -168,8 +168,8 @@ a field or can become a proposal.
 | Observation | Expectation it checks |
 | --- | --- |
 | `runtime_short_of_provider` | a complete recording runs within 1 min 30 s of the edition's stated running time |
-| `runtime_short_of_every_edition` | it is not 10 min and 10% shorter than every edition |
-| `runtime_longer_than_every_edition` | nor that much longer |
+| `runtime_short_of_every_edition` | a complete recording runs within 10 min or 10% of some edition |
+| `runtime_longer_than_every_edition` | the same, when longer |
 | `chapter_structure_mismatch` | the embedded chapter lengths match the edition's, allowing one skipped chapter at each end |
 | `track_sequence_gap` | the track numbers run without a gap |
 | `track_sequence_disorder` | the track numbers rise in file order |

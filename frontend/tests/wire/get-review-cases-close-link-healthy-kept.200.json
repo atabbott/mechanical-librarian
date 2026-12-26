@@ -1893,9 +1893,9 @@
           "audible-product-B0SYNE7P1K",
           "audnexus-book-B0SYNE7P1K"
         ],
-        "expected": "16 h 10 min stated by the matched edition",
+        "expected": "16 h 10 min stated by this edition",
         "kind": "runtime_short_of_provider",
-        "observed": "16 h 6 min of local audio, 4 min shorter than the matched edition",
+        "observed": "16 h 6 min of local audio, 4 min shorter than this edition",
         "tracks": []
       }
     ],

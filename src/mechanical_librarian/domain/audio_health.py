@@ -130,6 +130,12 @@ def hours_minutes(seconds: int, *, exact: bool = False) -> str:
     return " ".join(parts)
 
 
+# Both every-edition kinds break one rule, from either side.
+_EVERY_EDITION_BOUND: Final = (
+    f"A complete recording runs within {hours_minutes(RUNTIME_FAR_SECONDS)} or "
+    f"{100 // RUNTIME_FAR_DIVISOR}% of at least one edition’s stated running time."
+)
+
 # The one bound each kind violates, in the owner's words. Held in one table
 # because a kind without a stated bound is an accusation without a rule, and a
 # projection that composed its own wording would drift from the rule the
@@ -140,14 +146,8 @@ AUDIO_HEALTH_BOUNDS: Final[dict[AudioHealthKind, str]] = {
         f"{hours_minutes(RUNTIME_BAND_TIGHT_SECONDS)} of the edition’s stated "
         "running time."
     ),
-    AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION: (
-        f"The recording is less than {hours_minutes(RUNTIME_FAR_SECONDS)}, or less "
-        f"than {100 // RUNTIME_FAR_DIVISOR}%, shorter than at least one edition."
-    ),
-    AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION: (
-        f"The recording is less than {hours_minutes(RUNTIME_FAR_SECONDS)}, or less "
-        f"than {100 // RUNTIME_FAR_DIVISOR}%, longer than at least one edition."
-    ),
+    AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION: _EVERY_EDITION_BOUND,
+    AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION: _EVERY_EDITION_BOUND,
     AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH: (
         "The embedded chapter lengths match the edition’s, allowing one "
         "skipped chapter at each end."
@@ -494,11 +494,9 @@ def _runtime_observations(evidence: _HealthEvidence) -> list[AudioHealthObservat
                         + hours_minutes(
                             _shown_seconds(provider) - _shown_seconds(local)
                         )
-                        + " shorter than the matched edition"
+                        + " shorter than this edition"
                     ),
-                    expected=(
-                        f"{hours_minutes(provider)} stated by the matched edition"
-                    ),
+                    expected=(f"{hours_minutes(provider)} stated by this edition"),
                 )
             )
     for observation in evidence.audio.observations:

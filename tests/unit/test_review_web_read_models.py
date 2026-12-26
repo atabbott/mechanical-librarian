@@ -3499,9 +3499,9 @@ def test_a_recordings_media_health_reaches_the_owner_with_its_bound(
         == (AUDIO_HEALTH_BOUNDS[AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER])
     )
     assert stated["observed"] == (
-        "16 h 11 min of local audio, 3 h 49 min shorter than the matched edition"
+        "16 h 11 min of local audio, 3 h 49 min shorter than this edition"
     )
-    assert stated["expected"] == "20 h stated by the matched edition"
+    assert stated["expected"] == "20 h stated by this edition"
     assert stated["cited"][-1] == "audible-product-B0SYNE7P1K"
     assert stated["tracks"] == []
 

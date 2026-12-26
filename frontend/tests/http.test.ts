@@ -4026,9 +4026,9 @@ describe('mapCaseDetail media health', () => {
   const observation = {
     bound: 'A complete recording runs within 1 min 30 s of the edition’s stated running time.',
     cited: ['local_abc123', 'audible-product-B0SYNE7P1K'],
-    expected: '20 h stated by the matched edition',
+    expected: '20 h stated by this edition',
     kind: 'runtime_short_of_provider',
-    observed: '12 h of local audio, 8 h shorter than the matched edition',
+    observed: '12 h of local audio, 8 h shorter than this edition',
     tracks: [],
   }
   const detail = async (media_health: unknown) => {

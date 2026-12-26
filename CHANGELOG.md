@@ -743,8 +743,9 @@ brackets are GitHub issues.
 
 - **Derived regeneration required.** File health lists an audiobook at least
   10 minutes and 10% shorter, or longer, than every edition compared. A work's
-  Media health leaves both out until a check on a real library passes. It no
-  longer states one edition's shortfall once for each source (#1343).
+  Media health leaves both out until a check on a real library passes. "Shorter
+  than the edition" is now stated once for each edition, not once for each
+  source, and not at all when one source does not find it short (#1343).
 - Library has a fifth view, File health: every work whose files have a finding,
   with the number of works for each kind. An audiobook of more than 512 audio
   files is now a work that could not finish, and it counts in a scan's total. A
