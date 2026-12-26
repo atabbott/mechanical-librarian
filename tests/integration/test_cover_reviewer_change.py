@@ -972,12 +972,14 @@ def test_a_comparison_that_copies_a_failure_keeps_the_owners_request(
 
 
 def _marks(library: _Library) -> list[int]:
-    """Each work's mark that the owner asked its failed cover answer again."""
+    """Each work's mark that the owner asked its failed cover answer again,
+    in the order of its case, as `_compared` and `comparisons` read them."""
     with sqlite3.connect(library.database) as connection:
         return [
             row[0]
             for row in connection.execute(
-                "SELECT cover_reask FROM review_preparation_work ORDER BY item_id"
+                "SELECT cover_reask FROM review_preparation_work "
+                "ORDER BY review_case_id"
             )
         ]
 
