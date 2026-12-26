@@ -335,7 +335,7 @@ passes. `derive_audio_health` still states them.
 
 ### Audiobooks that are not prepared (#1343, #2430)
 
-- Status: proposed
+- Status: accepted (2026-12-26, the owner's own answer)
 
 Clause 7 keeps a set of more than 512 files unprepared. In a mounted library it
 is now also enrolled in the scan, where it stops as `multi_file_budget_exceeded`

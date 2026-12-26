@@ -236,7 +236,7 @@ decision was found on record before 2026-12-24.
 
 ## Amendment: the File health read (#1343)
 
-- Status: proposed
+- Status: accepted (2026-12-26, the owner's own answer)
 
 `GET /api/v1/library/file-health` joins the routes above, which become ten. It
 is the same kind of read: a Library view's collection read, run through the
