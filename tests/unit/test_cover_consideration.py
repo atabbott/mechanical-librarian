@@ -17,6 +17,7 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationError,
     CoverConsiderationService,
     ReviewRunner,
+    _dispatch_failure,
     cover_consideration_currentness,
     cover_consideration_currentness_document,
     cover_consideration_is_current,
@@ -209,6 +210,65 @@ def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -
     assert projected["reviewer_engine"] == "openrouter"
     assert projected["reviewer_model"] == "example/vision"
     assert projected["reviewer_access_revision"] == 7
+
+
+def test_a_dispatch_fault_is_an_unavailable_answer_of_the_live_reviewer(
+    case: _Case,
+) -> None:
+    """A dispatch that raises anything but a reviewer access refusal names no
+    reviewer, so its comparison is bound to the live one and says only
+    `unavailable`, whatever code the fault carries (#2327). A save made since
+    the identity was read is still refused by the revision fence."""
+    identity = (7, "openrouter", "example/vision", b"openrouter-profile")
+    revision = [7]
+
+    class _Fault(RuntimeError):
+        code = "synthetic private detail"
+
+    def faults() -> ReviewerDispatch:
+        raise _Fault
+
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=faults,
+        reviewer_identity=lambda: identity,
+        reviewer_revision_current=lambda value: value == revision[0],
+    )
+    case_id = "review_case_" + "8" * 64
+    report = case.report.to_json()
+    evidence = service.observe(service.prepare_observation(case_id, report))
+    revision[0] = 8
+    with pytest.raises(CoverConsiderationError, match="stale"):
+        service.ensure(case_id, report, case.proposal, reviewer_evidence=evidence)
+    revision[0] = 7
+    projected = service.ensure(
+        case_id, report, case.proposal, reviewer_evidence=evidence
+    )
+
+    assert projected["reviewer_status"] == "unavailable"
+    assert projected["reviewer_engine"] == "openrouter"
+    assert projected["reviewer_model"] == "example/vision"
+    assert projected["reviewer_access_revision"] == 7
+    stored = json.loads(case.store.current[case_id])
+    assert stored["reviewer_failure"] == {"attempts": [], "code": "unavailable"}
+    assert stored["reviewer_attempt_id"] is not None
+
+
+def test_an_access_refusal_is_recorded_against_the_reviewer_it_names() -> None:
+    live = (8, "openrouter", "example/vision", b"live-profile")
+    named = (7, "openrouter", "example/vision", b"named-profile")
+    refusal = ReviewerAccessApplicationError("unreachable", named)
+    assert _dispatch_failure(refusal, live) == (
+        {"attempts": [], "code": "unreachable"},
+        named,
+    )
+    assert _dispatch_failure(RuntimeError(), live) == (
+        {"attempts": [], "code": "unavailable"},
+        live,
+    )
 
 
 def _revisioned_service(
