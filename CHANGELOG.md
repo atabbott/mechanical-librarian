@@ -299,6 +299,14 @@ brackets are GitHub issues.
   only capitals, spacing, punctuation or symbols, such as "Winter's_Ledger" to
   "WINTER'S LEDGER". It decided no title without a split to make, although
   Preview showed the change. Other title changes are decided as before (#2810).
+  only capitals, spacing or punctuation, such as "Winter's_Ledger" to "WINTER'S
+  LEDGER". It decided no title without a split to make, although Preview showed
+  the change. Other title changes are decided as before (#2810).
+- In Duplicates, Copy paths listed the folder of a copy you are not keeping
+  even when the copy to keep lies in that folder, so moving the folder would
+  have moved that copy too. Such a folder is now left out of the list and of
+  the number on the button, and a note says how many are left out. When every
+  folder is left out, there is nothing to copy (#2807).
 
 ## 0.39.0 — Owner trust (in progress)
 
