@@ -107,6 +107,18 @@ def audiobook_title_subtitle_bundle(members: tuple[ShadowFieldOutcome, ...]) -> 
     })
 
 
+def audiobook_split_requested(members: tuple[ShadowFieldOutcome, ...]) -> bool:
+    """Whether the subtitle outcome asks to split a combined title, so title and
+    subtitle are decided together or not at all. A subtitle the split option
+    leaves as it is asks for nothing, and the title is decided alone (#2810)."""
+    return any(
+        member.policy_category == "subtitle"
+        and (member.policy_option or "").startswith("corroborated_split:")
+        and member.policy_option != "corroborated_split:audiobook_subtitle_preserve"
+        for member in members
+    )
+
+
 class AutomaticDecisionError(ValueError):
     """Automatic authority is incomplete, stale, or outside its envelope."""
 
