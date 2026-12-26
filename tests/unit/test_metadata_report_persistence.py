@@ -79,6 +79,7 @@ from tests.support.metadata_report_schemas import (
     synthetic_report,
     undo_2038_tables,
     undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 from tests.support.report_schema_version import (
     CURRENT_REPORT_SCHEMA,
@@ -1079,6 +1080,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
             )
             undo_2252_field_facts(repository._connection)
+            undo_2833_pending_retry(repository._connection)
             rows = repository._connection.execute(
                 "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
@@ -2947,6 +2949,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "ON metadata_policy_resolutions(library_name,resolved_policy_id,generation);"
                 )
             undo_2252_field_facts(repository._connection)
+            undo_2833_pending_retry(repository._connection)
             rows = repository._connection.execute(
                 "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()

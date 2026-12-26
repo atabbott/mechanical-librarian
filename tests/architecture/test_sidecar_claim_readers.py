@@ -63,9 +63,9 @@ _READERS: dict[str, str] = {
     "domain/metadata_report.py::_validate_sidecar_claims": "invariant",
     # The record's dramatisation claims are exactly its derivation (#1880).
     "domain/metadata_report.py::_validate_sections": "invariant",
-    "domain/metadata_report.py::derive_field_results": "per_source",
+    # `derive_field_results` hands it each claim's kind, basis and state.
+    "domain/metadata_report.py::_field_results": "per_source",
     "domain/metadata_report.py::recording_association_references": "embedded_only",
-    "domain/metadata_report.py::source_state": "per_source",
     # The search's prefilled identifiers leave out an asserted ASIN (#1477).
     "domain/owner_link.py::from_report": "asin_by_basis",
     "domain/proposal_set.py::_unoffered_references": "beside_target",

@@ -436,7 +436,7 @@ def test_description_advice_retry_survives_a_refused_preparation_wake(
                 "SELECT retry FROM description_preparation_pending "
                 "WHERE review_case_id=?",
                 (case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             assert (
                 connection.execute(
                     "SELECT count(*) FROM description_advice_attempts"
@@ -478,7 +478,7 @@ def test_description_advice_retry_wake_defect_stays_a_failure(tmp_path) -> None:
                 "SELECT retry FROM description_preparation_pending "
                 "WHERE review_case_id=?",
                 (case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             assert ("case", case_id) in {
                 (update.topic, update.subject) for update in subscription.take()
             }

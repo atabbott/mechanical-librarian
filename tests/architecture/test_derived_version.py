@@ -178,13 +178,17 @@ PINNED: dict[int, tuple[str, int]] = {
     # around it, and a title is decided alone when its subtitle has nothing to
     # split (#2809, #2810; shadow decision policy v35).
     58: ("b651605c3d53fc4ec95463786bd58c44c0e4dced7bee27037e0b008e3ea6c951", 2809),
+    # A description waiting to be asked again says whether the product or the
+    # owner asked, so only the owner's is left out of the upgrade notice's
+    # count (#2833).
+    59: ("efc931a6c46dc54b3e5b3fee8cccb058d4b84ec6c0bd7b877b138aafd80e9399", 2833),
     # Each manifest track states its declared disc, and its sequence is the
     # declared track number, not the play position (#1343; metadata-report-v95).
-    59: ("014c1b0952f2bc37b737118f797f752451836ce8dbcf7b19295b4b11a83d25c4", 1343),
+    60: ("1249b24ff67559e135dc2803066c60259d9d7f46e1d1dee3beecae02ad9f1407", 1343),
     # Each audiobook report states the kinds of file problem it supports, and a
     # failed preparation names an audiobook of too many files or an EPUB under
     # DRM (#1343).
-    60: ("3d717d91618b7d73fac8b6b6184415a4f0645e75175c31e861ec18671075ceec", 1343),
+    61: ("3a625d45e45fe12684961d966de8bf94847ce88ba0f6490e9c10596ede3356de", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

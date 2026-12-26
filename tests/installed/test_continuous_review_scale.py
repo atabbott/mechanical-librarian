@@ -254,6 +254,7 @@ def test_current_authority_and_predecessor_refusal_without_history(
         set_pre_2038_schema,
         undo_2038_tables,
         undo_2252_field_facts,
+        undo_2833_pending_retry,
     )
 
     from mechanical_librarian.adapters.persistence import schema
@@ -403,6 +404,7 @@ def test_current_authority_and_predecessor_refusal_without_history(
                 "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
             )
             undo_2252_field_facts(repository._connection)
+            undo_2833_pending_retry(repository._connection)
             rows = repository._connection.execute(
                 "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
