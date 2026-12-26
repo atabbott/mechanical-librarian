@@ -631,6 +631,9 @@ def test_a_list_refused_for_its_marks_still_names_its_people(
         ("J R Penhallöw", "Ｊ． Ｒ． Ｐｅｎｈａｌｌöｗ", "no_eligible_action"),
         ("Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", "J. R. Penhallow", None),
         ("Ｊ． Ｒ． Ｐｅｎｈａｌｌöｗ", "J. R. Penhallow", "candidate_strips_marks"),
+        # The library's own name is already full-width, or the name is another.
+        ("Ｊ． Ｒ． Penhallow", "Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", None),
+        ("J R Penhallow", "Ａｄａ Ｍａｒｌｏｗｅ", None),
     ),
 )
 def test_a_full_width_name_never_replaces_the_ordinary_one(
