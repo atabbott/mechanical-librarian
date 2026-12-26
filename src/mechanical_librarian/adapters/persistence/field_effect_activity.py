@@ -2508,14 +2508,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         evaluates in full and drops it.
         """
         kept, self._kept_authority = self._kept_authority, None
-        if (
-            kept is not None
-            and kept[0] is decision
-            and not self._connection.in_transaction
-            and kept[1] == database_revision(self._connection)
-        ):
-            return kept[2]
         try:
+            # The revision is asked first: on a closed connection it cannot
+            # be read, so the read below refuses as it always has.
+            if (
+                kept is not None
+                and kept[0] is decision
+                and kept[1] == database_revision(self._connection)
+                and not self._connection.in_transaction
+            ):
+                return kept[2]
             return self._authority_source(decision)
         except sqlite3.Error as error:
             # Only a storage fault is a storage fault. This is deliberately

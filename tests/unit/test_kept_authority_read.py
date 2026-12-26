@@ -198,6 +198,21 @@ def test_an_open_transaction_reads_in_full(store: _Store) -> None:
     assert store.evaluated == [decision]
 
 
+def test_a_connection_closed_between_the_two_reads_is_a_storage_fault(
+    store: _Store,
+) -> None:
+    """As without a kept read: the worker reports `persistence`."""
+    decision = store.declined()
+    assert store.kept is not None
+    store.connection.close()
+    with pytest.raises(FieldEffectError) as refused:
+        store.authority.resolve(decision)
+    assert refused.value.code == "persistence"
+    assert type(refused.value.__cause__) is sqlite3.ProgrammingError
+    assert store.evaluated == [decision]
+    assert store.kept is None
+
+
 def test_a_test_inside_another_transaction_keeps_nothing(store: _Store) -> None:
     """What it read may be rolled back, which moves no revision."""
     decision = store.decisions("candidate")[0]
