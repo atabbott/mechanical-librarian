@@ -1437,6 +1437,11 @@ def _apply_isbn(detail: dict[str, object]) -> None:
     detail["media"]["metadata"].update({"isbn": "9780000000002"})
 
 
+def _apply_tags(detail: dict[str, object]) -> None:
+    # Audiobookshelf states an item's tags beside its metadata, not inside it.
+    detail["media"].update({"tags": ["Favourites"]})
+
+
 def _apply_cover_path(detail: dict[str, object]) -> None:
     detail.update({"coverPath": "/cover/item-1"})
 
@@ -1450,6 +1455,7 @@ def _apply_material_revision(detail: dict[str, object]) -> None:
     (
         pytest.param(_apply_subtitle, id="subtitle"),
         pytest.param(_apply_isbn, id="isbn"),
+        pytest.param(_apply_tags, id="tags"),
         pytest.param(_apply_cover_path, id="cover_path"),
         pytest.param(_apply_material_revision, id="material_revision"),
     ),
