@@ -5806,6 +5806,7 @@ def test_an_exhausted_cleanup_waits_a_day_after_its_last_failure(
     """#2211: a cleanup that failed on each of its three attempts is not due
     again until a day after its last failure; then it is tried, and removes
     the recovery copy."""
+    assert CLEANUP_RETRY_SECONDS == 24 * 60 * 60
     cover = _failed_cleanup(effects, "4")
     effects.recovery.fail_remove_next = False
     last = _cleanup_row(effects, cover.plan.plan_id)[2]

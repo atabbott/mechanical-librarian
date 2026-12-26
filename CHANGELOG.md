@@ -296,9 +296,9 @@ brackets are GitHub issues.
   only when it added no words (#2809).
 - **Derived regeneration required.** On an audiobook with Subtitle set to "Use
   a confirmed split", Automatic now decides alone a title change that alters
-  only capitals, spacing or punctuation, such as "Winter's_Ledger" to "WINTER'S
-  LEDGER". It decided no title without a split to make, although Preview showed
-  the change. Other title changes are decided as before (#2810).
+  only capitals, spacing, punctuation or symbols, such as "Winter's_Ledger" to
+  "WINTER'S LEDGER". It decided no title without a split to make, although
+  Preview showed the change. Other title changes are decided as before (#2810).
 
 ## 0.39.0 — Owner trust (in progress)
 
