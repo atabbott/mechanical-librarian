@@ -1607,6 +1607,7 @@ class ShadowOutcomeSet:
             or len(serialized.encode("utf-8")) > MAX_SHADOW_OUTCOME_BYTES
         ):
             raise ShadowOutcomeError("shadow outcome document is invalid")
+        raw: object = None
         try:
             raw = json.loads(serialized)
             if type(raw) is not dict:
@@ -1658,7 +1659,12 @@ class ShadowOutcomeSet:
             json.JSONDecodeError,
             ShadowOutcomeError,
         ) as error:
-            raise ShadowOutcomeError("shadow outcome document is invalid") from error
+            # A text that is not its own canonical writing is refused for that
+            # before any part of it is read, so that is the cause it names.
+            cause: BaseException = error
+            if type(raw) is dict and serialized != _canonical(raw):
+                cause = ValueError()
+            raise ShadowOutcomeError("shadow outcome document is invalid") from cause
 
 
 __all__ = [

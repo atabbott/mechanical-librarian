@@ -463,6 +463,24 @@ def test_a_damaged_document_is_refused_for_what_it_is(
     assert READERS[kind].from_json(text).to_json() == text
 
 
+@pytest.mark.parametrize("spelling", ["canonical", "spaced"])
+def test_an_outcome_set_refused_for_its_spelling_names_that_first(
+    stored: Stored, spelling: str
+) -> None:
+    """A text that is not its own canonical writing is refused for that before
+    any part is read. The write worker calls a refusal caused by a missing key
+    unexpected, and one caused by a value error expected (#2829)."""
+    raw = json.loads(stored.texts["outcome set"])
+    del raw["outcomes"][0]["policy_option"]
+    text = json.dumps(raw, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    with pytest.raises(ShadowOutcomeError) as refused:
+        ShadowOutcomeSet.from_json(text if spelling == "canonical" else text + " ")
+    assert str(refused.value) == "shadow outcome document is invalid"
+    assert type(refused.value.__cause__) is (
+        KeyError if spelling == "canonical" else ValueError
+    )
+
+
 @pytest.mark.parametrize(
     ("path", "value"),
     (
