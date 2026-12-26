@@ -1708,11 +1708,11 @@ def mark_stripped_letters(current: str, candidate: str) -> bool:
 
 def same_name_letters(name: str, other: str) -> bool:
     """Whether two forms of a name have the same letters, whatever their marks,
-    punctuation, spacing or order: "Toemas de la Fuente" and
+    width, punctuation, spacing or order: "Toemas de la Fuente" and
     "Fuente, Tömas de la" (#2820)."""
 
     def letters(text: str) -> list[str]:
-        return sorted(base for base, _ in _letter_clusters(text))
+        return sorted(base for base, _ in _letter_clusters(standard_width(text)))
 
     return letters(name) == letters(other) or letters(_umlauts_with_e(name)) == letters(
         _umlauts_with_e(other)

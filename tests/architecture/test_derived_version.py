@@ -164,6 +164,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # ASIN that is not valid is offered a valid one with Automatic held
     # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
     54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
+    # A name in full-width letters is not written over the ordinary one, nor
+    # does its width hide a dropped mark (#2823; shadow decision policy v34).
+    55: ("08edc7839ed4d662b5c3a22d302ee15779b2ca89d320ec12f9935a9b25515172", 2823),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
