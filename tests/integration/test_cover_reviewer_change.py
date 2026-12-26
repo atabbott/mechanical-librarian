@@ -92,8 +92,8 @@ class _Library(_Volume):
 
     covers_fail: bool = False
     # Whether the reviewer cannot be dispatched at all, as a fault that is
-    # no reviewer access refusal leaves it: the comparison records no
-    # access revision.
+    # no reviewer access refusal leaves it: the comparison records the live
+    # reviewer (#2327).
     dispatch_fails: bool = False
     # Whether the reviewer's service cannot be reached: reviewer access
     # refuses the dispatch and names the access revision it refused at.
@@ -1174,17 +1174,8 @@ def test_a_save_and_failed_retry_after_the_readiness_read_ask_nothing_at_once(
         )
 
 
-def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
-    library: _Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S5 (#2292): after Scan now, a dispatch that raises a fault no
-    reviewer access refusal names stores no comparison, as the fence refuses
-    it, but still meets the owner's request, so later discoveries do not
-    prepare the covers again.
-
-    Negative control: with no dispatch fault callback (main before #2292),
-    the marks stay and every poll prepares both covers again."""
-    _failed_twice(library)
+def _count_prepared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The case of every cover observation prepared from now on."""
     prepared: list[str] = []
     prepare = cover_consideration.CoverConsiderationService.prepare_observation
 
@@ -1195,18 +1186,113 @@ def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
     monkeypatch.setattr(
         cover_consideration.CoverConsiderationService, "prepare_observation", counted
     )
+    return prepared
+
+
+def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5 (#2292, #2327): after Scan now, a dispatch that raises a fault no
+    reviewer access refusal names is stored as an unavailable answer, which
+    meets the owner's request, so later discoveries before its pace do not
+    prepare the covers again."""
+    _failed_twice(library)
+    prepared = _count_prepared(monkeypatch)
     library.dispatch_fails = True
     library.read(scan_now=True)
-    assert prepared
-    assert _compared(library) == [2, 2]
+    assert len(prepared) == 2
+    assert _compared(library) == [3, 3]
     assert _marks(library) == [0, 0]
     prepared.clear()
     for _poll in range(3):
         library.now += 900
         library.read()
     assert prepared == []
-    assert _compared(library) == [2, 2]
+    assert _compared(library) == [3, 3]
     assert library.asked() == 0
+
+
+def test_a_dispatch_fault_that_is_not_recorded_meets_the_scan_now_request(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5 (#2292): after Scan now, a dispatch fault whose comparison then
+    fails to be recorded, as on a busy store, still meets the owner's
+    request, so the covers are not asked again once the store recovers.
+
+    Negative control: with no dispatch fault callback in the pipeline, the
+    marks stay and the retry prepares both covers again."""
+    _failed_twice(library)
+    record = SQLiteCoverConsiderationRepository.record_cover_consideration
+
+    def busy(*_args: Any, **_kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", busy
+    )
+    library.dispatch_fails = True
+    library.read(scan_now=True)
+    assert _marks(library) == [0, 0]
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", record
+    )
+    prepared = _count_prepared(monkeypatch)
+    for _poll in range(3):
+        library.now += 900
+        library.read()
+    assert prepared == []
+    assert _compared(library) == [2, 2]
+
+
+def test_a_reviewer_whose_dispatch_keeps_faulting_is_prepared_at_its_pace(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2327: once a failed answer is due, a dispatch that keeps raising a
+    fault no reviewer access refusal names prepares each cover once at each
+    step of the failed-answer pace, not at every poll, and stops after the
+    fifth attempt in a row. Once the fault clears, a reviewer save asks each
+    cover again.
+
+    Negative control: with the fault bound to no reviewer (main before
+    #2327), the fence refuses each comparison, so from the first hour on
+    every poll prepares both covers again."""
+    _failed_twice(library)
+    prepared = _count_prepared(monkeypatch)
+    library.dispatch_fails = True
+    for attempts, hours in enumerate((1, 2, 4, 8), start=3):
+        library.now += hours * _HOUR - 900
+        library.read()
+        assert prepared == []
+        library.now += 900
+        library.read()
+        assert len(prepared) == 2
+        prepared.clear()
+        for _poll in range(2):
+            library.read()
+        assert prepared == []
+        assert _compared(library) == [attempts, attempts]
+    assert [row[2:4] for row in library.comparisons()] == [
+        (_OTHER_MODEL, "unavailable"),
+        (_OTHER_MODEL, "unavailable"),
+    ]
+    library.now += 16 * _HOUR
+    library.read()
+    assert len(prepared) == 2
+    prepared.clear()
+    library.now += 100 * _HOUR
+    library.read()
+    assert prepared == []
+    assert library.asked() == 0
+
+    library.dispatch_fails = library.covers_fail = False
+    library.save(
+        api_key="synthetic-openrouter-key-1111",
+        model=_OTHER_MODEL,
+        task="cover_observation",
+    )
+    library.read(saved=True)
+    assert library.asked() == 2
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
 
 
 def test_an_answer_that_fails_to_be_recorded_after_scan_now_is_recorded_at_the_retry(
@@ -1345,14 +1431,16 @@ def _compared(library: _Library) -> list[int]:
     return [row[4] for row in library.comparisons()]
 
 
-def test_a_reviewer_that_cannot_be_dispatched_adds_no_comparison(
+def test_a_reviewer_that_cannot_be_dispatched_adds_one_comparison(
     library: _Library,
 ) -> None:
-    """A3 bound: a reviewer that cannot be dispatched, by a fault that is no
-    reviewer access refusal, gives an answer with no access revision under
-    another replay reference than the live one. The fence refuses it, so
-    no comparison is stored, none is added at later polls and no request
-    is made."""
+    """A3 bound (#2327): a reviewer that cannot be dispatched, by a fault that
+    is no reviewer access refusal, is stored once for each cover as an
+    unavailable answer of the live reviewer, like an access refusal. None is
+    added at the polls before its pace and no request is made.
+
+    Negative control: with the fault bound to no reviewer (main before
+    #2327), the fence refuses the answer and no comparison is stored."""
     library.dispatch_fails = True
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     assert library.read(saved=True) == 2
@@ -1360,8 +1448,8 @@ def test_a_reviewer_that_cannot_be_dispatched_adds_no_comparison(
         library.now += 900
         library.read()
         assert [row[2:] for row in library.comparisons()] == [
-            ("synthetic/reviewer", "completed", 1),
-            ("synthetic/reviewer", "completed", 1),
+            (_OTHER_MODEL, "unavailable", 2),
+            (_OTHER_MODEL, "unavailable", 2),
         ]
     assert library.asked() == 0
 

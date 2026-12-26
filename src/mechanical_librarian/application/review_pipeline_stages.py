@@ -662,9 +662,9 @@ class ReviewPipelineStages:
                 # structurally satisfy the return-type-preserving protocol.
                 finalize=cast("SerializedGate", repository.atomic_cover_preparation),
                 reask_failed=reask_failed,
-                # A dispatch that recorded no comparison still meets the
-                # owner's request, so it is not prepared again at every
-                # discovery (#2292).
+                # A dispatch that got no answer and whose comparison was then
+                # not recorded, as a reviewer save or a busy store leaves it,
+                # still meets the owner's request (#2292).
                 dispatch_fault=lambda: repository.meet_cover_reask(action),
             )
         except ReviewAdmissionStaleError as error:

@@ -1227,6 +1227,18 @@ class CoverConsideration:
         return str(self.data["consideration_id"])
 
 
+def _dispatch_failure(
+    error: Exception, live_identity: tuple[int, str, str, bytes] | None
+) -> tuple[dict[str, object], tuple[int, str, str, bytes] | None]:
+    """What a dispatch that raised is recorded as, and the reviewer it is
+    recorded against. A reviewer access refusal says both. Any other fault
+    names no reviewer, so it is an unavailable answer of the live one: it is
+    asked again at the failed-answer pace, not at every discovery (#2327)."""
+    if isinstance(error, ReviewerAccessApplicationError):
+        return {"attempts": [], "code": error.code}, error.identity
+    return {"attempts": [], "code": "unavailable"}, live_identity
+
+
 def _no_retained_store(_digest: str) -> None:
     raise CoverConsiderationError("unavailable")
 
@@ -1504,11 +1516,14 @@ class CoverConsiderationService:
                 provider_fetching=self._provider_fetching(report),
             )
             return _ObservationRequest(replay_digest, None, ())
+        live_identity = (
+            None if self._reviewer_identity is None else self._reviewer_identity()
+        )
         reused = self._reused_evidence(
             review_case_id,
             packet.document,
             report,
-            None if self._reviewer_identity is None else self._reviewer_identity(),
+            live_identity,
             reuse_failure=not reask_failed,
         )
         if reused is not None:
@@ -1526,15 +1541,7 @@ class CoverConsiderationService:
             if self._reviewer_dispatch is not None:
                 binding = self._reviewer_dispatch()
         except Exception as error:
-            failure = {
-                "attempts": [],
-                "code": str(getattr(error, "code", "unavailable")),
-            }
-            dynamic_identity = (
-                error.identity
-                if isinstance(error, ReviewerAccessApplicationError)
-                else None
-            )
+            failure, dynamic_identity = _dispatch_failure(error, live_identity)
         else:
             dynamic_identity = (
                 None
@@ -1701,6 +1708,9 @@ class CoverConsiderationService:
             profile = binding.profile
             reviewer = binding.runner
         elif self._reviewer_dispatch is not None:
+            live_identity = (
+                None if self._reviewer_identity is None else self._reviewer_identity()
+            )
             try:
                 binding = self._reviewer_dispatch()
                 access_revision = binding.access_revision
@@ -1709,19 +1719,12 @@ class CoverConsiderationService:
                 profile = binding.profile
                 reviewer = binding.runner
             except Exception as error:
-                identity = (
-                    error.identity
-                    if isinstance(error, ReviewerAccessApplicationError)
-                    else None
-                )
+                refusal, identity = _dispatch_failure(error, live_identity)
                 return _ReviewerEvidence(
                     replay_digest,
                     None,
                     "unavailable",
-                    {
-                        "attempts": [],
-                        "code": str(getattr(error, "code", "unavailable")),
-                    },
+                    refusal,
                     None if identity is None else identity[1],
                     None if identity is None else identity[2],
                     None if identity is None else identity[3],
