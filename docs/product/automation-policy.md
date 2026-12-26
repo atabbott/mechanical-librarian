@@ -40,7 +40,15 @@ chosen, and one of these settings:
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
-  `policy_ignored`, with no Attention row and no automatic decision.
+  `policy_ignored`, with no Attention row and no automatic decision. Your
+  accepted or typed choice there, not yet written, is still written while
+  Audiobookshelf holds the value you saw, except a chosen cover or a
+  description you wrote yourself. A title, subtitle or series choice waits
+  while another of the three, still offered, has an unwritten choice. The
+  title is decided as if Subtitle or Series were on Ask me.
+  When you set the field to Ask me or Automatic and activate the policy, a
+  finished work is prepared again from the evidence already kept, so the
+  field is then asked or decided.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 
@@ -55,10 +63,12 @@ choose Resume automatic handling and its checks finish. Attention asks a field
 you have not answered when you or another tool changed the value Mechanical
 Librarian last wrote or kept in Audiobookshelf. Automatic decides nothing for
 it, and it offers Resume only after you answer. The field offers Resume while
-Automatic is on and it is set to Automatic; the description offers it while
-**Automatically apply ready description advice** is on
+Automatic is on and it is set to Automatic; the description offers it only
+while **Automatically apply ready description advice** is on as well
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
-Amendments 1 and 7). A later read that gives the work a new case keeps your
+Amendments 1 and 7;
+[ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md),
+the #2354 amendment). A later read that gives the work a new case keeps your
 answer on a field when that case asks the same question, and writes a choice
 not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
@@ -106,7 +116,9 @@ Amendments 2 and 6).
 Each field's default option is marked (default) in
 [options and defaults by media](#options-and-defaults-by-media). Every field
 defaults to Automatic except `tags` and `asin` (Ask me) and `explicit` (Not
-supported). A library may override any field. Choosing an option with no
+supported). A library may override any field, only from a configuration
+file: the browser refuses a save that changes an override.
+Choosing an option with no
 automatic effect while the field is Automatic changes it to Ask me, and the
 Policy page says so.
 
@@ -154,7 +166,10 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; "preserve" records no change. Each
+"Fill" needs a field known to be empty; an audiobook description holding only
+a placeholder, or cut off with "…" where the new text completes it, counts as
+empty. "Preserve" records no
+change. Each
 operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
 
@@ -192,6 +207,11 @@ audiobook "none" never takes the ebook entry.
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
 | `explicit` | `adult_product` | none | explicit: fill, preserve, replace |
+
+The Policy page calls `contributor_names:preserve` "Ask me about narrators",
+`date_precision:year` "Ask me about audiobook dates" and `title_layout:preserve`
+"Ask me before splitting a title": on an audiobook each leaves that change to
+you.
 
 ## Evidence
 
@@ -293,15 +313,23 @@ among file, package and Audiobookshelf titles cannot by itself veto stronger
 evidence. A title that differs only by a dropped leading `The`, `A` or `An` is
 the same title. The form with the article is kept or chosen, and the bare form
 is never offered. "The" and "A" still make different titles. Titles and author
-names that differ only by a straight or curly apostrophe are the same, and the
-library's form is kept. Other spelling stays as it is when alternatives are
-formed. Subtitle and series are decided in their own fields. Material conflicts
-over the work, authors or title go to you.
+names that differ only by a straight or curly apostrophe, or by a spelling
+their script treats alike ("ö" and "oe"), are the same, and the library's form
+is kept. Subtitle and series are decided in their own fields. Material conflicts
+over the work, authors or title go to you. A proposed title that drops accents
+or other marks from the current title is never automatic. Neither is one that
+uses none of the current title's writing systems, such as "Chaika" or "The
+Seagull" for "Чайка", or that moves its article behind ("Tower, The"). A title
+with no letters, such as "1984", is unaffected, and a title that only adds
+accents is a replacement. A title withheld this way still counts, so a
+different replacement beside it is not chosen and you decide.
+Keeping the current title is unaffected: when sources support it, it is kept
+automatically, even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
 - `isbn_creator_supported`: an ISBN linked to the work plus a complete ordered
-  creator match. Straight and curly apostrophes compare equal.
+  creator match. It never shortens "Stone Saga, Book 2" to its series' name.
 - `provider_consensus_noise`: exactly one local title with one reversible noise
   pattern, the identical clean title from at least two independent sources,
   and no dissent. A colon subtitle is chosen only when its suffix is kept as
@@ -347,7 +375,14 @@ from that record.
 
 On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
-accents is never automatic, and one that adds accents is a replacement. A
+accents is never automatic, and one that adds accents is a replacement. The
+letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
+replaces "Peter Weiß" automatically. Nor does a form of a current name in
+full-width or half-width letters ("Ｐｅｔｅｒ"). A list withheld in either way
+still counts: when another list leaves out a current name that it has, or writes
+that name with other letters ("H. Finch" as "Harold Finch"), neither is chosen
+and you decide. You also decide when the chosen list does either while
+another offered list has every current name. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.
@@ -386,7 +421,8 @@ An empty subtitle from one source, which nothing in the file confirms, does
 not ask, even when it repeats the title or restates the series.
 
 A confirmed title and subtitle split needs `title_layout` and `subtitle` both
-Automatic, each with a current decision and write permission. One request
+Automatic, each with a current decision and write permission. Other
+subtitles follow `subtitle` alone. One request
 writes the pair, and both read-backs must match. A partial or uncertain result
 is read back and settled like any interrupted write.
 
@@ -442,7 +478,7 @@ Language names and codes are grouped before a choice is made, on both media
 language is written as one display name, such as "English" or "Chinese
 (Simplified)", whatever spelling the evidence used. A current value already
 spelled that way stays unchanged. A current value of the same language spelled
-another way, such as `en`, `EN`, `eng` or `en-GB`, is respelled
+another way, such as `en`, `en-GB` or "Deutsch", is respelled
 automatically, as a fill is, and never asks you. Codes are read in any letter
 case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
 which still asks: dropping the region is a replacement the audiobook
@@ -495,13 +531,16 @@ replacement is a separate option and never uses genres as tags.
 
 ## Identifiers
 
-Valid typed identifiers may be added under ordinary field evidence. A malformed
-ISBN or ASIN in the library is offered no replacement; clear or correct it in
-Audiobookshelf first. Automatic keeps a valid identifier, except that with
-Prefer ISBN-13 it replaces a valid audiobook ISBN only when Audnexus states one
-ISBN for the identified recording, with an ISBN-13 form.
+Valid typed identifiers may be added under ordinary field evidence. A current
+ISBN or ASIN that is not a valid one takes the same evidence, and a valid one
+stated that way is offered as a replacement for you to choose. Automatic makes
+no such ISBN replacement until its
+[qualification record](rich-metadata-qualification.md#separate-records) exists,
+and is never offered an ASIN replacement. Automatic keeps a valid identifier,
+except that with Prefer ISBN-13 it replaces a valid audiobook ISBN only when
+Audnexus states one ISBN for the identified recording, with an ISBN-13 form.
 
-One checksum-valid content ISBN establishes an edition only when an independent
+One valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
 media agree. Several content ISBNs, other-work claims, sources repeating one
 upstream record, and edition, format, narrator, abridgement, dramatisation,
@@ -517,12 +556,12 @@ The file must never label it print, hardcover or paperback, or label it
 unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
 must not state it for another format, such as an audiobook or Kindle. The rule
 takes no ISBN when the back of the book states a different ISBN, or names any
-format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
-digits not starting 978 or 979. No source record carrying it may belong to another book, or go
-unchecked because this work lacks a title or a complete author list. The rule
-never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
-does not write these
-fills until you have checked a
+format on an ISBN's line or the line before it. It never takes a placeholder:
+a repeated digit or 123456789X. No source record carrying it may belong to
+another book, or go unchecked because this work lacks a title or a complete
+author list. The rule replaces a current ISBN only when that ISBN is not a
+valid one. It never covers an audiobook or an ASIN. Automatic does not write
+these fills until you have checked a
 [private random sample](../operations/owner-labels.md#file-stated-isbns) of
 about 40 of them and a
 [qualification record](rich-metadata-qualification.md#separate-records) is

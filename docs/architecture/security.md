@@ -124,9 +124,11 @@ media.
   Anything else, `//` and backslashes included, returns to Library.
 
 Sign-in allows five attempts per client in any five minutes, under a global
-ceiling of 100; a refusal is `429 throttled`. A granted session clears only
-its own client's attempts; a password change clears every client's. The
-client key is an HMAC keyed by the verifier, never a stored address.
+ceiling of 100; a refusal is `429 throttled`, or `429 throttled_all` when
+only the ceiling refused a client under its own five (#2616). A granted
+session clears only its own client's attempts; a password change clears every
+client's. The client key is an HMAC keyed by the verifier, never a stored
+address.
 
 The client comes from the transport: an untrusted peer is its socket
 address, whatever its `X-Forwarded-For` says, and a peer in
@@ -170,6 +172,7 @@ limits. The reset runs only while the ledger still matches the digest.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
 - Names routes refuse unlisted parameters.
+- File health answers with no path or file name.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
@@ -234,7 +237,8 @@ and 4 KiB for a withdrawal. A work that could not finish, or whose library
 has no searchable source, is refused before any request.
 
 A search is refused, before any request, unless its title and authors pass
-the owner-entered text rule, its ISBN has a valid checksum and its ASIN
+the owner-entered text rule, its ISBN is an ISBN-10 with a valid checksum or
+an ISBN-13 with a valid checksum under the 978 or 979 prefix, and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. The search sends one request in the source's existing shape,
 and is refused while the source defers or its pacer is busy
@@ -323,6 +327,22 @@ and URIs never become ISBNs. A declared cover that `encryption.xml` lists is
 refused `unsupported_format` before any byte is read, and no member
 name reaches a report.
 
+**AZW3 and MOBI.** The same child, under the same limits and confinement,
+reads only the file's header through the passed descriptor
+([ADR-0011](decisions/0011-isolated-epub-inspector.md), Amendment 1). It
+reads the 78-byte database header, the record table and record 0, never a
+text record, an image or the KF8 boundary record, and it decompresses and
+decrypts nothing. The type must be `BOOKMOBI`, the MOBI and EXTH markers must
+match, and every offset and length is checked against the bytes read. The
+bounds are at most 65,535 records, a record 0 of at most 256 KiB, 512 EXTH
+records, 16,384 characters a value, 16 values a kind and 262,144 decoded
+characters a header. Text is decoded strictly, as code page 1252 or UTF-8
+only. A value that cannot be decoded, is over-long or holds a control
+character is dropped whole. Decoded text past the header's bound, or a report
+past the child's 1 MiB, is a resource limit. Any malformed file is one closed
+refusal carrying no value. The parent digests the file before and after the
+read, so a replaced file is refused.
+
 When neither the EPUB 3 `cover-image` nor the legacy `meta name="cover"` is
 valid, the child tries three cover fallbacks in a fixed order: a legacy meta
 naming a non-image item, a guide `cover` reference, and `cover-image` on a
@@ -389,7 +409,13 @@ an XML or container parser.
 
 **Text.** Every value entering a report passes the shared projection grammar:
 forbidden code points, private paths and credentials are refused, never
-repaired. Comparison never strips diacritics or uses fuzzy distance.
+repaired. Comparison never strips diacritics or uses fuzzy distance. Projection
+text admits [ADR-0018](decisions/0018-closed-title-creator-comparison.md)'s
+eight spelling marks; titles and names keep them as spelled, fold them in every
+comparison and search, and are shown isolated. Paths, descriptions and audio
+track file names refuse its direction marks, owner-typed text and provider
+identities refuse every format character, and overrides, embeddings and
+isolates are refused everywhere.
 ADR-0096's creator predicates fold dotted initials ("R.F." and "R. F."
 agree), only in a name whose dotted tokens are letters and that keeps a token
 of two or more letters. Letter count and order count, no NFKC,
@@ -455,8 +481,8 @@ a cut-off answer is unusable. Responses past an endpoint's cap are refused
 `Content-Length` says; OpenRouter's model
 catalogue is capped per entry, not in total. One deadline spans a call's
 requests; a single read can overrun it by its phase cap (30 seconds by default,
-300 for a taste completion). OpenRouter error bodies are read up to 8 KiB to
-recognise known refusals and never kept; a lab's are not read.
+300 for a taste completion). An error body is read up to 8 KiB to recognise
+known refusals, each a closed code; its wording is never kept.
 
 ### No local reviewer process
 
@@ -598,7 +624,8 @@ Replaced bytes are kept, decoded or not, or there is no switch; a 404 is
 written as known-empty. Any other automatic cover write
 needs a known-empty target. It replaces a populated ebook
 description only through
-description advice with `description_automatic_application` on. Evidence
+description advice with `description_automatic_application` on and
+Description set to Automatic. Evidence
 never creates series, contributor, title or recording identity on its own;
 conflicts go to the owner, never to a write. The explicit flag is set only by
 an exact positive. A level admission under Book matching
@@ -614,14 +641,17 @@ proposal, until its own rules qualify.
 
 Writes need the owner's library-scoped consent for the destinations Activity
 shows. Activation and upgrades carry only current consent; an upgrade adds
-new destinations, capability-checked at plan and claim. Owner grants must
+new destinations, capability-checked at plan and claim, but never a new kind
+of write, which needs its own grant before its first write. Owner grants must
 match a fresh probe. A policy or consent change between the browser's
 re-read and the grant goes undetected; a capability or library change is
 refused.
 
-Every claim rechecks backup readiness, capability, authority, consent,
-dependencies, target pre-state, pause and optimistic state in one transaction.
-Failures suspend the connection or destination
+Every claim rechecks
+[backup readiness](decisions/0039-continuous-guarded-application.md#amendment-a-full-database-check-answers-for-15-minutes-2026-12-25),
+capability, authority, consent, dependencies, target pre-state, pause and
+optimistic state in one transaction. Failures suspend the connection or
+destination
 ([suspended destinations](../operations/backups-and-recovery.md#suspended-destinations)),
 and a probe never clears `unexpected_effect_behavior`. Read-only keys cannot
 write; update-only keys cannot upload covers.
@@ -658,7 +688,9 @@ claims with closed provenance and comparison facts, never a credential,
 private path, rejected provider value, response body or arbitrary EPUB text
 ([data privacy](data-privacy.md)). When Audiobookshelf names no author, an
 ebook's own EPUB creators may leave the host as query text: one to four
-distinct package creators with no role or an author role. Every enabled ebook
+distinct package creators with no role or an author role. So may an AZW3 or
+MOBI header's title and one to four distinct authors, when they differ from
+Audiobookshelf's or it names none. Every enabled ebook
 provider in the [dispatch](../reference/configuration.md#dispatch) set receives
 them.
 

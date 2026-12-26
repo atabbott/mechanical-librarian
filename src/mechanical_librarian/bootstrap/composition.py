@@ -23,6 +23,9 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_audio import (
 from mechanical_librarian.adapters.evidence_extractors.isolated_epub import (
     IsolatedEpubInspector,
 )
+from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
+    IsolatedKindleInspector,
+)
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
@@ -265,6 +268,7 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
+    resuming_after_daily_limits,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     description_reviewer_identity,
@@ -652,9 +656,15 @@ def compose_continuous_guarded_application(
     private_root: Path | None = None,
     provider_recovery: SQLiteProviderRecoveryStore | None = None,
     credentials: dict[str, str] | None = None,
+    *,
+    startup: bool = False,
 ) -> ContinuousGuardedApplication:
     """Activate one configured Audiobookshelf instance across its libraries."""
     _bind_description_authority(repository, configuration.review)
+    # Only the Settings the process starts with, never a Settings cutover's
+    # candidate, bind a write permission an earlier build kept (#2418).
+    adopted_at = int(time.time()) if startup else None
+    repository.bind_consent_library_ids(configuration.libraries, adopted_at)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )
@@ -749,6 +759,7 @@ def compose_field_effect_activity_projection(
 ) -> ContinuousGuardedApplication:
     """Compose the shared Activity projection without write-capable adapters."""
     _bind_description_authority(repository, configuration.review)
+    repository.bind_consent_library_ids(configuration.libraries)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )
@@ -1069,6 +1080,7 @@ def run_metadata_report_loaded(
         target=target,
         inspector=IsolatedEpubInspector(artifacts),
         audio_inspector=IsolatedAudioInspector(),
+        kindle_inspector=IsolatedKindleInspector(),
         repository_factory=repository_factory,
         providers=tuple(bindings),
         connection=connection,
@@ -1830,22 +1842,25 @@ def create_review_pipeline(
             recovery_drain=recovery_cancel.set,
             recovery_resume=recovery_cancel.clear,
             on_stop=stopping.close,
-            background_wake=CoverTasteBackground(
-                _compose_cover_taste(
-                    taste_lease.store,
-                    artifact_store_path,
-                    review_configuration,
-                    reviewer_access,
-                ),
-                _compose_cover_taste_judge(
-                    taste_lease.judge_store,
-                    artifact_store_path,
-                    review_configuration,
-                    reviewer_access,
-                    reviewer_answers,
-                ),
-                CoverTasteSwitching(taste_lease.switching_store),
-            ).wake,
+            background_wake=resuming_after_daily_limits(
+                reviewer_access,
+                CoverTasteBackground(
+                    _compose_cover_taste(
+                        taste_lease.store,
+                        artifact_store_path,
+                        review_configuration,
+                        reviewer_access,
+                    ),
+                    _compose_cover_taste_judge(
+                        taste_lease.judge_store,
+                        artifact_store_path,
+                        review_configuration,
+                        reviewer_access,
+                        reviewer_answers,
+                    ),
+                    CoverTasteSwitching(taste_lease.switching_store),
+                ).wake,
+            ),
             background_close=taste_lease.close,
         )
         on_failure.pop_all()
@@ -2418,6 +2433,7 @@ def compose_store_runtime_generation(
                     if activation is None or authority_snapshot is None
                     else activation.defer_cutover
                 ),
+                startup=authority_snapshot is None,
             ),
             review,
         )
@@ -2445,6 +2461,7 @@ def _compose_review_generation(
     activation: _StoreRuntimeActivation | None,
     activity_documents: ActivityDocuments | None,
     defer_cutover: Callable[[Callable[[], None]], None] | None,
+    startup: bool,
 ) -> RuntimeGeneration:
     """One generation's pipeline, writes, readers and review application over
     an open repository, for the store and for the configuration file alike."""
@@ -2499,6 +2516,7 @@ def _compose_review_generation(
             private_root,
             provider_recovery,
             credentials=credentials,
+            startup=startup,
         )
         if configuration.libraries
         else None
@@ -3083,6 +3101,7 @@ def run_review_server(
                 activation=None,
                 activity_documents=documents,
                 defer_cutover=None,
+                startup=True,
             )
         except Exception:
             releases.close()
@@ -3165,6 +3184,8 @@ def _compose_reviewer_access(
         ),
         taste_daily_requests=review.cover_taste_build_daily_requests,
         judge_daily_requests=review.cover_taste_judge_daily_requests,
+        cover_daily_requests=review.cover_observation_daily_requests,
+        description_daily_requests=review.description_rewrite_daily_requests,
     )
 
 
@@ -3318,7 +3339,7 @@ class _OfflineSessionStore:
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool:
+    ) -> bool | Literal["overall_limit"]:
         raise self._unavailable()
 
     def create_review_session(

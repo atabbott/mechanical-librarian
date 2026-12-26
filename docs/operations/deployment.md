@@ -295,9 +295,10 @@ unclaimed, protect the container log as you would the volume. The design is in
    untick any source you do not want.
 6. **AI advice (optional).** Paste one key from Anthropic, OpenAI or
    OpenRouter. Setup tells the service by the key's prefix (`sk-ant-`,
-   `sk-or-`, then any other `sk-` for OpenAI), checks the key and points cover
-   review, description advice, the taste profile and suggestions at that
-   service: Claude Sonnet, GPT Luna, or on OpenRouter GPT-6 Luna with Claude
+   `sk-or-`, or for OpenAI an `sk-` key carrying OpenAI's own marker; any
+   other key is refused before it is sent anywhere), checks the key and
+   points cover review, description advice, the taste profile and
+   suggestions at that service: Claude Sonnet, GPT Luna, or on OpenRouter GPT-6 Luna with Claude
    Sonnet 5.5 for the taste profile. Advice preparation then starts for all
    four tasks after Start. Skip for now leaves all four off. See
    [optional reviewers](#optional-reviewers).
@@ -456,6 +457,14 @@ to 128. These are ceilings, not reservations; the reasoning is recorded beside
 each setting in `compose.yaml`. Compose leaves Docker's default seccomp and
 AppArmor profiles in place.
 
+Mechanical Librarian needs at least 1 GiB of memory and half a processor core.
+2 GiB, the `compose.yaml` default, and one core are recommended. With 768 MiB
+it can fail to read an audiobook of 36 to 39 hours. With 512 MiB it fails to
+read more long audiobooks and does not finish the upgrade of a 10,000-work
+library. On half a core the first scan of a library takes about twice as long
+as on one. An audiobook in more than one file must be readable from its
+storage within ten minutes, so 1 GB of audio needs about 1.7 MB/s.
+
 ## Optional reviewers
 
 Reviewers are advisory. They never select or write anything themselves, and
@@ -473,8 +482,28 @@ OpenRouter recommends GPT-6 Luna (`openai/gpt-6-luna`) and accepts any other
 model ID. OpenRouter
 cover requests deny provider data collection but allow retention; read the
 provider's data policy before enabling it. A failed observation stays visible
-and needs an explicit retry. Changing the reviewer invalidates current advice
-but keeps its history.
+and is compared again by itself, after a reviewer change, or at Scan now
+([covers](review-case.md#covers)). Changing the reviewer invalidates current
+advice but keeps its history.
+
+**Out of credit.** A service that refuses for lack of credit, or at a spending
+limit set on its account, is paused for every task: nothing more is sent to
+it, and books are prepared without its advice. Activity and Settings →
+Reviewer say so. While a cover comparison is waiting for that service, they
+also give the time of the next automatic retry. Add credit or raise the limit,
+then press **Check again** on its row in Settings → Reviewer. Once the service
+answers, what it left unanswered is asked again
+([covers](review-case.md#covers)).
+
+**Daily limits.** Mechanical Librarian sends at most 5,000 cover comparisons
+and 5,000 description requests a day, counted per UTC day across every
+service, retries included. At a limit nothing more is sent for that task until
+UTC midnight, and books are prepared without its advice; Activity and
+Settings → Reviewer say when the limit was reached and when questions resume.
+After midnight each question left out is asked once more by itself. In file
+mode, `review.cover_observation_daily_requests` and
+`review.description_rewrite_daily_requests` set the limits
+([configuration](../reference/configuration.md#cover-advice)).
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose
@@ -487,12 +516,13 @@ accepted but has no effect.
 
 1. Open Policy → Curation → Description advice. Review the three cleanup
    choices (all on by default) and press **Save description preferences**.
-   Automatic application is off by default and has its own switch. On, it
-   writes the adviser's text without asking and can replace a description you
-   have. Read some of your adviser's descriptions in Library before turning it
-   on, and turn it off before you change adviser. The work's page can put a
-   replaced description back only until a later scan opens a new case for the
-   work, and never one with a link or formatting the app cannot write. Saving a
+   Automatic application is off by default and has its own switch. With it on
+   and Description set to Automatic in the policy, the adviser's text is
+   written without asking. It can replace a description you have. Read some of your
+   adviser's descriptions in Library before turning it on, and turn it off
+   before you change adviser. The work's page can put a replaced description
+   back only until a later scan opens a new case for the work, and never one
+   with a link or formatting the app cannot write. Saving a
    policy draft does not save these preferences. In file mode, set the
    `review.description_*` fields instead.
 2. In Settings → Reviewer, choose the Description adviser's model: a Claude or
@@ -503,7 +533,8 @@ accepted but has no effect.
    description and the **Description adviser**'s text. History records advice,
    selection and application. Stale advice stays visible but cannot be
    selected. Failed work needs an explicit retry and never spends again on its
-   own.
+   own; only a description left out while its service was paused or at its
+   daily limit is asked again by itself.
 
 Field limits and request contents are in
 [description advice](../reference/configuration.md#description-advice).

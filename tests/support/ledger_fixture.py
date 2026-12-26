@@ -8,11 +8,14 @@ the shipped build can write:
 - one work prepared under a qualified Automatic contributor-names policy;
 - the owner's answers of each outcome, one carried to a later case and
   carried `settled` once written, through a write a targeted read confirms;
+- the Audiobookshelf library each write permission was given for;
 - Resume, a suspended destination, a held one and its step, Automatic's
   write and the no-change row of its next decision, with the value it kept,
   and the owner's change of that value in Audiobookshelf;
 - owner cover choices, one written (its pointer and cleanup), and the taste
   profile built from them;
+- a cover comparison day at its daily limit, and a description day that was
+  resumed after its midnight (#2773);
 - an identifiers file import with its link, and an authored description;
 - Anthropic and OpenAI selected for two tasks, with all three engines' keys;
 - a write waiting to be sent;
@@ -65,6 +68,7 @@ from mechanical_librarian.adapters.persistence.schema import LEDGER_FORMAT_VERSI
 from mechanical_librarian.adapters.persistence.setup_state import SetupStateStore
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application.catalogue import CatalogueEntry
+from mechanical_librarian.application.configuration import LibraryConfiguration
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     canonical_json,
@@ -328,6 +332,18 @@ def _build_taste_profile(
         assert service.wake(TASTE_BUILT_AT)
 
 
+def _count_daily_requests(repository: SQLiteMetadataReportRepository) -> None:
+    """Through the real store: a description day that reached its limit and
+    was resumed after its midnight, and a cover day at its limit (#2773)."""
+    store = repository.reviewer_access_store()
+    day = 86_400
+    assert store.count_request("description_rewrite", day + 10, 1)
+    assert store.at_limit("description_rewrite", day + 20, 1)
+    assert store.resume_limited_descriptions(2 * day + 60)
+    assert store.count_request("cover_observation", 2 * day + 10, 1)
+    assert not store.count_request("cover_observation", 2 * day + 20, 1)
+
+
 def _import_identifiers(repository: SQLiteMetadataReportRepository, path: Path) -> None:
     """Import a one-row identifiers file over a catalogue that lists one
     more ebook: the import, its event and the file link it records."""
@@ -380,7 +396,9 @@ def _author_description(library: Library) -> None:
     description, through the real service on a selected OpenRouter adviser,
     and record the owner's choice of it through the real command."""
     repository = library.root
-    access = select_openrouter_description(repository, _advise)
+    access = select_openrouter_description(
+        repository, _advise, clock=lambda: ADVISED_AT
+    )
     settings = DescriptionAdviceSettings(automatic_application=False)
     store = repository.description_advice_store()
     store.bind_settings(settings)
@@ -572,6 +590,11 @@ def generate(root: Path) -> Path:
         # through an answer that leaves the write's outcome unknown until a
         # targeted read confirms it.
         _reread(library, 20)
+        # The library Settings names, as composition binds it, so the grant
+        # records which Audiobookshelf library it was given for (#2418).
+        library.root.bind_consent_library_ids(
+            (LibraryConfiguration("ebooks", "primary", "lib-1", "ebook", "ebooks", ()),)
+        )
         library.root.grant_field_effect_consents(
             "primary", ("ebooks",), ("authors",), 21
         )
@@ -636,6 +659,8 @@ def generate(root: Path) -> Path:
         # Those choices are enough for a taste profile: one build, its
         # version and the day's request count.
         _build_taste_profile(library.root, root / "covers")
+        # Cover comparisons and descriptions reach their daily limits.
+        _count_daily_requests(library.root)
         # An identifiers file links one more work of the library.
         _import_identifiers(library.root, root / "catalogue.sqlite3")
         # The owner uses the adviser's description, and it is written.

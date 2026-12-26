@@ -29,6 +29,7 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
 )
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
+    audiobook_split_requested,
     audiobook_title_candidate_bundle,
     audiobook_title_subtitle_bundle,
     title_preservation_bundle,
@@ -70,6 +71,7 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -81,6 +83,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
+    malformed_identifier,
     narrator_candidate_set_agrees,
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
@@ -178,6 +181,10 @@ def _validate_automatic_decision_authority(
     """Bind an automatic decision to the exact immutable authorities it names."""
     if report.audio is not None and not recording_identity_decides(report):
         raise FieldEffectError("authority_binding")
+    # An AZW3 or MOBI work has no automatic authority until the owner has run
+    # its qualification (#751, #1482).
+    if automatic_excluded_format(report.file.format):
+        raise FieldEffectError("authority_binding")
     target = case.target
     if (
         decision.review_case_id != case.review_case_id
@@ -224,12 +231,10 @@ def _validate_automatic_decision_authority(
         for field in source_outcome.outcomes
         if field.destination in {"title", "subtitle"}
     )
-    split_requested = any(
-        field.policy_category == "subtitle"
-        and (field.policy_option or "").startswith("corroborated_split:")
-        for field in split_members
-    )
-    if split_requested and decision.destination in {"title", "subtitle"}:
+    if audiobook_split_requested(split_members) and decision.destination in {
+        "title",
+        "subtitle",
+    }:
         expected_bundle = audiobook_title_subtitle_bundle(split_members)
         if expected_bundle is None or decision.bundle_id != expected_bundle:
             raise FieldEffectError("authority_binding")
@@ -306,15 +311,9 @@ def _automatic_decision_value(
         decision, case, report, proposal_set, source_outcome
     )
     target = case.target
-    proposal = next(
-        (
-            item
-            for item in case.proposals
-            if item["proposal_id"] == decision.proposal_id
-            and item["destination"] == decision.destination
-        ),
-        None,
-    )
+    proposal = case.proposal(decision.destination)
+    if proposal is not None and proposal["proposal_id"] != decision.proposal_id:
+        proposal = None
     # Every ReviewCase proposal carries a "result" object, and TargetFacts
     # always serialises "fields" as a list of field objects.
     target_field = next(
@@ -390,7 +389,9 @@ def _automatic_decision_value(
                         report, result.destination.value, alternative.to_data()
                     )[1]
                 )
-                for result in proposal_set.results
+                # A combination may name an ignored series kept only for the
+                # title decision (#2722).
+                for result in proposal_set.decision_results
                 for alternative in result.alternatives
             }
             combination_citations = {
@@ -459,6 +460,7 @@ def _automatic_decision_value(
         # representation, whatever is proposed (`rich_metadata_preview._project`
         # returns `_preserved` for `isbn_form` on a value target unless the set
         # is an audiobook's), so its outcome elects and cites nothing (#1368).
+        # A current ISBN that is not valid is never preserved that way (#2429).
         ebook_isbn_preservation = (
             report.audio is None
             and proposal_set.media_kind == "ebook"
@@ -468,6 +470,7 @@ def _automatic_decision_value(
             and not source.citation_ids
             and not source.combination_ids
             and canonical_target.state is TargetFieldState.VALUE
+            and not malformed_identifier(canonical_target)
         )
         # Explicit is positive-only: preserving an absent flag grants no
         # false/clearing value and must still consume its exact no-op outcome.
@@ -807,6 +810,8 @@ def _cover_automatic_decision_value(
     # work-route cover is an owner choice only (ADR-0073, #1642). Nor has one
     # only the owner's running-time band admitted (#2220).
     if report.audio is not None and not recording_identity_decides(report):
+        raise FieldEffectError("authority_binding")
+    if automatic_excluded_format(report.file.format):
         raise FieldEffectError("authority_binding")
     resolution = connection.execute(
         "SELECT document FROM metadata_policy_resolutions WHERE resolved_policy_id=? "

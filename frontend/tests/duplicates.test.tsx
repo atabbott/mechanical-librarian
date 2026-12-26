@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { DuplicatesView, ReviewHttp } from '../src/api/http'
+import { searchFold } from '../src/duplicates'
 import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
 import {
   cartographer,
@@ -570,6 +571,78 @@ describe('Library → Duplicates (#1342)', () => {
     expect(within(await side()).getByText('1 work selected.')).toBeVisible()
   })
 
+  it('keeps the last level’s groups on screen and inert while another level reads (#2808)', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const settle: { ok: (read: DuplicatesView) => void; fail: (error: Error) => void }[] = []
+    const http = duplicatesHttp(() => new Promise((ok, fail) => settle.push({ ok, fail })))
+    http.getDuplicates.mockImplementationOnce(async () => duplicatesRead())
+    const { router } = open(http)
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Night Ferry' }))
+    await pickMatch(user, 'Same title and every author')
+    await waitFor(() => expect(settle).toHaveLength(1))
+    const address = router.state.location.search
+    const works = await list()
+    const compared = await detail('Harbour of Glass')
+    const selecting = screen.getByRole('group', { name: 'Several works at once' })
+    for (const region of [works, compared, selecting])
+      expect(region).toHaveAttribute('aria-busy', 'true')
+    const kept = within(compared)
+      .getAllByRole('radio')
+      .map((radio) => (radio as HTMLInputElement).checked)
+    const row = within(works).getByRole('button', { name: /^Night Ferry/u })
+    const retained = [
+      ...within(works).getAllByRole('checkbox'),
+      ...within(works).getAllByRole('button'),
+      ...within(selecting).getAllByRole('checkbox'),
+      ...within(selecting).getAllByRole('button'),
+      ...within(compared).getAllByRole('radio'),
+      ...within(compared).getAllByRole('button', { name: 'Copy path' }),
+      screen.getByRole('button', { name: 'Copy 1 path' }),
+      screen.getByRole('button', { name: 'Clear selection' }),
+    ]
+    for (const control of retained) {
+      expect(control).toHaveAttribute('aria-disabled', 'true')
+      await user.click(control)
+    }
+    row.focus()
+    await user.keyboard('{Enter} ')
+    expect(row).toHaveFocus()
+    expect(write).not.toHaveBeenCalled()
+    expect(router.state.location.search).toEqual(address)
+    expect(screen.getByText('1 work selected.')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
+    expect(
+      within(compared)
+        .getAllByRole('radio')
+        .map((radio) => (radio as HTMLInputElement).checked),
+    ).toEqual(kept)
+    // Match and the search still answer, and going back shows that level’s
+    // own groups at once, read again behind them.
+    await user.type(screen.getByRole('searchbox', { name: 'Search title or author' }), 'ferry')
+    await waitFor(async () => expect(within(await list()).getAllByRole('button')).toHaveLength(1))
+    await user.clear(screen.getByRole('searchbox', { name: 'Search title or author' }))
+    await pickMatch(user, 'Same title and any author')
+    await waitFor(async () => expect(await list()).not.toHaveAttribute('aria-busy'))
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(settle).toHaveLength(2))
+    act(() => settle[1]?.ok(duplicatesRead()))
+    // A failed read is read again, and its answer can be acted on.
+    await pickMatch(user, 'Same title and every author')
+    await waitFor(() => expect(settle).toHaveLength(3))
+    act(() => settle[2]?.fail(new ApiError(500, 'internal_error')))
+    await user.click(
+      within(await screen.findByRole('alert')).getByRole('button', { name: 'Reload' }),
+    )
+    await waitFor(() => expect(settle).toHaveLength(4))
+    act(() => settle[3]?.ok(duplicatesRead()))
+    const again = screen.findByRole('checkbox', { name: 'Select Night Ferry' })
+    expect(await again).toBeChecked()
+    await user.click(await again)
+    expect(await again).not.toBeChecked()
+  })
+
   it('on a phone keeps Match in the list column, the notes after it, and an open group alone', async () => {
     phone(true)
     const user = userEvent.setup()
@@ -646,6 +719,146 @@ const many = Array.from({ length: 30 }, (_, i) => {
   return group(`m${n}`, `Volume ${n}`, {
     authors: [i % 2 ? 'Odd Writer' : 'Even Writer'],
     members: [member(`m${n}a`), member(`m${n}b`, { path: `/books/extra/${n}` })],
+  })
+})
+
+describe('folders that hold a copy to keep (#2807)', () => {
+  const shared = (n: string, paths: string[]) =>
+    group(n, `Work ${n}`, {
+      recommended: `${n}0`,
+      members: paths.map((path, i) => member(`${n}${String(i)}`, { path })),
+    })
+  const select = async (user: ReturnType<typeof userEvent.setup>, ...titles: string[]) => {
+    for (const title of titles)
+      await user.click(within(await list()).getByRole('checkbox', { name: `Select ${title}` }))
+  }
+
+  it('leaves a shared folder out of the copied list, the count and the list by hand', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => {
+      throw new DOMException('denied', 'NotAllowedError')
+    })
+    const groups = [
+      shared('a', ['/books/same', '/books/same', '/books/other']),
+      // This folder holds the copy to keep; the last one only starts alike.
+      shared('b', ['/books/outer/inner', '/books/outer/', '/books/outer/inn']),
+    ]
+    open(duplicatesHttp(duplicatesRead({ groups })))
+    await select(user, 'Work a')
+    expect(
+      screen.getByText(
+        '1 folder is not in the list, because moving it would also move a copy to keep. Look at the files in that folder yourself.',
+      ),
+    ).toBeVisible()
+    await select(user, 'Work b')
+    const button = screen.getByRole('button', { name: 'Copy 2 paths' })
+    expect(button).toHaveAccessibleDescription(
+      '2 folders are not in the list, because moving them would also move a copy to keep. Look at the files in those folders yourself.',
+    )
+    await user.click(button)
+    const safe = '/books/other\n/books/outer/inn'
+    expect(write).toHaveBeenCalledExactlyOnceWith(safe)
+    expect(screen.getByRole('textbox', { name: /did not allow copying/u })).toHaveValue(safe)
+  })
+
+  it('still protects the copy to keep of a work the search hides', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const groups = [
+      {
+        ...shared('a', ['/books/a', '/books/Inbox', '/books//old/a/', '/books/old/a']),
+        title: 'Harbour',
+      },
+      shared('b', ['/books/Inbox/b', '/books/old/b']),
+    ]
+    open(duplicatesHttp(duplicatesRead({ groups })))
+    await user.type(
+      await screen.findByRole('searchbox', { name: 'Search title or author' }),
+      'harbour',
+    )
+    await waitFor(async () => expect(within(await list()).getAllByRole('button')).toHaveLength(1))
+    await select(user, 'Harbour')
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/old/a')
+    expect(screen.getByText(/^1 folder is not in the list/u)).toBeVisible()
+  })
+
+  it('offers no copy when every folder holds a copy to keep', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          groups: [
+            shared('a', ['/books/same', '/books/same']),
+            shared('b', ['/books/b', '/books/both', '/books/b']),
+          ],
+        }),
+      ),
+    )
+    await select(user, 'Work a')
+    const button = screen.getByRole('button', { name: 'Copy paths' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAccessibleDescription(
+      'No paths to copy, because moving the folder would also move a copy to keep. Look at the files in that folder yourself.',
+    )
+    await user.click(button)
+    expect(write).not.toHaveBeenCalled()
+    expect(copyNote()).toBeEmptyDOMElement()
+    // Another work's safe folder can still be copied.
+    await select(user, 'Work b')
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/both')
+  })
+
+  it('checks the copies to keep on every page, and again when Keep changes', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const first = shared('a', ['/books/a', '/books/shared'])
+    const last = shared('z', ['/books/z', '/books/shared'])
+    open(duplicatesHttp(duplicatesRead({ groups: [first, ...many, last] })))
+    await select(user, 'Work a')
+    expect(screen.getByRole('button', { name: 'Copy 1 path' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /Next/u }))
+    await user.click(within(await list()).getByRole('button', { name: /^Work z/u }))
+    await user.click(within(await detail('Work z')).getByRole('radio', { name: 'Copy 2 Keep' }))
+    // The folder to move for one work is now the one to keep for the other.
+    const button = screen.getByRole('button', { name: 'Copy paths' })
+    await user.click(button)
+    expect(write).not.toHaveBeenCalled()
+    await user.click(within(await detail('Work z')).getByRole('radio', { name: 'Copy 1 Keep' }))
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/shared')
+  })
+})
+
+describe('the form a search is compared in (#2794)', () => {
+  it.each([
+    ['Die Räuber', 'rauber'],
+    ['Das Schloß', 'SCHLOSS'],
+    ["L'Été", "l'ete"],
+    ['Œuvres', 'oeuvres'],
+    ['Smørrebrød', 'smorrebrod'],
+    ['Tháp đá', 'thap da'],
+    ['Łódź', 'lodz'],
+    ['Kızıl Şehir', 'KIZIL SEHIR'],
+    ['İstanbul', 'istanbul'],
+    ['ΣΊΣΥΦΟΣ', 'σισυφος'],
+    ['Полёт', 'полет'],
+    ['كَلِيلَة', 'كليلة'],
+    ['שִׁיר', 'שיר'],
+    ['Räu\u00adber', 'rauber'],
+  ])('finds %s by %s, in either Unicode form', (stored, typed) => {
+    for (const form of ['NFC', 'NFD'] as const)
+      expect(searchFold(stored.normalize(form))).toContain(searchFold(typed))
+  })
+
+  it('still tells apart a mark that makes another letter', () => {
+    expect(searchFold('ガラス')).not.toBe(searchFold('カラス'))
+    expect(searchFold('أمل')).not.toBe(searchFold('امل'))
+    expect(searchFold('की')).not.toBe(searchFold('क'))
+    expect(searchFold('돌')).not.toBe(searchFold('도'))
+    expect(searchFold('Räuber')).not.toBe(searchFold('Raeuber'))
   })
 })
 

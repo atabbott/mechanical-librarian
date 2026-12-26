@@ -6,7 +6,7 @@ import re
 import time
 from _thread import RLock
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from threading import Condition
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeVar, cast
@@ -32,6 +32,10 @@ from mechanical_librarian.application.failure_diagnostics import (
 from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
+)
+from mechanical_librarian.application.file_health import (
+    FileHealthStore,
+    read_file_health,
 )
 from mechanical_librarian.application.identifier_import import (
     IMPORT_SCHEMA,
@@ -240,6 +244,10 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
     def delete_restore_point(self, expected_revision: str) -> bool: ...
 
     def lapse_restore_point(self, now: int) -> bool: ...
+
+    # After the clock stepped forward, the restore point's copies and the
+    # set-aside copies count their 30 days from now (#2769).
+    def restamp_kept_copies(self) -> None: ...
 
     def record_library_visit(
         self, listing: ListingPositions | None, now: int
@@ -459,6 +467,10 @@ class PreparationView:
     schema_version: str = REVIEW_PREPARATION_SCHEMA
     recovery_required: bool = False
     provider_throttling: dict[str, object] | None = None
+    # Each reviewer service paused after a credit refusal (#2279).
+    reviewer_pauses: tuple[dict[str, object], ...] = ()
+    # Each reviewer task at its daily limit today (#2773).
+    reviewer_limits: tuple[dict[str, object], ...] = ()
 
     def to_data(self) -> dict[str, object]:
         return {
@@ -475,6 +487,8 @@ class PreparationView:
             if self.presentation is None
             else dict(self.presentation),
             "provider_throttling": self.provider_throttling,
+            "reviewer_pauses": [dict(item) for item in self.reviewer_pauses],
+            "reviewer_limits": [dict(item) for item in self.reviewer_limits],
             "schema_version": self.schema_version,
         }
 
@@ -770,6 +784,7 @@ class ReviewApplication:
         duplicates: DuplicateWorks | None = None,
         restore_point_lapse: RestorePointLapse | None = None,
         name_variants: NameVariants | None = None,
+        file_health: FileHealthStore | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -821,6 +836,7 @@ class ReviewApplication:
         self._duplicates = duplicates
         self._restore_point_lapse = restore_point_lapse
         self._name_variants = name_variants
+        self._file_health = file_health
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1576,6 +1592,11 @@ class ReviewApplication:
         ):
             # A check still under way uses the state owner, so it stays open.
             failures.append(ReviewApplicationError("unavailable"))
+        if self._operations is not None and not self._operations.join(
+            max(0.0, deadline - time.monotonic())
+        ):
+            # So does a refresh of the owner word under way (#2619).
+            failures.append(ReviewApplicationError("unavailable"))
         if failures:
             first, *later = failures
             for failure in later:
@@ -1700,10 +1721,17 @@ class ReviewApplication:
 
     def case_detail(self, review_case_id: str) -> CaseDetailView:
         def read() -> CaseDetailView:
-            detail = self._cases.run(review_case_id)
+            labels = self._library_labels()
+            # The settings read once for the label also says whether the
+            # work's library is still configured (#2603); with no settings,
+            # no library is known to be removed.
+            detail = self._cases.run(
+                review_case_id,
+                None if self._settings is None else frozenset(labels),
+            )
             target = detail["target"]
             assert isinstance(target, dict)
-            target["library_display_name"] = self._library_labels().get(
+            target["library_display_name"] = labels.get(
                 (str(target["connection"]), str(target["library"])),
                 str(target["library"]),
             )
@@ -1826,7 +1854,8 @@ class ReviewApplication:
                         search=search,
                         limit=limit,
                         cursor=cursor,
-                        library_labels=snapshot,
+                        # With no settings, no library is known to be removed.
+                        library_labels=None if self._settings is None else snapshot,
                         now=self._clock(),
                         find_offer=None
                         if self._owner_search is None
@@ -1866,6 +1895,27 @@ class ReviewApplication:
             raise ReviewApplicationError("unavailable")
         return self._browse_serialized(
             lambda: duplicates.read(match, self._library_labels()),
+            check_active,
+        )
+
+    def file_health(
+        self,
+        kind: str | None,
+        page: int,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        """Works with something wrong with their files, read-only (#1343)."""
+        store = self._file_health
+        if store is None:
+            raise ReviewApplicationError("unavailable")
+        return self._browse_serialized(
+            lambda: read_file_health(
+                store,
+                None if self._settings is None else self._library_labels(),
+                kind,
+                page,
+            ),
             check_active,
         )
 
@@ -2415,6 +2465,32 @@ class ReviewApplication:
             ).set_paused(paused)
         )
 
+    def _reviewer_pauses(self) -> tuple[dict[str, object], ...]:
+        """Each reviewer service paused for credit (#2279). The pauses are
+        advice for the owner, so reviewer access that cannot be read leaves
+        them out rather than failing the shell-wide preparation answer."""
+        if self._reviewer_access is None:
+            return ()
+        try:
+            return self._reviewer_access.paused_services(
+                None
+                if self._preparation is None
+                else tuple(row[:2] for row in self._preparation.libraries)
+            )
+        except Exception:  # noqa: BLE001 - the preparation answer stands
+            return ()
+
+    def _reviewer_limits(self) -> tuple[dict[str, object], ...]:
+        """Each reviewer task at its daily limit today (#2773), advice for
+        the owner left out, like the pauses, when reviewer access cannot be
+        read."""
+        if self._reviewer_access is None:
+            return ()
+        try:
+            return self._reviewer_access.daily_limits()
+        except Exception:  # noqa: BLE001 - the preparation answer stands
+            return ()
+
     def preparation(self) -> PreparationView:
         presentation = self.serialized(
             lambda: self._state_owner.preparation_presentation(self._clock())
@@ -2422,6 +2498,8 @@ class ReviewApplication:
         throttling = (
             None if self._provider_throttling is None else self._provider_throttling()
         )
+        pauses = self._reviewer_pauses()
+        limits = self._reviewer_limits()
         if self._preparation is None:
             return PreparationView(
                 (),
@@ -2430,6 +2508,8 @@ class ReviewApplication:
                 False,
                 presentation=None if presentation is None else presentation.to_data(),
                 provider_throttling=throttling,
+                reviewer_pauses=pauses,
+                reviewer_limits=limits,
             )
         progress_values, paused = self._preparation.status()
         if len(progress_values) != len(self._preparation.libraries):
@@ -2530,13 +2610,21 @@ class ReviewApplication:
             not recovery_required
             and any(item["state"] in _PREPARATION_RUNNING for item in libraries),
             # A library whose failed books stayed listed as could not finish
-            # ends `completed` so its automatic scans go on (#2198), but those
-            # books still need the owner.
+            # ends `completed` so its automatic scans go on (#2198). Only the
+            # books that wait for Scan now or Retry need the owner; one with an
+            # automatic retry scheduled does not, as status says (ADR-0114).
             recovery_required
             or any(
-                item["state"] == "completed_with_failures"
-                or (item["state"] == "completed" and cast("int", item["blocked"]) > 0)
-                for item in libraries
+                (
+                    item["state"] in {"completed", "completed_with_failures"}
+                    and progress is not None
+                    and progress.waiting > 0
+                )
+                or (
+                    item["state"] == "completed_with_failures"
+                    and item["discovery_failure"] is not None
+                )
+                for item, progress in zip(libraries, progress_values, strict=True)
             ),
             connections,
             first_boot,
@@ -2547,6 +2635,8 @@ class ReviewApplication:
             None if presentation is None else {**presentation.to_data(), "now": now},
             recovery_required=recovery_required,
             provider_throttling=throttling,
+            reviewer_pauses=pauses,
+            reviewer_limits=limits,
         )
 
     def dismiss_preparation(self, run_id: str) -> PreparationView:
@@ -2787,13 +2877,21 @@ def prepare_cover_consideration(
     snapshot: Callable[[], tuple[str, str, bool] | None] | None = None,
     finalize: SerializedGate | None = None,
     reask_failed: bool = False,
+    dispatch_fault: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     """Prepare one exact-current advisory cover consideration.
 
     Web/CLI requests and ordinary preparation share this operation. Its sole
     retry authority remains the explicit owner retry path. Preparation passes
     ``reask_failed``, so a current comparison whose reviewer answer failed,
-    with no owner decision on it, is compared again (#2289).
+    with no owner decision on it, is compared again (#2289). When the request
+    was bound for the reviewer's dispatch, no answer came back (observing
+    raised, or the reviewer refused or failed) and no comparison is then
+    recorded, ``dispatch_fault`` is called before the error is raised, so
+    preparation can meet the owner's request to ask again with that attempt
+    (#2292). An answer that fails to be recorded leaves the request for the
+    retry to record it. A failure inside the callback leaves the original
+    error to be raised.
     """
     if cover_considerations is None:
         raise ReviewApplicationError("unavailable")
@@ -2862,7 +2960,6 @@ def prepare_cover_consideration(
         if existing is not None:
             return existing
         assert request is not None
-        evidence = cover_considerations.observe(request)
 
         def persist() -> dict[str, object]:
             if snapshot is None:
@@ -2911,7 +3008,18 @@ def prepare_cover_consideration(
                 reask_failed=reask_failed,
             )
 
-        return (serialized if finalize is None else finalize)(persist)
+        answered = False
+        try:
+            evidence = cover_considerations.observe(request, retry=retry)
+            # An answer the reviewer gave is not an attempt that used up the
+            # owner's request: if recording it fails, the retry records it.
+            answered = evidence.observation_document is not None
+            return (serialized if finalize is None else finalize)(persist)
+        except Exception:
+            if request.dispatching and not answered and dispatch_fault is not None:
+                with suppress(Exception):
+                    dispatch_fault()
+            raise
     except CoverConsiderationError as error:
         raise ReviewApplicationError(error.code) from error
 
@@ -3108,6 +3216,7 @@ def compose_review_application(
         # names it (#1342).
         duplicates=DuplicateWorks(library_store, mount_paths or {}),
         name_variants=NameVariants(library_store),
+        file_health=library_store,
         identifier_import=None
         if owner_search is None
         else IdentifierImportService(
@@ -3116,9 +3225,11 @@ def compose_review_application(
             clock=clock,
         ),
         restore_point_lapse=RestorePointLapse(
-            lapse=lambda: serialized(lambda: state_owner.lapse_restore_point(clock())),
+            lapse=lambda: state_owner.lapse_restore_point(clock()),
             deletes_at=lambda: serialized(state_owner.restore_point_deletes_at),
+            restamp=state_owner.restamp_kept_copies,
             clock=clock,
+            serialized=serialized,
         )
         if restore_point_lapse
         else None,

@@ -2089,6 +2089,7 @@ def test_audiobook_publishes_local_evidence_and_dispatches_its_asin_plan() -> No
         (FieldSource.AUDIO_SIDECAR, FieldState.ABSENT),
         (FieldSource.AUDIO_PATH, FieldState.ABSENT),
         (FieldSource.PRIOR_ADMISSION, FieldState.UNSUPPORTED),
+        (FieldSource.KINDLE_HEADER, FieldState.ABSENT),
     }
     series = next(
         value for value in published.field_results if value.kind is ClaimKind.SERIES
@@ -2885,6 +2886,7 @@ def _composed_inspector(files: tuple[TargetFile, ...]) -> FakeAudioInspector:
                     "m4b",
                     value.relative_path,
                     value.sequence,
+                    disc=value.disc,
                 )
                 for ordinal, (value, digest) in enumerate(
                     zip(files, digests, strict=True), 1
@@ -2965,13 +2967,14 @@ def test_an_unchanged_three_track_item_is_still_current() -> None:
 
 @pytest.mark.parametrize(
     "change",
-    ("added", "removed", "reordered", "edited", "renumbered"),
+    ("added", "removed", "reordered", "edited", "renumbered", "redisced"),
     ids=(
         "a-track-was-added",
         "a-track-was-removed",
         "the-tracks-were-reordered",
         "one-track-s-bytes-changed",
-        "one-track-s-declared-index-changed",
+        "one-track-s-declared-number-changed",
+        "one-track-s-declared-disc-changed",
     ),
 )
 def test_any_move_in_the_track_set_re_prepares_the_item_exactly_once(
@@ -2982,10 +2985,10 @@ def test_any_move_in_the_track_set_re_prepares_the_item_exactly_once(
     Adding, removing, or reordering a track moves the composed identity; an
     edit invisible to the service moves only the digests, which is why the
     manifest is re-read as well.  A renumbered track moves neither: its bytes,
-    its path, and the set's order are all what they were, and only the
-    position the service declares for it changed -- which is the `sequence`
-    the manifest published and the gap and disorder observations composed
-    from it.
+    its path, and the set's order are all what they were, and only the track
+    or disc number the service parsed for it changed -- which is the
+    `sequence` or `disc` the manifest published and the gap and disorder
+    observations composed from it.
     """
     _target, audio_inspector, files, published = _composed_audiobook()
     if change == "added":
@@ -3001,6 +3004,19 @@ def test_any_move_in_the_track_set_re_prepares_the_item_exactly_once(
             TargetFile(second.identity, second.relative_path, second.format, 9),
             files[2],
         )
+    elif change == "redisced":
+        second = files[1]
+        files = (
+            files[0],
+            TargetFile(
+                second.identity,
+                second.relative_path,
+                second.format,
+                second.sequence,
+                2,
+            ),
+            files[2],
+        )
     else:
         audio_inspector.current_digest = "e" * 64
 
@@ -3014,7 +3030,7 @@ class _WalledAudioInspector(FakeAudioInspector):
     def unchanged(self, *_arguments: object, **_keywords: object) -> bool:
         self.verifications += 1
         raise AudioItemInspectionError(
-            AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED, 2
+            AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED, 2
         )
 
 
@@ -3022,7 +3038,7 @@ def test_a_revalidation_that_outran_the_item_budget_keeps_its_typed_terminal() -
     """Publication runs the currentness guard, and must not blur its outcome.
 
     The extraction stage maps this outcome onto the owner's
-    `multi_file_budget_exceeded` and onto the ordinal that stopped it. Reported
+    `multi_file_time_exceeded` and onto the ordinal that stopped it. Reported
     as a publication that did not complete, the one bound this build states
     about itself would reach the owner as an internal failure.
     """
@@ -3038,7 +3054,7 @@ def test_a_revalidation_that_outran_the_item_budget_keeps_its_typed_terminal() -
             audio_inspector,
         ).run("item-1", 0)
 
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
     assert raised.value.track == 2
     assert audio_inspector.verifications == 1
 

@@ -496,7 +496,7 @@ environment.
 | `tls_private_key_file` | Absolute path or `null` | `null` |
 | `trusted_proxy_ips` | 0–16 IP addresses | `[]` |
 | `session_lifetime_seconds` | 300–2,592,000 | 2,592,000 (30 days) |
-| `library_polling_interval_seconds` | 60–86,400 | 900 |
+| `library_polling_interval_seconds` | 60–86,400 | 300 |
 | `graceful_shutdown_seconds` | 1–300 | 30 |
 | `diagnostic_timings_enabled` | Boolean | `false` |
 | `cover_reviewer_profile_file` | Absolute path or `null` | `null` |
@@ -512,6 +512,8 @@ environment.
 | `description_automatic_application` | Boolean | `false` |
 | `cover_taste_build_daily_requests` | 1–100 | 8 |
 | `cover_taste_judge_daily_requests` | 1–50,000 | 5,000 |
+| `cover_observation_daily_requests` | 1–50,000 | 5,000 |
+| `description_rewrite_daily_requests` | 1–50,000 | 5,000 |
 | `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `identifier` |
 
 No password, private-key contents, raw session token or CSRF token is stored
@@ -605,6 +607,15 @@ advisory cover policy. During preparation the selected reviewer makes one
 bounded comparison before the case is shown; if none is ready or it fails, the
 case shows the manual comparison. Advice never selects or writes a cover.
 
+`cover_observation_daily_requests` is how many cover comparisons Mechanical
+Librarian sends in one UTC day, whatever the engine. Every request counts: a
+first question, a retry, Retry cover review, Scan now and a paused service's
+check. An answer the reviewer kept is used without a request and is not
+counted. At the limit nothing more is sent until the next UTC midnight: each
+case left out shows the manual comparison, and its comparison is asked once
+more after midnight. Settings → Reviewer shows the limit read-only; in store
+mode it is 5,000.
+
 Changing one of these booleans stales any planned cover change before it
 writes, and a store-mode save requests a scan, unless preparation is paused,
 that compares each prepared cover again. A cover the owner chose that is not
@@ -682,8 +693,15 @@ not truncated. What is and is not sent is in
 [AI boundary](../architecture/ai-boundary.md). Every result is recorded as
 `authored_content` and `advised`.
 
+`description_rewrite_daily_requests` limits description requests the same way
+as cover comparisons, with the same counting. At the limit each book is
+prepared without a suggestion, and each description left out is asked for
+again after the next UTC midnight. Settings → Reviewer shows the limit
+read-only; in store mode it is 5,000.
+
 With `description_automatic_application` off, ordinary description fill
-still applies. With it on, a current `ready` result that passes the
+still applies. With it on, and Description set to Automatic in the policy
+for the book's library, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
 The floor is valid plain text with at least one visible character and no

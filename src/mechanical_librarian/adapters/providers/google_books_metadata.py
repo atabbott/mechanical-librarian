@@ -77,8 +77,9 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
-    normalize_title,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -724,11 +725,14 @@ def _candidate(
         identifier_value = _text(identifier["identifier"])
         if identifier_type not in {"ISBN_10", "ISBN_13"}:
             continue
-        isbns.append(
-            "".join(
-                value for value in identifier_value if value.isdigit() or value in "Xx"
-            ).upper()
-        )
+        compact = "".join(
+            value for value in identifier_value if value.isdigit() or value in "Xx"
+        ).upper()
+        # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip that value
+        # alone. Another invalid ISBN is kept as a malformed claim (#2734).
+        if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+            continue
+        isbns.append(compact)
     returned_families = {
         value for isbn in isbns if (value := isbn_family(isbn)) is not None
     }
@@ -923,7 +927,7 @@ def _string_list(value: object, maximum: int) -> tuple[str, ...]:
     if type(value) is not list or len(value) > maximum:
         raise ValueError("provider string list is malformed")
     values = tuple(_text(item) for item in value)
-    normalized = tuple(normalize_title(item).casefold() for item in values)
+    normalized = tuple(title_key(item) for item in values)
     if len(set(normalized)) != len(normalized):
         raise ValueError("provider string list is duplicated")
     return values

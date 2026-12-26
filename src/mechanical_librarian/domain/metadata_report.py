@@ -7,9 +7,10 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from datetime import datetime, timezone
 from enum import StrEnum
+from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Self, TypedDict, cast
 
@@ -60,6 +61,10 @@ from mechanical_librarian.domain.cover_evidence import (
     publication_ready,
 )
 from mechanical_librarian.domain.cover_rules import CoverMeasures
+from mechanical_librarian.domain.edition_words import (
+    closing_edition_cut,
+    edition_kind,
+)
 from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
     DatePrecision,
@@ -75,6 +80,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_projection_text,
     validate_role_projection,
     validate_source_description,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -84,6 +90,11 @@ from mechanical_librarian.domain.failure_diagnostics import (
     diagnostics_are_canonical,
 )
 from mechanical_librarian.domain.field_outcomes import library_languages_valid
+from mechanical_librarian.domain.kindle_inspection import (
+    KINDLE_FILE_FORMATS,
+    KINDLE_HEADER_BASIS,
+    KindleHeaderSection,
+)
 from mechanical_librarian.domain.validation import (
     bounded_integer,
     literal,
@@ -95,6 +106,7 @@ from mechanical_librarian.domain.work_identity import (
     CORROBORATED_TITLE_PRODUCTION,
     PRODUCER_CREDIT_SUFFIXES,
     PROVIDER_UNABRIDGED_APPLICATION,
+    SCRIPT_SPELLING_PRODUCTION,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
@@ -132,9 +144,18 @@ if TYPE_CHECKING:
 # source lists inside its authors is a translator claim keeping the credit as
 # listed (`listed_credit`), no longer an author (#1878). v90: an audiobook's
 # iTunes lane keeps every listing that matches, where v89 refused a page of
-# several, so a set v89 kept as refused no longer replays (#2640).
-REPORT_SCHEMA = "metadata-report-v90"
-COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
+# several, so a set v89 kept as refused no longer replays (#2640). v91: an AZW3
+# or MOBI file's header section (`local.kindle`) and the `kindle_header` basis
+# (#751). v92: a product whose title or authors another spelling makes equal is
+# admitted (`script_spelling`), so a set v91 refused no longer replays (#2790).
+# v93: an Audible listing keeps whether it is abridged (`recording_cut`), which
+# refuses a set v92 admitted for a title labelled the other way (#2797).
+# v94: thirteen digits are an ISBN only under 978 or 979, and an owner link read
+# by ISBN to one that is not reads `not_an_isbn` (#2452).
+# v95: each manifest track states its declared disc, and sequence is the
+# declared track number, not the play position (#1343).
+REPORT_SCHEMA = "metadata-report-v95"
+COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v8"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152
@@ -148,6 +169,8 @@ _DRAMATISED_EDITION_STATEMENTS = DRAMA_GENRES | {
     "dramatization",
     "dramatisation",
 }
+# What a listing or a title's label can say of how a recording was cut (#2797).
+RECORDING_CUTS = frozenset({"abridged", "unabridged"})
 # Refused edition identities one WORK lane can add to its observation's
 # retained set (#1355): every rung of the longest ladder, four, each
 # answering at most `MAX_CANDIDATES` products.
@@ -366,6 +389,10 @@ class ProviderEvidenceKind(StrEnum):
     # A recording's bounded structure: chapter count, total runtime, and the
     # per-chapter duration vector the corroboration rules align against.
     CHAPTER_STRUCTURE = "chapter_structure"
+    # Whether a listing says its recording is abridged or unabridged. Audible
+    # calls dramatised recordings unabridged, so this is compared with a
+    # title's own abridged or unabridged label and with nothing else (#2797).
+    RECORDING_CUT = "recording_cut"
 
 
 class DateLinkConfidence(StrEnum):
@@ -402,6 +429,7 @@ class FieldSource(StrEnum):
     AUDIO_SIDECAR = "audio_sidecar"
     AUDIO_PATH = "audio_path"
     PRIOR_ADMISSION = "prior_admission"
+    KINDLE_HEADER = "kindle_header"
 
 
 # Which local-claim bases each owner-facing source buckets.  This mapping is
@@ -416,10 +444,16 @@ _SOURCE_CLAIM_BASES: Mapping[FieldSource, frozenset[str]] = MappingProxyType(
         FieldSource.AUDIO_SIDECAR: frozenset({"sidecar"}),
         FieldSource.AUDIO_PATH: frozenset({"path"}),
         FieldSource.PRIOR_ADMISSION: frozenset({"prior_admission"}),
+        FieldSource.KINDLE_HEADER: frozenset({KINDLE_HEADER_BASIS}),
     }
 )
 CLAIM_BASES = frozenset(
     basis for bases in _SOURCE_CLAIM_BASES.values() for basis in bases
+)
+# A book file's own title is read without its soft hyphens (#2522, #751).
+_FILE_TITLE_BASES = (
+    _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+    | _SOURCE_CLAIM_BASES[FieldSource.KINDLE_HEADER]
 )
 # An owner link's identifier (#1477, ADR-0104) is a claim too, but only as a
 # lane input: like a companion EPUB's claims it never enters a report's local
@@ -1208,6 +1242,18 @@ def canonical_json(value: object) -> str:
         raise ReportValueError("report value is not serializable") from error
 
 
+def canonical_texts(data: dict[str, object], identity: str) -> tuple[str, str]:
+    """A document's canonical text, and that text without its identity member.
+
+    A document that names itself is addressed by the second, so each member is
+    written once for both.
+    """
+    members = {name: f'"{name}":{canonical_json(data[name])}' for name in sorted(data)}
+    document = "{" + ",".join(members.values()) + "}"
+    del members[identity]
+    return document, "{" + ",".join(members.values()) + "}"
+
+
 def stable_reference(prefix: str, value: object) -> str:
     if prefix not in {"local", "provider"}:
         raise ReportValueError("claim reference prefix is invalid")
@@ -1240,13 +1286,29 @@ def provider_lane_candidate_reference(
 def normalize_title(value: str) -> str:
     if type(value) is not str:
         raise ReportValueError("title is invalid")
+    return _normalized_title(value)
+
+
+# One reading compares the same few titles many times over.
+@lru_cache(maxsize=256)
+def _normalized_title(value: str) -> str:
     normalized = " ".join(unicodedata.normalize("NFC", value).split())
-    _text(normalized, "title", 512)
+    # The marks spelling uses are kept as written; every other control or
+    # format character, and a value of nothing but marks, is refused (#2554).
+    _text(without_spelling_marks(normalized).strip(), "title", 512)
+    if len(normalized) > 512:
+        raise ReportValueError("title is invalid")
     try:
         validate_projection_text(normalized, "title", 512)
     except EvidenceValueError as error:
         raise ReportValueError("title is not public-safe") from error
     return normalized
+
+
+def title_key(value: str) -> str:
+    """The form two titles or names are compared in: `normalize_title`'s,
+    case-folded, without the marks spelling uses (#2554, ADR-0018)."""
+    return " ".join(without_spelling_marks(normalize_title(value)).split()).casefold()
 
 
 SOFT_HYPHEN = "\u00ad"
@@ -1256,9 +1318,10 @@ def normalize_file_title(value: str) -> str | None:
     """The title or subtitle a book file states, or ``None`` when it states
     none this product can keep (#2522).
 
-    A soft hyphen only marks where a word may break, so it is dropped. Any
-    other invisible formatting character can change how the title reads, so
-    a title holding one is left out, as is one too long to keep.
+    A soft hyphen only marks where a word may break, so it is dropped. The
+    other spelling marks are kept as spelled, as in a library or source
+    title (#2554). A title holding any other invisible formatting character
+    is left out, as is one too long to keep.
     """
     try:
         return normalize_title(value.replace(SOFT_HYPHEN, ""))
@@ -1410,7 +1473,10 @@ def default_target_fields(title: str | None) -> tuple[TargetField, ...]:
 
 
 AUDIO_FILE_FORMATS = frozenset({"m4b", "m4a", "mp3"})
-SUPPORTED_FILE_FORMATS = frozenset({"epub"}) | AUDIO_FILE_FORMATS
+# The primary ebook files a report is prepared from: an EPUB, or an AZW3 or
+# MOBI read from its own header (#751).
+PREPARED_EBOOK_FORMATS = frozenset({"epub"}) | KINDLE_FILE_FORMATS
+SUPPORTED_FILE_FORMATS = PREPARED_EBOOK_FORMATS | AUDIO_FILE_FORMATS
 AUDIO_SET_SCHEMA = "audiobookshelf-audio-set-v1"
 
 
@@ -1467,6 +1533,10 @@ LANE_TITLE_BASES = (*DISCOVERY_TITLE_BASES, COMPANION_WORK_BASIS)
 # names no author (#1380). It is the asserted lane over the target's title; the
 # basis keeps it a different lane from one keyed on the target's authors.
 EPUB_CREATORS_AUTHOR_BASIS = "epub_creators"
+# The WORK lane an AZW3 or MOBI file asks with its own header's title and
+# authors beside the target's (#751). It is a second search, never the
+# asserted lane, and admits against the values it asked with.
+KINDLE_HEADER_AUTHOR_BASIS = KINDLE_HEADER_BASIS
 MAX_EPUB_CREATOR_AUTHORS = 4
 # How one lane kept a product as the recording (#1723). `target` is the
 # target's own identity: the asserted WORK lane, or an ASIN lane's
@@ -1954,7 +2024,7 @@ class LocalClaim:
             != normalize_title(
                 # A book file's title reads without its soft hyphens (#2522).
                 self.observed.replace(SOFT_HYPHEN, "")
-                if self.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                if self.basis in _FILE_TITLE_BASES
                 else self.observed
             )
         ):
@@ -2139,10 +2209,7 @@ class ProviderClaim:
         if (
             self.kind is ClaimKind.ISBN
             and self.value is not None
-            and not (
-                _valid_isbn(self.value, "valid_isbn_10")
-                or _valid_isbn(self.value, "valid_isbn_13")
-            )
+            and not valid_isbn(self.value)
         ):
             raise ReportValueError("provider ISBN claim is invalid")
         if (
@@ -2438,6 +2505,11 @@ class ProviderEvidence:
             and self.value not in AUDIOBOOK_MARKETPLACES
         ):
             raise ReportValueError("provider ASIN marketplace is invalid")
+        if (
+            self.kind is ProviderEvidenceKind.RECORDING_CUT
+            and self.value not in RECORDING_CUTS
+        ):
+            raise ReportValueError("provider recording cut is invalid")
         if self.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE:
             if type(self.chapters) is not ProviderChapterStructure or self.value != str(
                 self.chapters.runtime_seconds
@@ -2645,9 +2717,7 @@ class EditionEnrichmentOverflow:
             raise ReportValueError("edition overflow identity bindings are invalid")
         references = tuple(author.reference for author in self.authors)
         identities = tuple(binding.identity for binding in self.identity_bindings)
-        names = tuple(
-            normalize_title(author.value or "").casefold() for author in self.authors
-        )
+        names = tuple(title_key(author.value or "") for author in self.authors)
         if (
             len(set(references)) != len(references)
             or len(set(identities)) != len(identities)
@@ -2764,6 +2834,7 @@ class ProviderCandidate:
             # recorded manifestation, exactly as `DURATION` is.
             ProviderEvidenceKind.ASIN_MARKETPLACE,
             ProviderEvidenceKind.CHAPTER_STRUCTURE,
+            ProviderEvidenceKind.RECORDING_CUT,
         }
         work_only = {
             ProviderEvidenceKind.WORK_COVER_ID,
@@ -2787,20 +2858,16 @@ class ProviderCandidate:
             for value in self.evidence
             if value.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
         )
-        # One candidate is one recording, so it has one structure and resolved
-        # in one marketplace. Two of either is a merge fault, and the vector is
-        # also the only unbounded-looking value the document carries.
-        if (
-            sum(
-                value.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE
-                for value in self.evidence
+        # One candidate is one recording, so it has one structure and one cut
+        # and resolved in one marketplace. Two of any is a merge fault, and the
+        # vector is also the only unbounded-looking value the document carries.
+        if any(
+            sum(value.kind is kind for value in self.evidence) > 1
+            for kind in (
+                ProviderEvidenceKind.CHAPTER_STRUCTURE,
+                ProviderEvidenceKind.ASIN_MARKETPLACE,
+                ProviderEvidenceKind.RECORDING_CUT,
             )
-            > 1
-            or sum(
-                value.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
-                for value in self.evidence
-            )
-            > 1
         ):
             raise ReportValueError("provider audio structure evidence is duplicated")
         if (
@@ -4038,21 +4105,44 @@ def recording_variant_conflict(
         )
     ):
         return "recording_language_outside_library"
+    # An invisible spelling mark never hides an edition word (ADR-0018).
     formats = [
-        e.value.strip().casefold()
+        without_spelling_marks(e.value).strip().casefold()
         for e in candidate.evidence
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
+    # A statement in another language counts as the English one (#2784).
+    formats = [edition_kind(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
-    local_variant = re.search(
-        r"\((abridged|unabridged|full cast)\)$", local_title, re.I
+    stated = re.search(
+        r"\((abridged|unabridged|full cast)\)$",
+        without_spelling_marks(local_title).rstrip(),
+        re.I,
     )
-    if len(known_formats) > 1 or (
-        local_variant
-        and known_formats
-        and local_variant.group(1).casefold() not in known_formats
+    local_variant = (
+        closing_edition_cut(local_title)
+        if stated is None
+        else stated.group(1).casefold()
+    )
+    listed_cuts = {
+        e.value
+        for e in candidate.evidence
+        if e.kind is ProviderEvidenceKind.RECORDING_CUT
+    }
+    if (
+        len(known_formats) > 1
+        or (
+            local_variant in {"abridged", "unabridged", "full cast"}
+            and known_formats
+            and local_variant not in known_formats
+        )
+        or (
+            local_variant in RECORDING_CUTS
+            and listed_cuts
+            and local_variant not in listed_cuts
+        )
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a
@@ -4068,12 +4158,16 @@ def recording_variant_conflict(
         and statements & {"unabridged", "abridged"}
         or (
             performances & {"unabridged", "abridged"}
-            or re.search(r"\((abridged|unabridged)\)$", local_title, re.I)
+            or local_variant in {"unabridged", "abridged"}
         )
         and statements & _DRAMATISED_EDITION_STATEMENTS
     ):
         return "recording_dramatization_conflict"
     return None
+
+
+def _unmarked_title(value: str) -> str:
+    return normalize_title(without_spelling_marks(value))
 
 
 def _matched_audiobook_variant(
@@ -4086,8 +4180,11 @@ def _matched_audiobook_variant(
     as_listed: bool = False,
 ) -> bool:
     return (
-        normalize_title(local_title) == normalize_title(title)
-        and re.search(r"\(abridged\)$", local_title, re.I) is not None
+        _unmarked_title(local_title) == _unmarked_title(title)
+        and (
+            re.search(r"\(abridged\)$", _unmarked_title(local_title), re.I) is not None
+            or closing_edition_cut(local_title) == "abridged"
+        )
         and len(local_authors) == len(authors)
         and sorted(creator_comparison_key(value) for value in local_authors)
         == sorted(creator_comparison_key(value) for value in authors)
@@ -4418,7 +4515,7 @@ def target_work_identity_context(
     if (
         not normalized_title
         or any(not value for value in normalized_authors)
-        or len({value.casefold() for value in normalized_authors})
+        or len({title_key(value) for value in normalized_authors})
         != len(normalized_authors)
     ):
         return None
@@ -4450,7 +4547,9 @@ def target_performance_claims(
             if (
                 split_credit_suffix(value, PRODUCER_CREDIT_SUFFIXES)
                 if destination is TargetDestination.AUTHORS
-                else " ".join(unicodedata.normalize("NFC", value).split()).casefold()
+                else " ".join(
+                    unicodedata.normalize("NFC", without_spelling_marks(value)).split()
+                ).casefold()
                 in DRAMA_GENRES
             ):
                 observed.append(value)
@@ -4592,7 +4691,7 @@ def work_discovery_lane_payloads(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(comparison_author(cast("str", value))).casefold()
+                title_key(comparison_author(cast("str", value)))
                 for value in authors.value
             }
         )
@@ -4608,7 +4707,14 @@ def work_discovery_lane_payloads(
             if discovery_titles is None
             else companion_work_payload(companion)
         )
-        return () if fallback is None else (fallback,)
+        # A Kindle file's header lane (#751) asks beside whatever the target
+        # could ask, here alone when it could ask nothing.
+        header = (
+            kindle_header_payload(local_claims, fallback)
+            if discovery_titles is None
+            else None
+        )
+        return tuple(value for value in (fallback, header) if value is not None)
     # ``complete_work`` is exactly the conjunction that proved the title is a
     # ``str`` and the authors are a non-empty tuple of ``str``.
     normalized_title = normalize_title(cast("str", title.value))
@@ -4623,9 +4729,18 @@ def work_discovery_lane_payloads(
             if claim.kind is ClaimKind.TITLE and claim.basis == "target_metadata"
         )
     )
-    if not references:
+    asserted = (
+        WorkLanePayload(normalized_title, normalized_authors, references)
+        if references
+        else None
+    )
+    if discovery_titles is None:
+        # An ebook asks its asserted lane and, from a Kindle file, its
+        # header's title and authors where they differ (#751).
+        header = kindle_header_payload(local_claims, asserted)
+        return tuple(value for value in (asserted, header) if value is not None)
+    if asserted is None:
         return ()
-    asserted = WorkLanePayload(normalized_title, normalized_authors, references)
     # The companion EPUB's title is asked first among the alternatives
     # (#1468); it survives, or not, exactly as the audio surfaces do.
     companion_title = (
@@ -4902,7 +5017,7 @@ def epub_creators_payload(
         or not normalized_title
         or not 1 <= len(authors) <= MAX_EPUB_CREATOR_AUTHORS
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     return WorkLanePayload(
@@ -4910,6 +5025,62 @@ def epub_creators_payload(
         authors,
         tuple(sorted(claim.reference for claim in (*titles, *creators))),
         author_basis=EPUB_CREATORS_AUTHOR_BASIS,
+    )
+
+
+def kindle_header_payload(
+    local_claims: tuple[LocalClaim, ...],
+    asserted: WorkLanePayload | None,
+) -> WorkLanePayload | None:
+    """The WORK lane a Kindle file's own header title and authors ask (#751).
+
+    The header states one title and its authors (EXTH 503 or the full name,
+    and EXTH 100). The lane needs that title and one to four distinct valid
+    authors, and it is planned only when it would ask something the asserted
+    lane does not: a different title, or different authors.
+    """
+    titles = tuple(
+        claim
+        for claim in local_claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.basis == KINDLE_HEADER_BASIS
+        and claim.state is FieldState.VALID
+        and claim.canonical is not None
+    )
+    creators = tuple(
+        claim
+        for claim in local_claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.basis == KINDLE_HEADER_BASIS
+        and claim.state is FieldState.VALID
+        and claim.canonical is not None
+    )
+    if len(titles) != 1:
+        return None
+    title = normalize_title(cast("str", titles[0].canonical))
+    authors = tuple(
+        normalize_title(comparison_author(cast("str", claim.canonical)))
+        for claim in creators
+    )
+    if (
+        not title
+        or not 1 <= len(authors) <= MAX_EPUB_CREATOR_AUTHORS
+        or any(not value for value in authors)
+        or len({title_key(value) for value in authors}) != len(authors)
+    ):
+        return None
+    if (
+        asserted is not None
+        and _closed_title_equal(title, asserted.title)
+        and sorted(title_key(value) for value in authors)
+        == sorted(title_key(value) for value in asserted.authors)
+    ):
+        return None
+    return WorkLanePayload(
+        title,
+        authors,
+        tuple(sorted(claim.reference for claim in (*titles, *creators))),
+        author_basis=KINDLE_HEADER_AUTHOR_BASIS,
     )
 
 
@@ -4946,7 +5117,7 @@ def companion_work_payload(
     if (
         not title
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     return WorkLanePayload(
@@ -5119,15 +5290,12 @@ def provider_candidate_work_identity_contradiction(
         or type(target_authors) is not tuple
         or not target_authors
         or any(type(value) is not str or not value for value in target_authors)
-        or len({normalize_title(value).casefold() for value in target_authors})
-        != len(target_authors)
+        or len({title_key(value) for value in target_authors}) != len(target_authors)
         or work_title_has_variant_marker(target_title)
     ):
         return WorkIdentityContradiction.UNAVAILABLE
     title, authors, work_identity, variant_excluded = claims
-    if variant_excluded or len(
-        {normalize_title(value).casefold() for value in authors}
-    ) != len(authors):
+    if variant_excluded or len({title_key(value) for value in authors}) != len(authors):
         return WorkIdentityContradiction.UNAVAILABLE
     # A nested author list is compared against itself: only the title, the
     # provider work identity and the variant checks can still contradict.
@@ -5152,11 +5320,12 @@ def provider_candidate_work_identity_contradiction(
             else WorkIdentityContradiction.NOT_CONTRADICTED
         )
     target_queries = {
-        query.title.casefold()
+        without_spelling_marks(query.title).casefold()
         for query in work_query_ladder(target_title, compared_authors)
     }
     candidate_queries = {
-        query.title.casefold() for query in work_query_ladder(title, authors)
+        without_spelling_marks(query.title).casefold()
+        for query in work_query_ladder(title, authors)
     }
     return (
         WorkIdentityContradiction.UNAVAILABLE
@@ -5387,8 +5556,7 @@ def _linked_edition_work_identity_claims(
         or len(titles) != 1
         or titles[0].state is not FieldState.VALID
         or titles[0].value is None
-        or normalize_title(titles[0].value).casefold()
-        != normalize_title(local_title).casefold()
+        or title_key(titles[0].value) != title_key(local_title)
         or any(
             c.state not in {FieldState.VALID, FieldState.ABSENT, FieldState.UNSUPPORTED}
             for c in creators
@@ -5397,8 +5565,7 @@ def _linked_edition_work_identity_claims(
             c.state is FieldState.VALID
             and (
                 c.value is None
-                or normalize_title(c.value).casefold()
-                not in {normalize_title(a).casefold() for a in work[1]}
+                or title_key(c.value) not in {title_key(a) for a in work[1]}
             )
             for c in creators
         )
@@ -5677,6 +5844,8 @@ def provider_candidate_set_work_identity_admission(
     def admit(
         tight: Callable[[ProviderCandidate], bool],
         lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+        *,
+        respelled: bool = False,
     ) -> ProviderWorkIdentitySetAdmission:
         before = as_listed(tight)
         return _provider_candidate_set_work_identity_admission(
@@ -5693,11 +5862,42 @@ def provider_candidate_set_work_identity_admission(
             ),
             audiobook=audiobook,
             lifted=lambda candidate: before(candidate) or lifted(candidate),
+            respelled=respelled,
         )
 
+    def another_spelling() -> ProviderWorkIdentitySetAdmission:
+        """The last reading of all: titles spelled another way (#2790).
+
+        It admits none where another product would be admitted alone, so two
+        that tie in an earlier reading still refuse the set.
+        """
+        found = admit(lambda _candidate: False, respelled=True)
+        for other in candidates if found.admitted else ():
+            if (
+                other not in found.candidates
+                and provider_candidate_set_work_identity_admission(
+                    (other,),
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    audiobook=audiobook,
+                    band_claims=band_claims,
+                    corroboration=corroboration,
+                    leading_number=leading_number,
+                    library_languages=library_languages,
+                    echoed_languages=echoed_languages,
+                    narrators=narrators,
+                    lift=True,
+                ).admitted
+            ):
+                return ProviderWorkIdentitySetAdmission(False)
+        return found
+
     unwidened = admit(lambda _candidate: False)
-    if unwidened.admitted or band_claims is None:
+    if unwidened.admitted:
         return unwidened
+    if band_claims is None:
+        return another_spelling()
     # Imported here: the corroboration module imports this one, and it alone
     # owns the tight band (ADR-0064).
     from mechanical_librarian.domain.audiobook_corroboration import (
@@ -5710,7 +5910,7 @@ def provider_candidate_set_work_identity_admission(
 
     local = local_claim_runtime_seconds(band_claims)
     if local is None:
-        return unwidened
+        return another_spelling()
 
     def tight_reading(
         provider_minutes: bool,
@@ -5788,7 +5988,7 @@ def provider_candidate_set_work_identity_admission(
         admission = reading()
         if admission.admitted:
             return admission
-    return admission
+    return another_spelling()
 
 
 def _corroborated_set_admission(
@@ -5841,16 +6041,19 @@ def _corroborated_set_admission(
             if not _provider_candidate_has_work_identity_veto(
                 candidate, lifted=as_listed(candidate) or lifted(candidate)
             )
-            and provider_candidate_work_identity_admission(
-                candidate,
-                local_title,
-                local_authors,
-                dispatch_lineage,
-                audiobook=True,
-                runtime_tight=tight(candidate),
-                leading_number=True,
-                translation_lifted=lifted(candidate),
+            and (
+                admission := provider_candidate_work_identity_admission(
+                    candidate,
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    audiobook=True,
+                    runtime_tight=tight(candidate),
+                    leading_number=True,
+                    translation_lifted=lifted(candidate),
+                )
             ).admitted
+            and not spelled_another_way(admission.transformation)
         )
 
     before = admitted_by(lambda _candidate: False)
@@ -5987,18 +6190,24 @@ def provider_candidate_set_exact_work_identity_admission(
     audiobook: bool = False,
 ) -> ProviderWorkIdentitySetAdmission:
     """Admit one exact candidate work without requiring WORK dispatch lineage."""
-    return _provider_candidate_set_work_identity_admission(
-        candidates,
-        lambda candidate: provider_candidate_exact_work_identity_admission(
-            candidate, local_title, local_authors, audiobook=audiobook
-        ),
-        audiobook=audiobook,
-        lifted=lambda candidate: (
-            listed_exact_reading_admission(
-                candidate, local_title, local_authors
-            ).admitted
-        ),
-    )
+
+    def admit(respelled: bool) -> ProviderWorkIdentitySetAdmission:
+        return _provider_candidate_set_work_identity_admission(
+            candidates,
+            lambda candidate: provider_candidate_exact_work_identity_admission(
+                candidate, local_title, local_authors, audiobook=audiobook
+            ),
+            audiobook=audiobook,
+            lifted=lambda candidate: (
+                listed_exact_reading_admission(
+                    candidate, local_title, local_authors
+                ).admitted
+            ),
+            respelled=respelled,
+        )
+
+    as_spelled = admit(False)
+    return as_spelled if as_spelled.admitted else admit(True)
 
 
 def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
@@ -6010,14 +6219,24 @@ def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
     )
 
 
+def spelled_another_way(lineage: WorkTitleTransformationLineage | None) -> bool:
+    """Whether a product agreed only by another spelling of its script (#2790)."""
+    return lineage is not None and lineage.production == SCRIPT_SPELLING_PRODUCTION
+
+
 def _provider_candidate_set_work_identity_admission(
     candidates: tuple[ProviderCandidate, ...],
     admit_candidate: Callable[[ProviderCandidate], WorkIdentityAdmission],
     *,
     audiobook: bool = False,
     lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+    respelled: bool = False,
 ) -> ProviderWorkIdentitySetAdmission:
     """Apply one semantic admission entry point to an exact candidate set.
+
+    A product that agrees only by another spelling (#2790) is left out unless
+    `respelled` holds, which a caller sets only once every other reading of
+    the set refused, so it never displaces or blocks another product.
 
     A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
@@ -6063,7 +6282,9 @@ def _provider_candidate_set_work_identity_admission(
             blocked_work_identities.add(work_identity)
             continue
         admission = admit_candidate(candidate)
-        if admission.admitted:
+        if admission.admitted and (
+            respelled or not spelled_another_way(admission.transformation)
+        ):
             qualified.setdefault(work_identity, []).append(
                 (candidate, admission.transformation)
             )
@@ -6219,7 +6440,7 @@ def _target_backed_work_lookup(
         # rather than TargetSeries values.
         and len(
             {
-                normalize_title(comparison_author(value)).casefold()
+                title_key(comparison_author(value))
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -6318,7 +6539,7 @@ def owner_link_anchor_values(
     creators: list[str] = []
     for value in claims[1]:
         name = normalize_title(value)
-        if name and name.casefold() not in {other.casefold() for other in creators}:
+        if name and title_key(name) not in {title_key(other) for other in creators}:
             creators.append(name)
     if not title or not creators:
         return None
@@ -6384,12 +6605,14 @@ class OwnerLinkFacts:
                     or normalize_title(value) != value
                     for value in creators
                 )
-                or len({value.casefold() for value in creators}) != len(creators)
+                or len({title_key(value) for value in creators}) != len(creators)
             ):
                 raise ReportValueError("owner link anchor is invalid")
-            _text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
+            _projection_text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
             for value in creators:
-                _text(value, "owner link anchor creator", MAX_SCALAR_CHARACTERS)
+                _projection_text(
+                    value, "owner link anchor creator", MAX_SCALAR_CHARACTERS
+                )
 
     @property
     def lookup(self) -> OwnerLinkLookup:
@@ -6611,6 +6834,11 @@ class MetadataReport:
     # The records a scheduled search carried from the current report of the
     # same file, one per source at most, sorted by provider (#1353).
     carried_records: tuple[CarriedRecord, ...] = ()
+    # What an AZW3 or MOBI file's own header states beside its claims (#751).
+    kindle: KindleHeaderSection | None = None
+    # The document this report was read from, which must be exactly the one it
+    # writes. The report writes itself once to check both that and its identity.
+    read_from: InitVar[str | None] = None
 
     def _validate_companion_lanes(self, is_audio: bool) -> None:
         """Replay what an audiobook's companion EPUB contributed (#1468).
@@ -6691,7 +6919,7 @@ class MetadataReport:
             ):
                 raise ReportValueError("provider companion lane is missing")
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, read_from: str | None) -> None:
         is_audio = self._validate_sections()
         target_title, target_authors = self._target_work_values()
         planned, ebook_planned = self._planned_work_lanes(target_authors)
@@ -6737,15 +6965,18 @@ class MetadataReport:
                 for observation in self.audio.observations
             ):
                 raise ReportValueError("audio observation cites an unknown candidate")
-        if self.report_id != report_content_address(self._identity_data()):
+        document, addressed = canonical_texts(self.to_data(), "report_id")
+        if self.report_id != _report_address(addressed):
             raise ReportValueError("report identity is inconsistent")
-        size = len(self.to_json().encode("utf-8"))
+        size = len(document.encode("utf-8"))
         if size > MAX_REPORT_BYTES:
             raise ReportSizeError(
                 "report exceeds its byte limit",
                 size,
                 tuple(provider.status for provider in self.providers),
             )
+        if read_from is not None and document != read_from:
+            raise ReportValueError("report document is not canonical")
 
     def _validate_sections(self) -> bool:
         """Check each section's own shape; return whether the file is audio."""
@@ -6793,6 +7024,7 @@ class MetadataReport:
         references = tuple(value.reference for value in self.local_claims)
         if len(set(references)) != len(references):
             raise ReportValueError("local claim references are duplicated")
+        self._validate_kindle()
         # Only an audiobook reads the record's dramatisation, and it states
         # exactly what the record names (#1880).
         if tuple(
@@ -6851,6 +7083,29 @@ class MetadataReport:
         if names != tuple(sorted(set(names))):
             raise ReportValueError("provider observations are not in canonical order")
         return is_audio
+
+    def _validate_kindle(self) -> None:
+        """A Kindle file's header section names exactly its header claims (#751).
+
+        Every `kindle_header` claim names the record it was read from, and
+        only a report prepared from an AZW3 or MOBI file holds either.
+        """
+        header_claims = tuple(
+            value.reference
+            for value in self.local_claims
+            if value.basis == KINDLE_HEADER_BASIS
+        )
+        if self.kindle is None:
+            if header_claims or self.file.format in KINDLE_FILE_FORMATS:
+                raise ReportValueError("Kindle header does not match the selected file")
+            return
+        if (
+            type(self.kindle) is not KindleHeaderSection
+            or self.file.format not in KINDLE_FILE_FORMATS
+            or tuple(reference for reference, _ in self.kindle.claim_records)
+            != header_claims
+        ):
+            raise ReportValueError("Kindle header does not match the selected file")
 
     def _target_work_values(self) -> tuple[str, tuple[str, ...]]:
         """The title and authors this report's WORK lanes admitted against.
@@ -6913,7 +7168,8 @@ class MetadataReport:
         )
         # An ebook plan has one WORK lane, its own title. An exhausted lane's
         # record replays from it (#1499), and so does a lane asked with the
-        # EPUB's creators, which admits against them (#1380).
+        # EPUB's creators, which admits against them (#1380), and a Kindle
+        # file's header lane, which admits against its own values (#751).
         ebook_planned = (
             {
                 payload.identity: payload
@@ -6924,6 +7180,7 @@ class MetadataReport:
             if self.audio is None
             and (
                 not target_authors
+                or self.kindle is not None
                 or any(
                     lane.exhausted_dispatch for p in self.providers for lane in p.lanes
                 )
@@ -7019,6 +7276,10 @@ class MetadataReport:
             )
             or (outcome == "unavailable" and statuses <= answered)
             or (outcome == "source_disabled" and not statuses <= unasked)
+            # A link read by ISBN to thirteen digits that are no ISBN asks no
+            # source (`authorities` is empty), so it reads only this (#2452).
+            or (outcome == "not_an_isbn")
+            != (lookup.not_an_isbn and outcome != "medium_changed")
             or (outcome == "contradicted" and ProviderStatus.CANDIDATES in statuses)
         ):
             raise ReportValueError("owner link outcome does not replay")
@@ -7201,9 +7462,20 @@ class MetadataReport:
                 if len(work_lanes) == 1
                 else provider.dispatch_lineage
             )
+            # A Kindle header lane's witness was admitted against the values
+            # it asked with (#751).
+            header = (
+                ebook_planned.get(work_lanes[0].identity)
+                if len(work_lanes) == 1
+                else None
+            )
+            if header is not None and header.author_basis != (
+                KINDLE_HEADER_AUTHOR_BASIS
+            ):
+                header = None
             admission = replay_provider_work_identity_admission(
-                local_title=target_title or "",
-                local_authors=target_authors,
+                local_title=(target_title or "") if header is None else header.title,
+                local_authors=target_authors if header is None else header.authors,
                 provider_title=witness.title,
                 provider_authors=tuple(
                     author.value or "" for author in witness.authors
@@ -7290,6 +7562,9 @@ class MetadataReport:
                 (
                     payload.title
                     if payload is not None and payload.title_basis is not None
+                    else creators.title
+                    if creators is not None
+                    and creators.author_basis == KINDLE_HEADER_AUTHOR_BASIS
                     else target_title or ""
                 ),
                 # The companion fallback (#1468) and the EPUB-creator
@@ -7805,6 +8080,7 @@ class MetadataReport:
         cover_recovery: EpubCoverRecovery | None = None,
         owner_link: OwnerLinkFacts | None = None,
         carried_records: tuple[CarriedRecord, ...] = (),
+        kindle: KindleHeaderSection | None = None,
     ) -> Self:
         local_status = (
             "candidate"
@@ -7908,6 +8184,7 @@ class MetadataReport:
                     cover_recovery,
                     owner_link,
                     carried_records,
+                    kindle,
                 )
                 data.pop("report_id")
                 address = report_content_address(data)
@@ -7938,12 +8215,8 @@ class MetadataReport:
             cover_recovery=cover_recovery,
             owner_link=owner_link,
             carried_records=carried_records,
+            kindle=kindle,
         )
-
-    def _identity_data(self) -> dict[str, object]:
-        value = self.to_data()
-        value.pop("report_id")
-        return value
 
     def to_data(self) -> dict[str, object]:
         return _report_data(
@@ -7963,6 +8236,7 @@ class MetadataReport:
             self.cover_recovery,
             self.owner_link,
             self.carried_records,
+            self.kindle,
         )
 
     def to_json(self) -> str:
@@ -7987,7 +8261,7 @@ class MetadataReport:
                 object_pairs_hook=_unique_object,
                 parse_constant=_reject_number,
             )
-            report = _report_from_data(source)
+            return _report_from_data(source, serialized)
         except ReportValueError:
             raise
         except (
@@ -7999,9 +8273,6 @@ class MetadataReport:
             json.JSONDecodeError,
         ) as error:
             raise ReportValueError("report document is invalid") from error
-        if report.to_json() != serialized:
-            raise ReportValueError("report document is not canonical")
-        return report
 
 
 def provider_supplies_field_evidence(
@@ -8032,6 +8303,17 @@ def derive_field_results(
     local_claims: tuple[LocalClaim, ...],
 ) -> tuple[FieldResult, ...]:
     """Summarise observed field states without making claims a decision surface."""
+    # The results depend only on which states each kind's bases stated.
+    return _field_results(
+        frozenset((claim.kind, claim.basis, claim.state) for claim in local_claims)
+    )
+
+
+# Remembered across reports: every part of a result is immutable.
+@lru_cache(maxsize=256)
+def _field_results(
+    local_claims: frozenset[tuple[ClaimKind, str, FieldState]],
+) -> tuple[FieldResult, ...]:
     precedence = (
         FieldState.MALFORMED,
         FieldState.OVERSIZED,
@@ -8040,6 +8322,19 @@ def derive_field_results(
         FieldState.INAPPLICABLE,
         FieldState.VALID,
     )
+    states: dict[ClaimKind, set[FieldState]] = {}
+    source_states: dict[tuple[ClaimKind, FieldSource], set[FieldState]] = {}
+    for kind, basis, state in local_claims:
+        states.setdefault(kind, set()).add(state)
+        for source, bases in _SOURCE_CLAIM_BASES.items():
+            if basis in bases:
+                source_states.setdefault((kind, source), set()).add(state)
+
+    def first(found: set[FieldState] | None) -> FieldState:
+        return next(
+            (state for state in precedence if found and state in found),
+            FieldState.ABSENT,
+        )
 
     def source_state(kind: ClaimKind, source: FieldSource) -> FieldState:
         # The ABS-asserted surface carries only the kinds `LocalClaim` admits a
@@ -8049,41 +8344,19 @@ def derive_field_results(
         # follows the claims rather than a second list of kinds: a surface that
         # actually stated this field is reported from what it stated. A carried
         # admission (#1316) can only ever carry an ASIN.
-        bases = _SOURCE_CLAIM_BASES[source]
+        found = source_states.get((kind, source))
         if (
             source is FieldSource.TARGET_METADATA
             and kind is not ClaimKind.TITLE
-            and not any(
-                claim.kind is kind and claim.basis in bases for claim in local_claims
-            )
+            and found is None
         ) or (source is FieldSource.PRIOR_ADMISSION and kind is not ClaimKind.ASIN):
             return FieldState.UNSUPPORTED
-        return next(
-            (
-                state
-                for state in precedence
-                if any(
-                    claim.kind is kind and claim.state is state and claim.basis in bases
-                    for claim in local_claims
-                )
-            ),
-            FieldState.ABSENT,
-        )
+        return first(found)
 
     return tuple(
         FieldResult(
             kind,
-            next(
-                (
-                    state
-                    for state in precedence
-                    if any(
-                        claim.kind is kind and claim.state is state
-                        for claim in local_claims
-                    )
-                ),
-                FieldState.ABSENT,
-            ),
+            first(states.get(kind)),
             tuple(
                 FieldSourceResult(source, source_state(kind, source))
                 for source in FieldSource
@@ -8756,7 +9029,7 @@ def comparison_links(
                 # soft hyphens (#2522).
                 claim.observed.replace(SOFT_HYPHEN, "")
                 if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
-                and claim.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                and claim.basis in _FILE_TITLE_BASES
                 else claim.observed,
             )
         ) is not ComparisonMethod.NONE:
@@ -8900,7 +9173,7 @@ def _manifestation_publication_consistent(candidate: ProviderCandidate) -> bool:
     if any(
         evidence.kind is ProviderEvidenceKind.PHYSICAL_FORMAT
         and evidence.scope is ClaimScope.EDITION
-        and normalize_title(evidence.value).casefold() in _PRINT_FORMAT_CONTRADICTIONS
+        and title_key(evidence.value) in _PRINT_FORMAT_CONTRADICTIONS
         for evidence in candidate.evidence
     ):
         return False
@@ -9413,6 +9686,8 @@ class CreatorFold(StrEnum):
 
 
 def _comparison_text(value: str, *, skip: CreatorFold | None = None) -> str:
+    # ADR-0018 step 3 also removes the marks spelling uses (#2554).
+    value = without_spelling_marks(value)
     normalized = (
         value
         if skip is CreatorFold.COMPOSITION
@@ -9564,13 +9839,16 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
         # title normaliser, which is written for prose, must not touch them.
         _projection_text(value, "comparison audio value", MAX_SCALAR_CHARACTERS)
         return value
-    return normalize_title(value).casefold()
+    return title_key(value)
 
 
 def report_content_address(identity_data: dict[str, object]) -> str:
     """The report id that a report's data, without that id, addresses."""
-    digest = hashlib.sha256(canonical_json(identity_data).encode("utf-8"))
-    return f"report_{digest.hexdigest()}"
+    return _report_address(canonical_json(identity_data))
+
+
+def _report_address(document: str) -> str:
+    return f"report_{hashlib.sha256(document.encode('utf-8')).hexdigest()}"
 
 
 def _report_data(
@@ -9590,6 +9868,7 @@ def _report_data(
     cover_recovery: EpubCoverRecovery | None = None,
     owner_link: OwnerLinkFacts | None = None,
     carried_records: tuple[CarriedRecord, ...] = (),
+    kindle: KindleHeaderSection | None = None,
 ) -> dict[str, object]:
     return {
         "audio": None if audio is None else audio.to_data(),
@@ -9604,6 +9883,7 @@ def _report_data(
             "cover_recovery": (
                 None if cover_recovery is None else cover_recovery.to_data()
             ),
+            "kindle": None if kindle is None else kindle.to_data(),
             "reasons": list(local_reasons),
             "status": local_status,
         },
@@ -9617,7 +9897,7 @@ def _report_data(
     }
 
 
-def _report_from_data(value: object) -> MetadataReport:
+def _report_from_data(value: object, read_from: str) -> MetadataReport:
     # A predecessor document is refused for what it is before any section of
     # it is read under the current vocabulary, including the root key set,
     # which v62 widened with the library languages (#1315) and v63 with the
@@ -9656,12 +9936,18 @@ def _report_from_data(value: object) -> MetadataReport:
     file = _object(
         root["file"], {"content_digest", "format", "identity", "selected_index"}
     )
-    local = _object(root["local"], {"claims", "cover_recovery", "reasons", "status"})
+    local = _object(
+        root["local"], {"claims", "cover_recovery", "kindle", "reasons", "status"}
+    )
     claims = tuple(_local_claim_from_data(item) for item in _list(local["claims"]))
     providers = tuple(_provider_from_data(item) for item in _list(root["providers"]))
-    field_results = tuple(
-        _field_result_from_data(item) for item in _list(root["field_results"])
-    )
+    # A valid report states exactly the results its claims derive, so stored
+    # ones are read only when they are something else, to refuse them.
+    field_results = derive_field_results(claims)
+    if root["field_results"] != [value.to_data() for value in field_results]:
+        field_results = tuple(
+            _field_result_from_data(item) for item in _list(root["field_results"])
+        )
     identifier_evidence = tuple(
         _identifier_evidence_from_data(item)
         for item in _list(root["identifier_evidence"])
@@ -9702,6 +9988,10 @@ def _report_from_data(value: object) -> MetadataReport:
         tuple(
             carried_record_from_data(item) for item in _list(root["carried_records"])
         ),
+        None
+        if local["kindle"] is None
+        else KindleHeaderSection.from_data(local["kindle"]),
+        read_from=read_from,
     )
 
 
@@ -9782,6 +10072,7 @@ def _audio_track_from_data(value: object) -> AudioTrackDigest:
         {
             "claims",
             "digest",
+            "disc",
             "duration_milliseconds",
             "format",
             "identity",
@@ -9800,6 +10091,7 @@ def _audio_track_from_data(value: object) -> AudioTrackDigest:
             item["sequence"],
             item["duration_milliseconds"],
             tuple(_strings(item["claims"])),
+            item["disc"],
         )
     except ValueError as error:
         raise ReportValueError("audio track manifest is invalid") from error
@@ -10622,22 +10914,35 @@ def _sentinel_state(value: str) -> FieldState | None:
     return None
 
 
+def isbn13_check_digit_valid(value: str) -> bool:
+    """Whether thirteen ASCII digits carry a valid EAN-13 check digit.
+
+    Under any prefix: this alone is no ISBN, which also starts 978 or 979
+    (#2452). An owner link stored before that rule is read by it.
+    """
+    if not (len(value) == 13 and value.isascii() and value.isdigit()):
+        return False
+    expected = (
+        10
+        - sum(
+            (1 if index % 2 == 0 else 3) * int(character)
+            for index, character in enumerate(value[:12])
+        )
+        % 10
+    ) % 10
+    return int(value[-1]) == expected
+
+
+def valid_isbn(value: str) -> bool:
+    """Whether `value` is exactly an ISBN-10 or an ISBN-13, as stated."""
+    return _valid_isbn(value, "valid_isbn_10") or _valid_isbn(value, "valid_isbn_13")
+
+
 def _valid_isbn(value: str, checksum: str) -> bool:
-    if (
-        checksum == "valid_isbn_13"
-        and len(value) == 13
-        and value.isascii()
-        and value.isdigit()
-    ):
-        expected = (
-            10
-            - sum(
-                (1 if index % 2 == 0 else 3) * int(character)
-                for index, character in enumerate(value[:12])
-            )
-            % 10
-        ) % 10
-        return int(value[-1]) == expected
+    if checksum == "valid_isbn_13":
+        # Thirteen digits are an ISBN only under the 978 and 979 prefixes;
+        # any other is an EAN-13 product code (#2452).
+        return value.startswith(("978", "979")) and isbn13_check_digit_valid(value)
     if (
         checksum == "valid_isbn_10"
         and len(value) == 10
@@ -10730,6 +11035,7 @@ __all__ = [
     "candidate_asins",
     "provider_candidate_exact_work_identity_admission",
     "provider_candidate_work_identity_admission",
+    "spelled_another_way",
     "provider_candidate_set_exact_work_identity_admission",
     "provider_candidate_set_work_identity_admission",
     "ProviderWorkIdentitySetAdmission",
@@ -10749,6 +11055,7 @@ __all__ = [
     "provider_candidate_work_identity_contradiction",
     "target_work_identity_context",
     "canonical_json",
+    "canonical_texts",
     "claim_scope",
     "comparison_links",
     "complete_creator_identity_bindings",
@@ -10762,12 +11069,14 @@ __all__ = [
     "derive_identifier_evidence",
     "field_evidence_providers",
     "provider_supplies_field_evidence",
+    "isbn13_check_digit_valid",
     "isbn_family",
     "normalize_date_value",
     "normalize_title",
     "publication_date_is_voting",
     "provider_lane_candidate_reference",
     "stable_reference",
+    "valid_isbn",
     "validate_observed_title",
     "WorkLanePayload",
     "surviving_discovery_titles",
@@ -10779,6 +11088,9 @@ __all__ = [
     "COMPANION_WORK_BASIS",
     "LANE_TITLE_BASES",
     "EPUB_CREATORS_AUTHOR_BASIS",
+    "KINDLE_HEADER_AUTHOR_BASIS",
+    "PREPARED_EBOOK_FORMATS",
+    "kindle_header_payload",
     "MAX_EPUB_CREATOR_AUTHORS",
     "ALTERNATIVE_ADMISSION_BASES",
     "COMPANION_ISBN_WORK_BASIS",

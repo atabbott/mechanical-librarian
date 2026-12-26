@@ -35,6 +35,12 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.validation import shows_visible_character
 
+# Why a description is asked again (#2833): "product" when the product asks
+# again itself, as a service pause for credit or a daily limit ends, and
+# "owner" for the owner's Try again. Only the owner's is left out of the
+# upgrade notice's count of questions to the reviewer.
+type DescriptionRetry = Literal["product", "owner"]
+
 MAX_DESCRIPTION_CHARACTERS = 16_384
 MAX_DESCRIPTION_ALTERNATIVES = 256
 DESCRIPTION_INSTRUCTION = (

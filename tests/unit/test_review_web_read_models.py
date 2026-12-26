@@ -25,6 +25,9 @@ from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioSidecar,
     interpret,
 )
+from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
+    kindle_claims,
+)
 from mechanical_librarian.application import write_plan
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
@@ -79,8 +82,10 @@ from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.audio_health import (
     AUDIO_HEALTH_BOUNDS,
+    AWAITING_OWNER_QUALIFICATION,
     MAX_HEALTH_OBSERVATIONS,
     AudioHealthKind,
+    derive_audio_health,
 )
 from mechanical_librarian.domain.audio_inspection import (
     SIDECAR_FIELDS,
@@ -107,6 +112,14 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
+from mechanical_librarian.domain.kindle_inspection import (
+    KindleEncryption,
+    KindleGeneration,
+    KindleHeaderFacts,
+    KindleHeaderSection,
+    KindleHeaderValue,
+    KindleRecord,
+)
 from mechanical_librarian.domain.metadata_report import (
     AudioFacts,
     ClaimKind,
@@ -152,6 +165,7 @@ from mechanical_librarian.interfaces.web.app import (
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
+    numbered_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.proposal_evidence import (
@@ -1281,6 +1295,7 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
     }
@@ -3484,9 +3499,9 @@ def test_a_recordings_media_health_reaches_the_owner_with_its_bound(
         == (AUDIO_HEALTH_BOUNDS[AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER])
     )
     assert stated["observed"] == (
-        "16 h 11 min of local audio, 3 h 49 min shorter than the matched edition"
+        "16 h 11 min of local audio, 3 h 49 min shorter than this edition"
     )
-    assert stated["expected"] == "20 h stated by the matched edition"
+    assert stated["expected"] == "20 h stated by this edition"
     assert stated["cited"][-1] == "audible-product-B0SYNE7P1K"
     assert stated["tracks"] == []
 
@@ -3533,6 +3548,63 @@ def test_an_audiobook_case_states_its_media_health_beside_its_fields() -> None:
     )
 
 
+def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Until the owner-run qualification of #1343 passes, a work never states them.
+
+    The derivation still states them, so the file-health listing that reads it
+    keeps them; only the work's own section, on both surfaces that carry it,
+    leaves them out.
+    """
+    assert {kind.value for kind in AWAITING_OWNER_QUALIFICATION} == {
+        "runtime_longer_than_every_edition",
+        "runtime_short_of_every_edition",
+        "track_sequence_disorder",
+        "track_sequence_gap",
+    }
+
+    def short(library: str, item: str) -> MetadataReport:
+        return asserted_asin_report(
+            provider_duration="72000.000",
+            local_asin="B0SYNE7P1K",
+            library=library,
+            item=item,
+        )
+
+    for build, held, shown in (
+        (
+            numbered_audiobook_report,
+            {"track_sequence_gap", "track_sequence_disorder"},
+            "container_unexpected",
+        ),
+        (short, {"runtime_short_of_every_edition"}, "runtime_short_of_provider"),
+    ):
+        recorded = build(library="ebooks", item="item-11")
+        assert {value.kind.value for value in derive_audio_health(recorded)} == {
+            *held,
+            shown,
+        }
+        web.repository.browse_without_cases[:] = [recorded]
+        web.login()
+
+        response = web.client.get(
+            "/api/v1/library/report?connection=primary&library=ebooks&item=item-11"
+        )
+
+        assert response.status_code == 200, response.text
+        assert [value["kind"] for value in response.json()["media_health"]] == [shown]
+        report = build(library="audio", item="item-1")
+        case = ReviewCase.create(evaluate_report(report), report)
+        detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+            case.review_case_id
+        )
+        assert [
+            value["kind"]
+            for value in cast(list[dict[str, Any]], detail["media_health"])
+        ] == [shown]
+
+
 def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
     tmp_path,
 ) -> None:
@@ -3568,7 +3640,7 @@ def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
 
 
 def test_the_media_health_wire_vocabulary_is_the_closed_domain_vocabulary() -> None:
-    """The wire admits the thirteen kinds the domain states, and nothing else.
+    """The wire admits the kinds the domain states, and nothing else.
 
     A bounded string would let a build widen the vocabulary without the client
     ever being told, so the response model closes it and this pins the two sets
@@ -3794,6 +3866,52 @@ def test_a_claim_rich_report_is_truncated_rather_than_refused(
         "Subject 0002",
         "Subject 0003",
     ]
+
+
+@pytest.mark.parametrize("file_format", ["azw3", "mobi"])
+def test_a_kindle_report_shows_its_header_as_the_files_own_evidence(
+    web: ReviewWebContext[FakeReviewRepository], file_format: str
+) -> None:
+    """An AZW3 or MOBI report crosses the detail route with its media kind and
+    every header claim under the `kindle_header` basis (#751)."""
+    claims, records = kindle_claims(
+        (
+            KindleHeaderValue(KindleRecord.LONG_TITLE, "Header Title"),
+            KindleHeaderValue(KindleRecord.AUTHOR, "Ada Example"),
+            KindleHeaderValue(KindleRecord.PUBLISHER, "Example Press"),
+        )
+    )
+    report = MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", "item-9", default_target_fields("Kindle work")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64, file_format),
+        local_claims=claims,
+        local_reasons=("kindle_header_title",),
+        providers=(),
+        kindle=KindleHeaderSection(
+            KindleHeaderFacts(KindleEncryption.NONE, KindleGeneration.KF8, False),
+            records,
+        ),
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-9"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["media_kind"] == file_format
+    assert [
+        (value["basis"], value["kind"], value["value"]) for value in body["evidence"]
+    ] == [
+        ("kindle_header", "title", "Header Title"),
+        ("kindle_header", "creator", "Ada Example"),
+        ("kindle_header", "publisher", "Example Press"),
+    ]
+    assert _ReportDetailResponse.model_validate(body).media_kind == file_format
 
 
 def test_an_item_id_holding_a_slash_is_reachable_at_the_address_it_advertises(

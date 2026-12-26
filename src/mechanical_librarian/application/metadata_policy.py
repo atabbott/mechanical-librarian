@@ -403,7 +403,10 @@ class PolicyPreviewRepository(Protocol):
     """
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...],
     ) -> PolicyPreviewCapture: ...
 
 
@@ -449,18 +452,19 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     ) -> str: ...
     def activate_qualified_automatic(self, updated_at: int) -> str: ...
 
-    def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]: ...
+    def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
 # outcome's own words. A file-stated ISBN is held until its record exists
-# (#2253).
+# (#2253), and so is replacing an ISBN that is not valid (#2429).
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
     {
         "automatic_unqualified",
         "owner_link_unqualified",
         "file_isbn_unqualified",
         "file_page_isbn_unqualified",
+        "malformed_isbn_unqualified",
     }
 )
 
@@ -909,7 +913,13 @@ def preview_policy(
         raise MetadataPolicyApplicationError("policy preview is invalid")
     impacts: list[LibraryPolicyImpact] = []
     try:
-        capture = repository.capture_policy_preview(libraries, MAX_RICH_PREVIEW_CASES)
+        drafts = tuple(
+            resolve_policy(profile, library, overrides.get(library))
+            for library in libraries
+        )
+        capture = repository.capture_policy_preview(
+            libraries, MAX_RICH_PREVIEW_CASES, drafts
+        )
         active_profile = capture.active
         if (
             type(capture) is not PolicyPreviewCapture
@@ -920,9 +930,8 @@ def preview_policy(
             > MAX_RICH_PREVIEW_CASES
         ):
             raise MetadataPolicyApplicationError("policy preview is unavailable")
-        for captured in capture.libraries:
+        for captured, resolved in zip(capture.libraries, drafts, strict=True):
             library = captured.library
-            resolved = resolve_policy(profile, library, overrides.get(library))
             configured_active = resolve_policy(
                 active_profile, library, overrides.get(library)
             )
@@ -1270,6 +1279,14 @@ class PolicyNotebook:
             return self.shadow_state()
         except MetadataPolicyApplicationError:
             raise
+        except PolicyContentionError as error:
+            # Leaving Automatic reactivates the policy, which an activation
+            # still being applied refuses; nothing changed (#2715).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "shadow posture is unavailable"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "shadow posture is unavailable"
@@ -1309,7 +1326,10 @@ class PolicyNotebook:
             raise MetadataPolicyApplicationError("shadow sample is invalid")
         try:
             items: list[dict[str, object]] = []
-            for document, evaluated_at in self._repository.list_shadow_outcomes(limit):
+            none_decided = True
+            for document, evaluated_at, decided in self._repository.list_shadow_sample(
+                limit
+            ):
                 candidate = {
                     **ShadowOutcomeSet.from_json(document).to_data(),
                     "evaluated_at": evaluated_at,
@@ -1318,6 +1338,7 @@ class PolicyNotebook:
                     "authority": "none",
                     "items": [*items, candidate],
                     "next_cursor": None,
+                    "none_decided": none_decided and not decided,
                     "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
                 }
                 if (
@@ -1335,10 +1356,14 @@ class PolicyNotebook:
                         raise ValueError
                     break
                 items.append(candidate)
+                # Automatic decides from these same results, so the sample says
+                # whether any listed result's work was decided (#2612).
+                none_decided = none_decided and not decided
             return {
                 "authority": "none",
                 "items": items,
                 "next_cursor": None,
+                "none_decided": none_decided,
                 "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
             }
         except Exception as error:

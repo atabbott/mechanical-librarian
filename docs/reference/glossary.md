@@ -44,7 +44,7 @@ lets currentness be checked after the file list is reordered without storing
 a private host path.
 
 **Policy option**
-How a policy field's value is chosen or written, such as Year only for a date.
+How a policy field's value is chosen or written, such as Full date when the source gives one for a date.
 The Policy page says what each option does and when it makes no change.
 Automatic is offered only for some options, and choosing one it is not offered
 for while the field is Automatic changes the field to Ask me. For example,
@@ -80,6 +80,7 @@ production is valid:
 - `provider_associated_series_suffix`
 - `author_prefix_then_underscores`
 - `latin_combining_marks`
+- `script_spelling`
 - the four `band_` productions, which admit only inside the tight runtime
   band of an audiobook's asserted work lane
   ([work search ladder](../operations/metadata-report.md#work-search-ladder))

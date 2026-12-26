@@ -11,6 +11,7 @@ from typing import Any, cast, get_protocol_members, get_type_hints
 
 import pytest
 
+from mechanical_librarian.application import operations as operations_module
 from mechanical_librarian.application import (
     review_application as review_application_module,
 )
@@ -1266,14 +1267,15 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         0,
         False,
+        waiting=2,
     )
     view = application.preparation()
     assert view.first_boot_complete is True
     assert view.first_boot_works == 7
     assert view.actionable is True
 
-    # #2013: books with no file in Audiobookshelf leave the scan `completed`
-    # so it keeps polling, and they still mark that the owner is needed.
+    # #2013: failed books leave the scan `completed` so it keeps polling.
+    # Those that wait for Scan now or Retry mark that the owner is needed.
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books", first_boot=True),
         "primary",
@@ -1286,8 +1288,27 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         0,
         False,
+        waiting=2,
     )
     assert application.preparation().actionable is True
+
+    # Failed books that are tried again by themselves do not: status and the
+    # owner word say nothing waits on the owner (ADR-0114).
+    for state in ("completed", "completed_with_failures"):
+        preparation.progress = PipelineProgress(
+            pipeline_scan_id("primary", "Books", first_boot=True),
+            "primary",
+            "Books",
+            state,
+            7,
+            7,
+            5,
+            2,
+            0,
+            0,
+            False,
+        )
+        assert application.preparation().actionable is False, state
 
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books"),
@@ -1364,6 +1385,88 @@ def test_preparation_view_says_when_a_connection_is_checked_again(
     # The owner's pause stops automatic checks, so no time is due.
     preparation.paused = True
     assert next_checks() == [None] * 4
+
+
+def test_preparation_view_names_each_paused_reviewer_service(
+    repository: FakeReviewRepository,
+) -> None:
+    """S9: the shell-wide preparation answer carries each paused service,
+    its reason and its next check, and nothing else of the service (#2279)."""
+    from pydantic import ValidationError
+
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+        ReviewerAccessRepositoryError,
+    )
+
+    pauses: tuple[dict[str, object], ...] = (
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
+        {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
+    )
+    limits: tuple[dict[str, object], ...] = (
+        {
+            "task": "cover_observation",
+            "limit": 5_000,
+            "reached_at": 1_000,
+            "resumes_at": 86_400,
+        },
+    )
+
+    class Access:
+        def attach_serialization(self, _serialized: object) -> None:
+            return None
+
+        def attach_changes(self, _changed: object) -> None:
+            return None
+
+        unreadable = False
+
+        def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
+            if self.unreadable:
+                raise ReviewerAccessRepositoryError("reviewer access is unavailable")
+            return pauses
+
+        def daily_limits(self) -> tuple[dict[str, object], ...]:
+            if self.unreadable:
+                raise ReviewerAccessRepositoryError("reviewer access is unavailable")
+            return limits
+
+    access = Access()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        reviewer_access=cast("ReviewerAccessOperations", access),
+    )
+    data = application.preparation().to_data()
+    assert data["reviewer_pauses"] == list(pauses)
+    response = _PreparationResponse.model_validate(data)
+    assert response.model_dump()["reviewer_pauses"] == list(pauses)
+    with pytest.raises(ValidationError):
+        _PreparationResponse.model_validate(
+            {**data, "reviewer_pauses": [{**pauses[0], "reason": "rate_limited"}]}
+        )
+    # Each task at its daily limit too (#2773), and no other task.
+    assert data["reviewer_limits"] == list(limits)
+    assert response.model_dump()["reviewer_limits"] == list(limits)
+    with pytest.raises(ValidationError):
+        _PreparationResponse.model_validate(
+            {**data, "reviewer_limits": [{**limits[0], "task": "cover_taste_judge"}]}
+        )
+    # Reviewer access that cannot be read leaves the pauses and limits out;
+    # the shell-wide answer still stands.
+    access.unreadable = True
+    assert application.preparation().to_data()["reviewer_pauses"] == []
+    assert application.preparation().to_data()["reviewer_limits"] == []
 
 
 def test_preparation_view_says_when_a_library_is_scanned_again(
@@ -1753,8 +1856,14 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def attach_changes(self, _changed: object) -> None:
             return None
 
-        def cover_observation_ready(self) -> int | None:
-            return 7
+        def cover_observation_ready(self) -> tuple[int, str] | None:
+            return 7, "openrouter"
+
+        def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
+            return ()
+
+        def daily_limits(self) -> tuple[dict[str, object], ...]:
+            return ()
 
     class Preparation:
         recovery_required = False
@@ -1764,7 +1873,9 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def attach_updates(self, announce: object) -> None:
             return None
 
-        def request_cover_comparison(self, reference: str, ready: int | None) -> int:
+        def request_cover_comparison(
+            self, reference: str, ready: tuple[int, str] | None
+        ) -> int:
             calls.append(("compare", reference, ready))
             if refuses:
                 raise ReviewPipelineError("preparation_restart_required")
@@ -1799,7 +1910,7 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
             application._reviewer_changed()
         assert calls == [
             ("refresh",),
-            ("compare", replay, 7),
+            ("compare", replay, (7, "openrouter")),
             ("scan", "primary", "ebooks"),
         ]
         assert {event.topic for event in subscription.take()} >= {
@@ -2402,3 +2513,70 @@ def test_shutdown_keeps_the_state_owner_open_while_a_restore_point_check_runs(
         assert closed == []
     finally:
         release.set()
+
+
+def test_shutdown_keeps_the_state_owner_open_while_an_owner_word_refresh_runs(
+    repository: FakeReviewRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh of the owner word reads the state owner, so `stop` waits for
+    one under way within its budget and, past the budget, reports the lane
+    unfinished and leaves the owner open instead of closing it under the
+    read (#2619)."""
+    monkeypatch.setattr(operations_module, "OWNER_WORD_REFRESH_SECONDS", 0.01)
+    entered = threading.Event()
+    release = threading.Event()
+    closed: list[str] = []
+    reads: list[int] = []
+
+    def owner_stops(_libraries: object) -> dict[str, object]:
+        reads.append(1)
+        # The first read is the start's own; the next is the background one.
+        if len(reads) > 1:
+            entered.set()
+            release.wait(10)
+        return {"signals": []}
+
+    repository.operational_snapshot = lambda _libraries=None: {"signals": []}
+    repository.owner_stop_snapshot = owner_stops
+    repository.close = lambda: closed.append("closed")  # type: ignore[method-assign]
+
+    def compose(shutdown_seconds: int) -> ReviewApplication:
+        return compose_review_application(
+            state_owner=repository,
+            session_store=repository,
+            case_store=repository,
+            decision_store=repository,
+            library_store=repository,
+            policy_store=repository,
+            verify_password=lambda value: value == "correct horse",
+            session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+            client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+            clock=lambda: _NOW,
+            session_lifetime_seconds=600,
+            graceful_shutdown_seconds=shutdown_seconds,
+            close_state_owner=True,
+            operational_timings=cast(
+                "TimingRepository", SimpleNamespace(list=lambda: ())
+            ),
+        )
+
+    application = compose(0)
+    application.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(ReviewApplicationError, match="^unavailable$"):
+            application.stop()
+        assert closed == []
+    finally:
+        release.set()
+
+    # Within the budget, `stop` waits for the refresh, then closes.
+    entered.clear()
+    release.clear()
+    reads.clear()
+    application = compose(10)
+    application.start()
+    assert entered.wait(10)
+    threading.Timer(0.05, release.set).start()
+    application.stop()
+    assert closed == ["closed"]

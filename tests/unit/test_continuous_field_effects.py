@@ -106,6 +106,9 @@ class _Repository:
     def field_effect_revision(self):
         return (0, 0)
 
+    def field_effect_waiting_stamp(self):
+        return None
+
     def pending_field_effect_plan_ids(self, limit, served=None, interrupted=False):
         return ()
 
@@ -258,6 +261,9 @@ class _PagedRepository:
         self.decisions = decisions
         self.suspensions: dict[tuple[str, str, str], tuple[str, int]] = {}
         self.revision = 0
+        # What the waiting decisions were evaluated from: None claims nothing,
+        # as while a write permission is current.
+        self.stamp: str | None = None
         self.whole_reads = 0
         self.case_reads: list[str] = []
         self.retries_asked: list[int] = []
@@ -285,6 +291,9 @@ class _PagedRepository:
     def field_effect_revision(self):
         return (self.revision, 0)
 
+    def field_effect_waiting_stamp(self):
+        return self.stamp
+
     def field_effect_connection_replan(self, decision_id):
         return None
 
@@ -297,7 +306,9 @@ class _PagedRepository:
     def field_effect_exhausted_waiting(self, now):
         return frozenset()
 
-    def pending_field_effect_plan_entries(self, per_group, limit, library_order):
+    def pending_field_effect_plan_entries(
+        self, per_group, limit, library_order, configured=None
+    ):
         def library_of(value) -> str:
             return "beta" if value.occurred_at == 101 else "alpha"
 
@@ -315,6 +326,8 @@ class _PagedRepository:
         entries = []
         for value in sorted(self.decisions, key=order):
             library = library_of(value)
+            if configured is not None and ("primary", library) not in configured:
+                continue
             group = (library, value.destination)
             listed[group] = listed.get(group, 0) + 1
             if per_group is None or listed[group] <= per_group:
@@ -385,7 +398,8 @@ class _PagedRepository:
             "total": 0,
         }
 
-    def field_effect_activity_summary(self):
+    def field_effect_activity_summary(self, configured=None):
+        self.summary_configured = configured
         return self.field_effect_activity_data(50)
 
     def grant_field_effect_consent_matrix(self, *arguments):
@@ -628,7 +642,9 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
                 for index in range(groups)
             )
 
-        def pending_field_effect_plan_entries(self, per_group, limit, library_order):
+        def pending_field_effect_plan_entries(
+            self, per_group, limit, library_order, configured=None
+        ):
             assert (per_group, limit) == (
                 EXAMPLES_PER_GROUP,
                 EXAMPLES_PER_GROUP * groups,
@@ -652,7 +668,8 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
         {},
         {},
         authority,
-        (("primary", "alpha"),),
+        # Only configured libraries' prepared work is offered (#2605).
+        tuple(("primary", f"library-{index:03d}") for index in range(groups)),
         lambda: 1,
         lambda *_: None,
         activity_only=True,
@@ -852,6 +869,63 @@ def test_write_plan_file_lists_every_change_in_snapshots_that_end() -> None:
     # The list is one snapshot and the rows another, each ended.
     assert repository.snapshots == ["enter", "exit"] * 2
     assert released == ["released"]
+
+
+def test_write_plan_file_leaves_out_a_removed_librarys_changes() -> None:
+    """The file, like the panel beside it, totals and lists only the
+    libraries configured in Settings: `beta` was removed (#2605)."""
+    repository = _FileRepository(_two_libraries(3))
+    service = ContinuousGuardedApplication(
+        repository,
+        {},
+        {},
+        _Authority(),
+        (("primary", "alpha"),),
+        lambda: 7,
+        lambda *_: (_ for _ in ()).throw(AssertionError("no scan is requested")),
+        activity_only=True,
+    )
+    document = json.loads(
+        _drain(
+            service.activity_write_plan_file(
+                "json", lambda: False, {"alpha": "Alpha books", "beta": "Beta books"}
+            )
+        )
+    )
+    assert document["total"] == document["listed"] == 2
+    assert [row["library"] for row in document["changes"]] == [
+        "Alpha books",
+        "Alpha books",
+    ]
+
+
+def test_both_plans_ask_the_store_for_the_configured_pairs_only() -> None:
+    """A removed connection can hold a library of a configured library's name.
+    The inline plan and the file pass the exact (connection, library) pairs,
+    so the store leaves those changes out before it groups or limits (#2605).
+    """
+
+    class Recording(_FileRepository):
+        def __init__(self, decisions) -> None:
+            super().__init__(decisions)
+            self.asked: list[object] = []
+
+        def pending_field_effect_plan_entries(
+            self, per_group, limit, library_order, configured=None
+        ):
+            self.asked.append(configured)
+            return super().pending_field_effect_plan_entries(
+                per_group, limit, library_order, configured
+            )
+
+    repository = Recording(_two_libraries(3))
+    service = _file_service(repository)
+    plan = service.activity_permission_readiness()["plan"]
+    _drain(service.activity_write_plan_file("json", lambda: False, {}))
+
+    pairs = (("primary", "alpha"), ("primary", "beta"))
+    assert repository.asked == [pairs, pairs]
+    assert plan["total"] == 3
 
 
 def test_write_plan_file_sends_nothing_inside_a_snapshot(
@@ -1149,6 +1223,7 @@ def test_guarded_suspension_commit_flushes_affected_cases_before_propagating(
             self.operation = SimpleNamespace(
                 plan=plan,
                 state="planned" if method_name == "apply" else "reconciling",
+                failure=None,
                 affected_review_case_ids=(),
             )
             self.suspension_committed = False
@@ -3128,6 +3203,9 @@ class _WalkRepository(_PagedRepository):
             raise FieldEffectError("consent")
         return object()
 
+    def field_effect_paused(self):
+        return False
+
 
 class _WalkPlanner(_Planner):
     def __init__(self, planned=None) -> None:
@@ -3597,6 +3675,205 @@ def test_an_unsolicited_walk_follows_a_moved_database_at_most_every_ten_minutes(
         json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()
     ]
     assert causes == ["start", "revision"]
+
+
+def _checked(service, repository, now) -> None:
+    """A library check moves the database, and the ten minutes pass."""
+    repository.revision += 1
+    now[0] += 600
+    service._run_until_idle()
+
+
+def test_a_check_that_moved_nothing_evaluation_reads_starts_no_walk(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """While no write permission is given, a database that moved with the same
+    stamp brings back no waiting decision, whatever the number of checks; a
+    stamp that moved, or none, does (#2653)."""
+    service, repository, _, authority, now = _walk_service(_decisions(150))
+    repository.stamp = "first"
+    service._run_until_idle()
+    for _ in range(3):
+        _checked(service, repository, now)
+    assert (repository.whole_reads, len(authority.resolved)) == (2, 150)
+    assert repository.case_reads == []
+    # The revision is kept, so an idle database is not hashed again.
+    asked: list[None] = []
+    repository.field_effect_waiting_stamp = lambda: asked.append(None)
+    now[0] += 600
+    service._run_until_idle()
+    assert asked == []
+    del repository.field_effect_waiting_stamp
+
+    walks = 1
+    for stamp in ("second", "first", None, None, "first"):
+        repository.stamp = stamp
+        _checked(service, repository, now)
+        walks += 1
+        assert (repository.whole_reads, len(authority.resolved)) == (
+            2 * walks,
+            150 * walks,
+        )
+    _checked(service, repository, now)
+    assert repository.whole_reads == 2 * walks
+    causes = [
+        json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()
+    ]
+    assert causes == ["start", *["revision"] * 5]
+
+
+@pytest.mark.parametrize("at", ["revision", "stamp", "page"])
+def test_a_change_during_a_walk_is_found_at_the_next_ten_minutes(at: str) -> None:
+    """A walk is answered for what stood before its first page: whatever moves
+    from there on is not taken for what it was evaluated from (#2653)."""
+    service, repository, _, _, now = _walk_service(_decisions(3))
+    repository.stamp = "first"
+    name = {
+        "revision": "field_effect_revision",
+        "stamp": "field_effect_waiting_stamp",
+        "page": "pending_field_effect_decision_documents",
+    }[at]
+    read = getattr(repository, name)
+
+    def moved(*arguments):
+        value = read(*arguments)
+        repository.revision += 1
+        repository.stamp = "second"
+        setattr(repository, name, read)
+        return value
+
+    setattr(repository, name, moved)
+    service._run_until_idle()
+    assert repository.whole_reads == 1
+    now[0] += 600
+    service._run_until_idle()
+    # Between the two reads the stamp already has the change, and so has the
+    # walk: only a change after the stamp needs another.
+    assert repository.whole_reads == (1 if at == "revision" else 2)
+    _checked(service, repository, now)
+    assert repository.whole_reads == (1 if at == "revision" else 2)
+
+
+def test_a_check_brings_back_each_failed_decision_in_the_order_it_failed() -> None:
+    """A decision that failed is evaluated after every check, so a failure
+    that cleared is no longer named, and the one named is still the walk's last
+    (#2653). The page order is not the order of the case ids."""
+    decisions = _decisions(6)[::-1]
+    service, repository, _, authority, now = _walk_service(decisions)
+    repository.stamp = "first"
+    failing = [decisions[1], decisions[4]]
+    authority.failing[failing[0].decision_id] = FieldEffectError("evidence")
+    authority.failing[failing[1].decision_id] = FieldEffectError("target_missing")
+    service._run_until_idle()
+    assert service._last_failure == "target_missing"
+    for _ in range(2):
+        authority.resolved.clear()
+        _checked(service, repository, now)
+        assert service._last_failure == "target_missing"
+        assert authority.resolved == [value.decision_id for value in failing]
+    assert repository.whole_reads == 1
+
+    del authority.failing[failing[1].decision_id]
+    _checked(service, repository, now)
+    assert repository.whole_reads == 1
+    assert service._last_failure != "target_missing"
+
+    # A new walk starts the list over.
+    authority.failing.clear()
+    service.wake()
+    service._run_until_idle()
+    assert (repository.whole_reads, service._last_failure) == (2, None)
+    repository.case_reads.clear()
+    _checked(service, repository, now)
+    assert (repository.whole_reads, repository.case_reads) == (2, [])
+
+
+def test_a_case_that_failed_twice_is_checked_again_where_it_failed_last() -> None:
+    """One work waits with two changes and another's fails between them: the
+    failure named is the last one's, after a check as after the walk (#2653)."""
+    title, other = _decisions(2)
+    (authors,) = _decisions(1, "authors")
+    assert authors.review_case_id == title.review_case_id
+    service, repository, _, authority, now = _walk_service([title, other, authors])
+    repository.stamp = "first"
+    for decision, code in (
+        (title, "evidence"),
+        (other, "target_missing"),
+        (authors, "authority_binding"),
+    ):
+        authority.failing[decision.decision_id] = FieldEffectError(code)
+    service._run_until_idle()
+    assert service._last_failure == "authority_binding"
+    _checked(service, repository, now)
+    assert repository.whole_reads == 1
+    assert service._last_failure == "authority_binding"
+
+
+def test_a_check_brings_back_a_plan_refused_for_its_authority() -> None:
+    """The plan's own refusal is named as an evaluation's is, and is checked
+    again the same way (#2653)."""
+
+    def refused():
+        raise FieldEffectError("authority")
+
+    decisions = _decisions(3)
+    service, repository, _, authority, now = _walk_service(
+        decisions, consented={decisions[1].review_case_id}, planned=refused
+    )
+    repository.stamp = "first"
+    service._run_until_idle()
+    assert service._last_failure == "authority"
+    _checked(service, repository, now)
+    assert repository.whole_reads == 1
+    assert authority.resolved[3:] == [decisions[1].decision_id]
+    assert service._last_failure == "authority"
+
+
+@pytest.mark.parametrize("count", [100, 101])
+def test_a_check_brings_back_the_owners_cover_choices_up_to_a_page(count: int) -> None:
+    """A cover choice also stands on its picture's file, which no stamp sees,
+    so it is evaluated after every check: one read of its case each, or past a
+    page of them the whole walk (#2653)."""
+    decisions = _decisions(count, "cover")
+    service, repository, _, authority, now = _walk_service(
+        decisions, destination="cover"
+    )
+    repository.stamp = "first"
+    service._run_until_idle()
+    walked = repository.whole_reads
+    _checked(service, repository, now)
+    assert len(authority.resolved) == 2 * count
+    if count == 100:
+        assert repository.whole_reads == walked
+        assert repository.case_reads == [v.review_case_id for v in decisions]
+    else:
+        assert repository.whole_reads == 2 * walked
+        assert repository.case_reads == []
+
+
+@pytest.mark.parametrize("due", ["hold", "retry"])
+def test_what_time_alone_brings_due_starts_a_walk_though_the_stamp_holds(
+    due: str,
+) -> None:
+    """A field hold that ends and a stopped write whose wait is over are
+    found by the clock, not by the database, so neither waits on the stamp
+    (#2653)."""
+    service, repository, _, authority, now = _walk_service(_decisions(3))
+    repository.stamp = "first"
+    now[0] = 1_000
+    if due == "hold":
+        repository.suspensions[("destination", "primary", "cover")] = (
+            "unexpected_effect_behavior",
+            1_000,
+        )
+    service._run_until_idle()
+    assert len(authority.resolved) == 3
+    now[0] = 1_001 + FIELD_HOLD_FIRST_SECONDS
+    repository.retries_due = 1 if due == "retry" else 0
+    service._run_until_idle()
+    assert repository.revision == 0
+    assert service._walk_cause == "wake"
+    assert len(authority.resolved) == 6
 
 
 def test_each_completed_walk_writes_one_value_free_event(
@@ -4109,6 +4386,10 @@ class _ConsentRepository(_Repository):
         self.consented = consented
         self.fault = fault
         self.asked: list[str] = []
+        self.paused = False
+
+    def field_effect_paused(self):
+        return self.paused
 
     def current_field_effect_consent(self, connection, library, destination):
         del connection, library
@@ -4170,6 +4451,10 @@ def test_destination_consent_is_reported_without_granting_anything(
     # An unconfigured library is answered without asking the store at all.
     repository.asked.clear()
     assert service.destinations_consented("primary", "gamma", ("title",)) is False
+    assert repository.asked == []
+    # While writes are paused no decision starts applying (#2609).
+    repository.paused = True
+    assert service.destinations_consented("primary", "alpha", ("title",)) is False
     assert repository.asked == []
 
 
@@ -4629,3 +4914,67 @@ def test_each_pass_revives_due_stopped_writes_and_announces_activity() -> None:
     service._run_until_idle()
     assert service._schedule_generation == generation + 1
     assert announced == []
+
+
+def test_a_removed_librarys_prepared_work_is_not_awaiting_permission() -> None:
+    """`alpha` is the one configured library and its title holds permission.
+    A removed library `gone` still has prepared decisions in the store (the
+    store keeps a removed library's rows, #2208). No grant can be offered for
+    `gone`, so its work is not "Awaiting permission", and it must not turn the
+    write card to off ("Nothing else is written until you give permission")."""
+    from typing import cast
+
+    from mechanical_librarian.application.continuous_field_effects import (
+        ContinuousFieldEffectRepository,
+        ContinuousGuardedApplication,
+    )
+    from mechanical_librarian.application.field_effects import (
+        AuthorityCurrentness,
+    )
+
+    class Repository(_PagedRepository):
+        def pending_field_effect_decision_counts(self):
+            return (
+                {
+                    "connection": "primary",
+                    "library": "gone",
+                    "origin": "automatic",
+                    "destination": "title",
+                    "count": 2,
+                },
+            )
+
+        def field_effect_activity_data(self, _limit):
+            return {
+                "lapsed_consents": [],
+                "consented_destinations": [
+                    {
+                        "connection": "primary",
+                        "library": "alpha",
+                        "destination": "title",
+                    }
+                ],
+                "counts": {},
+                "events": [],
+                "paused": False,
+                "suspensions": [],
+            }
+
+    repository = Repository([])
+    service = ContinuousGuardedApplication(
+        cast("ContinuousFieldEffectRepository", repository),
+        cast(
+            "dict[tuple[str, str], GuardedFieldApplication]",
+            {("primary", "alpha"): _Planner()},
+        ),
+        {("primary", "alpha"): _MixedCapability()},
+        cast("AuthorityCurrentness", _Authority()),
+        (("primary", "alpha"),),
+        lambda: 1,
+        lambda *_: None,
+    )
+    activity = service.activity()
+    assert [item["library"] for item in activity["configured_libraries"]] == ["alpha"]
+    assert activity["waiting"]["awaiting_permission"] == 0
+    # Activity's stopped-change count is read for the same libraries (#2604).
+    assert repository.summary_configured == (("primary", "alpha"),)

@@ -14,11 +14,19 @@ from mechanical_librarian.domain.audio_inspection import (
     MAX_OBSERVED_CHARACTERS,
     AudioPerformanceType,
 )
+from mechanical_librarian.domain.edition_words import (
+    ABRIDGED,
+    closing_edition_cut,
+    has_closing_edition_label,
+)
 from mechanical_librarian.domain.evidence_bounds import (
     _FORBIDDEN_CODEPOINTS,
     EvidenceValueError,
+    spelling_marks_as_spaces,
     validate_projection_text,
+    without_spelling_marks,
 )
+from mechanical_librarian.domain.script_spelling import matched_spelling
 from mechanical_librarian.domain.validation import exact_type, nonempty_text
 from mechanical_librarian.domain.validation import text as exact_text
 
@@ -51,6 +59,7 @@ class WorkTitleTransformationFamily(StrEnum):
     SUBTITLE_SEGMENT = "subtitle_segment"
     PUNCTUATION_AMPERSAND_FOLD = "punctuation_ampersand_fold"
     LATIN_COMBINING_MARKS = "latin_combining_marks"
+    SCRIPT_SPELLING = "script_spelling"
     INITIALS_FOLD = "initials_fold"
     LEADING_NUMBER = "leading_number"
     CORROBORATED_TITLE_RELATION = "corroborated_title_relation"
@@ -276,6 +285,14 @@ WORK_TITLE_TRANSFORMATION_RULES = (
         False,
         WorkDispatchRung.PUNCTUATION_FOLDED,
     ),
+    # Two spellings one script treats as the same ("ö" and "oe"): it shapes no
+    # query and admits only through its own production (#2790).
+    WorkTitleTransformationRule(
+        WorkTitleTransformationFamily.SCRIPT_SPELLING,
+        False,
+        False,
+        WorkDispatchRung.NORMALIZED,
+    ),
     # An authors-only fold that shapes no query and admits only through the
     # band-corroborated `band_initials_fold` production (#1260).
     WorkTitleTransformationRule(
@@ -473,6 +490,11 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
         (WorkTitleTransformationFamily.LATIN_COMBINING_MARKS,),
         True,
     ),
+    WorkTitleCompoundProduction(
+        WorkTitleTransformationFamily.SCRIPT_SPELLING.value,
+        (WorkTitleTransformationFamily.SCRIPT_SPELLING,),
+        True,
+    ),
     # Band-corroborated productions (ADR-0067, #1260): each admits only inside
     # the tight runtime band on an audiobook plan's asserted WORK lane.
     *(
@@ -488,6 +510,8 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
 CORROBORATED_TITLE_PRODUCTION = (
     f"band_{WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION.value}"
 )
+# The production another spelling of the same title and names records (#2790).
+SCRIPT_SPELLING_PRODUCTION = WorkTitleTransformationFamily.SCRIPT_SPELLING.value
 _ADMITTED_PRODUCTIONS_BY_FAMILIES = {
     production.families: production
     for production in WORK_TITLE_COMPOUND_PRODUCTIONS
@@ -570,6 +594,11 @@ def _lineage_production(
         for value in applications
     ):
         return "latin_combining_marks"
+    if all(
+        value.family is WorkTitleTransformationFamily.SCRIPT_SPELLING
+        for value in applications
+    ):
+        return SCRIPT_SPELLING_PRODUCTION
     if (
         len(applications) == 1
         and applications[0].family in _BAND_TITLE_FAMILIES
@@ -601,27 +630,47 @@ _RECORDING_FORMAT = re.compile(
     r"|radio)\b",
     re.IGNORECASE,
 )
+
+
+def _holds_word(pattern: re.Pattern[str], value: str) -> bool:
+    """Whether a pattern of whole words matches, whichever way a mark is read.
+
+    A spelling mark can sit inside a word or be all that separates two (#2819).
+    A soft hyphen only ever sits inside one.
+    """
+    apart = spelling_marks_as_spaces(value.replace("\u00ad", ""))
+    return any(
+        pattern.search(reading) is not None
+        for reading in (without_spelling_marks(value), apart)
+    )
+
+
+def _states_recording_format(title: str) -> bool:
+    return _holds_word(_RECORDING_FORMAT, title) or has_closing_edition_label(title)
+
+
 # A whitespace token of single letters, each followed by a full stop.
 _DOTTED_INITIALS = re.compile(r"(?:[^\W\d_]\.)+")
-_BRACKET_SOURCE = re.compile(r"[\t\n\r\f\v ]*\[[^\[\]]{1,80}\][\t\n\r\f\v ]*$")
-_ELECTION_BRACKET_SOURCE = re.compile(
-    r"[\t\n\r\f\v ]*\[(?P<tag>[^\[\]]{1,80})\][\t\n\r\f\v ]*$"
-)
+# Space, or a spelling mark, around a title's tail: a right-to-left mark
+# after a closing bracket ends many Hebrew and Arabic titles (#2554, ADR-0018).
+_GAP = r"[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*"
+_BRACKET_SOURCE = re.compile(rf"{_GAP}\[[^\[\]]{{1,80}}\]{_GAP}$")
+_ELECTION_BRACKET_SOURCE = re.compile(rf"{_GAP}\[(?P<tag>[^\[\]]{{1,80}})\]{_GAP}$")
 _ELECTION_BRACKET_SOURCE_TAGS = frozenset({"retail"})
 _EDITION = re.compile(
     r"[\t\n\r\f\v ]*(?:[-,:][\t\n\r\f\v ]*)?"
     r"(?:\d+(?:st|nd|rd|th)[\t\n\r\f\v ]+)?"
     r"(?:(?:anniversary|revised|updated|special|collector'?s)[\t\n\r\f\v ]+)?"
-    r"(?:edition|ed\.)[\t\n\r\f\v ]*$",
+    r"(?:edition|ed\.)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
-_PAREN = re.compile(r"[\t\n\r\f\v ]*\(([^()]*)\)[\t\n\r\f\v ]*$")
+_PAREN = re.compile(rf"{_GAP}\(([^()]*)\){_GAP}$")
 # The one closed series-marker vocabulary every series position grammar reads.
 _SERIES_WORD = r"(?:book|volume|vol\.?|part)"
 _SERIES_MARKER = re.compile(
     r"[\t\n\r\f\v ]*(?:[-,:][\t\n\r\f\v ]*)?"
     rf"{_SERIES_WORD}[\t\n\r\f\v ]*#?[\t\n\r\f\v ]*"
-    r"(?:\d+(?:\.\d+)?|[ivxlcdm]+)[\t\n\r\f\v ]*$",
+    r"(?:\d+(?:\.\d+)?|[ivxlcdm]+)[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 _INVERTED_SERIES = re.compile(
@@ -660,7 +709,7 @@ _LEADING_NUMBER = re.compile(r"[0-9]{1,3} (?P<rest>[^\W\d_].*)")
 # A position the shared series grammar above does not spell: "Saga #3", "No. 4".
 _POSITION_NUMBER = re.compile(
     r"(?:^|[\t\n\r\f\v ])(?:#|no\.?[\t\n\r\f\v ]*#?)[\t\n\r\f\v ]*"
-    r"[0-9]{1,3}(?:\.[0-9]{1,2})?$",
+    rf"[0-9]{{1,3}}(?:\.[0-9]{{1,2}})?{_GAP}$",
     re.IGNORECASE,
 )
 _SPACED_DASHES = (" - ", " – ", " — ")
@@ -1046,6 +1095,7 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
 
 def without_unabridged_suffix(title: str) -> str | None:
     """A title without its one closing " (Unabridged)", or None without one."""
+    title = without_spelling_marks(title).rstrip()
     suffix = " (Unabridged)"
     if not title.endswith(suffix) or title.count(suffix) != 1:
         return None
@@ -1141,6 +1191,11 @@ def admit_provider_work_identity(
     )
     if latin is not None:
         return WorkIdentityAdmission(True, latin)
+    spelled = _script_spelling_lineage(
+        local_title, local_authors, provider_title, provider_authors
+    )
+    if spelled is not None:
+        return WorkIdentityAdmission(True, spelled)
     if audiobook and runtime_tight and _closed_equal(local_title, provider_title):
         initials = _initials_fold_lineage(local_authors, provider_authors)
         if initials is not None:
@@ -1272,7 +1327,7 @@ def replay_provider_work_identity_admission(
         and len(dispatch_lineage.transformations) == 1
         and dispatch_lineage.transformations[0] in _BAND_TITLE_FAMILIES
         and not work_title_has_variant_marker(local_title)
-        and _RECORDING_FORMAT.search(local_title) is None
+        and not _states_recording_format(local_title)
         and _band_decoration_corroborated(
             dispatch_lineage.transformations[0],
             local_title,
@@ -1327,7 +1382,7 @@ def replay_provider_work_identity_admission(
         and dispatch_lineage.transformations
         == (WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME,)
         and not work_title_has_variant_marker(local_title)
-        and _RECORDING_FORMAT.search(local_title) is None
+        and not _states_recording_format(local_title)
         and _ebook_series_decoration(
             local_title, provider_series_memberships, provider_series_names
         )
@@ -1393,7 +1448,7 @@ TITLE_RELATION_OVERLAP = 0.5
 
 
 def _relation_tokens(value: str) -> tuple[str, ...]:
-    decomposed = unicodedata.normalize("NFKD", value)
+    decomposed = unicodedata.normalize("NFKD", without_spelling_marks(value))
     folded = "".join(
         character for character in decomposed if not unicodedata.combining(character)
     ).casefold()
@@ -1541,7 +1596,7 @@ def work_title_has_variant_marker(value: str) -> bool:
     """Return whether the closed work-title variant vocabulary excludes a value."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return _VARIANT.search(value) is not None
+    return _holds_word(_VARIANT, value) or closing_edition_cut(value) == ABRIDGED
 
 
 # The producers whose name at the end of a local credit says the recording is
@@ -1554,6 +1609,13 @@ PRODUCER_CREDIT_SUFFIXES: Mapping[str, AudioPerformanceType] = MappingProxyType(
 )
 
 
+_CREDIT_DASH = re.compile(
+    r"(?P<name>.*) [\u00ad\u061c\u200c-\u200f\u2060\ufeff]*[-–—]"
+    r"[\u00ad\u061c\u200c-\u200f\u2060\ufeff]* (?P<suffix>.*)",
+    re.DOTALL,
+)
+
+
 def split_credit_suffix[T](
     value: str, suffixes: Mapping[str, T]
 ) -> tuple[str, T] | None:
@@ -1561,18 +1623,22 @@ def split_credit_suffix[T](
 
     The suffix follows the credit's last spaced hyphen, en dash or em dash and
     must equal a key of the caller's table once NFC-normalised,
-    whitespace-collapsed and case-folded; a name must stand before it. The
-    table is the caller's, so each kind of credit suffix keeps its own.
+    whitespace-collapsed, case-folded and without spelling marks; a name must
+    stand before it. The table is the caller's, so each kind of credit suffix
+    keeps its own.
     """
     if type(value) is not str:
         raise ValueError("credit is invalid")
-    index = max(value.rfind(separator) for separator in _SPACED_DASHES)
-    if index < 0:
+    # The last spaced dash, which may hold spelling marks beside it.
+    split = _CREDIT_DASH.fullmatch(value)
+    if split is None:
         return None
-    name = value[:index].strip()
-    suffix = " ".join(unicodedata.normalize("NFC", value[index + 3 :]).split())
+    name = split["name"].strip()
+    suffix = without_spelling_marks(split["suffix"])
+    suffix = " ".join(unicodedata.normalize("NFC", suffix).split())
     meaning = suffixes.get(suffix.casefold())
-    if not name or meaning is None:
+    # Spelling marks alone are no name (#2554).
+    if not without_spelling_marks(name).strip() or meaning is None:
         return None
     return name, meaning
 
@@ -1840,8 +1906,9 @@ def series_label_segment(segment: str) -> bool:
     of an order-inverted title ("Saga Book 2" before " - Title"), or a whole
     leading sequence token ("Book 2", "#4"). A series named without a position
     is not a label here; only the caller's series evidence can say so (#1252).
+    A spelling mark anywhere in the segment is read past (#2554).
     """
-    text = _clean(segment)
+    text = _clean(without_spelling_marks(segment))
     if not text:
         return False
     # Each title-shaped grammar is asked about this segment as the whole of
@@ -1860,7 +1927,7 @@ def series_label_name(segment: str) -> str:
     """The series name a trailing-position label carries, by the same grammar
     `series_label_segment` reads: "Saga" from "Saga, Book IV", "Saga Vol. 2",
     "Saga #3" or "Saga#3", and "" when only a position remains (#1616)."""
-    text = _clean(segment)
+    text = _clean(without_spelling_marks(segment))
     inverted = _INVERTED_SERIES.fullmatch(f"{text} - x")
     if inverted is not None and inverted.group("title") == "x":
         return _clean(inverted.group("series"))
@@ -1956,14 +2023,20 @@ def _election_preserved_component(
         WorkTitleTransformationFamily.PARENTHESIZED_YEAR,
     }:
         match = _PAREN.search(title)
-        return None if match is None else _clean(match.group(1)) or None
+        return None if match is None else _shown(match.group(1)) or None
     if family is WorkTitleTransformationFamily.SUBTITLE_SEGMENT:
         # Election deliberately excludes the query ladder's dash splitters.
         if title.count(":") != 1:
             return None
         prefix, suffix = title.split(":", 1)
-        return _clean(suffix) if _clean(prefix) and _clean(suffix) else None
+        return _shown(suffix) if _shown(prefix) and _shown(suffix) else None
     return None
+
+
+def _shown(value: str) -> str:
+    """`value` cleaned, or empty when only spelling marks are left (#2554)."""
+    cleaned = _clean(value)
+    return cleaned if without_spelling_marks(cleaned).strip() else ""
 
 
 def _election_isbn_component(title: str) -> tuple[str, str] | None:
@@ -2038,12 +2111,14 @@ def _filename_author_title_prefix_remainder(
 
 
 def _comparison_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFC", value).casefold()
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value)).casefold()
     return " ".join(normalized.split())
 
 
 def _normalized_query_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFC", value)
+    # A provider is asked for the plain spelling: a spelling mark would split
+    # or change the words its search reads (#2554).
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value))
     translated = _balanced_typographic_preserving_case(normalized)
     return _clean(translated if translated is not None else normalized)
 
@@ -2220,7 +2295,9 @@ def fold_lone_apostrophes(value: str) -> str:
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:
-    normalized = unicodedata.normalize("NFC", value).replace("_", " ")
+    normalized = unicodedata.normalize("NFC", without_spelling_marks(value)).replace(
+        "_", " "
+    )
     balanced = _balanced_typographic_preserving_case(normalized, admission=True)
     return tuple(
         token.casefold()
@@ -2329,6 +2406,86 @@ def _latin_admission_lineage(
     )
 
 
+def _script_spelling_lineage(
+    local_title: str,
+    local_authors: tuple[str, ...],
+    provider_title: str,
+    provider_authors: tuple[str, ...],
+) -> WorkTitleTransformationLineage | None:
+    """The title and complete ordered authors as two spellings of the same.
+
+    `matched_spelling` says what each script treats as one spelling. A value
+    may drop its Latin combining marks as well ("Cafe Mueller" for "Café
+    Müller"), and every field whose own text did not agree is recorded. Marks
+    alone stay ADR-0068's to judge, so some value must be spelled another way.
+    """
+    applications: list[WorkTitleTransformationApplication] = []
+    spelled_another_way = False
+
+    def agrees(local: str, provider: str, ordinal: int | None) -> bool:
+        nonlocal spelled_another_way
+        name = ordinal is not None
+        ours = matched_spelling(local, name=name)
+        theirs = matched_spelling(provider, name=name)
+        # A veto word may be readable only in the usual form: "（Abridged）".
+        if (
+            not ours
+            or not theirs
+            or not name
+            and (
+                work_title_has_variant_marker(ours)
+                or work_title_has_variant_marker(theirs)
+            )
+        ):
+            return False
+        if _closed_equal(local, provider):
+            return True
+        spelled_another_way |= not (
+            _closed_equal(local, ours) and _closed_equal(provider, theirs)
+        )
+        if not _closed_equal(ours, theirs):
+            bare_ours = _latin_combining_marks_fold(ours)
+            bare_theirs = _latin_combining_marks_fold(theirs)
+            if (
+                bare_ours is None
+                or bare_theirs is None
+                or not _closed_equal(bare_ours, bare_theirs)
+            ):
+                return False
+            ours, theirs = bare_ours, bare_theirs
+        applications.extend(
+            WorkTitleTransformationApplication(
+                WorkTitleTransformationFamily.SCRIPT_SPELLING,
+                side,
+                WorkTitleTransformationField.AUTHORS
+                if name
+                else WorkTitleTransformationField.TITLE,
+                ordinal,
+            )
+            for side, value, form in (
+                (WorkTitleTransformationSide.LOCAL, local, ours),
+                (WorkTitleTransformationSide.PROVIDER, provider, theirs),
+            )
+            if not _closed_equal(value, form)
+        )
+        return True
+
+    if not agrees(local_title, provider_title, None) or not all(
+        agrees(local, provider, ordinal)
+        for ordinal, (local, provider) in enumerate(
+            zip(local_authors, provider_authors, strict=True)
+        )
+    ):
+        return None
+    return (
+        WorkTitleTransformationLineage(
+            tuple(sorted(applications, key=_application_ordinal))
+        )
+        if spelled_another_way
+        else None
+    )
+
+
 # Words that make a bracketed decoration a volume, part or collection of a
 # work rather than its series name (#1499).
 _EBOOK_PART_WORDS = frozenset(
@@ -2391,11 +2548,11 @@ def _ebook_series_decoration(
         )
         or (position is None and tokens[-1].isdigit())
         or (position is None and _ROMAN_NUMERAL.fullmatch(tokens[-1]) is not None)
-        or (position is None and tokens[-1] in _NUMBER_WORDS)
+        or (position is None and tokens[-1] in NUMBER_WORDS)
     )
 
 
-_NUMBER_WORDS = frozenset(
+NUMBER_WORDS = frozenset(
     {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
 )
 # Volume words in other languages, casefolded (#2557, #2562). They only ever
@@ -2430,8 +2587,8 @@ _WORD_POSITION = (
     rf"|\d{{1,3}}\.?[\t\n\r\f\v ]*{_WHOLE_VOLUME_WORD}\.?)"
 )
 _OTHER_LANGUAGE_POSITION = re.compile(
-    rf"(?:^|[\s,.;:#-]){_WORD_POSITION}[\t\n\r\f\v ]*$"
-    rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v ]*$",
+    rf"(?:^|[\s,.;:#-]){_WORD_POSITION}[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$"
+    rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 # A bracket holding a position alone: "Band 2", "Bd. 2", "2. kötet", "第2巻".
@@ -2613,7 +2770,8 @@ def _remove_bracketed_identifier(match: re.Match[str]) -> str:
 
 
 def _valid_isbn(value: str) -> bool:
-    if re.fullmatch(r"\d{13}", value):
+    # Thirteen digits are an ISBN only under 978 or 979 (#2452).
+    if re.fullmatch(r"97[89]\d{10}", value):
         return (
             sum(
                 (1 if index % 2 == 0 else 3) * int(char)
@@ -2639,12 +2797,14 @@ def _year(value: str) -> bool:
 
 
 __all__ = [
+    "NUMBER_WORDS",
     "MARKED_SERIES_PARENTHETICAL",
     "BAND_TITLE_PRODUCTIONS",
     "HARDCOVER_AUTHOR_STRINGS",
     "HARDCOVER_TITLE_SPELLINGS",
     "CORROBORATED_TITLE_APPLICATION",
     "CORROBORATED_TITLE_PRODUCTION",
+    "SCRIPT_SPELLING_PRODUCTION",
     "WORK_TITLE_COMPOUND_PRODUCTIONS",
     "WORK_TITLE_TRANSFORMATION_RULES",
     "WorkDispatchLineage",

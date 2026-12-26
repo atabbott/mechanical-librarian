@@ -63,6 +63,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
 from mechanical_librarian.application.reviewer_contracts import (
+    CREDIT_REFUSALS,
     OpenRouterPublicFailure,
     ReviewerDispatch,
 )
@@ -96,8 +97,8 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.shadow_outcome import OWNER_LINK_WOULD_ADMIT_RULE
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
-CoverConsiderationSchemaVersion = Literal["cover-consideration-v11"]
-SCHEMA_VERSION: Final[CoverConsiderationSchemaVersion] = "cover-consideration-v11"
+CoverConsiderationSchemaVersion = Literal["cover-consideration-v12"]
+SCHEMA_VERSION: Final[CoverConsiderationSchemaVersion] = "cover-consideration-v12"
 _IDENTITY_ELIGIBLE = frozenset({"verified_manifestation_match", "verified_work_match"})
 CoverConsiderationCurrentness = Literal["current", "refresh_required", "inactive"]
 _CONSIDERATION_FIELDS = frozenset(
@@ -122,6 +123,7 @@ _CONSIDERATION_FIELDS = frozenset(
         "report_id",
         "review_case_id",
         "reviewer_access_revision",
+        "reviewer_attempt_id",
         "reviewer_engine",
         "reviewer_failure",
         "reviewer_model",
@@ -401,6 +403,26 @@ def _retained_binding(candidate: Mapping[str, object]) -> tuple[str, str, str] |
     return cast(str, digest), cast(str, plan_id), cast(str, decision_id)
 
 
+def _reviewer_attempt_id(
+    review_case_id: str, supersedes_id: str | None, replay_digest: str
+) -> str:
+    """A fresh reviewer attempt's id (#2292). Each comparison of a case
+    supersedes another, so its attempt is told from every other in the chain
+    without the clock, and a comparison stays named by its content alone."""
+    return (
+        "cover_reviewer_attempt_"
+        + hashlib.sha256(
+            canonical_packet_json(
+                {
+                    "replay_digest": replay_digest,
+                    "review_case_id": review_case_id,
+                    "supersedes_id": supersedes_id,
+                }
+            ).encode()
+        ).hexdigest()
+    )
+
+
 def _validated_cover_consideration(
     document: str,
     parse_report: Callable[[str], MetadataReport] | None = None,
@@ -460,6 +482,17 @@ def _validated_cover_consideration(
         or (
             value.get("reviewer_access_revision") is not None
             and type(value.get("reviewer_access_revision")) is not int
+        )
+        or (
+            value.get("reviewer_attempt_id") is not None
+            and (
+                type(value.get("reviewer_attempt_id")) is not str
+                or re.fullmatch(
+                    r"cover_reviewer_attempt_[0-9a-f]{64}",
+                    cast(str, value.get("reviewer_attempt_id")),
+                )
+                is None
+            )
         )
         or (
             value.get("supersedes_id") is not None
@@ -1147,6 +1180,12 @@ class _ReviewerEvidence:
     replay_reference: str | None = None
     # The reviewer was sent this question live: no kept answer was used.
     asked: bool = False
+    # A reviewer attempt was made for this comparison (#2292): a dispatch,
+    # live or answered by a kept answer, or one that was refused or raised.
+    # Its comparison gets a fresh attempt id; evidence copied from an earlier
+    # comparison carries that comparison's ``attempt_id`` instead.
+    attempted: bool = False
+    attempt_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1165,6 +1204,12 @@ class _ObservationRequest:
     # changed (#1355): ``observe`` returns it without a reviewer request.
     reused: _ReviewerEvidence | None = None
 
+    @property
+    def dispatching(self) -> bool:
+        """Whether observing this request reaches the reviewer's dispatch: a
+        packet is to be sent and no stored output is reused (#2292)."""
+        return self.reused is None and self.packet_payload is not None
+
 
 @dataclass(frozen=True, slots=True)
 class CoverConsideration:
@@ -1180,6 +1225,18 @@ class CoverConsideration:
     @property
     def consideration_id(self) -> str:
         return str(self.data["consideration_id"])
+
+
+def _dispatch_failure(
+    error: Exception, live_identity: tuple[int, str, str, bytes] | None
+) -> tuple[dict[str, object], tuple[int, str, str, bytes] | None]:
+    """What a dispatch that raised is recorded as, and the reviewer it is
+    recorded against. A reviewer access refusal says both. Any other fault
+    names no reviewer, so it is an unavailable answer of the live one: it is
+    asked again at the failed-answer pace, not at every discovery (#2327)."""
+    if isinstance(error, ReviewerAccessApplicationError):
+        return {"attempts": [], "code": error.code}, error.identity
+    return {"attempts": [], "code": "unavailable"}, live_identity
 
 
 def _no_retained_store(_digest: str) -> None:
@@ -1459,11 +1516,14 @@ class CoverConsiderationService:
                 provider_fetching=self._provider_fetching(report),
             )
             return _ObservationRequest(replay_digest, None, ())
+        live_identity = (
+            None if self._reviewer_identity is None else self._reviewer_identity()
+        )
         reused = self._reused_evidence(
             review_case_id,
             packet.document,
             report,
-            None if self._reviewer_identity is None else self._reviewer_identity(),
+            live_identity,
             reuse_failure=not reask_failed,
         )
         if reused is not None:
@@ -1481,15 +1541,7 @@ class CoverConsiderationService:
             if self._reviewer_dispatch is not None:
                 binding = self._reviewer_dispatch()
         except Exception as error:
-            failure = {
-                "attempts": [],
-                "code": str(getattr(error, "code", "unavailable")),
-            }
-            dynamic_identity = (
-                error.identity
-                if isinstance(error, ReviewerAccessApplicationError)
-                else None
-            )
+            failure, dynamic_identity = _dispatch_failure(error, live_identity)
         else:
             dynamic_identity = (
                 None
@@ -1526,8 +1578,12 @@ class CoverConsiderationService:
             None if dynamic_identity is None else dynamic_identity[3],
         )
 
-    def observe(self, request: _ObservationRequest) -> _ReviewerEvidence:
-        """Run optional external advice over an immutable captured request."""
+    def observe(
+        self, request: _ObservationRequest, *, retry: bool = False
+    ) -> _ReviewerEvidence:
+        """Run optional external advice over an immutable captured request;
+        the owner's Try again (`retry`) is not counted for the upgrade
+        notice."""
         if request.reused is not None:
             return request.reused
         if request.packet_payload is None:
@@ -1543,6 +1599,7 @@ class CoverConsiderationService:
                 request.reviewer_profile,
                 reviewer_access_revision=request.reviewer_access_revision,
                 replay_reference=request.replay_reference,
+                attempted=True,
             )
         return self._observe_payloads(
             request.replay_digest,
@@ -1550,6 +1607,7 @@ class CoverConsiderationService:
             request.image_payloads,
             binding=request.dispatch,
             replay_reference=request.replay_reference,
+            counted=not retry,
         )
 
     def _reused_evidence(
@@ -1618,10 +1676,12 @@ class CoverConsiderationService:
             # refused by the fence.
             None if dynamic_identity is None else dynamic_identity[0],
             replay_reference,
+            # A copy asks nothing: it carries the attempt it copies (#2292).
+            attempt_id=cast("str | None", value["reviewer_attempt_id"]),
         )
 
     def _observe_packet(
-        self, replay_digest: str, packet: PreparedCoverPacket
+        self, replay_digest: str, packet: PreparedCoverPacket, *, counted: bool
     ) -> _ReviewerEvidence:
         return self._observe_payloads(
             replay_digest,
@@ -1630,6 +1690,7 @@ class CoverConsiderationService:
                 (image.reference, image.digest, image.payload)
                 for image in packet.images
             ),
+            counted=counted,
         )
 
     def _observe_payloads(
@@ -1640,7 +1701,11 @@ class CoverConsiderationService:
         *,
         binding: ReviewerDispatch | None = None,
         replay_reference: str | None = None,
+        counted: bool,
     ) -> _ReviewerEvidence:
+        """The reviewer's evidence for one packet; a question sent under a
+        dispatch binding is counted for the upgrade notice when `counted`
+        (#2189)."""
         engine: str | None = None
         model: str | None = None
         profile = self._reviewer_profile
@@ -1651,29 +1716,23 @@ class CoverConsiderationService:
             engine = binding.engine
             model = binding.model
             profile = binding.profile
-            reviewer = binding.runner
         elif self._reviewer_dispatch is not None:
+            live_identity = (
+                None if self._reviewer_identity is None else self._reviewer_identity()
+            )
             try:
                 binding = self._reviewer_dispatch()
                 access_revision = binding.access_revision
                 engine = binding.engine
                 model = binding.model
                 profile = binding.profile
-                reviewer = binding.runner
             except Exception as error:
-                identity = (
-                    error.identity
-                    if isinstance(error, ReviewerAccessApplicationError)
-                    else None
-                )
+                refusal, identity = _dispatch_failure(error, live_identity)
                 return _ReviewerEvidence(
                     replay_digest,
                     None,
                     "unavailable",
-                    {
-                        "attempts": [],
-                        "code": str(getattr(error, "code", "unavailable")),
-                    },
+                    refusal,
                     None if identity is None else identity[1],
                     None if identity is None else identity[2],
                     None if identity is None else identity[3],
@@ -1683,9 +1742,12 @@ class CoverConsiderationService:
                         if identity is None
                         else self._replay_reference(identity, self._policy, self._level)
                     ),
+                    attempted=True,
                 )
-        if profile is None or reviewer is None:
+        runner = None if binding is None else binding.runner
+        if profile is None or (runner is None and reviewer is None):
             return _ReviewerEvidence(replay_digest, None, "unavailable", None)
+        sent = binding.count if binding is not None and counted else None
         dispatched = False
         observed = False
 
@@ -1702,6 +1764,10 @@ class CoverConsiderationService:
             # dispatched.
             nonlocal dispatched
             dispatched = True
+            if runner is not None:
+                return runner(profile, instruction, packet, schema, images, sent=sent)
+            # The static test reviewer is never counted.
+            assert reviewer is not None
             return reviewer(profile, instruction, packet, schema, images)
 
         def settle() -> None:
@@ -1743,8 +1809,28 @@ class CoverConsiderationService:
                 access_revision,
                 replay_reference,
                 asked=dispatched,
+                attempted=True,
             )
         except Exception as error:
+            if (
+                dispatched
+                and not observed
+                and isinstance(error, ReviewerAccessApplicationError)
+            ):
+                # Reviewer access refused the question unsent, as at its
+                # daily limit (#2773): no answer, and nothing was asked.
+                return _ReviewerEvidence(
+                    replay_digest,
+                    None,
+                    "unavailable",
+                    {"attempts": [], "code": error.code},
+                    engine,
+                    model,
+                    profile,
+                    access_revision,
+                    replay_reference,
+                    attempted=True,
+                )
             if not dispatched or observed:
                 # Two ends of the contained process, and this layer owns both.
                 # Before dispatch, ``observe_cover_packet`` binds the packet,
@@ -1791,6 +1877,7 @@ class CoverConsiderationService:
                 access_revision,
                 replay_reference,
                 asked=dispatched,
+                attempted=True,
             )
         finally:
             if binding is not None:
@@ -1853,6 +1940,7 @@ class CoverConsiderationService:
             reviewer_evidence,
             provider_fetching,
             reask_failed,
+            counted=not retry,
         )
         persisted = self._store.record_cover_consideration(
             document,
@@ -1869,8 +1957,10 @@ class CoverConsiderationService:
                 if reviewer_evidence is None
                 else reviewer_evidence.reviewer_access_revision
             ),
-            # The owner's Try again is not a question the upgrade asked
-            # (#2155, ADR-0112).
+            # Preparation's own question, asked live, meets a request to ask
+            # a failed answer again (#2289); the owner's Try again is not
+            # that question. The upgrade notice counted it as it was sent
+            # (#2189).
             reviewer_asked=asked and not retry,
         )
         return self._project(persisted, current=True)
@@ -1886,10 +1976,12 @@ class CoverConsiderationService:
         reviewer_evidence: _ReviewerEvidence | None,
         provider_fetching: bool,
         reask_failed: bool,
+        *,
+        counted: bool,
     ) -> tuple[str, bool]:
         """The consideration's document, and whether the reviewer was sent
         its question live; with ``reask_failed`` a failed answer is not
-        reused."""
+        reused, and a question it sends is counted when ``counted``."""
         packet = self._packet(report_document, report)
 
         evidence = reviewer_evidence
@@ -1916,7 +2008,7 @@ class CoverConsiderationService:
                     if self._reviewer_identity is None
                     else self._reviewer_identity(),
                     reuse_failure=not reask_failed,
-                ) or self._observe_packet(replay_digest, packet)
+                ) or self._observe_packet(replay_digest, packet, counted=counted)
             observation_document = evidence.observation_document
             reviewer_status = evidence.reviewer_status
             reviewer_failure = evidence.reviewer_failure
@@ -1988,6 +2080,13 @@ class CoverConsiderationService:
             "reviewer_model": None if evidence is None else evidence.reviewer_model,
             "reviewer_access_revision": (
                 None if evidence is None else evidence.reviewer_access_revision
+            ),
+            "reviewer_attempt_id": (
+                None
+                if evidence is None
+                else _reviewer_attempt_id(review_case_id, supersedes_id, replay_digest)
+                if evidence.attempted
+                else evidence.attempt_id
             ),
             "reviewer_status": reviewer_status,
             "schema_version": SCHEMA_VERSION,
@@ -2245,6 +2344,8 @@ class CoverConsiderationService:
         # identity reaches the owner, and any other or legacy value reads as none.
         failure = value["reviewer_failure"]
         failure_code = failure.get("code") if type(failure) is dict else None
+        if type(failure_code) is not str:
+            failure_code = None
         saved_policy_document = cast("str", value["policy_document"])
         return {
             "candidates": candidates,
@@ -2267,11 +2368,24 @@ class CoverConsiderationService:
             "reviewer_access_revision": value["reviewer_access_revision"],
             "reviewer_status": value["reviewer_status"],
             "reviewer_engine": value["reviewer_engine"],
+            # A question refused unsent while its service was paused, or at
+            # its daily limit, is unavailable, and says why (#2279, #2773).
             "reviewer_failure_code": (
                 failure_code
                 if value["reviewer_engine"] in {"anthropic", "openai", "openrouter"}
-                and value["reviewer_status"] == "failed"
-                and failure_code in get_args(OpenRouterPublicFailure)
+                and (
+                    (
+                        value["reviewer_status"] == "failed"
+                        and failure_code in get_args(OpenRouterPublicFailure)
+                    )
+                    or (
+                        value["reviewer_status"] == "unavailable"
+                        and (
+                            failure_code in CREDIT_REFUSALS
+                            or failure_code == "daily_limit"
+                        )
+                    )
+                )
                 else None
             ),
             "reviewer_model": value["reviewer_model"],

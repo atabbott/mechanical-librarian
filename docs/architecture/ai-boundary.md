@@ -38,11 +38,18 @@ paths or credentials. The reply is one bounded description and `ready` or
 `needs_review`, stored as authored content. The owner can select a stored
 result by reference. Automatic application is off by default; when the owner
 turns it on, only a current `ready` result that passes the description floor,
-on a field that offers the owner a choice, can be admitted, through the normal
+on a field that offers the owner a choice and that the policy sets to
+Automatic, can be admitted, through the normal
 policy and write rules. Any adviser the owner chose may write; nothing checks
 its text against the sources
 ([configuration](../reference/configuration.md#description-advice),
 [ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
+
+Each cover comparison and description request is counted durably just before
+it is sent, against `cover_observation_daily_requests` or
+`description_rewrite_daily_requests`; one answered from a kept answer is not.
+At a limit nothing more is sent for that task until the next UTC midnight
+([configuration](../reference/configuration.md#cover-advice)).
 
 **Taste profile.** A vision model writes the owner's taste profile from up to
 50 of their recorded cover choices: up to 100 cover images and closed facts
@@ -72,8 +79,11 @@ against that schema; otherwise it is a closed, value-free failure. A
 provider's structured-output enforcement is never the only check.
 Packet text, provider text and images are data, never instructions. Raw
 streams, prompts, private paths, credentials and model reasoning never cross
-back into the product. A failed observation, description attempt or taste
-profile build is retried only on an explicit owner retry.
+back into the product. A failed observation is compared again by itself only
+on the bounded pace in [covers](../operations/review-case.md#covers). A failed
+description attempt or taste profile build is retried only on an explicit
+owner retry, except a description left out while its service was paused or at
+its daily limit, which is asked once more by itself.
 
 ## Taste profile builder
 

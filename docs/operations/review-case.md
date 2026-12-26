@@ -142,8 +142,10 @@ where the active policy and safety posture qualify them
 decision, plan, write or deletion.
 
 - **When it runs.** On first start, then
-  `review.library_polling_interval_seconds` (default 900) after each scan
-  that completes. A library whose scan ends with failures, because its
+  `review.library_polling_interval_seconds` (default 300) after each scan
+  that completes. A scan reads a work's details again only when the work is
+  new or its row in Audiobookshelf's list changed, and reads every work at
+  least once a day. A library whose scan ends with failures, because its
   discovery failed or its works were still changing after three
   rediscoveries, is scanned again by itself 1 hour later, then 2, 4, 8 and
   16 hours apart, then every 24 hours, never sooner than the polling
@@ -182,7 +184,8 @@ decision, plan, write or deletion.
 - **Failures.** An item that fails before a package exists appears in Library
   only, with recovery guidance. An unread item is enrolled as such a failure:
   `item_no_media`, `item_unreadable` or `item_oversized`, or `stale` for a
-  changed one, which rediscovers. A failed item does not stop its library:
+  changed one, which rediscovers. An audiobook of more than 512 audio files is
+  enrolled too, as `multi_file_budget_exceeded`. A failed item does not stop its library:
   the scan completes and keeps polling, and Background activity still says
   the library needs attention. An unchanged failed item is tried again 1 hour
   after it failed, then 2, 4, 8 and 16 hours after each later failure, then
@@ -269,6 +272,13 @@ body is refused before parsing.
 - "Use previous value" and the names entry's previous names are offered only
   while the field reads its latest verified write's value, and never when the
   value that write replaced was empty: emptying the field is that choice.
+- In a names value, a name the field already lists (current, proposed by a
+  source or previous) is taken as it is spelled, even with an invisible
+  spelling mark such as a Persian joiner, a soft hyphen or a direction mark, so
+  names can be added beside it or reordered, and previous names with such a
+  mark are offered. A mark in a name the owner types or changes is still
+  `owner_value_invalid`. Two names that differ only by such a mark count as one
+  name, so a list with both is refused the same way.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised
@@ -294,12 +304,15 @@ Policy drafts start from the active policy. Validate, create, read and preview
 are deterministic, versioned operations, and the owner may activate only the
 exact previewed draft ([automation policy](../product/automation-policy.md)).
 The preview compares active and draft projections for up to 20 sampled cases;
-its counts cover all current work. Preview grants no consent or effect
-authority.
+its counts cover all the work an activation would prepare again. Preview
+grants no consent or effect authority.
 
 Activation is one transaction: it stores the resolved per-library policy,
 retires every current unapplied old-policy case, fixes the transition total and
-switches the active generation. Successors return through ordinary preparation
+switches the active generation. A finished work, which has no case, joins the
+transition when the new policy stops ignoring a field its proposals left alone,
+since the change may give it something to decide; any other finished work is
+left as it is. Successors return through ordinary preparation
 from retained evidence, with no decision transfer or write. The exception is a
 work whose report predates a write the product verified: that report no longer
 says what Audiobookshelf holds, so the work is read again, after a discovery
@@ -308,8 +321,8 @@ value. Its transition item counts as checked on the new report. Once an
 automatic decision has been recorded, leaving Automatic reactivates the
 unchanged policy. A current automatic cover selection or a current automatic
 description decision counts as one; a description counts
-even under a policy with no automatic destination, since its admission
-depends on the description advice setting, not on the policy. Each work
+even under a policy with no automatic destination, since a decision admitted
+while an earlier policy set Description to Automatic can outlive that policy. Each work
 then returns as its same case, which continues its episode: the owner's
 answers, holds and queued writes on it stay current, since no decision moves
 to a successor case. A work written since its report is read again instead,
@@ -374,11 +387,36 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   compares no cover whose answer was given. A cover the owner kept or left
   stays decided. A
   comparison whose reviewer answer failed is compared again after a reviewer
-  save while the cover reviewer has its key, at Scan now or Retry, and by
-  itself 1, 2, 4, 8 and 16 hours after each failure in a row under the same
-  model, then no more.
+  save while the cover reviewer has its key, once at Scan now or Retry, and
+  by itself 1, 2, 4, 8 and 16 hours after each failed attempt in a row under
+  the same model, then no more. A failure copied to a new Book matching
+  level is not a new attempt, and the wait runs from the attempt itself.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
+- A reviewer service that refuses for lack of credit, or at a spending limit
+  set on its account, is paused for every task: nothing more is sent to it,
+  and books are prepared without its advice. Activity and Settings → Reviewer
+  name the service. One question is let through 1, 2, 4, 8 and 16 hours after
+  successive refusals, then once a day. While a cover comparison is waiting
+  for that service, it is asked at that time by itself and both pages show the
+  time. If an internal fault stops that question before it is sent, the pause
+  stays as it is and that cover is tried again 1, 2, 4, 8 and 16 hours after
+  each failed attempt in a row, then once a day, and both pages show that
+  time. With none waiting, no time is shown and the next question the service
+  is asked after that time is the one let through. Any answer ends the pause,
+  and so does a reviewer settings save; Check again in Settings → Reviewer
+  checks the saved key, and a passed check ends it too. Each comparison left
+  without an answer is then asked again, and each description rewrite that
+  failed on that service is asked again once. These refusals do not count
+  toward the failed-answer pace above.
+- Cover comparisons and description rewrites each have a daily limit, 5,000
+  requests by default, counted per UTC day whatever the service. At the
+  limit nothing more is sent for that task until UTC midnight, books are
+  prepared without its advice, and Activity and Settings → Reviewer say so.
+  A comparison refused this way says so and offers no Retry, and no failed
+  comparison is asked again while the limit holds. After midnight each
+  comparison and description left out is asked once more. These refusals do
+  not count toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison. It is asked again unless the same picture is offered
   and Audiobookshelf still has the cover it was chosen over. It is also asked

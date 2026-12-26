@@ -248,8 +248,13 @@ class ContinuousFieldEffectRepository(Protocol):
         self, review_case_id: str
     ) -> tuple[str, ...]: ...
     def field_effect_revision(self) -> tuple[int, int]: ...
+    def field_effect_waiting_stamp(self) -> str | None: ...
     def pending_field_effect_plan_entries(
-        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+        self,
+        per_group: int | None,
+        limit: int,
+        library_order: tuple[str, ...],
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> tuple[tuple[str, str, str, str, str, str], ...]: ...
     def field_effect_plan_documents(
         self, decision_ids: tuple[str, ...]
@@ -326,8 +331,11 @@ class ContinuousFieldEffectRepository(Protocol):
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
     def field_effect_activity_data(self, limit: int) -> dict[str, object]: ...
-    def field_effect_activity_summary(self) -> dict[str, object]: ...
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]: ...
     def field_effect_consent_summary(self) -> dict[str, object]: ...
+    def field_effect_paused(self) -> bool: ...
 
     def field_effect_activity_page(
         self,
@@ -534,6 +542,11 @@ class ContinuousGuardedApplication:
         self._walk_pages = 0
         self._walk_decisions = 0
         self._walk_revision: tuple[int, int] | None = None
+        # What the walk's evaluations read in the database, while no write
+        # permission is given, and the cases of those that also depend on
+        # something outside it, or failed, in the walk's order (#2653).
+        self._walk_stamp: str | None = None
+        self._recheck_cases: dict[str, None] = {}
         self._walk_ended_at: int | None = None
         self._resume_cursor: tuple[int, str] | None = None
         # When the refused fields were last asked about, and the stopped write
@@ -1113,8 +1126,11 @@ class ContinuousGuardedApplication:
         `current_field_effect_consent`; it grants nothing and changes nothing.
         A review surface needs it so its reassurance copy can say what is
         actually true of a recorded decision instead of assuming one branch.
+        While writes are paused nothing starts applying, so none would (#2609).
         """
         if (connection, library) not in self._applications:
+            return False
+        if self._repository.field_effect_paused():
             return False
         for destination in destinations:
             try:
@@ -1321,6 +1337,21 @@ class ContinuousGuardedApplication:
             self._writes_failing = True
             self._announce("activity", None)
 
+    def _name_decision_failure(
+        self,
+        decision: AutomaticDecision
+        | CoverAutomaticDecision
+        | HumanDecision
+        | AuthoredDescriptionDecision,
+        code: str,
+    ) -> None:
+        self._failed_decision = (decision.decision_id, code)
+        self._set_last_failure(code)
+        # The last failure of a walk is the one named, so the cases checked
+        # again keep the order they failed in.
+        self._recheck_cases.pop(decision.review_case_id, None)
+        self._recheck_cases[decision.review_case_id] = None
+
     def _clear_decision_failure(self, decision_id: str) -> None:
         if (
             self._failed_decision is not None
@@ -1437,6 +1468,10 @@ class ContinuousGuardedApplication:
             # schedule moving and forms no plan the target could ever
             # receive (#968).
             return False
+        if type(decision) is HumanDecision and decision.destination == "cover":
+            # Its authority also stands on the picture's file, the provider's
+            # state and the cover rules in force, which no stamp sees (#2653).
+            self._recheck_cases.setdefault(decision.review_case_id)
         # This is intentionally before authority, consent and capability: an
         # equal automatic candidate is a terminal decision fact, not a write.
         no_change = getattr(
@@ -1482,11 +1517,7 @@ class ContinuousGuardedApplication:
             # storage fault still propagates, because it says nothing
             # about this decision and the next read would fault too.
             if decision.destination != "cover" and type(error) is FieldEffectError:
-                self._failed_decision = (
-                    decision.decision_id,
-                    code or "unavailable",
-                )
-                self._set_last_failure(code or "unavailable")
+                self._name_decision_failure(decision, code or "unavailable")
                 return False
             raise
         self._clear_decision_failure(decision.decision_id)
@@ -1600,8 +1631,7 @@ class ContinuousGuardedApplication:
             if error.code != "authority":
                 raise
             if not self._withdrawn(decision):
-                self._failed_decision = (decision.decision_id, "authority")
-                self._set_last_failure("authority")
+                self._name_decision_failure(decision, "authority")
             return False
         if operation is None:
             return False
@@ -1734,10 +1764,16 @@ class ContinuousGuardedApplication:
         A walk reads the pending decisions a page at a time and takes one per
         cycle. Once it has read them all the worker rests: only a restart, a
         changed case, or an unsolicited walk once the database has moved reads
-        them again (#2115). Whether anything was taken or read.
+        them again (#2115). While no write permission is given, a database that
+        moved without touching what they were evaluated from brings back only
+        the cases that depend on more than it (#2653). Whether anything was
+        taken or read.
         """
         with self._schedule_lock:
-            noticed = sorted(self._noticed_cases)
+            noticed = list(self._noticed_cases)
+        if len(noticed) > 1:
+            order = {case: index for index, case in enumerate(self._recheck_cases)}
+            noticed.sort(key=lambda case: (order.get(case, -1), case))
         for review_case_id in noticed:
             with self._schedule_lock:
                 generation = self._schedule_generation
@@ -1805,10 +1841,14 @@ class ContinuousGuardedApplication:
                 epoch = self._notice_epoch
                 cursor = self._schedule_cursor
             if self._walk_generation != generation:
-                self._walk_generation = generation
                 self._walk_pages = 0
                 self._walk_decisions = 0
+                # Both before the first page, the revision first: a change
+                # during any of the three reads as moved.
                 self._walk_revision = self._repository.field_effect_revision()
+                self._walk_stamp = self._repository.field_effect_waiting_stamp()
+                self._recheck_cases.clear()
+                self._walk_generation = generation
             documents = self._repository.pending_field_effect_decision_documents(
                 _PAGE, cursor
             )
@@ -1855,9 +1895,22 @@ class ContinuousGuardedApplication:
         ):
             # A change nothing announced is found within this long.
             self._walk_ended_at = now
-            if self._repository.field_effect_revision() != self._walk_revision:
-                self._restart_schedule("revision")
-                return True
+            revision = self._repository.field_effect_revision()
+            if revision != self._walk_revision:
+                stamp = self._repository.field_effect_waiting_stamp()
+                # Each case costs a read of its own, so past a page of them the
+                # walk is the cheaper way to check them.
+                if (
+                    stamp is None
+                    or stamp != self._walk_stamp
+                    or len(self._recheck_cases) > _PAGE
+                ):
+                    self._restart_schedule("revision")
+                    return True
+                self._walk_revision = revision
+                with self._schedule_lock:
+                    self._noticed_cases.update(self._recheck_cases)
+                return bool(self._recheck_cases)
         return False
 
     def _complete_walk(self, generation: int) -> None:
@@ -1866,6 +1919,11 @@ class ContinuousGuardedApplication:
                 return
             self._walked_generation = generation
             cause = self._walk_cause
+        # Read again at the end: a pointer that moved during the walk can move
+        # back before the next check, which the stamp taken before the first
+        # page would then read as no change at all.
+        if self._repository.field_effect_waiting_stamp() != self._walk_stamp:
+            self._walk_stamp = None
         self._walk_ended_at = self._clock()
         _walk_event(cause, self._walk_pages, self._walk_decisions)
 
@@ -1960,6 +2018,9 @@ class ContinuousGuardedApplication:
             "capabilities": permission["capabilities"],
             "configured_libraries": permission["configured_libraries"],
             "lapsed_consents": permission["lapsed_consents"],
+            # Library's notice says prepared changes wait for Resume writes
+            # while paused, as Activity's card does (#2260).
+            "paused": self._repository.field_effect_paused(),
             "waiting": waiting,
         }
 
@@ -1973,7 +2034,7 @@ class ContinuousGuardedApplication:
         self, backup_ready: bool | None
     ) -> dict[str, object]:
         permission, _ = self._permission_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_activity_summary(self._libraries)
         )
         permission.pop("enabled_libraries")
         permission.pop("lapsed_consents")
@@ -1982,6 +2043,19 @@ class ContinuousGuardedApplication:
             "backup_ready": backup_ready,
             "plan": self._inline_write_plan(),
         }
+
+    def _configured_prepared_counts(self) -> tuple[dict[str, object], ...]:
+        """The prepared counts of the libraries configured in Settings.
+
+        The store keeps a removed library's rows (#2208), and no grant can be
+        offered for one, so its prepared work is not awaiting permission and
+        counts toward no total beside the offer (#2605).
+        """
+        return tuple(
+            row
+            for row in self._repository.pending_field_effect_decision_counts()
+            if (row["connection"], row["library"]) in self._libraries
+        )
 
     def _inline_write_plan(self) -> dict[str, object]:
         """Group every prepared change and resolve a bounded set of examples.
@@ -1994,7 +2068,7 @@ class ContinuousGuardedApplication:
         ``INLINE_ROWS``, and a later group carries its count only.
         """
         applicable: dict[tuple[str, str, str], int] = {}
-        for counted in self._repository.pending_field_effect_decision_counts():
+        for counted in self._configured_prepared_counts():
             group = (
                 str(counted["library"]),
                 str(counted["destination"]),
@@ -2013,11 +2087,14 @@ class ContinuousGuardedApplication:
             ()
             if not total
             else self._repository.pending_field_effect_plan_entries(
-                None, INLINE_ALL, library_order
+                None, INLINE_ALL, library_order, self._libraries
             )
             if total <= INLINE_ALL
             else self._repository.pending_field_effect_plan_entries(
-                EXAMPLES_PER_GROUP, EXAMPLES_PER_GROUP * len(order), library_order
+                EXAMPLES_PER_GROUP,
+                EXAMPLES_PER_GROUP * len(order),
+                library_order,
+                self._libraries,
             )
         )
         chosen: dict[tuple[str, str, str], list[str]] = {}
@@ -2127,14 +2204,21 @@ class ContinuousGuardedApplication:
         # other connection's commit. So each read below is a snapshot of its
         # own that has ended before anything is emitted.
         snapshot = self._repository.field_effect_write_plan_snapshot
+        # Like the panel beside it, the file lists configured libraries only
+        # (#2605).
         listing = snapshot(
             lambda: {
                 "total": sum(
                     int(cast(int, row["count"]))
-                    for row in self._repository.pending_field_effect_decision_counts()
+                    for row in self._configured_prepared_counts()
                 ),
+                # The pairs are filtered before the row limit, so a removed
+                # connection's library of the same name takes none of it.
                 "entries": self._repository.pending_field_effect_plan_entries(
-                    None, FILE_ROWS, tuple(name for _, name in self._libraries)
+                    None,
+                    FILE_ROWS,
+                    tuple(name for _, name in self._libraries),
+                    self._libraries,
                 ),
             },
             cancelled,
@@ -2215,7 +2299,7 @@ class ContinuousGuardedApplication:
                 data.pop("consented_destinations", []),
             )
         }
-        prepared_rows = self._repository.pending_field_effect_decision_counts()
+        prepared_rows = self._configured_prepared_counts()
         empty = {"automatic": 0, "human": 0, "total": 0, "stale_manifest": 0}
         # Keyed by connection and library: two connections can each configure
         # a library of the same name.
@@ -2304,7 +2388,7 @@ class ContinuousGuardedApplication:
     ) -> dict[str, object]:
         """Project Activity inside the repository's exact read boundary."""
 
-        data = self._repository.field_effect_activity_summary()
+        data = self._repository.field_effect_activity_summary(self._libraries)
         page_projection = self._repository.field_effect_activity_page(
             search=normalized_search,
             event_type=event_type,

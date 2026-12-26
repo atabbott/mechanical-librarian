@@ -87,14 +87,22 @@ const creatorsText = (creators: readonly string[]) => creators.join(', ')
 const byCreators = (creators: readonly string[]) =>
   creators.length ? ` by ${isolated(creatorsText(creators))}` : ''
 
+// A link read by ISBN and stored before #2452 to thirteen digits outside 978
+// and 979 names a number, not an ISBN.
+const identifierName = (
+  link: Pick<OwnerLinkCurrent, 'scope'> & { reason?: OwnerLinkCurrent['reason'] },
+) => (link.scope === 'recording' ? 'ASIN' : link.reason === 'not_an_isbn' ? 'number' : 'ISBN')
+
 /**
  * What a link names: its record's title, or for a link from an identifiers
  * file, which keeps no title, its ISBN or ASIN (#1478).
  */
-export const linkName = (link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'>): string =>
-  link.title === null
-    ? `${link.scope === 'recording' ? 'ASIN' : 'ISBN'} ${link.identifier ?? ''}`
-    : isolated(link.title)
+export const linkName = (
+  link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'> & {
+    reason?: OwnerLinkCurrent['reason']
+  },
+): string =>
+  link.title === null ? `${identifierName(link)} ${link.identifier ?? ''}` : isolated(link.title)
 
 // The link view's two lines and its state line (§6).
 export const linkLine = (link: OwnerLinkCurrent) =>
@@ -102,13 +110,15 @@ export const linkLine = (link: OwnerLinkCurrent) =>
     ? `Linked to ${linkName(link)} from an identifiers file`
     : `Linked to ${linkName(link)}${byCreators(link.creators)} on ${sourceName(link.provider)}`
 // A file link's line above already names its identifier (#1478).
-export const scopeLine = (link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider'>) =>
+export const scopeLine = (
+  link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider' | 'reason'>,
+) =>
   link.scope === 'work'
     ? 'As this book'
     : link.scope === 'edition'
       ? link.provider === null
         ? 'As this edition'
-        : `As this edition, ISBN ${link.identifier ?? ''}`
+        : `As this edition, ${identifierName(link)} ${link.identifier ?? ''}`
       : link.provider === null
         ? 'As this recording'
         : `As this recording, ASIN ${link.identifier ?? ''}`
@@ -141,6 +151,8 @@ const replacingReason = (link: OwnerLinkCurrent, mediaKind: 'ebook' | 'audiobook
       return file
         ? `No source that reads ${link.scope === 'recording' ? 'ASINs' : 'ISBNs'} is turned on for this library.`
         : `${source} is turned off for this library.`
+    case 'not_an_isbn':
+      return `The number ${link.identifier ?? ''} is not an ISBN.`
     default:
       return mediaKind === 'audiobook'
         ? 'This work is now an audiobook.'
@@ -202,8 +214,9 @@ export const stateLine = (
   }
 }
 
+// An AZW3 or MOBI file is an ebook as an EPUB is (#751).
 export const mediumOf = (mediaKind: string): 'ebook' | 'audiobook' =>
-  mediaKind === 'epub' ? 'ebook' : 'audiobook'
+  ['epub', 'azw3', 'mobi'].includes(mediaKind) ? 'ebook' : 'audiobook'
 
 // Results (§6).
 export const resultCount = (count: number) =>
@@ -354,7 +367,8 @@ export const isbnValid = (value: string) => {
     )
     return sum % 11 === 0
   }
-  if (/^\d{13}$/.test(value)) {
+  // Thirteen digits are an ISBN only under 978 or 979 (#2452).
+  if (/^97[89]\d{10}$/.test(value)) {
     const sum = Array.from(value).reduce(
       (total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3),
       0,
@@ -368,7 +382,7 @@ export const asinValid = (value: string) => /^[0-9A-Z]{10}$/.test(value)
 export const fieldRefusals = {
   title: 'Enter a title of up to 512 characters, with no web address or file path.',
   author: 'Enter the author’s name, up to 512 characters, with no web address or file path.',
-  isbn: 'Enter an ISBN of 10 or 13 digits.',
+  isbn: 'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
   asin: 'Enter an ASIN of 10 letters and digits.',
 } as const
 

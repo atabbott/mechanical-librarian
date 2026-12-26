@@ -273,3 +273,76 @@ carries that track's provenance. Folder-level sidecars are still read once, by
 track 1's child, and carry none; they belong to the item only when no other
 item's audio or ebook file shares the folder
 ([ADR-0061](0061-audiobook-provider-posture.md#sidecar-association-1481)).
+
+## Amendment: running out of time is its own failure (#2597)
+
+- Status: accepted (accepted by the owner on 2026-12-25)
+
+Clause 7 puts the item wall clock under `multi_file_budget_exceeded`, because
+the owner's remedy is to reduce the item. That is the wrong remedy when the
+files are on slow storage or the machine is busy. In a test, an audiobook of
+40 files and 1 GB in all ran out of time from a share that gave 1.5 MB/s, and
+was read from one that gave 3 MB/s.
+
+Running over the item wall is now the typed terminal
+`multi_file_time_exceeded`, both when the files are first read and when
+revalidation outruns the wall. The owner reads that the files could not be read
+within ten minutes, and is asked to check their storage and how busy the
+machine is. The other bounds of clause 7 keep `multi_file_budget_exceeded`.
+`MULTI_FILE_WALL_SECONDS` stays 600, and nothing else in clause 7 changes.
+
+## Declared part numbers (#1343)
+
+Clauses 1 and 9 describe `index` and stay as decided text. Audiobookshelf
+sorts a set and then numbers it 1 to n as `index`, so `index` is the play
+position and cannot show a missing or repeated part. `TargetFile.sequence` is
+now the track number Audiobookshelf parsed for the file, and `TargetFile.disc`
+is its disc number.
+
+Audiobookshelf parses a disc number and a track number from each file's tags
+and from its name. One of each is chosen per set, over the included files, by
+the rule Audiobookshelf uses for its own sort keys
+(`AudioFileScanner.runSmartTrackOrder`, v2.39.0):
+
+- Disc: the tag number when every file states one and the sorted values never
+  step by more than 1, else the file-name number under the same test, else
+  none.
+- Track: the file-name number when it has more distinct values than the tag
+  number, else the tag number.
+
+A value that is not an integer from 0 to 100,000 is absent before the choice,
+and refuses nothing. A single file states no part numbers.
+
+Track numbers are compared within each disc, and a set with no disc number is
+one group. A set that states no track number states neither kind.
+
+- `track_sequence_gap` names every unnumbered track and, on each disc, the
+  first track in file order that states the number after a hole. A disc's
+  first number is not judged.
+- `track_sequence_disorder` names a track whose number is not above the
+  previous numbered track of its disc, or whose disc is below the previous
+  stated disc. A repeated number is disorder only.
+
+Each entry of a multi-file catalogue fingerprint is
+`{"disc", "metadata", "track"}`, where it held `index`. The single-file shape
+is unchanged. The publication guard compares each track's `sequence` and
+`disc`. A changed track or disc number moves the fingerprint and re-prepares
+the item. A changed `index` alone no longer moves it.
+
+`AWAITING_OWNER_QUALIFICATION` (`domain/audio_health.py`) holds both kinds out
+of a work's Media health until the owner-run qualification on a real library
+passes. `derive_audio_health` still states them.
+
+### Audiobooks that are not prepared (#1343, #2430)
+
+- Status: accepted (2026-12-26, the owner's own answer)
+
+Clause 7 keeps a set of more than 512 files unprepared. In a mounted library it
+is now also enrolled in the scan, where it stops as `multi_file_budget_exceeded`
+before any file is opened. It counts in the scan's total and Library lists it
+under Could not finish, with the cause and what to do about it.
+
+A mounted audiobook with a file whose format is not admitted, or whose files
+cannot be placed from the paths the service reports, is `needs-attention` in
+the catalogue with that reason. It was `none`, which nothing listed. It is
+still not prepared, and File health lists it.

@@ -298,6 +298,7 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (403, "csrf"): "pre-commit",
         (422, "invalid_password"): "pre-commit",
         (429, "throttled"): "pre-commit",
+        (429, "throttled_all"): "pre-commit",
         (403, "current_password_invalid"): "pre-commit",
         (500, "runtime"): "pre-commit",
         (503, "persistence"): "pre-commit",
@@ -402,6 +403,9 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (503, "policy_transition_is_unavailable"): "post-commit",
     },
     ("POST", "/api/v1/metadata-policy/preview-mode/enter"): {
+        # Refused by the activation that would reconcile leaving Automatic,
+        # inside its transaction.
+        (409, "policy_transition_is_processing"): "pre-commit",
         (503, "persistence"): "post-commit",
     },
     ("POST", "/api/v1/metadata-policy/preview-mode/confirm-automatic"): {

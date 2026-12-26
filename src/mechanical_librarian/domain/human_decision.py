@@ -19,6 +19,7 @@ from mechanical_librarian.domain.decision_question import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_effect import (
     CLEARABLE_DESTINATIONS,
@@ -411,6 +412,56 @@ def owner_text(value: object) -> bool:
     return True
 
 
+def _canonical_text(value: str) -> str:
+    """The one spelling owner text has: composed, with single inner spaces."""
+    return " ".join(unicodedata.normalize("NFC", value).split())
+
+
+def owner_name(value: object) -> bool:
+    """One name of the list an owner enters: owner text, or a name that is
+    owner text but for its invisible spelling marks (ADR-0018).
+
+    The owner types no mark. The form opens with the field's names, though, so
+    a name the library or a source spells with one comes back as spelled;
+    `validate_owner_value` admits it only where the field lists that name.
+    """
+    if type(value) is not str:
+        return False
+    plain = without_spelling_marks(value)
+    if plain == value:
+        return owner_text(value)
+    if value != _canonical_text(value):
+        return False
+    try:
+        validate_projection_text(value, "owner value", OWNER_TEXT_MAXIMUM)
+    except EvidenceValueError:
+        return False
+    return owner_text(_canonical_text(plain))
+
+
+def owner_names(value: object) -> bool:
+    """A whole list of names an owner may enter, each name once: names that
+    differ only by case, composition or an invisible mark are one (#1523)."""
+    return (
+        list_of(owner_name, OWNER_NAMES_MAXIMUM)(value)
+        and bool(value)
+        and len({_name_key(item) for item in cast("list[str]", value)})
+        == len(cast("list[str]", value))
+    )
+
+
+def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
+    """Whether the field's proposal is withheld only because its policy
+    setting is Ignore: it offers nothing, yet a choice the owner made before
+    is still written (#2721)."""
+    result = proposal.get("result")
+    return (
+        type(result) is dict
+        and result.get("outcome") == "ineligible"
+        and result.get("reasons") == ["policy_ignored"]
+    )
+
+
 def owner_value_admitted(proposal: Mapping[str, object]) -> bool:
     """Whether this field takes an owner-entered value, subset or names at all."""
     result = proposal.get("result")
@@ -492,8 +543,10 @@ def genre_subset_available(
 
 
 def _name_key(name: str) -> str:
-    """The form two names compare in: composed and case-folded."""
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+    """The form two names compare in: composed, case-folded and without the
+    spelling marks nobody sees (ADR-0018)."""
+    plain = _canonical_text(without_spelling_marks(name))
+    return unicodedata.normalize("NFC", plain.casefold())
 
 
 def _validate_owner_command(
@@ -533,12 +586,7 @@ def _validate_owner_command(
             and len(set(items)) == len(items)
         )
     elif destination in OWNER_NAMES_DESTINATIONS:
-        valid = (
-            list_of(owner_text, OWNER_NAMES_MAXIMUM)(value)
-            and bool(value)
-            # Names that differ only by case or composition are one (#1523).
-            and len({_name_key(item) for item in items}) == len(items)
-        )
+        valid = owner_names(value)
     else:
         valid = owner_text(value)
     try:
@@ -676,6 +724,17 @@ def validate_owner_value(
             or len(positions) != len(value)
             or positions != sorted(positions)
         ):
+            raise HumanDecisionError("owner_value_invalid")
+    if destination in OWNER_NAMES_DESTINATIONS and value is not None:
+        # An invisible mark is written back only as the field lists the name.
+        # The library may hold that name in another composition or with wider
+        # blank space; the form sends it as owner text is spelled.
+        assert type(value) is list
+        listed = {
+            _canonical_text(item)
+            for item, *_ in list_union(proposal, current, previous)
+        }
+        if any(not owner_text(item) and item not in listed for item in value):
             raise HumanDecisionError("owner_value_invalid")
     if field_value_version(destination, value) == field_value_version(
         destination, current
@@ -1179,14 +1238,26 @@ class HumanDecision:
         proposal = next(
             (value for value in offer if value["destination"] == destination), None
         )
-        if proposal is None or case_question(case, offer, destination) != expected:
-            raise HumanDecisionError("stale")
         settled = (
             written
             or original.outcome not in VALUE_OUTCOMES
             or original.application == "settled"
         )
-        if not settled:
+        question = None if proposal is None else case_question(case, offer, destination)
+        ignored = proposal is not None and policy_ignored_proposal(proposal)
+        if (
+            question is None
+            or question.target_part != expected.target_part
+            or (question.offer_part != expected.offer_part and not ignored)
+            or (ignored and settled)
+        ):
+            raise HumanDecisionError("stale")
+        assert proposal is not None
+        if ignored:
+            # Ignore offers nothing to choose again, so the choice the owner
+            # made in its own offer is written as it stands (#2721).
+            _require_projectable(destination, original.selected_value)
+        elif not settled:
             _require_owner_medium(case, proposal, original.outcome)
             validate_decision_action(
                 proposal, original.outcome, original.selected_value
@@ -1520,6 +1591,14 @@ class HumanDecision:
                 raise HumanDecisionError("invalid")
         elif new_command:
             validate_decision_action(proposal, self.outcome, self.selected_value)
+        elif (
+            self.carried_from is not None
+            and self.outcome in VALUE_OUTCOMES
+            and self.destination not in _UNBOUND_OFFER_DESTINATIONS
+            and policy_ignored_proposal(proposal)
+        ):
+            # A waiting choice carried onto a field now on Ignore (#2721).
+            _require_projectable(self.destination, self.selected_value)
         else:
             _validate_retained_decision_action(
                 proposal, self.outcome, self.selected_value
@@ -1667,6 +1746,14 @@ def _decision_id(request_digest: str, occurred_at: int) -> str:
     return "human_decision_" + _sha256(
         _canonical({"request_digest": request_digest, "occurred_at": occurred_at})
     )
+
+
+def _require_projectable(destination: str, selected_value: object) -> None:
+    """Refuse a carried value the field could not be written with."""
+    try:
+        project_decision_value(destination, selected_value)
+    except FieldEffectError as error:
+        raise HumanDecisionError("invalid") from error
 
 
 def _require_owner_medium(

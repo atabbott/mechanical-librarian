@@ -121,6 +121,34 @@ describe('the write consent offer', () => {
     expect(readWriteConsent(view({ ...scoped(false), lapsed_consents: [] })).state).toBe('complete')
   })
 
+  it('says a lapse follows a library that Settings points at another Audiobookshelf library (#2418)', () => {
+    const changed = (library: string) => ({
+      connection: 'primary',
+      library,
+      reason: 'library_changed' as const,
+    })
+    const scoped = (lapsed: ReturnType<typeof changed>[]) => ({
+      configured_libraries: [
+        { connection: 'primary', library: 'fiction', prepared: null },
+        { connection: 'primary', library: 'history', prepared: null },
+      ],
+      capabilities: [
+        capability('fiction', [{ destination: 'title', state: 'allowed', consented: false }]),
+        capability('history', [{ destination: 'title', state: 'allowed' }]),
+      ],
+      lapsed_consents: lapsed,
+    })
+
+    const one = readWriteConsent(view(scoped([changed('fiction')])))
+    expect([one.state, one.actionable]).toEqual(['off', true])
+    expect(one.lapsed).toBe(
+      'Write permission for fiction lapsed because Settings now names a different Audiobookshelf library ID for it.',
+    )
+    expect(readWriteConsent(view(scoped([changed('history'), changed('fiction')]))).lapsed).toBe(
+      'Write permission for history and fiction lapsed because Settings now names a different Audiobookshelf library ID for each of them.',
+    )
+  })
+
   it('keeps an empty queue complete beside a lapse while one of a library’s fields can be written', () => {
     const offer = readWriteConsent(
       view({
@@ -153,6 +181,28 @@ describe('the write consent offer', () => {
     const [history, ...unresolved] = lapses
     if (!history) throw new Error('the lapses are required')
     expect(readWriteConsent(view({ lapsed_consents: [...unresolved, history] })).lapsed).toBe(said)
+  })
+
+  it('reads changes scheduled before a lapse as off while no library can write them (#1370)', () => {
+    const scheduled = (consented: boolean) =>
+      view({
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        capabilities: [
+          capability('fiction', [{ destination: 'title', state: 'allowed', consented }]),
+        ],
+        lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+    const lapsed = readWriteConsent(scheduled(false))
+    expect([lapsed.state, lapsed.actionable]).toEqual(['off', true])
+    // A library that still holds permission writes them: writes are on.
+    expect(readWriteConsent(scheduled(true)).state).toBe('enabled')
   })
 
   it('reads its state from the queue rather than from the last command', () => {
@@ -326,12 +376,13 @@ describe('the Library notice and Activity state one offer', () => {
         ],
         waiting: { ...queue[state], held_for_recovery: 0, retrying: 0 },
       }
-      const { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting } = raw
+      const { backup_ready, capabilities, configured_libraries, lapsed_consents, paused, waiting } =
+        raw
       const options = { enabling, connectionUnavailable }
       // Each read as the client gives it: decoded, then mapped (#1691).
       const notice = readWriteConsent(
         responseDecoders['GET /api/v1/activity/consent-state']['200'](
-          { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting },
+          { backup_ready, capabilities, configured_libraries, lapsed_consents, paused, waiting },
           '',
         ),
         options,

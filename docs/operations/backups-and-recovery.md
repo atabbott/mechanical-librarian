@@ -24,8 +24,8 @@ database rows, pointers or artifact files to force a store open.
 | Activity-facts file | `/data/private/activity-facts.sqlite` | Needs no backup. A restored copy is checked like any other, or discarded and written again from the application database while Activity answers as before. Holds what Activity shows of your books, so keep it as private as the rest. |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
-| Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken or reached the volume, whichever is later: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
+| Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old, counted from when it was moved or reached the volume, whichever is later. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: your `compose.yaml` with its variables, or `review-bootstrap.json`, and the TLS files they name. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
@@ -223,7 +223,7 @@ persisted state and never assumes a write completed:
 | `planned`, `retryable` | Crosses every gate again before it can be claimed. |
 | `claimed` | Nothing was sent. Returns to `retryable` and needs a fresh claim. |
 | `applying`, ambiguous | Reads the target field back, then reconciles. |
-| `verified`, `stale`, `superseded`, `abandoned` | Stays terminal. Any pending cover cleanup is retried. |
+| `verified`, `stale`, `superseded`, `abandoned` | Stays terminal. Any pending cover cleanup that is due is tried again. |
 
 Reconciliation compares the read-back value:
 
@@ -233,7 +233,8 @@ Reconciliation compares the read-back value:
 - any other value: the effect is stale and the field is re-evaluated.
 
 Each recovery pass handles at most 100 read-back or re-evaluation actions, then
-at most 100 pending cover cleanups. An interrupted action stays restartable.
+at most 100 cover cleanups that are due. An interrupted action stays
+restartable.
 
 Never repeat an ambiguous write by hand. Another change to the same field
 during a write can be overwritten, because Audiobookshelf has no
@@ -245,7 +246,8 @@ The per-write rules are in
 
 Before replacing a cover, the runtime captures the current cover to a private,
 owner-only file so the write can be reconciled. The file is removed when that
-cover's work ends, with a failed removal retried on restart. It is not a backup
+cover's work ends. A removal that fails is tried again on the next passes and,
+after three failed tries, once a day until it succeeds. It is not a backup
 and not an undo. A failed or invalid capture blocks only that cover.
 
 ### Suspended destinations
@@ -293,8 +295,14 @@ filesystem) have no status of their own. Depending on what they stop, the
 `operations_unavailable`, preparation shows
 [Preparation stopped](observability.md#preparation-stopped), or a start shows
 the [waiting page](upgrades.md#the-waiting-page) or is refused. Fix
-the cause and restart. A cleanup that has failed three times shows in neither
-status nor `/health/owner`, and a restart does not try it again. One kind is
-tried again once a day: removing the kept original of an automatically
-replaced cover. Do not edit the database or recovery files to get past
+the cause and restart. A cleanup removes a cover recovery file or the kept
+original of an automatically replaced cover. The first three tries are on the
+next passes, seconds apart. After three failed tries it is tried again once a
+day, a day after each failed try, until it succeeds. A restart does not try it
+sooner. While it waits, signed-in status lists it as automatic recovery with
+cause `cleanup_retry` and a count of those waiting. `/health/owner` does not
+count it and Activity does not show it. A kept original that a held restore
+point names is not removed until that restore point is deleted or lapses, 30
+days after it was taken. If its removal has failed three times, it stays
+listed until then. Do not edit the database or recovery files to get past
 either.

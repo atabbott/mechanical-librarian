@@ -5,6 +5,8 @@ import type {
   ProviderRecoveryFailureReason,
 } from '../api/http'
 import { formatWhen } from '../dates'
+import type { activityPauseCopy } from '../reviewerPauses'
+import type { activityLimitCopy } from '../reviewerLimits'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -31,8 +33,9 @@ export const writesFailingParagraph =
   'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
 
 // What most needs the owner, said once: the heading and paragraph name the
-// first condition that applies, in this order. A checking or failed library
-// connection is said by the shell's connection notice, so the page renders
+// first condition that applies, in this order. A reviewer out of credit comes
+// after the owner's own pause and a lapse, which only the owner can end
+// (#2279), and a reviewer task at its daily limit after that (#2773). A checking or failed library connection is said by the shell's connection notice, so the page renders
 // none of this while one holds (#1765), unless writes are failing, which that
 // notice does not say (#2711).
 export function ActivityStatusCopy({
@@ -43,6 +46,8 @@ export function ActivityStatusCopy({
   filtered,
   throttled,
   throttleRemedy,
+  reviewerPause,
+  reviewerLimit,
   paused,
   writesHeld,
   lapse,
@@ -57,10 +62,39 @@ export function ActivityStatusCopy({
   filtered: boolean
   throttled: boolean
   throttleRemedy: boolean
+  /** A reviewer service out of credit, in the words of `activityPauseCopy` (#2279). */
+  reviewerPause: ReturnType<typeof activityPauseCopy>
+  /** A reviewer task at its daily limit, in the words of `activityLimitCopy` (#2773). */
+  reviewerLimit: ReturnType<typeof activityLimitCopy>
   paused: boolean
   writesHeld: boolean
   lapse: string | null
 }) {
+  // The reviewer pause speaks only when nothing above it does.
+  const pauseHeading =
+    reviewerPause !== null &&
+    !writesFailing &&
+    !recoveryCount &&
+    !ownerAction &&
+    !throttled &&
+    !throttleRemedy &&
+    !paused &&
+    !lapse
+      ? reviewerPause
+      : null
+  // A daily limit speaks after it, and sends the owner nowhere.
+  const limitHeading =
+    reviewerLimit !== null &&
+    reviewerPause === null &&
+    !writesFailing &&
+    !recoveryCount &&
+    !ownerAction &&
+    !throttled &&
+    !throttleRemedy &&
+    !paused &&
+    !lapse
+      ? reviewerLimit
+      : null
   return (
     <>
       <h2 id="activity-status-title">
@@ -76,13 +110,21 @@ export function ActivityStatusCopy({
                 ? 'A source needs you'
                 : throttled
                   ? 'A source is limiting lookups'
-                  : paused
+                  : // With no library holding permission, Resume writes would
+                    // write nothing, so giving permission comes first (#2803).
+                    paused && writesHeld
                     ? 'Writes are paused'
-                    : !writesHeld
-                      ? 'Writes are off'
-                      : lapse
+                    : lapse
+                      ? writesHeld
                         ? 'Some writes are off'
-                        : 'No action needed'}
+                        : 'Writes are off'
+                      : pauseHeading
+                        ? pauseHeading.heading
+                        : limitHeading
+                          ? limitHeading.heading
+                          : !writesHeld
+                            ? 'Writes are off'
+                            : 'No action needed'}
       </h2>
       <p>
         {writesFailing
@@ -99,17 +141,25 @@ export function ActivityStatusCopy({
                   ? throttleRemedy
                     ? 'A source needs its API key added or checked. Its lookups wait until then.'
                     : 'Some lookups wait until the source allows them again.'
-                  : paused
+                  : paused && writesHeld
                     ? 'No new write starts until you resume writes. Writes already under way finish.'
                     : (lapse ??
-                      (writesHeld
-                        ? ''
-                        : 'No library has write permission. Nothing is written until you give it.'))}
+                      (pauseHeading
+                        ? pauseHeading.paragraph
+                        : limitHeading
+                          ? limitHeading.paragraph
+                          : writesHeld
+                            ? ''
+                            : 'No library has write permission. Nothing is written until you give it.'))}
       </p>
       {/* Both paragraphs that send you to Settings link it (#1765). */}
       {!writesFailing && (dormantRecovery || (throttled && !recoveryCount && !ownerAction)) ? (
         <Link to="/settings" search={{ group: 'providers' }}>
           Check sources in Settings
+        </Link>
+      ) : pauseHeading ? (
+        <Link to="/settings" search={{ group: 'reviewer' }}>
+          {pauseHeading.link}
         </Link>
       ) : null}
     </>

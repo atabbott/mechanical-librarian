@@ -101,6 +101,7 @@ from mechanical_librarian.domain.metadata_report import (
     comparison_links,
     finalize_candidate_comparisons,
     provider_candidate_work_identity_admission,
+    spelled_another_way,
     validate_observed_title,
 )
 from mechanical_librarian.domain.work_identity import (
@@ -660,7 +661,8 @@ def _matching_listings(
     """The first five listings, in store order, that match an audiobook (#2640).
 
     A lane records one production, so of the listings that need one, only
-    those needing the same as the first are kept.
+    those needing the same as the first are kept. A listing spelled another
+    way (#2790) is kept only where no other matches.
     """
     lineage = WorkDispatchLineage.from_query(query)
     matched = [
@@ -672,6 +674,11 @@ def _matching_listings(
             )
         ).admitted
     ]
+    matched = [
+        (candidate, value)
+        for candidate, value in matched
+        if not spelled_another_way(value)
+    ] or matched
     production = next((value for _, value in matched if value is not None), None)
     return tuple(
         candidate for candidate, value in matched if value in (None, production)

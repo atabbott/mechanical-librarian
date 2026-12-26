@@ -517,7 +517,9 @@ def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
             "select_first_boot_mode",
         ]
         calls.set_aside_stores.assert_called_once_with(
-            root, grace_seconds=container.STOP_GRACE_SECONDS
+            root,
+            grace_seconds=container.STOP_GRACE_SECONDS,
+            clock_stepped=container.process_clock_stepped,
         )
         calls.reset_mock()
         calls.upgrade_on_start.return_value = Waiting.NEWER_BUILD
@@ -1008,6 +1010,13 @@ _NOT_OWNER_STOPS = (
     ("backup_failure", "backup"),
     # A stopped write tried again by itself (#2245).
     ("automatic_recovery", "write_retry"),
+    # A cleanup out of attempts, tried again once a day by itself (#2211).
+    ("automatic_recovery", "cleanup_retry"),
+    # A library check that can succeed the next time it runs (#2688).
+    ("automatic_recovery", "response_unreadable"),
+    ("automatic_recovery", "catalogue_unavailable"),
+    ("automatic_recovery", "persistence"),
+    ("automatic_recovery", "unknown"),
 )
 
 
@@ -1026,6 +1035,9 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
         ("owner_action_required", "write_stopped"),
+        ("owner_action_required", "library_too_large"),
+        ("owner_action_required", "library_unavailable"),
+        ("owner_action_required", "response_too_large"),
         ("owner_action_required", "write_failing"),
     }
     for kind, cause in NEEDS_OWNER:

@@ -28,6 +28,7 @@ import type {
   SettingsWrite,
 } from '../src/api/http'
 import { coverReviewerLabel } from '../src/labels'
+import { formatDate, formatWhen } from '../src/dates'
 import {
   createHttp as createBaseHttp,
   idlePreparation,
@@ -48,6 +49,8 @@ const reviewerView: ReviewerAccessView = {
   judge_mapping: null,
   judge_metadata: null,
   judge_daily_requests: 5_000,
+  cover_daily_requests: 4_000,
+  description_daily_requests: 3_000,
   judge_recommendations: ['openai/gpt-6-luna'],
   cover_metadata: null,
   cost_evidence: { models: [] },
@@ -1291,6 +1294,18 @@ describe('owner settings route', () => {
         'Mechanical Librarian asks for at most 5,000 suggestions a day.',
       ),
     ).toBeVisible()
+    // Each paid task says its own daily limit (#2773).
+    expect(
+      within(reviewerRow('Cover reviewer')).getByText(
+        'Mechanical Librarian asks for at most 4,000 cover comparisons a day.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(reviewerRow('Description adviser')).getByText(
+        'Mechanical Librarian asks for at most 3,000 description suggestions a day.',
+      ),
+    ).toBeVisible()
+    expect(screen.queryByText(/reached its daily limit of/u)).toBeNull()
     expect(screen.getByRole('link', { name: /Set description advice in Policy/u })).toHaveAttribute(
       'href',
       '/policy?section=curation#description-advice',
@@ -1376,8 +1391,14 @@ describe('owner settings route', () => {
     [
       'OpenAI',
       new ApiError(429, 'quota_exhausted'),
-      'OpenAI credits are used up. Add credits, then check the key again.',
+      'OpenAI is out of credit. Add credit, then check the key again.',
     ],
+    [
+      'Anthropic',
+      new ApiError(422, 'spend_limit_reached'),
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    ['OpenAI', new ApiError(422, 'request_refused'), 'OpenAI refused the request. Retry later.'],
     [
       'OpenAI',
       new ApiError(503, 'unreachable'),
@@ -1400,6 +1421,207 @@ describe('owner settings route', () => {
     expect(await row.findByRole('alert')).toHaveTextContent(copy)
     // What was typed stays for the next press.
     expect(key).toHaveValue('sk-synthetic')
+  })
+
+  // A service paused for credit says so under Key saved, and Check again
+  // checks the saved key without asking for it (#2279).
+  it.each([
+    [
+      'Anthropic',
+      { service: 'anthropic', reason: 'quota_exhausted', later: true },
+      'Out of credit. Add credit to your Anthropic account, then press Check again. Next automatic retry {when}.',
+    ],
+    [
+      'OpenRouter',
+      { service: 'openrouter', reason: 'spend_limit_reached', later: false },
+      'Spending limit reached. Raise it on your OpenRouter account, or wait for it to reset, then press Check again. Retry due now.',
+    ],
+  ] as const)('says %s is paused and checks its saved key again', async (name, paused, copy) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const later = Math.floor(Date.now() / 1000) + 7_200
+    const pause = {
+      service: paused.service,
+      reason: paused.reason,
+      next_check_at: paused.later ? later : Math.floor(Date.now() / 1000) - 60,
+    }
+    let held = true
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: held ? [pause] : [],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => ({
+      ...reviewerView,
+      openrouter_key_configured: true,
+    }))
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: true } }),
+    )
+    // A kept restore point is offered for deletion only after a key changes.
+    http.getRestorePoint = vi.fn(async () => ({
+      revision: 'a'.repeat(64),
+      deletes_at: 1_900_000_000,
+    }))
+    // The check answers only when the test says, so its pending words show.
+    let answer!: () => void
+    const checked = new Promise<void>((resolve) => (answer = resolve))
+    http.configureLab = vi.fn(async () => {
+      await checked
+      held = false
+      return labsAt(4, { keys_configured: { anthropic: true, openai: false, openrouter: true } })
+    })
+    http.configureOpenRouter = vi.fn(async () => {
+      await checked
+      held = false
+      return { ...reviewerView, revision: 4, openrouter_key_configured: true }
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow(name))
+    expect(
+      await row.findByText(copy.replace('{when}', formatWhen(later, new Date()))),
+    ).toBeVisible()
+    await user.click(row.getByRole('button', { name: 'Check again' }))
+    expect(await row.findByRole('button', { name: 'Checking key…' })).toBeVisible()
+    if (paused.service === 'openrouter')
+      expect(http.configureOpenRouter).toHaveBeenCalledWith({ expected_revision: 3, api_key: '' })
+    else
+      expect(http.configureLab).toHaveBeenCalledWith('anthropic', {
+        expected_revision: 3,
+        api_key: '',
+      })
+    answer()
+    // The check answered, so the pause and its control are gone.
+    await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
+    await waitFor(() => expect(row.queryByText(/press Check again/u)).toBeNull())
+    expect(row.getByText('Key saved')).toBeVisible()
+    // Checking the saved key replaced nothing, so nothing is offered (#2770).
+    expect(http.getRestorePoint).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Restore point notice' })).toBeNull()
+  })
+
+  // A task at its daily limit says, in its own row, when the limit was
+  // reached and when questions resume; the other task says nothing (#2773).
+  it('says a task reached its daily limit in its row', async () => {
+    const http = createHttp()
+    const now = Math.floor(Date.now() / 1000)
+    const reached = now - 7_200
+    const resume = now + 18_000
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_limits: [
+        { task: 'description_rewrite', limit: 3_000, reached_at: reached, resumes_at: resume },
+        // Its questions have resumed since the view was read, so it is over.
+        { task: 'cover_observation', limit: 4_000, reached_at: reached, resumes_at: now - 60 },
+      ],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Description adviser'))
+    expect(
+      await row.findByText(
+        `Mechanical Librarian reached its daily limit of 3,000 description suggestions at ${formatWhen(reached, new Date())}. Books are prepared without them until ${formatWhen(resume, new Date())}. Each suggestion left out is then asked for again.`,
+      ),
+    ).toBeVisible()
+    expect(
+      within(reviewerRow('Cover reviewer')).queryByText(/reached its daily limit of/u),
+    ).toBeNull()
+  })
+
+  // A saved key's check refused for the reason the row's pause line gives adds
+  // no second sentence: the line already says it. Any other refusal, a spending
+  // limit included, is said with its own remedy, and so is every refusal of a
+  // replacement key, which the line is not about (#2279).
+  it.each([
+    ['quota_exhausted', 'Check again', null],
+    [
+      'quota_exhausted',
+      'Check and save',
+      'Anthropic is out of credit. Add credit, then check the key again.',
+    ],
+    [
+      'spend_limit_reached',
+      'Check again',
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    [
+      'spend_limit_reached',
+      'Check and save',
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    ['request_refused', 'Check again', 'Anthropic refused the request. Retry later.'],
+    [
+      'invalid_key',
+      'Check and save',
+      'Anthropic rejected this key. Paste another key, then check it again.',
+    ],
+  ] as const)('says a paused row’s failed check (%s, %s) once', async (code, press, alert) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.configureLab = vi.fn(async () => {
+      throw new ApiError(422, code)
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    const line = 'Out of credit. Add credit to your Anthropic account, then press Check again.'
+    expect(await row.findByText(line)).toBeVisible()
+    if (press === 'Check and save') {
+      await user.click(row.getByRole('button', { name: 'Replace key' }))
+      await user.type(row.getByLabelText('Anthropic API key'), 'sk-ant-synthetic')
+    }
+    await user.click(row.getByRole('button', { name: press }))
+    await waitFor(() => expect(http.configureLab).toHaveBeenCalledOnce())
+    // The check has settled: its control reads as before.
+    expect(await row.findByRole('button', { name: press })).toBeVisible()
+    expect(row.getByText(line)).toBeVisible()
+    if (alert === null) {
+      expect(row.queryByRole('alert')).toBeNull()
+      expect(row.queryByText(/out of credit|spending limit/u)).toBeNull()
+    } else expect(row.getByRole('alert')).toHaveTextContent(alert)
+  })
+
+  // An answer elsewhere, such as a cover's, can end the pause while the owner
+  // is on Check again: focus goes to Replace key, never to the page. Focus the
+  // owner put elsewhere stays there (#2279).
+  it.each([
+    ['Check again', 'Replace key'],
+    ['Remove', 'Remove'],
+  ] as const)('keeps focus when the pause ends by itself on %s', async (held, next) => {
+    const http = createHttp()
+    let paused = true
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: paused
+        ? [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }]
+        : [],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    const { queryClient } = renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await row.findByRole('button', { name: 'Check again' })
+    act(() => row.getByRole('button', { name: held }).focus())
+    paused = false
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
+    expect(row.getByRole('button', { name: next })).toHaveFocus()
   })
 
   it('replaces a key behind Replace key and returns focus when kept', async () => {
@@ -3899,5 +4121,282 @@ describe('suggestion model (#1372 PR 4b)', () => {
       expect(http.selectReviewer).toHaveBeenLastCalledWith(null, 3, undefined, 'cover_taste_judge'),
     )
     await waitFor(() => expect(taskSelect('Suggestions')).toHaveValue('off'))
+  })
+})
+
+// After a key or the password is replaced while a restore point is kept,
+// Settings offers its delete, since the copy keeps the earlier value (#2770).
+describe('restore point offer after a replaced key or password', () => {
+  const deletesAt = 1_900_000_000
+  const day = formatDate(deletesAt, new Date())
+  const cost = 'Without it you cannot put back the database from before that upgrade.'
+  const keyLine = `The restore point holds your keys as they were before the upgrade, until ${day}. ${cost}`
+  const passwordLine = `Until ${day}, a database put back from the restore point uses the password from before the upgrade. ${cost}`
+  const offer = () => screen.queryByRole('region', { name: 'Restore point notice' })
+  const kept = (http: ReviewHttp) => {
+    http.getRestorePoint = vi.fn(async () => ({ revision: 'a'.repeat(64), deletes_at: deletesAt }))
+  }
+  const savingHttp = () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.writeSettings = vi.fn(async (request: SettingsWrite) => ({
+      ...view(),
+      document: savedDocument(request.document),
+    }))
+    return http
+  }
+  const replaceHardcoverKey = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: 'Replace Hardcover API key' }))
+    await user.type(screen.getByLabelText('Replacement Hardcover API key'), 'new-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+  }
+
+  it('offers the delete after a saved key replacement and opens the question in Access', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    const { router } = renderRoute('/settings?group=providers', http)
+    await replaceHardcoverKey(user)
+
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+
+    // Nothing is deleted from the offer: it opens the row's own question.
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ group: 'access' }))
+    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+    await waitFor(() => expect(question).toHaveFocus())
+    expect(offer()).not.toBeInTheDocument()
+    expect(http.deleteRestorePoint).not.toHaveBeenCalled()
+    // Keeping it there does not bring the offer back.
+    await user.click(screen.getByRole('button', { name: 'Keep restore point' }))
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it('offers nothing for a new key, or when no restore point is kept', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    renderRoute('/settings?group=providers', http)
+    await replaceHardcoverKey(user)
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalled())
+    expect(offer()).not.toBeInTheDocument()
+
+    cleanup()
+    const fresh = savingHttp()
+    kept(fresh)
+    fresh.getSettings = vi.fn(async () => ({
+      ...view(),
+      secrets: view().secrets.filter((item) => item.field_id !== 'provider.hardcover.key'),
+    }))
+    renderRoute('/settings?group=providers', fresh)
+    await user.type(await screen.findByLabelText('New Hardcover API key'), 'first-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it('offers the delete after a password change, and Keep closes it', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Change password' }))
+    await user.type(
+      screen.getByLabelText('Current password', { selector: 'input' }),
+      'old horse battery',
+    )
+    await user.type(
+      screen.getByLabelText('New password', { selector: 'input' }),
+      'correct horse battery staple',
+    )
+    await user.type(
+      screen.getByLabelText('Confirm new password', { selector: 'input' }),
+      'correct horse battery staple',
+    )
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(passwordLine)
+    await user.click(within(region).getByRole('button', { name: 'Keep restore point' }))
+    expect(offer()).not.toBeInTheDocument()
+    // Focus goes to the section, never to the page.
+    expect(window.document.querySelector('.settings-route')).toHaveFocus()
+    expect(http.deleteRestorePoint).not.toHaveBeenCalled()
+  })
+
+  it('offers nothing while the restore point question is already open', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    expect(screen.getByText('Delete the restore point? It cannot be undone.')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    await user.type(
+      screen.getByLabelText('Current password', { selector: 'input' }),
+      'old horse battery',
+    )
+    for (const label of ['New password', 'Confirm new password'])
+      await user.type(
+        screen.getByLabelText(label, { selector: 'input' }),
+        'correct horse battery staple',
+      )
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    expect(
+      await screen.findByText('Password changed. Every other browser was signed out.'),
+    ).toBeVisible()
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['was refused', new ApiError(409, 'restore_point_unsafe'), /so nothing was deleted/],
+    ['got no answer', new AmbiguousMutationError(), 'No answer came back. Try again.'],
+  ])(
+    'offers the delete for a key replaced after a delete that %s',
+    async (_case, failure, line) => {
+      const user = userEvent.setup()
+      const http = savingHttp()
+      kept(http)
+      http.deleteRestorePoint = vi.fn(async () => {
+        throw failure
+      })
+      renderRoute('/settings?group=access', http)
+      await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+      await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
+      expect(await screen.findByText(line)).toBeVisible()
+
+      await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+      await replaceHardcoverKey(user)
+      const region = await screen.findByRole('region', { name: 'Restore point notice' })
+      await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+      // The question replaces the earlier failure.
+      const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+      await waitFor(() => expect(question).toHaveFocus())
+      expect(screen.queryByText(line)).not.toBeInTheDocument()
+      expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('waits while a delete is sending, then offers it if the delete fails', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    let refuse: (error: Error) => void = () => undefined
+    http.deleteRestorePoint = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          refuse = reject
+        }),
+    )
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+    await replaceHardcoverKey(user)
+    expect(offer()).not.toBeInTheDocument()
+    act(() => refuse(new ApiError(409, 'restore_point_unsafe')))
+    expect(await screen.findByRole('region', { name: 'Restore point notice' })).toBeVisible()
+    expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
+  })
+
+  it('offers the delete when its question was left open in another section', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+    await replaceHardcoverKey(user)
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+    await waitFor(() => expect(question).toHaveFocus())
+  })
+
+  it('offers the delete when an OpenRouter key removal has no answer', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.clearOpenRouter = vi.fn(async () => {
+      throw new AmbiguousMutationError()
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('OpenRouter'))
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    await user.click(row.getByRole('button', { name: 'Confirm remove OpenRouter key' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+  })
+
+  it('offers the delete when a key save has no answer', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    http.writeSettings = vi.fn(async () => {
+      throw new AmbiguousMutationError()
+    })
+    renderRoute('/settings?group=providers', http)
+    await user.click(await screen.findByRole('button', { name: 'Replace Hardcover API key' }))
+    await user.type(screen.getByLabelText('Replacement Hardcover API key'), 'new-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+  })
+
+  it.each([
+    ['a replaced key', 'Anthropic', true],
+    ['a first key', 'OpenAI', false],
+  ])('offers the delete after a reviewer key only for %s', async (_case, service, offers) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    const anthropicOnly = { anthropic: true, openai: false, openrouter: false }
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(3, { keys_configured: anthropicOnly }))
+    http.configureLab = vi.fn(async () =>
+      labsAt(4, { keys_configured: { anthropic: true, openai: true, openrouter: false } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow(service))
+    if (offers) await user.click(row.getByRole('button', { name: 'Replace key' }))
+    await user.type(row.getByLabelText(`${service} API key`), 'sk-synthetic')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    await waitFor(() => expect(http.configureLab).toHaveBeenCalledOnce())
+    if (offers) {
+      const region = await screen.findByRole('region', { name: 'Restore point notice' })
+      expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    } else {
+      expect(await row.findByText('Key saved')).toBeVisible()
+      expect(offer()).not.toBeInTheDocument()
+    }
+  })
+
+  it('offers the delete after a reviewer key is removed', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.clearLab = vi.fn(async () => labsAt(4))
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    await user.click(row.getByRole('button', { name: 'Confirm remove Anthropic key' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    // The removed key's row keeps focus.
+    await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
   })
 })

@@ -4,7 +4,14 @@ import type { CSSProperties, ReactNode } from 'react'
 import type { DuplicateGroup, DuplicateMember } from '../api/http'
 import { formatRunningTime } from '../dates'
 import { ListPager } from '../components/ListControls'
-import { byAuthors, count, DUPLICATES_PAGE_SIZE, formatLabel, tierLabel } from '../duplicates'
+import {
+  byAuthors,
+  count,
+  DUPLICATES_PAGE_SIZE,
+  foldersToMove,
+  formatLabel,
+  tierLabel,
+} from '../duplicates'
 
 // Library → Duplicates, the list beside one group's copies compared row by row
 // (#1342, the owner's layout C), in the Works frame with search and paging
@@ -45,7 +52,15 @@ const copy = {
     `${count(works, 'work', 'works')} selected${elsewhere ? `, ${String(elsewhere)} of them on other pages` : ''}.`,
   noMatch: 'No works match this search.',
   clearSearch: 'Clear search',
-  copyPaths: (n: number) => `Copy ${count(n, 'path', 'paths')}`,
+  copyPaths: (n: number) => (n ? `Copy ${count(n, 'path', 'paths')}` : 'Copy paths'),
+  leftOut: (n: number) =>
+    n === 1
+      ? '1 folder is not in the list, because moving it would also move a copy to keep. Look at the files in that folder yourself.'
+      : `${String(n)} folders are not in the list, because moving them would also move a copy to keep. Look at the files in those folders yourself.`,
+  noneToCopy: (n: number) =>
+    n === 1
+      ? 'No paths to copy, because moving the folder would also move a copy to keep. Look at the files in that folder yourself.'
+      : `No paths to copy, because moving any of the ${String(n)} folders would also move a copy to keep. Look at the files in those folders yourself.`,
   copied: (n: number) =>
     n === 1
       ? // N12, pending the owner's approval.
@@ -107,7 +122,7 @@ const writeClipboard = async (text: string) => {
   }
 }
 
-function CopyPath({ path }: { path: string }) {
+function CopyPath({ path, busy }: { path: string; busy: boolean }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const code = useRef<HTMLElement>(null)
   return (
@@ -116,11 +131,15 @@ function CopyPath({ path }: { path: string }) {
       <button
         type="button"
         className="dup-copy-path"
-        onClick={() =>
-          void writeClipboard(path).then((ok) => {
-            setState(ok ? 'copied' : 'failed')
-            if (!ok && code.current) window.getSelection()?.selectAllChildren(code.current)
-          })
+        aria-disabled={busy || undefined}
+        onClick={
+          busy
+            ? undefined
+            : () =>
+                void writeClipboard(path).then((ok) => {
+                  setState(ok ? 'copied' : 'failed')
+                  if (!ok && code.current) window.getSelection()?.selectAllChildren(code.current)
+                })
         }
       >
         {state === 'copied'
@@ -156,11 +175,12 @@ function Detail(props: {
   onKeep: (member: string) => void
   onBack: () => void
   headingId: string
+  busy: boolean
 }) {
-  const { group, keep } = props
+  const { group, keep, busy } = props
   const id = useId()
   return (
-    <section className="dup-detail" aria-labelledby={props.headingId}>
+    <section className="dup-detail" aria-labelledby={props.headingId} aria-busy={busy || undefined}>
       <button type="button" className="dup-back" onClick={props.onBack}>
         {copy.back}
       </button>
@@ -185,7 +205,8 @@ function Detail(props: {
                         name={`keep-${group.key}`}
                         aria-labelledby={`${id}-copy-${String(i)} ${id}-keep-${String(i)}`}
                         checked={m.key === keep}
-                        onChange={() => props.onKeep(m.key)}
+                        aria-disabled={busy || undefined}
+                        onChange={() => (busy ? undefined : props.onKeep(m.key))}
                       />
                       <span id={`${id}-keep-${String(i)}`}>Keep</span>
                     </label>
@@ -228,7 +249,7 @@ function Detail(props: {
                 <th scope="row">Path</th>
                 {group.members.map((m) => (
                   <td key={m.key}>
-                    <CopyPath path={m.path} />
+                    <CopyPath path={m.path} busy={busy} />
                   </td>
                 ))}
               </tr>
@@ -254,6 +275,8 @@ type Update<T> = (next: T | ((now: T) => T)) => void
 export function DuplicatesCompare(props: {
   /** The groups that match the search, in list order. */
   groups: readonly DuplicateGroup[]
+  /** Every group of the result, those the search hides too. */
+  all: readonly DuplicateGroup[]
   /** The group named in the address, when it is still listed. */
   open: string | undefined
   /** The group the address names, listed or not. Focus follows it alone, so
@@ -275,10 +298,13 @@ export function DuplicatesCompare(props: {
   /** A search names no work: its words, and the way to clear it. */
   searching: boolean
   onClearSearch: () => void
+  /** Another level is reading, so these are the last one's groups: they stay
+   * on screen and keep focus, and nothing acts on them (#2808). */
+  busy: boolean
   /** What sits under the comparison: the summary and the notes. */
   below: ReactNode
 }) {
-  const { groups, keeps, picked } = props
+  const { groups, keeps, picked, busy } = props
   const setKeeps = props.onKeeps
   const setPicked = props.onPicked
   const id = useId()
@@ -299,9 +325,13 @@ export function DuplicatesCompare(props: {
   const pageEligible = onPage.filter((g) => keepOf(g) !== null)
   const chosen = groups.filter(isPicked)
   const elsewhere = chosen.filter((g) => !onPage.includes(g)).length
-  const paths = chosen.flatMap((g) =>
-    g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path),
+  // Every copy to keep in the result is protected: selected or not, and also
+  // one of a work the search hides.
+  const { paths, left } = foldersToMove(
+    chosen.flatMap((g) => g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path)),
+    props.all.flatMap((g) => g.members.filter((m) => m.key === keepOf(g)).map((m) => m.path)),
   )
+  const cannotCopy = busy || !paths.length
   const text = paths.join('\n')
   const allPicked = eligible.length > 0 && chosen.length === eligible.length
   const pagePicked = pageEligible.length > 0 && pageEligible.every(isPicked)
@@ -347,28 +377,35 @@ export function DuplicatesCompare(props: {
       <section ref={side} className="library-works dup-side" aria-labelledby="dup-side-title">
         {props.head}
         {eligible.length ? (
-          <div className="dup-select" role="group" aria-label="Several works at once">
+          <div
+            className="dup-select"
+            role="group"
+            aria-label="Several works at once"
+            aria-busy={busy || undefined}
+          >
             <label className="dup-select-page">
               <input
                 ref={selectPage}
                 type="checkbox"
                 checked={pagePicked}
                 disabled={!pageEligible.length}
-                onChange={() => pick(pageEligible, !pagePicked)}
+                aria-disabled={busy || undefined}
+                onChange={() => (busy ? undefined : pick(pageEligible, !pagePicked))}
               />
               <span>{copy.selectPage}</span>
             </label>
             <button
               type="button"
               className="dup-select-all"
-              onClick={() => (allPicked ? setPicked({}) : pick(eligible, true))}
+              aria-disabled={busy || undefined}
+              onClick={busy ? undefined : () => (allPicked ? setPicked({}) : pick(eligible, true))}
             >
               {allPicked ? copy.clear : copy.selectAll(eligible.length)}
             </button>
           </div>
         ) : null}
         {chosen.length ? (
-          <div className="dup-batch">
+          <div className="dup-batch" aria-busy={busy || undefined}>
             <p className="dup-batch-count" aria-live="polite">
               {copy.selected(chosen.length, elsewhere)}
             </p>
@@ -376,7 +413,13 @@ export function DuplicatesCompare(props: {
               <button
                 type="button"
                 className="button-primary"
-                onClick={() => void writeClipboard(text).then((ok) => setCopied({ text, ok }))}
+                aria-disabled={cannotCopy || undefined}
+                aria-describedby={left ? `${id}-left` : undefined}
+                onClick={
+                  cannotCopy
+                    ? undefined
+                    : () => void writeClipboard(text).then((ok) => setCopied({ text, ok }))
+                }
               >
                 {copy.copyPaths(paths.length)}
               </button>
@@ -384,16 +427,24 @@ export function DuplicatesCompare(props: {
                 <button
                   type="button"
                   className="dup-clear"
-                  onClick={() => {
-                    setPicked({})
-                    // The box and this button go; focus stays in the selection row.
-                    selectPage.current?.focus()
-                  }}
+                  aria-disabled={busy || undefined}
+                  onClick={
+                    busy
+                      ? undefined
+                      : () => {
+                          setPicked({})
+                          // The box and this button go; focus stays in the selection row.
+                          selectPage.current?.focus()
+                        }
+                  }
                 >
                   {copy.clear}
                 </button>
               )}
             </div>
+            <p className="dup-batch-left" id={`${id}-left`} aria-live="polite">
+              {left ? (paths.length ? copy.leftOut(left) : copy.noneToCopy(left)) : null}
+            </p>
           </div>
         ) : null}
         <p className="dup-batch-note" role="status" id={`${id}-copied`}>
@@ -413,7 +464,11 @@ export function DuplicatesCompare(props: {
           />
         ) : null}
         {groups.length ? (
-          <ol className="dup-list" aria-label="Works held more than once">
+          <ol
+            className="dup-list"
+            aria-label="Works held more than once"
+            aria-busy={busy || undefined}
+          >
             {onPage.map((g, i) => {
               const can = keepOf(g) !== null
               const why = `${id}-why-${String(i)}`
@@ -425,7 +480,8 @@ export function DuplicatesCompare(props: {
                     aria-describedby={can ? undefined : why}
                     checked={isPicked(g)}
                     disabled={!can}
-                    onChange={() => pick([g], !isPicked(g))}
+                    aria-disabled={busy || undefined}
+                    onChange={() => (busy ? undefined : pick([g], !isPicked(g)))}
                   />
                   <button
                     type="button"
@@ -434,7 +490,8 @@ export function DuplicatesCompare(props: {
                       else buttons.current.delete(g.key)
                     }}
                     aria-current={g.key === current?.key ? 'true' : undefined}
-                    onClick={() => props.onOpen(g.key)}
+                    aria-disabled={busy || undefined}
+                    onClick={busy ? undefined : () => props.onOpen(g.key)}
                   >
                     <span className="dup-list-title">
                       <bdi>{g.title}</bdi>
@@ -465,6 +522,7 @@ export function DuplicatesCompare(props: {
             page={at}
             previous={at > 1 ? { go: () => turn(at - 1) } : undefined}
             next={at < pages ? { go: () => turn(at + 1) } : undefined}
+            busy={busy}
           />
         ) : null}
       </section>
@@ -479,6 +537,7 @@ export function DuplicatesCompare(props: {
             }
             onBack={props.onBack}
             headingId={`${id}-detail`}
+            busy={busy}
           />
         ) : null}
         {props.below}

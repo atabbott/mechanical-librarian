@@ -46,7 +46,7 @@ import stat
 import sys
 import time
 from array import array
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
@@ -72,6 +72,11 @@ from mechanical_librarian.adapters.persistence.binding import (
     DatabaseState,
     _LinuxDatabaseBinding,
 )
+from mechanical_librarian.adapters.persistence.consent_libraries import (
+    ConsentLibraryIds,
+    bind_consent_library,
+    consent_library_changed,
+)
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
@@ -92,6 +97,7 @@ from mechanical_librarian.adapters.persistence.field_effects import (
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
 )
+from mechanical_librarian.adapters.persistence.level_sql import _LEVEL_OFFERS_TABLE
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     BUNDLE_ANSWERED_SQL,
     case_record_sql,
@@ -136,11 +142,13 @@ from mechanical_librarian.adapters.persistence.schema import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
+    database_revision,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
+from mechanical_librarian.application.operations import NEEDS_OWNER
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
@@ -295,10 +303,72 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 # only by a lost connection, which the scheduler plans again within its bound
 # once the connection is observed healthy (#1402), or by a write permission
 # withdrawn before its claim, which a later grant plans again under its own
-# consent (#2245).
+# consent (#2245). So does one whose read failed after its permission ended:
+# alone among failed reads, its decision keeps its authority (#2812).
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
-    "AND json_extract(document,'$.failure') IN ('connection','consent'))"
+    "AND (json_extract(document,'$.failure') IN ('connection','consent') "
+    "OR (json_extract(document,'$.failure')='restart_readback' "
+    "AND EXISTS (SELECT 1 FROM field_effect_authorities held "
+    "WHERE held.decision_id=field_effects.decision_id AND held.current=1))))"
+)
+
+# What a waiting decision's evaluation reads while no write permission is given
+# (#2653): the pending query, the no-change record and the authority check, up
+# to the consent they end at. `assert_stamp_lists_what_evaluation_reads` keeps
+# both lists complete. An append-only table refuses update and delete, so its
+# highest rowid names everything in it.
+_WAITING_STAMP_APPENDED = (
+    "automatic_cover_selections",
+    "automatic_decisions",
+    "automatic_description_decisions",
+    "cover_consideration_events",
+    "cover_considerations",
+    "cover_taste_verdicts",
+    "description_advice_candidates",
+    "field_effect_events",
+    "human_decisions",
+    "metadata_reports",
+    "owner_authored_description_questions",
+    "owner_authored_descriptions",
+    "owner_cover_selections",
+    "owner_field_events",
+    "owner_links",
+    "proposal_sets",
+    _LEVEL_OFFERS_TABLE,
+    "review_case_transitions",
+    "review_cases",
+    "shadow_decision_outcomes",
+)
+# Each changeable table and what is hashed of its rows. An effect's document is
+# left out for its size: its plan never changes, and its failure, the one other
+# value read, moves with an appended event. So is an authority's, never read.
+_WAITING_STAMP_ROWS = {
+    "automatic_cover_pointers": "*",
+    "automatic_safety_state": "*",
+    "current_cover_considerations": "*",
+    "current_description_decisions": "*",
+    "current_metadata_report_lineages": "*",
+    "current_review_case_lineages": "*",
+    "current_review_packages": "*",
+    "field_effect_authorities": "decision_id,current,updated_at",
+    "field_effects": "plan_id,decision_id,connection_name,library_name,work_id,"
+    "destination,state,attempt,updated_at",
+    "ledger_meta": "*",
+    "metadata_policy_resolutions": "*",
+    "metadata_policy_state": "*",
+    "owner_cover_pointers": "*",
+    "owner_field_answers": "*",
+    "owner_settings": "*",
+    "review_case_episodes": "*",
+    "review_case_field_facts": "*",
+    "reviewer_access": "*",
+}
+_WAITING_STAMP_SQL = (
+    "SELECT "
+    + ",".join(f"(SELECT max(rowid) FROM {t})" for t in _WAITING_STAMP_APPENDED)
+    # Append-only too, but without a rowid.
+    + ",(SELECT count(*) FROM field_effect_no_changes)"
 )
 
 # A change stopped on one of these waits for the owner: it keeps its decision,
@@ -307,6 +377,11 @@ _FIELD_EFFECT_HOLDS_DECISION_SQL = (
 # revokes the authority, and a later report admits a new case (#1430). It
 # counts a write that stopped trying, or whose description formatting can't be
 # written, the same way (#2245).
+# Stops nothing plans again as they stand, so status reads them as history
+# (#2608). A consent stop released its decision, which a later grant plans
+# again (#2245), as does a failed read after the consent ended (#2812).
+_CLOSED_FAILURES = ("consent", "dependency", "not_applied", "restart_readback")
+
 _OWNER_ACTION_FAILURES = (
     "target_changed",
     "third_value",
@@ -330,6 +405,15 @@ _OWNER_ACTION_COUNT_SQL = (
     + " AND "
     + _STOPPED_WRITE_COMPANION_CURRENT_SQL
     + "))"
+)
+# Only configured libraries' stops ask the owner, as status and the owner word
+# count them (#2208): a removed library's rows stay in the store, and nothing
+# there can be chosen again (#2604). A NULL counts every library's.
+_CONFIGURED_OWNER_ACTION_COUNT_SQL = (
+    _OWNER_ACTION_COUNT_SQL
+    + " AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
+    "AND json_extract(configured.value,'$[1]')=effect.library_name))"
 )
 # The writes that stopped for the owner, as status names them: read on their
 # own, so the newest effects that status lists cannot push one past its window
@@ -446,6 +530,21 @@ _WAITING_FAILURES_SQL: Final = (
 _RETRYING_FAILURES_SQL: Final = (
     _FAILED_WORK_SQL + "IS NOT NULL ORDER BY updated_at DESC,work_id LIMIT 64"
 )
+# Each configured library whose latest check failed, with the reason its scan
+# keeps while it stands failed (#2688). A check asked for again has none until
+# it ends, and the check is claimed before any book's work.
+_FAILED_LIBRARY_CHECKS_SQL: Final = (
+    "SELECT scan.connection_name,scan.library_name,scan.discovery_failure "
+    "FROM review_preparation_scans scan WHERE scan.discovery_failure IS NOT NULL "
+    "AND scan.scan_id=(SELECT latest.scan_id FROM review_preparation_scans latest "
+    "WHERE latest.connection_name=scan.connection_name "
+    "AND latest.library_name=scan.library_name "
+    "ORDER BY latest.requested_at DESC,latest.scan_id DESC LIMIT 1) "
+    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=scan.connection_name "
+    "AND json_extract(configured.value,'$[1]')=scan.library_name)) "
+    "ORDER BY scan.connection_name,scan.library_name LIMIT 128"
+)
 # Each write suspension's status signal (#2208): a refused permission waits
 # on the owner; a lost connection is observed again every pass, an
 # unexpected answer's hold lifts after its step's wait, and an unavailable
@@ -499,13 +598,16 @@ def _suspension_cause(reason: object) -> str:
 
 def _effect_signal(
     state: str, failure: str | None, destination: str
-) -> tuple[str, str]:
-    """A listed write's status kind and cause.
+) -> tuple[str, str] | None:
+    """A listed write's status kind and cause, or None for closed history.
 
     A write in flight is tested first, so a read-back still being checked is
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
-    cover among them, is read on its own and never reaches here.
+    cover among them, is read on its own and never reaches here. Any other
+    stop, such as a write whose later read failed (`restart_readback`), is
+    closed: nothing plans it again as it stands, so status leaves it out
+    rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -523,7 +625,7 @@ def _effect_signal(
         return "automatic_recovery", "write_retry"
     if failure in {"authority", "consent"}:
         return "field_suspended", "authority_unavailable"
-    return "healthy_activity", "planned"
+    return None
 
 
 def _configured_libraries(libraries: Iterable[tuple[str, str]] | None) -> str | None:
@@ -778,70 +880,167 @@ _COVER_UNANSWERED_SQL = (
 )
 
 
-_PENDING_PREPARED_SQL = (
-    "WITH pending AS ("
-    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin,"
-    "NULL qualification "
-    "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
+# The owner decisions that plan, before the tests of what is current. Only these
+# terms of the owner arm read a document: the decision's own and, for a
+# corrective keep, its case's. One SQLite cannot read refuses the statement.
+_OWNER_PLANS_SQL = (
+    "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
     "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
     + _CORRECTIVE_KEEP_CURRENT_SQL
     + ")) AND "
     + _RECORDED_ONLY_EXCLUDED_SQL
-    + "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) "
-    "THEN human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
-    "WHERE current.review_case_id=human.review_case_id AND "
-    "current.destination=human.destination "
-    "AND current.outcome NOT IN ('pin','unpin')) END AND "
-    + _episode_decision_sql("human")
-    + " AND "
-    + _RECORD_NAMES_HUMAN_SQL
-    + " UNION ALL "
-    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin,"
-    # What `qualification_manifest_is_current` reads, so the counts can say
-    # which decisions an earlier version's qualification made (#1261).
-    "json_array(json_extract(automatic.document,'$.policy_category'),"
-    "json_extract(automatic.document,'$.policy_option'),"
-    "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
-    "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
-    "json_extract(automatic.document,'$.outcome')='candidate' AND "
-    "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
-    "current_review_packages package ON package.connection_name=lineage.connection_name "
-    "AND package.library_name=lineage.library_name AND package.item_id=lineage.item_id "
-    "AND package.proposal_set_id=lineage.proposal_set_id AND package.report_id=lineage.report_id "
-    "AND package.review_case_id=lineage.review_case_id AND package.checkpoint=lineage.checkpoint)"
-    " AND "
-    + _AUTOMATIC_UNANSWERED_SQL
-    + " AND "
-    # Only the active generation's decision is pending (#1573).
-    + _active_generation_automatic_sql("automatic")
-    + " AND "
-    + _AUTOMATIC_POSTURE_SQL
-    + " UNION ALL "
-    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic',NULL "
-    "FROM automatic_cover_pointers current "
-    "JOIN automatic_cover_selections selection "
-    "ON selection.selection_id=current.selection_id "
-    "JOIN cover_considerations consideration "
-    "ON consideration.consideration_id=selection.consideration_id "
-    "JOIN current_cover_considerations current_consideration "
-    "ON current_consideration.consideration_id=consideration.consideration_id "
-    "JOIN current_review_case_lineages lineage "
-    "ON lineage.review_case_id=consideration.review_case_id "
-    "WHERE "
-    + _COVER_UNANSWERED_SQL
-    + " AND "
-    + _AUTOMATIC_POSTURE_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human',NULL FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
-    " WHERE "
-    + _DESCRIPTION_NOT_SETTLED_SQL
-    + _RECORD_NAMES_AUTHORED_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic',NULL FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
-    " WHERE "
-    + _DESCRIPTION_UNANSWERED_SQL
-    + " AND "
-    + _AUTOMATIC_POSTURE_SQL
-    + _ACTIVE_GENERATION_DESCRIPTION_SQL
+)
+
+
+def _write_open_sql(decision: str) -> str:
+    """False only where a write of `decision` holds it and none of its writes
+    stopped, so that `_PREPARED_UNWRITTEN_SQL` would drop it without reading a
+    write's document. Testing this early in an arm therefore drops no row and
+    hides no refusal (#2699)."""
+    return (
+        "COALESCE((SELECT MAX(CASE state WHEN 'stale' THEN 2 "
+        "WHEN 'superseded' THEN 0 WHEN 'abandoned' THEN 0 ELSE 1 END) "
+        f"FROM field_effects WHERE decision_id={decision}),0)<>1 AND "
+    )
+
+
+def _prepared_relation_sql(owner_arm: str, published: str, open_automatic: str) -> str:
+    """The `pending` relation: `owner_arm`, then every other arm, the
+    automatic one over the cases `published` lists."""
+    return (
+        "pending AS ("
+        "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin,"
+        "NULL qualification " + owner_arm + " UNION ALL "
+        "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin,"
+        # What `qualification_manifest_is_current` reads, so the counts can say
+        # which decisions an earlier version's qualification made (#1261).
+        "json_array(json_extract(automatic.document,'$.policy_category'),"
+        "json_extract(automatic.document,'$.policy_option'),"
+        "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
+        "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
+        "json_extract(automatic.document,'$.outcome')='candidate' AND "
+        "+automatic.review_case_id IN ("
+        + published
+        + ") AND "
+        + open_automatic
+        + _AUTOMATIC_UNANSWERED_SQL
+        + " AND "
+        # Only the active generation's decision is pending (#1573).
+        + _active_generation_automatic_sql("automatic")
+        + " AND "
+        + _AUTOMATIC_POSTURE_SQL
+        + " UNION ALL "
+        "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic',NULL "
+        "FROM automatic_cover_pointers current "
+        "JOIN automatic_cover_selections selection "
+        "ON selection.selection_id=current.selection_id "
+        "JOIN cover_considerations consideration "
+        "ON consideration.consideration_id=selection.consideration_id "
+        "JOIN current_cover_considerations current_consideration "
+        "ON current_consideration.consideration_id=consideration.consideration_id "
+        "JOIN current_review_case_lineages lineage "
+        "ON lineage.review_case_id=consideration.review_case_id "
+        "WHERE "
+        + _COVER_UNANSWERED_SQL
+        + " AND "
+        + _AUTOMATIC_POSTURE_SQL
+        + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human',NULL FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
+        " WHERE "
+        + _DESCRIPTION_NOT_SETTLED_SQL
+        + _RECORD_NAMES_AUTHORED_SQL
+        + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic',NULL FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
+        " WHERE "
+        + _DESCRIPTION_UNANSWERED_SQL
+        + " AND "
+        + _AUTOMATIC_POSTURE_SQL
+        + _ACTIVE_GENERATION_DESCRIPTION_SQL
+        + ") "
+    )
+
+
+# A prepared change is one no write holds: neither a write of its own nor one
+# of the title it travels with, nor a recorded no-change.
+_PREPARED_UNWRITTEN_SQL = (
+    "WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
+    "AND "
+    + _FIELD_EFFECT_HOLDS_DECISION_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
+    + _FIELD_EFFECT_COMPANION_DECISION_SQL
+    + "=pending.decision_id AND "
+    + _FIELD_EFFECT_HOLDS_DECISION_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
+)
+
+# Every prepared change (#2699). In a large library nearly every decision is
+# already written, so the two decision arms drop those first, and the owner's
+# starts from the record, which names each answer once. The published cases
+# are read once.
+_PENDING_PREPARED_SQL = (
+    "WITH "
+    + _prepared_relation_sql(
+        "FROM owner_field_answers answer CROSS JOIN human_decisions human "
+        "ON human.decision_id=answer.answer_id WHERE answer.source='human' AND "
+        + _write_open_sql("answer.answer_id")
+        + _OWNER_PLANS_SQL
+        + "human.review_case_id IN (SELECT review_case_id FROM published) "
+        "AND NOT EXISTS (SELECT 1 FROM human_decisions later "
+        "WHERE later.review_case_id=human.review_case_id AND "
+        "later.destination=human.destination AND later.ordinal>human.ordinal "
+        "AND later.outcome NOT IN ('pin','unpin')) AND "
+        + _episode_decision_sql("human"),
+        "SELECT review_case_id FROM published",
+        _write_open_sql("automatic.decision_id"),
+    )
+    + ",published AS MATERIALIZED (SELECT lineage.review_case_id,"
+    "lineage.connection_name,lineage.library_name,lineage.item_id FROM "
+    + _PUBLISHED_JOIN_SQL
     + ") "
+)
+# The owner arm above reads only the documents of decisions still open, but a
+# damaged document of any owner decision refuses the counts, whether or not it
+# would be counted. `readable` keeps that: it counts the rows `_OWNER_PLANS_SQL`
+# admits, so SQLite has to test every owner decision. The CROSS JOINs fix the
+# order: with no published case nothing is read or refused, and a change's
+# writes are read only once its case is known to be published.
+_PENDING_PREPARED_FROM_SQL = (
+    "FROM published lineage CROSS JOIN (SELECT 1 WHERE (SELECT count(*) "
+    "FROM human_decisions human WHERE "
+    + _OWNER_PLANS_SQL.removesuffix(" AND ")
+    + ")>=0) readable CROSS JOIN pending "
+    "ON pending.review_case_id=lineage.review_case_id " + _PREPARED_UNWRITTEN_SQL
+)
+
+# The same changes among decisions the caller lists. SQLite carries the list
+# into every arm, so this reads and refuses the listed decisions alone; the
+# statement above, which has to test every owner decision, would not.
+_LISTED_PREPARED_SQL = (
+    "WITH "
+    + _prepared_relation_sql(
+        # SQLite tests an uncorrelated term before every term holding a
+        # correlated subquery, so as a term of its own the IN would turn a
+        # caseless decision away before its corrective keep reads the case's
+        # document, and a malformed one would not be refused (#1205).
+        "FROM human_decisions human WHERE "
+        + _OWNER_PLANS_SQL
+        + "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) "
+        "THEN human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
+        "WHERE current.review_case_id=human.review_case_id AND "
+        "current.destination=human.destination "
+        "AND current.outcome NOT IN ('pin','unpin')) END AND "
+        + _episode_decision_sql("human")
+        + " AND "
+        + _RECORD_NAMES_HUMAN_SQL,
+        _PUBLISHED_CASES_SQL,
+        "",
+    )
+    + "SELECT pending.decision_id FROM pending JOIN current_review_case_lineages lineage "
+    "ON lineage.review_case_id=pending.review_case_id JOIN current_review_packages package "
+    "ON package.connection_name=lineage.connection_name AND package.library_name=lineage.library_name "
+    "AND package.item_id=lineage.item_id AND package.proposal_set_id=lineage.proposal_set_id "
+    "AND package.report_id=lineage.report_id AND package.review_case_id=lineage.review_case_id "
+    "AND package.checkpoint=lineage.checkpoint "
+    + _PREPARED_UNWRITTEN_SQL
+    + "AND pending.decision_id IN "
 )
 
 # The record's answer Activity notes against an automatic choice: one the
@@ -931,21 +1130,12 @@ _PLAN_DESTINATION_ORDER = json.dumps(
     [destination.value for destination in TargetDestination]
 )
 
-_PENDING_PREPARED_FROM_SQL = (
-    "FROM pending JOIN current_review_case_lineages lineage "
-    "ON lineage.review_case_id=pending.review_case_id JOIN current_review_packages package "
-    "ON package.connection_name=lineage.connection_name AND package.library_name=lineage.library_name "
-    "AND package.item_id=lineage.item_id AND package.proposal_set_id=lineage.proposal_set_id "
-    "AND package.report_id=lineage.report_id AND package.review_case_id=lineage.review_case_id "
-    "AND package.checkpoint=lineage.checkpoint "
-    "WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
-    "AND "
-    + _FIELD_EFFECT_HOLDS_DECISION_SQL
-    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
-    + _FIELD_EFFECT_COMPANION_DECISION_SQL
-    + "=pending.decision_id AND "
-    + _FIELD_EFFECT_HOLDS_DECISION_SQL
-    + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
+# The plan lists the (connection, library) pairs configured in Settings before
+# it groups or limits; a NULL keeps every library's (#2605).
+_PLAN_CONFIGURED_SQL = (
+    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=lineage.connection_name "
+    "AND json_extract(configured.value,'$[1]')=lineage.library_name))"
 )
 
 
@@ -2126,6 +2316,42 @@ def _activity_events(*, scoped: bool = False, guarded: bool = False) -> str:
     )
 
 
+# How many keys one page read of the waiting decisions keeps ahead of itself,
+# and where a key's document is read: the table of the arm that listed it
+# (#2822).
+_PENDING_KEYS_AHEAD: Final = 10_000
+_PENDING_ARM_DOCUMENT_SQL: Final = (
+    "SELECT document FROM human_decisions WHERE decision_id=?",
+    "SELECT document FROM automatic_decisions WHERE decision_id=?",
+    "SELECT json_extract(document,'$.decision_document') "
+    "FROM automatic_cover_selections WHERE decision_id=?",
+    "SELECT document FROM owner_authored_descriptions WHERE decision_id=?",
+    "SELECT document FROM automatic_description_decisions WHERE decision_id=?",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingKeys:
+    """The ordered keys that follow ``after`` at one database revision."""
+
+    revision: tuple[int, int]
+    after: tuple[int, str]
+    # (occurred at, decision id, arm)
+    keys: list[tuple[int, str, int]]
+
+    def page(self, limit: int, after: tuple[int, str]) -> int | None:
+        """Where the page that follows ``after`` starts; ``None`` when this
+        list does not hold that cursor or cannot fill the page."""
+        start = bisect_right(
+            self.keys, (after[0], after[1], len(_PENDING_ARM_DOCUMENT_SQL))
+        )
+        if after != (self.keys[start - 1][:2] if start else self.after) or (
+            len(self.keys) == _PENDING_KEYS_AHEAD and start + limit > len(self.keys)
+        ):
+            return None
+        return start
+
+
 @dataclass(frozen=True, slots=True)
 class _PlanReuse:
     """Read-scoped, bounded reuse of what one write-plan read validates."""
@@ -2147,6 +2373,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         *,
         review_case_accepts_authority: Callable[[str], bool],
         get_review_case: Callable[[str], str],
+        checked_review_case: Callable[[str], tuple[ReviewCase, bool]],
         validate_shadow_outcome_row: Callable[[tuple[object, ...]], tuple[str, int]],
         current_resolved_policy_id: Callable[[str], str],
         field_effect_paused: Callable[[], bool],
@@ -2163,10 +2390,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             [AuthoredDescriptionDecision], tuple[object, str | None]
         ],
         documents: ActivityDocuments,
+        consent_library_ids: Callable[[], ConsentLibraryIds | None] = lambda: None,
     ) -> None:
         super().__init__(connection, binding)
+        self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
         self.get_review_case = get_review_case
+        self._checked_review_case = checked_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
         self.current_resolved_policy_id = current_resolved_policy_id
         self.field_effect_paused = field_effect_paused
@@ -2231,6 +2461,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # A configured reader's pending counts, readiness example and Activity
         # status, each with the stamp it was read at (#1223, #2440).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
+        # The waiting decisions' keys a walk has still to page through (#2822).
+        self._pending_keys: _PendingKeys | None = None
+        # What the no-change test read for a decision it left waiting, for the
+        # one read that follows it (#2829).
+        self._kept_authority: (
+            tuple[object, tuple[int, int], dict[str, object]] | None
+        ) = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
         # snapshot read to its parse, so it never serves a value a later
@@ -2263,8 +2500,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         | CoverAutomaticDecision
         | AuthoredDescriptionDecision,
     ) -> dict[str, object]:
-        """Resolve one exact persisted decision against its current case lineage."""
+        """Resolve one exact persisted decision against its current case lineage.
+
+        The read that follows the no-change test takes what that test read,
+        once: for the same decision object, outside any transaction, and only
+        while nothing has been committed since (#2829). Any other read
+        evaluates in full and drops it.
+        """
+        kept, self._kept_authority = self._kept_authority, None
         try:
+            # The revision is asked first: on a closed connection it cannot
+            # be read, so the read below refuses as it always has.
+            if (
+                kept is not None
+                and kept[0] is decision
+                and kept[1] == database_revision(self._connection)
+                and not self._connection.in_transaction
+            ):
+                return kept[2]
             return self._authority_source(decision)
         except sqlite3.Error as error:
             # Only a storage fault is a storage fault. This is deliberately
@@ -2277,6 +2530,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Every `FieldEffectError` raised below passes through untouched
             # because nothing but `sqlite3.Error` is caught here.
             raise FieldEffectError("persistence") from error
+
+    def keep_authority_source(
+        self,
+        decision: AutomaticDecision | AuthoredDescriptionDecision,
+        source: dict[str, object],
+        revision: tuple[int, int] | None,
+    ) -> None:
+        """Keep what one evaluation read at ``revision`` for the next read.
+
+        Only an automatic field decision: a cover's authority also stands on
+        files and provider state, and an authored description's on settings
+        and a reviewer profile held in memory, none of which a revision shows;
+        an owner's decision has no no-change test before it.
+        """
+        if revision is not None and type(decision) is AutomaticDecision:
+            self._kept_authority = (decision, revision, source)
 
     def _authority_source(
         self,
@@ -2651,14 +2920,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return cast("dict[str, object]", field) if type(field) is dict else None
 
     def _read_current_case(self, review_case_id: str) -> ReviewCase:
-        envelope = json.loads(self.get_review_case(review_case_id))
-        if (
-            type(envelope) is not dict
-            or envelope.get("current") is not True
-            or type(envelope.get("case")) is not dict
-        ):
+        case, current = self._checked_review_case(review_case_id)
+        if not current:
             raise FieldEffectError("authority_binding")
-        return self._documents.case(_canonical_json(envelope["case"]))
+        return case
 
     def _automatic_authority_value(
         self,
@@ -2720,12 +2985,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ).fetchone()
                 if outcome_row is None:
                     raise FieldEffectError("authority_binding")
+                report = self._parsed_report(report_row[0])
+                proposal = self._parsed_proposal(proposal_row[0])
+                outcome_set = self._parsed_outcome(outcome_row[0])
                 value = _automatic_decision_value(
                     cast(AutomaticDecision, automatic),
                     case,
-                    self._parsed_report(report_row[0]),
-                    self._parsed_proposal(proposal_row[0]),
-                    self._parsed_outcome(outcome_row[0]),
+                    report,
+                    proposal,
+                    outcome_set,
                 )
                 from mechanical_librarian.domain.automatic_decision import (
                     audiobook_title_subtitle_bundle,
@@ -2733,7 +3001,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
                 members = tuple(
                     field
-                    for field in self._parsed_outcome(outcome_row[0]).outcomes
+                    for field in outcome_set.outcomes
                     if field.destination in {"title", "subtitle"}
                 )
                 if (
@@ -2767,9 +3035,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     _automatic_decision_value(
                         sibling,
                         case,
-                        self._parsed_report(report_row[0]),
-                        self._parsed_proposal(proposal_row[0]),
-                        self._parsed_outcome(outcome_row[0]),
+                        report,
+                        proposal,
+                        outcome_set,
                     )
                     paired_decision_id = sibling.decision_id
         except (
@@ -3689,6 +3957,46 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """The database revision, which moves with any committed change."""
         return self._activity_projection_revision()
 
+    @local_operation
+    def field_effect_waiting_stamp(self) -> str | None:
+        """What evaluating the waiting decisions reads here, as one digest.
+
+        Two equal stamps say that no decision evaluated at the first would be
+        answered otherwise at the second, but for what evaluation reads outside
+        the database, which the caller checks itself (#2653). ``None`` claims
+        nothing: a write permission is current, past which evaluation asks the
+        library, or the store could not be read.
+        """
+        digest = hashlib.sha256()
+        transaction = self._transaction("field_effect_waiting_stamp", deferred=True)
+        try:
+            transaction.begin()
+            if self._connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM field_effect_consents WHERE current=1)"
+            ).fetchone() != (0,):
+                return None
+            digest.update(
+                repr(self._connection.execute(_WAITING_STAMP_SQL).fetchone()).encode()
+            )
+            for table, columns in _WAITING_STAMP_ROWS.items():
+                digest.update(table.encode())
+                # The description's facts alone are read, of a table that holds
+                # a row for each field of each case.
+                for row in self._connection.execute(
+                    f"SELECT {columns} FROM {table}"
+                    + (
+                        " WHERE destination='description'"
+                        if table == "review_case_field_facts"
+                        else ""
+                    )
+                ):
+                    digest.update(repr(row).encode())
+            return digest.hexdigest()
+        except sqlite3.Error:
+            return None
+        finally:
+            transaction.rollback()
+
     def _pending_read(
         self, kind: str, read: Callable[[], _ActivityRead]
     ) -> _ActivityRead:
@@ -3765,6 +4073,77 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or not after[1]
         ):
             raise FieldEffectError("invalid_limit")
+        # A read without a cursor keeps nothing: SQLite refuses less of a
+        # damaged store in it than in the reads that follow a key.
+        if after is not None:
+            documents = self._kept_pending_documents(limit, after)
+            if documents is not None:
+                return documents
+        rows = self._pending_field_effect_decision_rows(
+            limit, after, review_case_id=review_case_id
+        )
+        return tuple(row[0] for row in rows)
+
+    def _kept_pending_documents(
+        self, limit: int, after: tuple[int, str]
+    ) -> tuple[str, ...] | None:
+        """The page after a key, from the keys kept since the last commit.
+
+        No index holds the order, so each page of a walk reads the whole
+        library. One such read lists the keys of many pages, and while the
+        revision stands each page is looked up by key (#2822). ``None`` leaves
+        the page to the whole read: any doubt costs that read, never another
+        page. A rollback moves no revision, so nothing read inside an open
+        transaction is kept.
+        """
+        if self._connection.in_transaction:
+            return None
+        kept, self._pending_keys = self._pending_keys, None
+        try:
+            revision = self._activity_projection_revision()
+            start = (
+                kept.page(limit, after)
+                if kept is not None and kept.revision == revision
+                else None
+            )
+            if kept is None or start is None:
+                rows = self._pending_field_effect_decision_rows(
+                    _PENDING_KEYS_AHEAD, after, keys=True
+                )
+                if any(
+                    type(row[0]) is not int or type(row[1]) is not str for row in rows
+                ):
+                    return None
+                kept = _PendingKeys(revision, after, [row[:3] for row in rows])
+                start = 0
+            documents = []
+            for _, decision_id, arm in kept.keys[start : start + limit]:
+                row = self._connection.execute(
+                    _PENDING_ARM_DOCUMENT_SQL[arm], (decision_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                documents.append(row[0])
+            if self._activity_projection_revision() != revision:
+                return None
+        except Exception:
+            # The whole read answers or refuses in its own words.
+            return None
+        self._pending_keys = kept
+        return tuple(documents)
+
+    def _pending_field_effect_decision_rows(
+        self,
+        limit: int,
+        after: tuple[int, str] | None,
+        *,
+        review_case_id: str | None = None,
+        keys: bool = False,
+    ) -> list[Any]:
+        """The first ``limit`` pending decisions after a key: their documents,
+        or with ``keys`` each one's order, id, arm and document type. Naming
+        the type forms every document, so both refuse the same damage."""
+        arms = [f",{arm} arm" if keys else "" for arm in range(5)]
         try:
             cursor = ""
             parameters: tuple[object, ...] = ()
@@ -3809,10 +4188,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # current lineage, so a malformed one would no longer be refused.
             # The arm still extracts its outcome before testing membership for
             # the same reason.
-            rows = self._connection.execute(
-                "SELECT pending.document FROM ("
-                "SELECT human.decision_id,human.occurred_at,human.document "
-                "FROM human_decisions human WHERE "
+            return self._connection.execute(
+                "SELECT "
+                + (
+                    "pending.occurred_at,pending.decision_id,pending.arm,"
+                    "typeof(pending.document)"
+                    if keys
+                    else "pending.document"
+                )
+                + " FROM ("
+                "SELECT human.decision_id,human.occurred_at,human.document"
+                + arms[0]
+                + " FROM human_decisions human WHERE "
                 + human
                 + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
                 "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
@@ -3840,8 +4227,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _RECORD_NAMES_HUMAN_SQL
                 + " UNION ALL "
-                "SELECT automatic.decision_id,automatic.occurred_at,automatic.document "
-                "FROM automatic_decisions automatic WHERE "
+                "SELECT automatic.decision_id,automatic.occurred_at,automatic.document"
+                + arms[1]
+                + " FROM automatic_decisions automatic WHERE "
                 + automatic
                 + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
                 "json_extract(automatic.document,'$.outcome') IN ('candidate','keep_current') AND "
@@ -3855,8 +4243,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _AUTOMATIC_POSTURE_SQL
                 + " UNION ALL SELECT selection.decision_id,selection.occurred_at,"
-                "json_extract(selection.document,'$.decision_document') "
-                "FROM automatic_cover_pointers current "
+                "json_extract(selection.document,'$.decision_document')"
+                + arms[2]
+                + " FROM automatic_cover_pointers current "
                 "JOIN automatic_cover_selections selection "
                 "ON selection.selection_id=current.selection_id "
                 "JOIN cover_considerations consideration "
@@ -3874,13 +4263,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 # automatic one under the record's answer waits for Resume
                 # (ADR-0085, ADR-0108), and outside the Automatic posture waits
                 # for Automatic again.
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document"
+                + arms[3]
+                + " FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
                 + _CARRIED_DESCRIPTION_PUBLISHED_SQL
                 + _DESCRIPTION_NOT_SETTLED_SQL
                 + _RECORD_NAMES_AUTHORED_SQL
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document"
+                + arms[4]
+                + " FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
                 + _DESCRIPTION_UNANSWERED_SQL
@@ -3899,7 +4292,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + "ORDER BY pending.occurred_at,pending.decision_id LIMIT ?",
                 (*parameters, limit),
             ).fetchall()
-            return tuple(row[0] for row in rows)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
@@ -3916,17 +4308,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         prepared, but no consent can apply them (#1261).
         """
         try:
-            # Each arm's lineage list is built once, as in the documents
-            # statement (#1205); older SQLite, the shipped image's among them,
-            # serves the owner arm's correlated lineage EXISTS by scanning
-            # every lineage per decision. SQLite tests an uncorrelated term
-            # before every term holding a correlated subquery, so as a term of
-            # its own the owner arm's IN would turn a caseless decision away
-            # before its corrective keep_current test reads the review
-            # document, and a malformed one would no longer be refused. Inside
-            # the current-decision term it is tested where the EXISTS was:
-            # after that test, before the ordinal, and only as a test, never as
-            # the arm's access path. NULL and false reject a row alike.
             # Each group is split once more by the automatic field decision's
             # qualification, so the same execution says how many of its
             # decisions an earlier version's qualification made (#1261).
@@ -3965,7 +4346,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     @local_operation
     def pending_field_effect_plan_entries(
-        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+        self,
+        per_group: int | None,
+        limit: int,
+        library_order: tuple[str, ...],
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> tuple[tuple[str, str, str, str, str, str], ...]:
         """Return prepared decisions as the counts statement groups them.
 
@@ -3974,7 +4359,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         after them), then work, field in canonical order, and an owner's
         choice before an automatic one. The relation and its filters are the
         counts statement's own, so a group lists exactly the decisions its
-        count counts; ``per_group`` keeps the first of each group by decision id.
+        count counts; ``per_group`` keeps the first of each group by decision id,
+        then by work where one case is current for two. ``configured`` keeps the
+        (connection, library) pairs configured in Settings, before any group or
+        limit is applied (#2605); None keeps every library's.
         """
         if (
             (
@@ -3993,8 +4381,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "pending.origin,pending.destination,pending.decision_id,lineage.item_id,"
             "ROW_NUMBER() OVER (PARTITION BY lineage.connection_name,"
             "lineage.library_name,pending.origin,pending.destination "
-            "ORDER BY pending.decision_id) ordinal "
+            "ORDER BY pending.decision_id,lineage.item_id) ordinal "
             + _PENDING_PREPARED_FROM_SQL
+            + _PLAN_CONFIGURED_SQL
             + ") SELECT connection_name,library_name,origin,destination,decision_id,"
             "item_id FROM ranked WHERE ordinal<=? ORDER BY "
             "coalesce((SELECT key FROM json_each(?) WHERE value=library_name),"
@@ -4002,7 +4391,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "coalesce((SELECT key FROM json_each(?) WHERE value=destination),"
             "1000000),destination,origin DESC,decision_id LIMIT ?"
         )
+        configured_json = _configured_libraries(configured)
         parameters = (
+            configured_json,
+            configured_json,
             # Without ``per_group`` every group is whole; only ``limit`` bounds.
             1_000_000 if per_group is None else per_group,
             json.dumps(list(library_order)),
@@ -4017,7 +4409,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Only a bounded inline plan is kept per stamp (#1223); a file's
             # rows are read once and never held.
             return (
-                self._pending_read(f"plan:{per_group}:{limit}:{parameters[1]}", read)
+                self._pending_read(
+                    f"plan:{per_group}:{limit}:{parameters[3]}:{configured_json}",
+                    read,
+                )
                 if limit <= 100
                 else read()
             )
@@ -4066,8 +4461,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> frozenset[str]:
         """Return which of up to 100 decisions are prepared changes now.
 
-        The relation and its filters are the counts statement's own, so a plan
-        file lists a row only while the snapshot that reads it still counts it.
+        It answers as the counts statement does, so a plan file lists a row only
+        while the snapshot that reads it still counts it.
         """
         if (
             type(decision_ids) is not tuple
@@ -4081,10 +4476,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             return frozenset(
                 row[0]
                 for row in self._connection.execute(
-                    _PENDING_PREPARED_SQL
-                    + "SELECT pending.decision_id "
-                    + _PENDING_PREPARED_FROM_SQL
-                    + f"AND pending.decision_id IN ({','.join('?' * len(decision_ids))})",
+                    _LISTED_PREPARED_SQL + f"({','.join('?' * len(decision_ids))})",
                     decision_ids,
                 )
             )
@@ -4261,27 +4653,36 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._connection.execute("PRAGMA quick_check").fetchone(),
             )
         uri = f"{Path(database[2]).resolve().as_uri()}?mode=ro"
-        with closing(
-            sqlite3.connect(
-                uri,
-                uri=True,
-                isolation_level=None,
-                timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
-            )
-        ) as verifier:
-            return cast(
-                "tuple[object, ...] | None",
-                verifier.execute("PRAGMA quick_check").fetchone(),
-            )
+        binding = self._binding
+        started = None if binding is None else binding.start_full_check()
+        row: tuple[object, ...] | None = None
+        try:
+            with closing(
+                sqlite3.connect(
+                    uri,
+                    uri=True,
+                    isolation_level=None,
+                    timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
+                )
+            ) as verifier:
+                row = verifier.execute("PRAGMA quick_check").fetchone()
+        finally:
+            if binding is not None:
+                binding.finish_full_check(started, passed=row == ("ok",))
+        return row
 
-    def _field_effect_backup_ready_once(self, *, fresh: bool) -> bool:
+    def _field_effect_backup_ready_once(
+        self, *, fresh: bool, for_write: bool = False
+    ) -> bool:
         try:
             with self._activity_page_cache_lock:
-                return self._serialized(lambda: self._backup_ready_local(fresh=fresh))
+                return self._serialized(
+                    lambda: self._backup_ready_local(fresh=fresh, for_write=for_write)
+                )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
-    def _backup_ready_local(self, *, fresh: bool) -> bool:
+    def _backup_ready_local(self, *, fresh: bool, for_write: bool = False) -> bool:
         """Read under the cache lock, admission and physical connection owner."""
         data_version = self._connection.execute("PRAGMA data_version").fetchone()
         if (
@@ -4291,6 +4692,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or data_version[0] < 0
         ):
             return False
+        if for_write and self._binding is not None and self._binding.full_check_holds():
+            return not self._connection.in_transaction
         revision = (data_version[0], self._connection.total_changes)
         if (
             not fresh
@@ -4316,10 +4719,28 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except FieldEffectError:
             return False
 
+    def field_effect_write_backup_ready(self) -> bool:
+        """The same proof for the write about to be claimed.
+
+        A full check that passed answers for it while the database file shows
+        this process's own commits alone, for at most 15 minutes (ADR-0039,
+        #2654). Otherwise this runs the full check.
+        """
+        try:
+            return self._retry_activity_busy(
+                lambda: self._field_effect_backup_ready_once(fresh=True, for_write=True)
+            )
+        except FieldEffectError:
+            return False
+
     @local_operation
-    def field_effect_activity_summary(self) -> dict[str, object]:
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]:
         """Project Activity status without reading legacy event/report payloads."""
-        return self.field_effect_activity_data(1, include_events=False)
+        return self.field_effect_activity_data(
+            1, include_events=False, configured=configured
+        )
 
     @local_operation
     def field_effect_consent_summary(self) -> dict[str, object]:
@@ -4339,31 +4760,43 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         limit: int = 50,
         *,
         include_events: bool = True,
+        configured: tuple[tuple[str, str], ...] | None = None,
         waiting_only: bool = False,
     ) -> dict[str, object]:
-        """Project a bounded value-free status and chronological audit ledger."""
+        """Project a bounded value-free status and chronological audit ledger.
+
+        `configured` names the libraries whose stopped writes can ask the
+        owner; None counts every library's.
+        """
         if (
             type(limit) is not int
             or not 1 <= limit <= 100
             or type(include_events) is not bool
         ):
             raise FieldEffectError("invalid_limit")
+        configured_json = _configured_libraries(configured)
         if include_events:
-            return self._activity_status(limit, True, waiting_only)
+            return self._activity_status(limit, True, waiting_only, configured_json)
         # Every Activity request reads the status, and on a long history its
         # counts take most of what a page costs, so a configured reader keeps
         # it per exact stamp as it keeps the pending counts: it reads no clock
         # and nothing outside this connection's file (#2440). Each caller gets
-        # its own copy to change.
+        # its own copy to change. The configured libraries are part of the
+        # key: they choose which stopped writes ask the owner (#2604).
         return deepcopy(
             self._pending_read(
-                "status:waiting" if waiting_only else "status",
-                lambda: self._activity_status(1, False, waiting_only),
+                ("status:waiting" if waiting_only else "status")
+                + f":{configured_json}",
+                lambda: self._activity_status(1, False, waiting_only, configured_json),
             )
         )
 
     def _activity_status(
-        self, limit: int, include_events: bool, waiting_only: bool
+        self,
+        limit: int,
+        include_events: bool,
+        waiting_only: bool,
+        configured_json: str | None,
     ) -> dict[str, object]:
         try:
             consent_rows = self._connection.execute(
@@ -4403,6 +4836,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 consent = EffectConsent.from_data(raw["consent"])
                 if consent.consent_id != consent_id:
                     raise FieldEffectError("persistence")
+                if consent_library_changed(
+                    self._connection,
+                    self._consent_library_ids(),
+                    consent.connection,
+                    consent.library,
+                ):
+                    # Given for the library Settings named before (#2418).
+                    lapsed.add((consent.connection, consent.library, "library_changed"))
+                    continue
                 if resolved_id is not None:
                     resolved = ResolvedMetadataPolicy.from_data(
                         json.loads(resolved_document)
@@ -4487,7 +4929,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 if waiting_only
                 else {
                     "owner_action_required": self._connection.execute(
-                        _OWNER_ACTION_COUNT_SQL
+                        _CONFIGURED_OWNER_ACTION_COUNT_SQL,
+                        (configured_json, configured_json),
                     ).fetchone()[0]
                 }
             )
@@ -7439,8 +7882,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     raise FieldEffectError("consent")
                 if member.consent.envelope_identity != self._consent_envelope_identity(
                     member.library
+                ) or consent_library_changed(
+                    self._connection,
+                    self._consent_library_ids(),
+                    member.connection,
+                    member.library,
                 ):
                     raise FieldEffectError("consent")
+                # Startup binds a permission an earlier build kept; this
+                # binds one it could not, at its first write (#2418).
+                bind_consent_library(
+                    self._connection,
+                    self._consent_library_ids(),
+                    member.connection,
+                    member.library,
+                    claimed_at,
+                    granted=False,
+                )
                 authority = member.authority
                 if authority.source == "persisted_review_case":
                     self._require_review_case_authority(member, authority)
@@ -7611,7 +8069,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         Status reads them inside `operational_snapshot`, and the anonymous
         owner word's refresh reads them alone, so both answer from one
-        definition. Each read is bounded to 64 rows. `libraries` names the
+        definition. Each read is bounded to 64 rows, and that of libraries to
+        the 128 that can be configured. `libraries` names the
         configured (connection, library) pairs; a failed book outside them
         is left out before the limit. None leaves nothing out.
         """
@@ -7709,6 +8168,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
+        # A library whose check failed. Every reason is checked again on a
+        # backoff, but some fail the same way until the owner acts (#2688).
+        for connection, library, code in self._connection.execute(
+            _FAILED_LIBRARY_CHECKS_SQL, (configured, configured)
+        ).fetchall():
+            signals.append(
+                _operational_signal(
+                    "owner_action_required"
+                    if ("owner_action_required", code) in NEEDS_OWNER
+                    else "automatic_recovery",
+                    code,
+                    "library",
+                    connection=connection,
+                    library=library,
+                )
+            )
         # A write that stopped trying, a description whose formatting can't be
         # written, or a stopped cover waits for the owner's Try again or a new
         # choice (#2245).
@@ -7812,6 +8287,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     )
                 )
             signals.extend(self._owner_stop_signals(configured))
+            # A cleanup that failed on each of its three attempts is tried
+            # again once a day by itself, so it is automatic recovery, never
+            # work that waits on the owner. A retained original's removal a
+            # held restore point keeps waiting is still owed, so it is listed
+            # too (#2211).
+            for _ in self._connection.execute(
+                "SELECT plan_id FROM field_effect_cleanups "
+                "WHERE state='pending' AND attempt>=3 "
+                "UNION ALL SELECT plan_id FROM retained_cover_removals "
+                "WHERE state='pending' AND attempt>=3 LIMIT 64"
+            ).fetchall():
+                signals.append(
+                    _operational_signal(
+                        "automatic_recovery", "cleanup_retry", "runtime"
+                    )
+                )
             # A stopped write is read only while its decision and case are
             # current; one that stopped for the owner is read above (#2245).
             rows = self._connection.execute(
@@ -7821,16 +8312,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
                 + " AND (state!='stale' OR ("
                 + _STOPPED_WRITE_CURRENT_SQL
-                # A consent stop released its decision, which a later grant
-                # plans again: the stop is history (#2245).
-                + " AND json_extract(document,'$.failure')!='consent'"
+                # Left out here so that history never fills the read's limit.
+                + " AND json_extract(document,'$.failure') NOT IN "
+                + repr(_CLOSED_FAILURES)
                 + " AND NOT ("
                 + _STOPPED_FOR_OWNER_SQL
                 + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"
             ).fetchall()
             for connection, library, work_id, destination, state, document in rows:
                 failure = FieldEffectOperation.from_json(document).failure
-                kind, cause = _effect_signal(state, failure, destination)
+                signal = _effect_signal(state, failure, destination)
+                if signal is None:
+                    continue
+                kind, cause = signal
                 library_scoped = (kind, cause) == ("backup_failure", "backup")
                 signals.append(
                     _operational_signal(

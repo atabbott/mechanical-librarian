@@ -276,10 +276,7 @@ _POLICY_ASK_ATTENTION_SQL = (
     "(result.destination='language' AND result.has_owner_decision_actions=1 AND "
     "json_extract(policy_resolution.document,'$.destinations.language_rendering')='ask') OR "
     "(result.destination='subtitle' AND "
-    "(json_extract(policy_resolution.document,'$.destinations.title_layout')='ask' OR "
-    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask') AND "
-    "json_extract(policy_resolution.document,'$.destinations.title_layout')<>'automatic' AND "
-    "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')))"
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask')))"
 )
 _SHADOW_ABSTENTION_SQL = (
     "(" + _NO_OFFER_RULE_SQL + " AND "
@@ -292,6 +289,25 @@ _AUTOMATIC_SAFETY_ROW_SQL = (
     "SELECT paused,global_suspension,category_suspensions_document "
     "FROM automatic_safety_state WHERE singleton=1"
 )
+
+
+def _description_field_automatic_sql(case: str) -> str:
+    """Whether the active policy sets Description to Automatic for the
+    library of current case `case`: the field setting Automatic's advised
+    description needs beside the advice switch (the #2354 amendment of ADR-0115). The
+    advice binding names the active generation, so this is also the policy
+    the advice was made for."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
+        "JOIN metadata_policy_state state ON state.singleton=1 "
+        "JOIN metadata_policy_resolutions resolution "
+        "ON resolution.generation=state.generation "
+        "AND resolution.library_name=lineage.library_name "
+        f"WHERE lineage.review_case_id={case} AND json_extract("
+        "resolution.document,'$.destinations.description_fill')='automatic')"
+    )
+
+
 # Automatic is held for field fact `outcome` by safety row `safety`: the
 # negation of `AutomaticSafetyState.permits` over the field's lane.
 _AUTOMATIC_SAFETY_BLOCKED_SQL = (
@@ -1114,8 +1130,10 @@ _REVIEW_FIELD_ATTENTION_SQL = (
     + _CURRENT_COVER_ATTENTION_AUTHORITY_SQL
     + _REVIEW_FIELD_ATTENTION_CLEAR_SQL
 )
+# Any ebook, AZW3 and MOBI included (#751). The name stays: the admission rule
+# ledger reads it from the source tree of each snapshot, older ones included.
 _EPUB_INAPPLICABLE_ATTENTION_SQL = (
-    " AND NOT (json_extract(mr.document,'$.file.format')='epub' "
+    " AND NOT (json_extract(mr.document,'$.file.format') IN ('epub','azw3','mobi') "
     "AND result.destination IN ('narrators','explicit'))"
 )
 # A work is in attention when any one of its fields is. `destination` is NOT
@@ -1396,7 +1414,7 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
         "COALESCE(NULLIF(e.title,''),'Preparation unavailable') AS display_title,"
         "COALESCE(e.authors,'[]') AS display_authors,"
         # Only a preparable entry's format is a media kind: an entry that is
-        # not keeps its own (a PDF, an AZW3) for Duplicates (#1342).
+        # not keeps its own (a PDF, a KFX) for Duplicates (#1342).
         "COALESCE(CASE WHEN e.classification='singular-supported' THEN e.format END,"
         "CASE WHEN e.has_audio=1 THEN 'audio' ELSE 'unknown' END) AS display_format "
         if catalogue_attached

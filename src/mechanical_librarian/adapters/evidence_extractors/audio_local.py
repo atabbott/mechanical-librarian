@@ -44,9 +44,11 @@ from mechanical_librarian.domain.audio_inspection import (
     association_text,
     normalize_duration_seconds,
 )
+from mechanical_librarian.domain.edition_words import edition_cut
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
 
@@ -792,14 +794,14 @@ def _performance_type(key: str, value: object) -> tuple[str, str] | None:
     text = _clean(value)
     if text is None:
         return None
-    lowered = text.lower()
+    lowered = without_spelling_marks(text).strip().lower()
     if key in _ABRIDGED_KEYS:
         if lowered in _TRUE_VALUES:
             return text, AudioPerformanceType.ABRIDGED.value
         if lowered in _FALSE_VALUES:
             return text, AudioPerformanceType.UNABRIDGED.value
         return None
-    normalized = lowered.replace(" ", "_").replace("-", "_")
+    normalized = edition_cut(text) or lowered.replace(" ", "_").replace("-", "_")
     if normalized in {value.value for value in AudioPerformanceType}:
         return text, normalized
     return None

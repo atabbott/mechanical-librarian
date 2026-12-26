@@ -686,12 +686,19 @@ def test_cover_resume_is_asked_before_it_releases_anything(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_automatic_description_waits_for_resume_under_either_owner_source(
-    tmp_path: Path, source: str
+    tmp_path: Path,
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P11, planning: the owner's description answer, an authored
     description or a decision, is the record's. A later reading's automatic
     advice is recorded on the successor but neither pending nor
     authoritative until Resume completes; then it is pending."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -1904,13 +1911,20 @@ def test_a_pin_in_force_follows_the_cases_field_with_no_stored_flag(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
-    tmp_path: Path, source: str
+    tmp_path: Path,
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P11, the asked parts: the owner's description answer, authored or a
     decision, given on the work's earlier case; Automatic's advice is
     recorded on the later case. The later case asks the description with
     Resume offered (S16, C2b-15), and a Resume that fails leaves the record
     holding the answer and the field asked."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )

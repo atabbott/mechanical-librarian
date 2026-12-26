@@ -2495,6 +2495,26 @@ describe('Policy route', () => {
   })
 })
 
+it('says a policy change is still running when Preview mode is refused for it', async () => {
+  const user = userEvent.setup()
+  const http: ReviewHttp = {
+    ...createHttp(),
+    policyCommand: vi.fn(async () => {
+      throw new ApiError(409, 'policy_transition_is_processing')
+    }),
+  }
+  renderRoute('/policy', http)
+
+  await user.click(await screen.findByText('Automatic is off'))
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+
+  const [status] = await screen.findAllByText(
+    'The previous policy update is still running. Try again once it finishes.',
+  )
+  expect(status).toBeVisible()
+  expect(screen.queryByText(/Nothing was changed|No answer came back/u)).toBeNull()
+})
+
 it('saves description preferences independently next to Cover guidance and keeps automatic off by default', async () => {
   const http = createHttp()
   const initial = view()
@@ -2518,10 +2538,11 @@ it('saves description preferences independently next to Cover guidance and keeps
     'aria-pressed',
     'true',
   )
-  // The switch writes whichever adviser the owner chose (ADR-0115).
+  // The switch writes whichever adviser the owner chose (ADR-0115), where
+  // Description is set to Automatic (the #2354 amendment).
   expect(
     within(region).getByText(
-      'With automatic application on, the adviser’s text is written without asking and can replace a description you have. If its descriptions are wrong or poor, turn it off before you choose another adviser.',
+      'With automatic application on and Description set to Automatic, the adviser’s text is written without asking. It can replace a description you have. If its descriptions are wrong or poor, turn it off before you choose another adviser.',
     ),
   ).toBeVisible()
   expect(within(region).queryByText(/written with your write permission/)).toBeNull()
@@ -3514,6 +3535,7 @@ it.each([
         { connection: 'home', library: 'a-very_long-library-name', prepared: null },
       ],
       lapsed_consents: [],
+      paused: false,
       waiting: {
         applying: 0,
         awaiting_permission: 0,
@@ -4248,4 +4270,137 @@ it('focuses Current covers when the address names it', async () => {
   } finally {
     window.history.replaceState({}, '', '/')
   }
+})
+
+// Status-truth check (25 Dec 2026): the Policy sidebar's safety
+// lines read against the posture and safety state they claim.
+describe('Policy safety lines say what is true', () => {
+  const automaticPosture = vi.fn(async (): Promise<PreviewPostureView> => ({
+    schema_version: 'preview-posture-v1',
+    posture: 'automatic',
+    authority: 'decision_only',
+    can_leave_preview: false,
+  }))
+  const openSummary = async () => {
+    await screen.findByRole('heading', { name: 'Library policy' })
+    const summary = screen
+      .getByText(/^(?:Preview mode is on|Automatic is on|Automatic is off)$/u)
+      .closest('summary')
+    if (!summary) throw new Error('Safety summary missing')
+    await userEvent.setup().click(summary)
+    return summary
+  }
+
+  // In Automatic, each Preview outcome is the input of the automatic
+  // decisions recorded with it in the same transaction
+  // (metadata_reports.persist_shadow_outcome), so a result listed then may
+  // have been decided and written.
+  it('does not say recent Preview results were not decided while Automatic decides from them', async () => {
+    renderRoute('/policy', {
+      ...createHttp(),
+      getPreviewPosture: automaticPosture,
+      getPreviewSample: vi.fn(async () => ({
+        schema_version: 'preview-outcome-sample-v2',
+        authority: 'none',
+        items: [{} as never],
+        next_cursor: null,
+        none_decided: false,
+      })),
+    } as ReviewHttp)
+    await openSummary()
+    expect(await screen.findByText(/recent Preview result/u)).toBeInTheDocument()
+    expect(screen.queryByText(/None was decided or written\./u)).toBeNull()
+  })
+
+  // Back in Preview after Automatic, the listed results may include ones
+  // Automatic decided before the switch; the server says so (#2612).
+  const previewPosture = vi.fn(async (): Promise<PreviewPostureView> => ({
+    schema_version: 'preview-posture-v1',
+    posture: 'preview',
+    authority: 'none',
+    can_leave_preview: false,
+  }))
+  const previewSample = (noneDecided: boolean) =>
+    vi.fn(async () => ({
+      schema_version: 'preview-outcome-sample-v2',
+      authority: 'none',
+      items: [{} as never, {} as never],
+      next_cursor: null,
+      none_decided: noneDecided,
+    }))
+
+  it('does not say none was decided in Preview when Automatic decided a listed result', async () => {
+    renderRoute('/policy', {
+      ...createHttp(),
+      getPreviewPosture: previewPosture,
+      getPreviewSample: previewSample(false),
+    } as ReviewHttp)
+    await openSummary()
+    expect(await screen.findByText('2 recent Preview results.')).toBeInTheDocument()
+    expect(screen.queryByText(/None was decided or written\./u)).toBeNull()
+  })
+
+  it('says none was decided in Preview when Automatic decided no listed result', async () => {
+    renderRoute('/policy', {
+      ...createHttp(),
+      getPreviewPosture: previewPosture,
+      getPreviewSample: previewSample(true),
+    } as ReviewHttp)
+    await openSummary()
+    expect(
+      await screen.findByText('2 recent Preview results. None was decided or written.'),
+    ).toBeInTheDocument()
+  })
+
+  // While paused or held, recording leaves the work for you
+  // (decisions._record_automatic_outcomes): Automatic records nothing (#2614).
+  it.each([
+    [
+      'paused',
+      { paused: true, global_suspension: null, category_suspensions: {} },
+      'Automatic is paused',
+      'Automatic records no choices while it is paused. The fields it would decide need your choice.',
+    ],
+    [
+      'paused and held',
+      {
+        paused: true,
+        global_suspension: 'automatic_authority_failed',
+        category_suspensions: {},
+      },
+      'Automatic is paused',
+      'Automatic records no choices while it is paused. The fields it would decide need your choice.',
+    ],
+    [
+      'held',
+      {
+        paused: false,
+        global_suspension: 'automatic_authority_failed',
+        category_suspensions: {},
+      },
+      'Automatic is held',
+      'Automatic records no choices while it is held. The fields it would decide need your choice.',
+    ],
+    [
+      'neither paused nor held',
+      { paused: false, global_suspension: null, category_suspensions: {} },
+      'Automatic is on',
+      'Automatic records choices. Writing them needs your write permission.',
+    ],
+  ] as const)(
+    'says what Automatic records while %s (#2614)',
+    async (_state, safety, title, line) => {
+      renderRoute('/policy', {
+        ...createHttp(),
+        getPreviewPosture: automaticPosture,
+        getAutomaticSafety: vi.fn(async () => safety),
+      })
+      await screen.findByRole('heading', { name: 'Library policy' })
+      const summary = (await screen.findByText(title, { selector: 'strong' })).closest('summary')
+      if (!summary) throw new Error('Safety summary missing')
+      await userEvent.setup().click(summary)
+      expect(summary).toHaveTextContent(new RegExp(`^${title}$`, 'u'))
+      expect(await screen.findByText(line)).toBeVisible()
+    },
+  )
 })

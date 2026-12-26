@@ -1,0 +1,192 @@
+"""Library's File health view, in the exact built shell (#1343).
+
+The view switch reaches File health and focus lands on the heading. The view
+sits in Works' frame: each kind of finding with its works beside the works,
+each stating what was found and, where the work was not prepared, what to do.
+Choosing a kind keeps only its works and is kept in the address; a page move
+puts focus on the works' heading. On a phone the works follow the kinds, and a
+choice moves to them. At 320 pixels with 200% text the page never scrolls
+sideways and no text is cut off, in either theme.
+
+The served shell and cohort are `serve_cohort`'s, under the production CSP;
+the reads are the cohort's, answered by the real read model
+(`fidelity_cohort._file_health`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import ExitStack
+from typing import Any, cast
+
+import pytest
+from playwright.sync_api import Browser, BrowserContext, Page, expect, sync_playwright
+
+from tests.browser.cohort_page import serve_cohort
+from tests.browser.fidelity_cohort import HOSTILE_TEXT
+from tests.browser.text_size import set_root_text
+
+_ORIGIN = "https://react-platform.invalid"
+_VIEW_URL = f"{_ORIGIN}/library?lens=all&view=file_health"
+_NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
+# The view's visible text boxes that are cut off: wider than their own box, or
+# past the window's right edge.
+_CUT_OFF = """() => Array.from(
+  document.querySelectorAll(
+    '.library-view-switch button, .library-works-heading > *,'
+      + ' .file-health-kinds button > span, .file-health-works > h2,'
+      + ' .file-health-works > ol :is(h3, li, p, span, strong, small),'
+      + ' .library-pager > *',
+  ),
+).filter((node) => {
+  const box = node.getBoundingClientRect()
+  return box.width > 0
+    && (node.scrollWidth > node.clientWidth + 1 || box.right > window.innerWidth + 0.5)
+    && getComputedStyle(node).display !== 'inline'
+}).map((node) => node.textContent.slice(0, 40))"""
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        launched = playwright.chromium.launch(headless=True)
+        stack.callback(launched.close)
+        yield launched
+
+
+def _context(browser: Browser, width: int, scheme: str = "light") -> BrowserContext:
+    return browser.new_context(
+        viewport={"width": width, "height": 900},
+        locale="en-US",
+        timezone_id="UTC",
+        color_scheme=cast("Any", scheme),
+    )
+
+
+def _open(context: BrowserContext, url: str = _VIEW_URL) -> Page:
+    page = context.new_page()
+    serve_cohort(page)
+    page.goto(url)
+    return page
+
+
+def _kinds(page: Page) -> Any:
+    return page.get_by_role("list", name="Findings").get_by_role("button")
+
+
+def _works(page: Page, name: str = "All") -> Any:
+    return page.get_by_role("region", name=name, exact=True)
+
+
+def test_the_wide_view_lists_each_kind_filters_by_one_and_pages(
+    browser: Browser,
+) -> None:
+    context = _context(browser, 1440)
+    try:
+        page = _open(context, f"{_ORIGIN}/library?lens=all")
+        expect(page.locator(".library-works")).to_be_visible()
+        page.get_by_role("group", name="Library views").get_by_role(
+            "button", name="File health"
+        ).click()
+        expect(page).to_have_url(_VIEW_URL)
+        expect(page.get_by_role("heading", name="Library", level=1)).to_be_focused()
+        expect(_kinds(page)).to_have_text(
+            [
+                "All 57 works",
+                "Shorter than the edition 1 work",
+                "Shorter than every edition 1 work",
+                "Longer than every edition 1 work",
+                "A track is missing from the sequence 49 works",
+                "Unsupported media 1 work",
+                "Audiobook too large to read 1 work",
+                "Format not read 2 works",
+                "File paths disagree 1 work",
+                "No single ebook file 1 work",
+                "Title unreadable 1 work",
+            ]
+        )
+        # The hostile title is text, and the page ran none of it.
+        expect(_works(page).get_by_role("link", name=HOSTILE_TEXT)).to_be_visible()
+        assert page.evaluate("() => window.__metadataExecuted") is None
+
+        _works(page).get_by_role("button", name="Next").click()
+        expect(_works(page).get_by_text("Page 2")).to_be_visible()
+        heading = page.get_by_role("heading", name="All", level=2)
+        expect(heading).to_be_focused()
+        expect(heading).to_be_in_viewport()
+
+        _kinds(page).nth(6).click()
+        wide = _works(page, "Audiobook too large to read")
+        expect(wide.get_by_role("heading", level=3)).to_have_text(
+            ["The Collected Lectures"]
+        )
+        expect(
+            wide.get_by_text("This audiobook has more than 512 audio files.")
+        ).to_be_visible()
+        assert page.url == f"{_VIEW_URL}&kind=multi_file_budget_exceeded"
+        page.reload()
+        expect(_kinds(page).nth(6)).to_have_attribute("aria-pressed", "true")
+        page.go_back()
+        expect(_works(page).get_by_text("Page 2")).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_every_control_answers_the_keyboard(browser: Browser) -> None:
+    context = _context(browser, 1440)
+    try:
+        page = _open(context)
+        expect(_kinds(page).first).to_be_visible()
+        page.get_by_role("group", name="Library views").get_by_role(
+            "button", name="File health"
+        ).focus()
+        for kind in range(2):
+            page.keyboard.press("Tab")
+            expect(_kinds(page).nth(kind)).to_be_focused()
+        page.keyboard.press("Enter")
+        works = _works(page, "Shorter than the edition")
+        expect(works).to_be_visible()
+        # The choice stays under the keyboard, and the works follow the kinds.
+        expect(_kinds(page).nth(1)).to_be_focused()
+        _kinds(page).last.focus()
+        page.keyboard.press("Tab")
+        expect(works.get_by_role("link", name="Harbour Lights")).to_be_focused()
+    finally:
+        context.close()
+
+
+def test_a_phone_moves_to_the_works_of_the_kind_chosen(browser: Browser) -> None:
+    context = _context(browser, 390)
+    try:
+        page = _open(context)
+        expect(_kinds(page).first).to_be_visible()
+        _kinds(page).last.click()
+        heading = page.get_by_role("heading", name="Title unreadable", level=2)
+        expect(heading).to_be_focused()
+        chosen = (
+            "nodes => nodes.map(node => getComputedStyle(node).boxShadow !== 'none')"
+        )
+        assert page.locator(".file-health-kinds li").evaluate_all(chosen) == [
+            *[False] * 10,
+            True,
+        ]
+        expect(heading).to_be_in_viewport()
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_320_pixels_with_200_percent_text_reads_whole(
+    browser: Browser, scheme: str
+) -> None:
+    context = _context(browser, 320, scheme)
+    try:
+        page = _open(context)
+        expect(_kinds(page).first).to_be_visible()
+        set_root_text(page, "200%")
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
+    finally:
+        context.close()

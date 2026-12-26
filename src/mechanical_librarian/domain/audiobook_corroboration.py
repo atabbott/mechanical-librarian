@@ -32,6 +32,7 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     narrator_cast_disjoint,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.metadata_report import (
     ALTERNATIVE_ADMISSION_BASES,
     AUDIO_DISCOVERY_TITLE_BASES,
@@ -105,6 +106,12 @@ RUNTIME_BAND_TIGHT_SECONDS: Final = 90
 # the same recording with a different intro, outro, or end-credit block.
 # Beyond it, two recordings of one work are the ordinary explanation.
 RUNTIME_BAND_LOOSE_SECONDS: Final = 600
+# How far a recording must run from an edition before File health counts that
+# edition as far from it: both ten minutes and a tenth of the edition's own
+# running time, so minutes alone never mark a long recording (#1343). It names
+# a media-health finding and admits nothing, so it is not the loose band above.
+RUNTIME_FAR_SECONDS: Final = 600
+RUNTIME_FAR_DIVISOR: Final = 10
 # The one source a recording link is made from, so the running time the owner
 # saw is this source's own (#2220).
 RECORDING_LINK_SOURCE: Final = "audible_catalog"
@@ -877,14 +884,19 @@ def _claim_runtime_seconds(claim: LocalClaim) -> int | None:
 
 
 def candidate_runtime_seconds(candidate: ProviderCandidate) -> int | None:
-    """Read the one running time a candidate states, or nothing at all.
+    """Read the one running time a candidate states, or nothing at all."""
+    return provider_claim_runtime_seconds(candidate.claims)
+
+
+def provider_claim_runtime_seconds(claims: tuple[ProviderClaim, ...]) -> int | None:
+    """Read the one running time a candidate's claims state, or nothing at all.
 
     Two `DURATION` claims on one candidate is two answers to a question that
     has one, so a candidate that states more than one states none here.
     """
     values = {
         seconds
-        for claim in candidate.claims
+        for claim in claims
         if _valid_provider_duration_claim(claim)
         and (seconds := _provider_claim_runtime_seconds(claim)) is not None
     }
@@ -1027,6 +1039,8 @@ __all__ = [
     "RECORDING_LINK_SOURCE",
     "RUNTIME_BAND_LOOSE_SECONDS",
     "RUNTIME_BAND_TIGHT_SECONDS",
+    "RUNTIME_FAR_DIVISOR",
+    "RUNTIME_FAR_SECONDS",
     "STRONG_CHAPTER_AGREEMENT_MINIMUM",
     "candidate_runtime_seconds",
     "chapter_vector_agreement",
@@ -1040,6 +1054,8 @@ __all__ = [
     "close_recording_runtime",
     "needs_owner_band",
     "owner_band_recordings",
+    "provider_claim_edition_asins",
+    "provider_claim_runtime_seconds",
     "recording_identity_decides",
     "recording_runtime_refused",
     "loose_band_near_miss",
@@ -1573,7 +1589,11 @@ _SEQUENCE_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
 def _series_key(value: str) -> str:
-    folded = re.sub(r"[^\w\s]|_", " ", unicodedata.normalize("NFC", value).casefold())
+    folded = re.sub(
+        r"[^\w\s]|_",
+        " ",
+        unicodedata.normalize("NFC", without_spelling_marks(value)).casefold(),
+    )
     return " ".join(token for token in folded.split() if token not in _SERIES_NOISE)
 
 
@@ -1938,17 +1958,18 @@ def carried_asin_claim(local_claims: tuple[LocalClaim, ...]) -> LocalClaim | Non
 
 
 def _edition_asins(candidate: ProviderCandidate) -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            {
-                value
-                for claim in candidate.claims
-                if claim.kind is ClaimKind.ASIN
-                and claim.scope is ClaimScope.EDITION
-                and claim.state is FieldState.VALID
-                and (value := canonical_asin(claim.value)) is not None
-            }
-        )
+    return tuple(sorted(provider_claim_edition_asins(candidate.claims)))
+
+
+def provider_claim_edition_asins(claims: tuple[ProviderClaim, ...]) -> frozenset[str]:
+    """Every valid ASIN a candidate's claims state for its edition."""
+    return frozenset(
+        value
+        for claim in claims
+        if claim.kind is ClaimKind.ASIN
+        and claim.scope is ClaimScope.EDITION
+        and claim.state is FieldState.VALID
+        and (value := canonical_asin(claim.value)) is not None
     )
 
 

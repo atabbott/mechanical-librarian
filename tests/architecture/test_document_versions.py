@@ -38,11 +38,11 @@ ROOT = Path(__file__).parents[2]
 
 # (owning module, constant, current literal)
 PINS: tuple[tuple[str, str, str], ...] = (
-    ("mechanical_librarian.domain.proposal_set", "PROPOSAL_SCHEMA", "proposal-set-v8"),
+    ("mechanical_librarian.domain.proposal_set", "PROPOSAL_SCHEMA", "proposal-set-v9"),
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v55",
+        "fixed-conservative-v62",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -74,7 +74,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_consideration",
         "SCHEMA_VERSION",
-        "cover-consideration-v11",
+        "cover-consideration-v12",
     ),
     (
         "mechanical_librarian.domain.cover_taste",
@@ -184,7 +184,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_LIBRARY_SCHEMA",
-        "review-library-v13",
+        "review-library-v14",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -290,17 +290,17 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v90",
+        "metadata-report-v95",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
         "COMPARISON_VERSION",
-        "closed-title-creator-publication-work-identity-v6",
+        "closed-title-creator-publication-work-identity-v8",
     ),
     (
         "mechanical_librarian.domain.epub_opening",
         "EPUB_OPENING_EXTRACTOR_VERSION",
-        "epub-opening-v9",
+        "epub-opening-v10",
     ),
     (
         "mechanical_librarian.domain.epub_opening",
@@ -310,7 +310,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v30",
+        "deterministic-shadow-decision-policy-v37",
     ),
     (
         "mechanical_librarian.application.cover_observation",
@@ -333,6 +333,11 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "epub-inspection-v3",
     ),
     (
+        "mechanical_librarian.domain.kindle_inspection",
+        "KINDLE_INSPECTION_SCHEMA",
+        "kindle-inspection-v1",
+    ),
+    (
         "mechanical_librarian.domain.cover_qualification",
         "COVER_ELECTION_QUALIFICATION_SCHEMA",
         "cover-election-qualification-v2",
@@ -340,12 +345,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.adapters.persistence.catalogue",
         "CATALOGUE_SCHEMA",
-        "catalogue-v5",
+        "catalogue-v7",
     ),
     (
         "mechanical_librarian.application.operations",
         "OPERATIONAL_STATUS_SCHEMA",
-        "operational-status-v5",
+        "operational-status-v6",
     ),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v11"),
     (

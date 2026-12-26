@@ -101,6 +101,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_KEPT_VALUE_SQL,
     _REPORT_TITLE_VALUE_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
+    _description_field_automatic_sql,
 )
 from mechanical_librarian.application.cover_consideration import (
     cover_consideration_currentness_document,
@@ -113,6 +114,10 @@ from mechanical_librarian.application.metadata_report import (
     LedgerMigrationRequired,
     LedgerRebuildRequired,
     MetadataReportError,
+)
+from mechanical_librarian.domain.audio_health import (
+    AudioHealthKind,
+    document_audio_health,
 )
 from mechanical_librarian.domain.automatic_decision import (
     AUTOMATIC_POSTURE,
@@ -237,6 +242,17 @@ _REPORT_NAME_FORMS_SQL = (
     "form TEXT NOT NULL, form_key TEXT NOT NULL, "
     "form_digest TEXT NOT NULL CHECK(length(form_digest)=64 AND form_digest NOT GLOB '*[^0-9a-f]*'), "
     "PRIMARY KEY(report_id,destination,form)) WITHOUT ROWID"
+)
+# #1343: each kind of media-health observation an audiobook's report supports,
+# one row per kind, derived at insert by `document_audio_health`, so File
+# health counts and filters in SQL. Reports never state `media_unreadable`; the
+# CHECK holds the domain's whole vocabulary.
+_REPORT_MEDIA_HEALTH_SQL = (
+    "CREATE TABLE metadata_report_media_health ("
+    "report_id TEXT NOT NULL REFERENCES metadata_reports(report_id), "
+    "kind TEXT NOT NULL CHECK(kind IN ("
+    + ",".join(f"'{kind.value}'" for kind in AudioHealthKind)
+    + ")), PRIMARY KEY(report_id,kind)) WITHOUT ROWID"
 )
 
 
@@ -391,6 +407,22 @@ def _report_name_form_values_sql(source: str, document: str) -> str:
     )
 
 
+def _report_media_health_values_sql(source: str, document: str) -> str:
+    """A report's media-health kinds, from the three parts of its document the
+    derivation reads (#1343)."""
+    return (
+        "health.value FROM "
+        + source
+        + "json_each(ml_media_health(json_extract("
+        + document
+        + ",'$.audio'),json_extract("
+        + document
+        + ",'$.local.claims'),json_extract("
+        + document
+        + ",'$.providers'))) health"
+    )
+
+
 _REPORT_BROWSE_FACTS_INSERT_SQL = (
     "CREATE TRIGGER metadata_reports_project_browse_facts AFTER INSERT ON metadata_reports "
     "BEGIN INSERT INTO metadata_report_browse_facts("
@@ -406,12 +438,15 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
     + "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
     "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
     + _report_name_form_values_sql("", "NEW.document")
+    + "; INSERT INTO metadata_report_media_health(report_id,kind) "
+    "SELECT NEW.report_id,"
+    + _report_media_health_values_sql("", "NEW.document")
     + "; END"
 )
 
 
-# The fold collapses each run of whitespace to one space and trims the ends,
-# as a typed search is (#2238), then applies `search_fold`; both read the
+# The fold applies `search_fold`, then collapses each run of whitespace to one
+# space and trims the ends, as a typed search does (#2238); both read the
 # interpreter's Unicode database, so the facts are bound to the version they
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
@@ -428,7 +463,8 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return search_fold(" ".join(value.split()))
+    # Folding can drop a letter between two spaces, so spaces are joined last.
+    return " ".join(search_fold(value).split())
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -441,6 +477,25 @@ def _review_value_flags(target: object, providers: object) -> str:
             list(flag)
             for flag in value_flags(fields, report_source_titles(json.loads(providers)))
         ]
+    )
+
+
+def _review_media_health(audio: object, claims: object, providers: object) -> str:
+    """A report's distinct media-health kinds as a sorted JSON list, empty for
+    a report with no audio."""
+    if (
+        (audio is not None and type(audio) is not str)
+        or type(claims) is not str
+        or type(providers) is not str
+    ):
+        raise ValueError("review media health input is invalid")
+    return json.dumps(
+        sorted(
+            {
+                value.kind.value
+                for value in document_audio_health(audio, claims, providers)
+            }
+        )
     )
 
 
@@ -505,15 +560,18 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
 
     Every connection that inserts a report fires the browse-fact trigger, and
     every connection that validates facts recomputes them, through the fold
-    and the value flags (#1334) and the name form key and token (#1522). Every
-    connection that writes an input of the attention facts reads a pin's
-    fingerprint (ADR-0108), and every one that derives a case's field facts
-    reads its offer rule (#2252). One that lacks them fails with `no such
-    function` and writes or accepts nothing.
+    and the value flags (#1334), the name form key and token (#1522) and the
+    media-health kinds (#1343). Every connection that writes an input of the
+    attention facts reads a pin's fingerprint (ADR-0108), and every one that
+    derives a case's field facts reads its offer rule (#2252). One that lacks
+    them fails with `no such function` and writes or accepts nothing.
     """
     connection.create_function("ml_casefold", 1, _review_casefold, deterministic=True)
     connection.create_function(
         "ml_value_flags", 2, _review_value_flags, deterministic=True
+    )
+    connection.create_function(
+        "ml_media_health", 3, _review_media_health, deterministic=True
     )
     connection.create_function(
         "ml_name_form_key", 1, _name_form_key, deterministic=True
@@ -1097,8 +1155,8 @@ _REVIEW_WORK_SQL = (
     "state TEXT NOT NULL CHECK(state IN ('queued','delayed','running','complete','failed','stale')), attempt INTEGER NOT NULL DEFAULT 0 CHECK(attempt BETWEEN 0 AND 3), recovery_attempt INTEGER NOT NULL DEFAULT 0 CHECK(recovery_attempt BETWEEN 0 AND 3), retry_not_before INTEGER NOT NULL DEFAULT 0 CHECK(retry_not_before>=0), "
     "report_id TEXT REFERENCES metadata_reports(report_id), recovery_source_report_id TEXT REFERENCES metadata_reports(report_id), proposal_set_id TEXT REFERENCES proposal_sets(proposal_set_id), review_case_id TEXT REFERENCES review_cases(review_case_id), "
     "outcome TEXT CHECK(outcome IS NULL OR outcome IN ('case','no_case','evidence_only')), "
-    "failure_code TEXT CHECK(failure_code IS NULL OR failure_code IN ('provider','configuration','authentication','stale','transient','projection','failed','currentness','persistence','unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','missing_required_input','malformed_retained_data','internal_failure','item_no_media','item_unreadable','item_oversized','unknown')), "
-    "failure_root TEXT CHECK(failure_root IS NULL OR (typeof(failure_root)='text' AND length(CAST(failure_root AS BLOB)) BETWEEN 1 AND 64 AND ((failure_code='authentication' AND failure_root NOT GLOB '*[^a-z0-9_-]*' AND substr(failure_root,1,1) GLOB '[a-z]') OR (failure_code IN ('unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded') AND (failure_root GLOB 'track_[1-9]' OR failure_root GLOB 'track_[1-9][0-9]' OR failure_root GLOB 'track_[1-9][0-9][0-9]'))))), "
+    "failure_code TEXT CHECK(failure_code IS NULL OR failure_code IN ('provider','configuration','authentication','stale','transient','projection','failed','currentness','persistence','unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded','missing_required_input','malformed_retained_data','internal_failure','item_no_media','item_unreadable','item_oversized','unknown')), "
+    "failure_root TEXT CHECK(failure_root IS NULL OR (typeof(failure_root)='text' AND length(CAST(failure_root AS BLOB)) BETWEEN 1 AND 64 AND ((failure_code='authentication' AND failure_root NOT GLOB '*[^a-z0-9_-]*' AND substr(failure_root,1,1) GLOB '[a-z]') OR (failure_code IN ('unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded') AND (failure_root GLOB 'track_[1-9]' OR failure_root GLOB 'track_[1-9][0-9]' OR failure_root GLOB 'track_[1-9][0-9][0-9]')) OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count') OR (failure_code='unsupported_media' AND failure_root='encrypted')))), "
     "presentation_recovery_cycle_id TEXT CHECK(presentation_recovery_cycle_id IS NULL OR (presentation_recovery_cycle_id GLOB 'preparation_cycle_[0-9a-f]*' AND length(presentation_recovery_cycle_id)=82)), "
     "presentation_recovery_stage TEXT CHECK(presentation_recovery_stage IS NULL OR presentation_recovery_stage IN ('extraction','provider','proposal','admission','projection')), "
     "presentation_recovery_outcome TEXT CHECK(presentation_recovery_outcome IS NULL OR presentation_recovery_outcome IN ('ready','failed')), "
@@ -1605,6 +1663,18 @@ _FIELD_EFFECT_CONSENTS_SQL = (
     "current INTEGER NOT NULL CHECK(current IN (0,1)), updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
     "document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 4096))"
 )
+# The Audiobookshelf library each library's write permission was given for
+# (ADR-0039, #2418): set when the owner grants it, or at the first start
+# (or write) after an upgrade from a build that kept none. Permission reads as lapsed
+# while Settings names another library id. Ledger.
+FIELD_EFFECT_CONSENT_LIBRARIES_SQL = (
+    "CREATE TABLE field_effect_consent_libraries ("
+    "connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), "
+    "library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), "
+    "library_id TEXT CHECK(library_id IS NULL OR (typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128)), "
+    "bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), "
+    "PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
+)
 _FIELD_EFFECTS_SQL = (
     "CREATE TABLE field_effects ("
     "plan_id TEXT PRIMARY KEY NOT NULL CHECK(plan_id GLOB 'effect_plan_[0-9a-f]*' AND length(plan_id)=76), "
@@ -1657,8 +1727,9 @@ def _resume_offer_sql(case: str, destination: str) -> str:
     (C0 `resume_offer`, S11 as D4 amends it): the record holds an unpinned
     answer for the field of the case's book, Automatic is on, and the field
     is Automatic: the case's policy sets it to Automatic, or, for the
-    description, the owner's Automatic description advice setting is on,
-    which is what admits Automatic's description (C2b-13). A pause, a
+    description, the owner's Automatic description advice setting is on and
+    the active policy sets Description to Automatic, which is what admits
+    Automatic's description (C2b-13; the #2354 amendment of ADR-0115). A pause, a
     suspension or a stale qualification does not hide it: the request waits
     for a scan that succeeds, and every write still checks them. A cover
     offers Resume by its own `cover_automatic_held` mark instead (ADR-0108).
@@ -1671,6 +1742,8 @@ def _resume_offer_sql(case: str, destination: str) -> str:
         + _AUTOMATIC_POSTURE_SQL
         + f" AND CASE WHEN {destination}='description' THEN "
         + _DESCRIPTION_AUTOMATIC_APPLICATION_SQL
+        + " AND "
+        + _description_field_automatic_sql(case)
         + " ELSE EXISTS (SELECT 1 FROM shadow_outcome_field_facts offered "
         f"WHERE offered.review_case_id={case} AND offered.destination={destination} "
         "AND offered.automatic_destination=1) END)"
@@ -1692,11 +1765,10 @@ def _same_policy_retirement_sql(connection: str, library: str, item: str) -> str
     """Whether the active generation reactivated the unchanged policy over a work.
 
     Reactivating the unchanged policy, as leaving Automatic does, retires each
-    current case only for the same case to return (#1568). An activation adds
-    a cohort item only for work that had a current case, so this holds for a
-    work retired by the active generation, and not for one still retired by an
-    earlier change of policy. The arguments are SQL expressions naming the
-    work.
+    current case only for the same case to return (#1568). It adds a cohort item
+    only for work that had a current case, so this holds for a work retired by
+    the active generation, and not for one still retired by an earlier change of
+    policy. The arguments are SQL expressions naming the work.
     """
     return (
         "EXISTS (SELECT 1 FROM metadata_policy_state policy_state "
@@ -2173,6 +2245,10 @@ _OWNER_SETTINGS_SQL = "CREATE TABLE owner_settings (singleton INTEGER PRIMARY KE
 _OWNER_SETTING_SECRETS_SQL = "CREATE TABLE owner_setting_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(length(field_id) BETWEEN 1 AND 128),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
 _REVIEWER_ACCESS_SQL = f"CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='{REVIEWER_ACCESS_SCHEMA}'))"
 _REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+# A reviewer service paused for every task after it refused for credit or a
+# spending limit (#2279). Derived: it binds the access revision it was refused
+# at, so any reviewer save ends it, and a regeneration loses only a pause.
+_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000))"
 _BUILTIN_POLICY = MetadataPolicyProfile.builtin()
 _SETUP_POLICY_DRAFT_ROW = (_BUILTIN_POLICY.policy_id, _BUILTIN_POLICY.canonical_json)
 _SETUP_POLICY_STATE_ROW = (1, _BUILTIN_POLICY.policy_id, 1, 0, "automatic")
@@ -2217,7 +2293,7 @@ _DESCRIPTION_ADVICE_TABLES = {
     # The case's chosen advice, from either half; a trigger below requires
     # the decision in exactly one.
     "current_description_decisions": "CREATE TABLE current_description_decisions (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), decision_id TEXT NOT NULL)",
-    "description_preparation_pending": "CREATE TABLE description_preparation_pending (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), retry INTEGER NOT NULL CHECK(retry IN (0,1)), requested_at INTEGER NOT NULL CHECK(requested_at>=0))",
+    "description_preparation_pending": "CREATE TABLE description_preparation_pending (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), retry INTEGER NOT NULL CHECK(retry IN (0,1,2)), requested_at INTEGER NOT NULL CHECK(requested_at>=0))",
 }
 # A case's description advice reads its attempt's candidates; without this
 # each read scanned every candidate in the library (#2116).
@@ -2245,10 +2321,13 @@ _DESCRIPTION_ADVICE_TRIGGERS = {
     },
 }
 # #1372: the taste profile's builds, its append-only versions and the durable
-# per-task, per-UTC-day request count every reviewer ceiling reads.
+# per-task, per-UTC-day request count every reviewer ceiling reads. A cover
+# comparison's or description rewrite's day records when a question was first
+# refused at its limit and when the descriptions refused then were asked
+# again (#2773).
 _COVER_TASTE_FAILURES = "'unavailable','invalid_output','ceiling','unknown_charge','interrupted','unconfigured'"
 _COVER_TASTE_TABLES = {
-    "reviewer_task_requests": "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), PRIMARY KEY(task,day))",
+    "reviewer_task_requests": "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge','cover_observation','description_rewrite')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), reached_at INTEGER CHECK(reached_at IS NULL OR (typeof(reached_at)='integer' AND reached_at>=0 AND task IN ('cover_observation','description_rewrite'))), resumed_at INTEGER CHECK(resumed_at IS NULL OR (typeof(resumed_at)='integer' AND reached_at IS NOT NULL AND resumed_at>=reached_at)), PRIMARY KEY(task,day))",
     "cover_taste_builds": "CREATE TABLE cover_taste_builds (build_id TEXT PRIMARY KEY NOT NULL CHECK(typeof(build_id)='text' AND build_id GLOB 'taste_build_[0-9a-f]*' AND length(build_id)=44), trigger TEXT NOT NULL CHECK(trigger IN ('cadence','retry')), retry_of TEXT UNIQUE REFERENCES cover_taste_builds(build_id), state TEXT NOT NULL CHECK(state IN ('requested','running','succeeded','failed')), "
     f"failure TEXT CHECK(failure IN ({_COVER_TASTE_FAILURES})), "
     "model TEXT CHECK(model IS NULL OR length(model) BETWEEN 1 AND 256), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), selection_watermark INTEGER NOT NULL CHECK(typeof(selection_watermark)='integer' AND selection_watermark>=0), requested_at INTEGER NOT NULL CHECK(typeof(requested_at)='integer' AND requested_at>=0), updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=requested_at), CHECK((state='failed')=(failure IS NOT NULL)), CHECK(trigger='retry' OR retry_of IS NULL))",
@@ -2586,6 +2665,63 @@ _ATTENTION_FACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+# Activity's change numbers (ADR-0117, #2108): each row of a table the
+# Activity facts store would otherwise read whole is stamped, on every insert
+# and update, with the next number of this derived table, which is never
+# deleted from, so a refresh reads only the rows stamped since its last read.
+# Deletes and replacements fire no stamp; the store's count check finds them.
+# A WITHOUT ROWID table is stamped by its primary key, and only on insert: its
+# updates and deletes are refused.
+CHANGE_NUMBERS_SQL = (
+    "CREATE TABLE change_numbers (change_number INTEGER PRIMARY KEY NOT NULL, "
+    "source TEXT NOT NULL, row NOT NULL, UNIQUE(source,row))"
+)
+CHANGE_NUMBERS_NO_DELETE_SQL = (
+    "CREATE TRIGGER change_numbers_no_delete BEFORE DELETE ON change_numbers "
+    "BEGIN SELECT RAISE(ABORT, 'change numbers are kept'); END"
+)
+CHANGE_NUMBERED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "field_effect_no_changes": ("decision_id", ("insert",)),
+    "field_effects": ("rowid", ("insert", "update")),
+    "description_advice_attempts": ("rowid", ("insert", "update")),
+    "metadata_policy_transitions": ("rowid", ("insert", "update")),
+    "metadata_policy_resolutions": ("rowid", ("insert", "update")),
+    "current_cover_considerations": ("rowid", ("insert", "update")),
+}
+
+
+def _change_number_trigger_sql(table: str, operation: str, row: str) -> str:
+    return (
+        f"CREATE TRIGGER {table}_change_number_{operation} AFTER "
+        f"{operation.upper()} ON {table} BEGIN INSERT INTO change_numbers"
+        "(change_number,source,row) VALUES((SELECT coalesce(max(change_number),0)+1 "
+        f"FROM change_numbers),'{table}',NEW.{row}) ON CONFLICT(source,row) "
+        "DO UPDATE SET change_number=excluded.change_number; END"
+    )
+
+
+# Table -> trigger name -> statement.
+CHANGE_NUMBER_TRIGGERS: dict[str, dict[str, str]] = {
+    table: {
+        f"{table}_change_number_{operation}": _change_number_trigger_sql(
+            table, operation, row
+        )
+        for operation in operations
+    }
+    for table, (row, operations) in CHANGE_NUMBERED.items()
+}
+_CHANGE_NUMBER_OBJECTS: tuple[tuple[str, str, str | None], ...] = (
+    ("table", "change_numbers", CHANGE_NUMBERS_SQL),
+    ("index", "sqlite_autoindex_change_numbers_1", None),
+    ("trigger", "change_numbers_no_delete", CHANGE_NUMBERS_NO_DELETE_SQL),
+    *(
+        ("trigger", name, sql)
+        for triggers in CHANGE_NUMBER_TRIGGERS.values()
+        for name, sql in triggers.items()
+    ),
+)
+
+
 def _create_attention_facts(connection: sqlite3.Connection) -> None:
     """Create #1232's objects and derive every fact from the current rows.
 
@@ -2608,8 +2744,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 8
-DERIVED_VERSION = 39
+LEDGER_FORMAT_VERSION = 11
+DERIVED_VERSION = 64
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2764,6 +2900,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REPORT_BROWSE_AUTHORS_SQL)
     connection.execute(_REPORT_VALUE_FLAGS_SQL)
     connection.execute(_REPORT_NAME_FORMS_SQL)
+    connection.execute(_REPORT_MEDIA_HEALTH_SQL)
     connection.execute(_REPORT_BROWSE_FACTS_INSERT_SQL)
     connection.execute(_CURRENT_SQL)
     connection.execute(_CURRENT_LINEAGE_SQL)
@@ -2877,6 +3014,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(FIELD_EFFECT_HOLD_STEPS_SQL)
     connection.execute(_FIELD_EFFECT_AUTHORITIES_SQL)
     connection.execute(_FIELD_EFFECT_CONSENTS_SQL)
+    connection.execute(FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
     connection.execute(_FIELD_EFFECTS_SQL)
     connection.execute(_FIELD_EFFECTS_DECISION_INDEX_SQL)
     connection.execute(_FIELD_EFFECTS_COMPANION_DECISION_INDEX_SQL)
@@ -2899,6 +3037,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_SETTING_SECRETS_SQL)
     connection.execute(_REVIEWER_ACCESS_SQL)
     connection.execute(_REVIEWER_ACCESS_SECRETS_SQL)
+    connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -2969,6 +3108,10 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_LINKS_IMPORT_INDEX_SQL)
     connection.execute(_CURRENT_OWNER_LINKS_SQL)
     connection.execute(REVIEWER_REQUESTS_SQL)
+    # After every seed row, so a fresh schema stamps none (#2108).
+    for _kind, _name, created in _CHANGE_NUMBER_OBJECTS:
+        if created is not None:
+            connection.execute(created)
     _create_ledger_state(connection)
     connection.commit()
 
@@ -3260,6 +3403,11 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("table", "field_effect_authorities", _FIELD_EFFECT_AUTHORITIES_SQL),
         ("table", "field_effect_cleanups", _FIELD_EFFECT_CLEANUPS_SQL),
         ("table", "field_effect_consents", _FIELD_EFFECT_CONSENTS_SQL),
+        (
+            "table",
+            "field_effect_consent_libraries",
+            FIELD_EFFECT_CONSENT_LIBRARIES_SQL,
+        ),
         ("table", "field_effect_events", _FIELD_EFFECT_EVENTS_SQL),
         ("table", "field_effect_no_changes", _FIELD_EFFECT_NO_CHANGES_SQL),
         ("table", "field_effects", _FIELD_EFFECTS_SQL),
@@ -3349,6 +3497,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "metadata_report_browse_authors", _REPORT_BROWSE_AUTHORS_SQL),
         ("table", "metadata_report_value_flags", _REPORT_VALUE_FLAGS_SQL),
         ("table", "metadata_report_name_forms", _REPORT_NAME_FORMS_SQL),
+        ("table", "metadata_report_media_health", _REPORT_MEDIA_HEALTH_SQL),
         ("table", "metadata_policy_drafts", _METADATA_POLICY_DRAFTS_SQL),
         ("table", "metadata_policy_resolutions", _METADATA_POLICY_RESOLUTIONS_SQL),
         ("table", "metadata_policy_state", _METADATA_POLICY_STATE_SQL),
@@ -3362,6 +3511,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "owner_settings", _OWNER_SETTINGS_SQL),
         ("table", "reviewer_access", _REVIEWER_ACCESS_SQL),
         ("table", "reviewer_access_secrets", _REVIEWER_ACCESS_SECRETS_SQL),
+        ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3376,6 +3526,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_metadata_policy_transition_items_1", None),
         ("index", "sqlite_autoindex_owner_setting_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
+        ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",
@@ -3593,6 +3744,7 @@ LEDGER_TABLES = frozenset(
         "field_effect_actions",
         "field_effect_authorities",
         "field_effect_cleanups",
+        "field_effect_consent_libraries",
         "field_effect_consents",
         "field_effect_control",
         "field_effect_events",
@@ -3641,7 +3793,9 @@ LEDGER_VIEWS = frozenset({"current_owner_links"})
 # --- The build's partition and startup's ledger check (ADR-0108, #2040) ------
 _Object = tuple[str, str, str, str | None]  # type, name, owning table, sql
 _DERIVED_ON_LEDGER = frozenset(
-    name for kind, name, _ in _ATTENTION_FACT_OBJECTS if kind == "trigger"
+    name
+    for kind, name, _ in (*_ATTENTION_FACT_OBJECTS, *_CHANGE_NUMBER_OBJECTS)
+    if kind == "trigger"
 )
 
 
@@ -4018,6 +4172,7 @@ def _expected_schema_objects() -> list[tuple[str, str, str | None]]:
             *_question_check_objects(),
             ("table", "reviewer_requests", REVIEWER_REQUESTS_SQL),
             ("index", "sqlite_autoindex_reviewer_requests_1", None),
+            *_CHANGE_NUMBER_OBJECTS,
         )
     )
 
@@ -4770,16 +4925,21 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         (
             (review_expected, review_actual),
             (shadow_expected, shadow_actual),
-            *_report_browse_fact_pairs(" IN (SELECT id FROM participating_reports)"),
             _proposal_browse_fact_pair(" IN (SELECT id FROM participating_proposals)"),
         ),
         participating,
     )
+    _require_equal_facts(
+        connection,
+        _report_browse_fact_pairs(" IN (SELECT id FROM participating_reports)"),
+        participating,
+        materialized=True,
+    )
 
 
 def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """A report's fact, author, flag and name form pairs, both sides restricted
-    by `key`."""
+    """A report's fact, author, flag, name form and media-health pairs, both
+    sides restricted by `key`."""
     return (
         (
             "SELECT mr.report_id,"
@@ -4814,6 +4974,14 @@ def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
             "SELECT report_id,destination,form,form_key,form_digest FROM "
             "metadata_report_name_forms WHERE report_id" + key,
         ),
+        (
+            "SELECT mr.report_id,"
+            + _report_media_health_values_sql("metadata_reports mr,", "mr.document")
+            + " WHERE mr.report_id"
+            + key,
+            "SELECT report_id,kind FROM metadata_report_media_health "
+            "WHERE report_id" + key,
+        ),
     )
 
 
@@ -4834,15 +5002,29 @@ def _require_equal_facts(
     pairs: tuple[tuple[str, str], ...],
     prefix: str = "",
     parameters: dict[str, str] | None = None,
+    *,
+    materialized: bool = False,
 ) -> None:
     """Refuse unless each pair's two sides hold exactly the same rows.
 
     Open runs it over every participating row; publication and admission run
-    it over the one report or proposal they make current again (#1199).
+    it over the one report or proposal they make current again (#1199). With
+    `materialized`, the expected side is read into a temporary table once
+    rather than once for each direction: the report pairs derive their rows
+    through Python and keep them small (#1343).
     """
     for expected, actual in pairs:
+        tables = prefix
+        if materialized:
+            tables = (
+                (prefix + "," if prefix else "WITH ")
+                + "expected_facts AS MATERIALIZED ("
+                + expected
+                + ") "
+            )
+            expected = "SELECT * FROM expected_facts"
         mismatch = connection.execute(
-            prefix + "SELECT 1 FROM (" + expected + " EXCEPT " + actual + ") "
+            tables + "SELECT 1 FROM (" + expected + " EXCEPT " + actual + ") "
             "UNION ALL SELECT 1 FROM (" + actual + " EXCEPT " + expected + ") LIMIT 1",
             parameters or {},
         ).fetchone()

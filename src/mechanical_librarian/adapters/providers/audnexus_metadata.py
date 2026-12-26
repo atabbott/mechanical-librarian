@@ -79,6 +79,7 @@ from mechanical_librarian.domain.metadata_report import (
     finalize_candidate_comparisons,
     listed_translator_claim,
     normalize_date_value,
+    valid_isbn,
     validate_observed_title,
 )
 from mechanical_librarian.domain.work_identity import listed_translator_name
@@ -780,6 +781,10 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        # A stated ISBN that is not one costs that claim, not the record
+        # (#2452).
+        if kind is ClaimKind.ISBN and not valid_isbn(text):
+            raise ValueError("provider ISBN invalid")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (

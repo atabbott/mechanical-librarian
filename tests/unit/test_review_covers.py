@@ -1120,7 +1120,8 @@ def test_a_search_finds_a_title_or_author_in_either_unicode_form(
 
         assert found("räuber") == set(library.cases.values())
         assert found("müller") == {library.cases["item-1"]}
-        assert found("rauber") == set()
+        assert found("rauber") == set(library.cases.values())
+        assert found("raeuber") == set()
 
 
 def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> None:

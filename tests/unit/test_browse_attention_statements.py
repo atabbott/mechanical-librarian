@@ -600,6 +600,63 @@ def test_library_and_attention_equal_the_pre_1202_statements(
         fixture.close()
 
 
+@pytest.mark.parametrize("file_format", ["epub", "azw3", "mobi"])
+def test_no_ebook_asks_for_narrators_or_explicit(
+    tmp_path: Path, file_format: str
+) -> None:
+    """An AZW3 or MOBI has no narrators or explicit field to ask about either
+    (#751): the owner would be counted a choice no page shows."""
+    fixture = OwnerResponsivenessFixture(tmp_path, 6, mixed=True)
+    try:
+        repository = fixture.repository
+        connection = repository._connection
+
+        def totals() -> tuple[int, int]:
+            connection.execute(
+                "INSERT INTO review_attention_refresh SELECT connection_name,"
+                "library_name,item_id,NULL FROM current_review_packages"
+            )
+            connection.commit()
+            library = repository.read_current_library_page(None, 1, 0, None, _LABELS)
+            attention = repository.read_current_attention_page(None, 1, 0, _LABELS)
+            return library.attention_total, attention.total
+
+        # A stored report and the browse facts projected from it never change,
+        # so their refusals are lifted for the seed.
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN "
+            "('metadata_reports','metadata_report_browse_facts')"
+        ).fetchall():
+            connection.execute(f"DROP TRIGGER {name}")
+        connection.execute(
+            "UPDATE metadata_reports SET document=json_set(document,'$.file.format',?)",
+            (file_format,),
+        )
+        connection.execute(
+            "UPDATE metadata_report_browse_facts SET format=?", (file_format,)
+        )
+        connection.execute(
+            "UPDATE review_case_field_facts SET unresolved_choice=0,"
+            "has_owner_decision_actions=0"
+        )
+        settled = totals()
+        for destination in ("narrators", "explicit"):
+            assert connection.execute(
+                "UPDATE review_case_field_facts SET unresolved_choice=1,"
+                "has_owner_decision_actions=1 WHERE destination=?",
+                (destination,),
+            ).rowcount
+        assert totals() == settled
+        # Negative control: a field an ebook has does ask.
+        connection.execute(
+            "UPDATE review_case_field_facts SET unresolved_choice=1,"
+            "has_owner_decision_actions=1 WHERE destination='title'"
+        )
+        assert totals() > settled
+    finally:
+        fixture.close()
+
+
 def _outcome(read: Callable[[], object]) -> object:
     try:
         return read()

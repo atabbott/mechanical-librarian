@@ -247,6 +247,7 @@ class SQLiteReportRepository(ConnectionScoped):
                             self._connection,
                             _report_browse_fact_pairs("=:key"),
                             parameters={"key": report.report_id},
+                            materialized=True,
                         )
                     self._connection.execute(
                         "INSERT INTO current_metadata_reports(connection_name,library_name,item_id,file_identity,report_id) VALUES(?,?,?,?,?) "

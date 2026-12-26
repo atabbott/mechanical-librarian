@@ -61,6 +61,9 @@ from mechanical_librarian.adapters.persistence.library_visit import (
 from mechanical_librarian.adapters.persistence.proposal_sets import (
     _validate_proposal_row,
 )
+from mechanical_librarian.adapters.persistence.question_check_runner import (
+    ignored_choice_waits,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ASKED_BESIDE_PROPOSAL_SQL,
     _ATTENTION_FACT_CURRENT_SQL,
@@ -299,6 +302,14 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             # decide, so the work keeps its case while one does (ADR-0105).
             pin_changed = not actionable and self._work_pin_changed(
                 ReviewCase.create(proposal_set, report), lineage
+            )
+            # So does an owner's choice not yet written on a field now on
+            # Ignore, which the case's question check then writes (#2721).
+            pin_changed = pin_changed or (
+                not actionable
+                and ignored_choice_waits(
+                    self._connection, ReviewCase.create(proposal_set, report), lineage
+                )
             )
             if prior is not None and prior[0] == proposal_set.proposal_set_id:
                 # ``prior`` is None exactly when ``validated`` is None, so
@@ -692,8 +703,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
     def review_case_kept(self, review_case_id: str) -> bool:
         """Whether the case is current with nothing in its ProposalSet to decide.
 
-        Such a case is kept only for its work's recent write (#1523) or for a
-        pin whose value changed (ADR-0105).
+        Such a case is kept only for its work's recent write (#1523), for a
+        pin whose value changed (ADR-0105) or for an owner's choice still to
+        be written on a field on Ignore (#2721).
         """
         try:
             row = self._connection.execute(
@@ -752,6 +764,19 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
 
     @local_operation
     def get_review_case(self, review_case_id: str) -> str:
+        case, current = self.checked_review_case(review_case_id)
+        return _canonical_json(
+            {
+                "case": case.to_data(),
+                "current": current,
+                "schema_version": "review-case-get-v1",
+            }
+        )
+
+    @local_operation
+    def checked_review_case(self, review_case_id: str) -> tuple[ReviewCase, bool]:
+        """One stored case, checked against its sources, and whether it is
+        current. Every check runs on each call; nothing is kept (#2829)."""
         try:
             row = self._connection.execute(
                 "SELECT review_case_id,proposal_set_id,report_id,document FROM review_cases WHERE review_case_id=?",
@@ -762,16 +787,8 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             case = self._documents.case(row[3])
             if (case.review_case_id, case.proposal_set_id, case.report_id) != row[:3]:
                 raise MetadataReportError("review case is invalid")
-            self._validated_review_pointer(
-                cast(
-                    "tuple[str, str, str]",
-                    (
-                        case.target["connection"],
-                        case.target["library"],
-                        case.target["item"],
-                    ),
-                )
-            )
+            lineage = cast("tuple[str, str, str]", case.lineage)
+            self._validated_review_pointer(lineage)
             proposal_row = self._connection.execute(
                 "SELECT proposal_set_id,report_id,policy_version,document FROM proposal_sets WHERE proposal_set_id=?",
                 (case.proposal_set_id,),
@@ -807,24 +824,14 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 raise MetadataReportError("review case source disagrees")
             package = self._connection.execute(
                 "SELECT proposal_set_id,report_id,review_case_id FROM current_review_packages WHERE connection_name=? AND library_name=? AND item_id=?",
-                (
-                    case.target["connection"],
-                    case.target["library"],
-                    case.target["item"],
-                ),
+                lineage,
             ).fetchone()
             current = package == (
                 case.proposal_set_id,
                 case.report_id,
                 case.review_case_id,
             )
-            return _canonical_json(
-                {
-                    "case": case.to_data(),
-                    "current": current,
-                    "schema_version": "review-case-get-v1",
-                }
-            )
+            return case, current
         except (sqlite3.Error, ReviewCaseValueError, KeyError, TypeError) as error:
             raise MetadataReportError("review case is unavailable") from error
 
@@ -1489,12 +1496,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 case_source[:2] != (proposal_id, report_id)
                 or (case.review_case_id, case.proposal_set_id, case.report_id)
                 != (case_id, proposal_id, report_id)
-                or (
-                    case.target["connection"],
-                    case.target["library"],
-                    case.target["item"],
-                )
-                != lineage
+                or case.lineage != lineage
             ):
                 raise MetadataReportError("review pointer is invalid")
         elif outcome not in {"no_case", "retired", "tombstoned"}:
@@ -1591,7 +1593,7 @@ def _review_search_pattern(search: str | None) -> tuple[str | None, str]:
     ):
         raise MetadataReportError("review search is invalid")
     escaped = (
-        search_fold(search)
+        " ".join(search_fold(search).split())
         .replace("\\", "\\\\")
         .replace("%", "\\%")
         .replace("_", "\\_")

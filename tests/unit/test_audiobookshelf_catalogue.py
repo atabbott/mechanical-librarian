@@ -1437,6 +1437,11 @@ def _apply_isbn(detail: dict[str, object]) -> None:
     detail["media"]["metadata"].update({"isbn": "9780000000002"})
 
 
+def _apply_tags(detail: dict[str, object]) -> None:
+    # Audiobookshelf states an item's tags beside its metadata, not inside it.
+    detail["media"].update({"tags": ["Favourites"]})
+
+
 def _apply_cover_path(detail: dict[str, object]) -> None:
     detail.update({"coverPath": "/cover/item-1"})
 
@@ -1450,6 +1455,7 @@ def _apply_material_revision(detail: dict[str, object]) -> None:
     (
         pytest.param(_apply_subtitle, id="subtitle"),
         pytest.param(_apply_isbn, id="isbn"),
+        pytest.param(_apply_tags, id="tags"),
         pytest.param(_apply_cover_path, id="cover_path"),
         pytest.param(_apply_material_revision, id="material_revision"),
     ),
@@ -1468,6 +1474,30 @@ def test_each_material_review_source_dimension_changes_fingerprint(
             "primary", _library(), None, summary, detail
         ).source_fingerprint
     )
+
+
+def test_tags_are_fingerprinted_where_preparation_reads_them() -> None:
+    """`media.tags` whenever it is stated, else the metadata's (#2374)."""
+
+    def fingerprint(beside: object = None, inside: object = None) -> str | None:
+        detail = _item()
+        detail["media"]["ebookFile"]["metadata"]["mtimeMs"] = 1
+        if beside is not None:
+            detail["media"]["tags"] = beside
+        if inside is not None:
+            detail["media"]["metadata"]["tags"] = inside
+        return catalogue_entry(
+            "primary",
+            _library(),
+            None,
+            {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+            detail,
+        ).source_fingerprint
+
+    stated = fingerprint(["Owned"])
+    assert fingerprint(["Owned"], ["Other"]) == stated
+    assert fingerprint(None, ["Owned"]) == stated
+    assert len({fingerprint(), fingerprint([]), stated, fingerprint("Owned")}) == 4
 
 
 def _audio_item(files: object) -> dict[str, object]:
@@ -1665,14 +1695,16 @@ def test_a_track_edit_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
     assert fingerprint(item(1)) != fingerprint(item(2))
 
 
-def test_a_declared_index_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
+def test_a_part_number_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
     """A renumbered set is a set whose report no longer states its order.
 
-    The declared index becomes each track's `sequence`, and with it the track
-    manifest and the gap and disorder observations composed from it.  Nothing
-    else moves when only the index does, so a fingerprint reading revisions
-    alone would leave the published order stale.  One file declares no order
-    at all, so its shape is the v34 one and cannot carry an index.
+    The parsed track and disc numbers become each track's `sequence` and
+    `disc`, and with them the track manifest and the gap and disorder
+    observations composed from them.  Nothing else moves when only a number
+    does, so a fingerprint reading revisions alone would leave the published
+    order stale.  The play position (`index`) always runs 1..n and decides
+    nothing, so it no longer moves the fingerprint (#1343).  One file declares
+    no order at all, so its shape is the v34 one and carries no numbers.
     """
 
     def fingerprint(detail: dict[str, object]) -> str | None:
@@ -1684,25 +1716,29 @@ def test_a_declared_index_alone_moves_a_multi_file_audiobook_fingerprint() -> No
             detail,
         ).source_fingerprint
 
-    def indexed(name: str, index: int) -> dict[str, object]:
+    def numbered(name: str, index: int, track: int, disc: int) -> dict[str, object]:
         record = _audio_record(name)
-        record["index"] = index
+        record.update(index=index, trackNumFromMeta=track, discNumFromMeta=disc)
         return record
 
-    def three(second_index: int) -> dict[str, object]:
+    def three(
+        *, second_index: int = 2, second_track: int = 2, second_disc: int = 1
+    ) -> dict[str, object]:
         return _audio_item(
             [
-                indexed("part-1.m4b", 1),
-                indexed("part-2.m4b", second_index),
-                indexed("part-3.m4b", 3),
+                numbered("part-1.m4b", 1, 1, 1),
+                numbered("part-2.m4b", second_index, second_track, second_disc),
+                numbered("part-3.m4b", 3, 3, 2),
             ]
         )
 
-    def one(index: int) -> dict[str, object]:
-        return _audio_item([indexed("book.m4b", index)])
+    def one(index: int, track: int, disc: int) -> dict[str, object]:
+        return _audio_item([numbered("book.m4b", index, track, disc)])
 
-    assert fingerprint(three(2)) != fingerprint(three(9))
-    assert fingerprint(one(1)) == fingerprint(one(9))
+    assert fingerprint(three()) != fingerprint(three(second_track=9))
+    assert fingerprint(three()) != fingerprint(three(second_disc=2))
+    assert fingerprint(three()) == fingerprint(three(second_index=9))
+    assert fingerprint(one(1, 1, 1)) == fingerprint(one(9, 9, 9))
 
 
 def test_an_excluded_track_is_not_part_of_the_admitted_item() -> None:
@@ -1737,21 +1773,29 @@ def _audio_entry(files: list[object]) -> CatalogueEntry:
 
 
 @pytest.mark.parametrize(
-    ("count", "classification", "eligible"),
+    ("count", "classification", "eligible", "excluded"),
     (
-        pytest.param(MAX_AUDIO_TRACKS, "singular-supported", True, id="widest-set"),
-        pytest.param(MAX_AUDIO_TRACKS + 1, "needs-attention", False, id="one-too-wide"),
+        pytest.param(
+            MAX_AUDIO_TRACKS, "singular-supported", True, None, id="widest-set"
+        ),
+        pytest.param(
+            MAX_AUDIO_TRACKS + 1,
+            "needs-attention",
+            False,
+            "too_many_audio_files",
+            id="one-too-wide",
+        ),
     ),
 )
 def test_a_set_wider_than_composition_admits_is_attended_to_not_hidden(
-    count: int, classification: str, eligible: bool
+    count: int, classification: str, eligible: bool, excluded: str | None
 ) -> None:
     """An item this build cannot compose is a state the owner can act on.
 
     Classified `none` it left the library entirely, so the only way to learn
     the item existed was a scan racing the item reader's typed terminal. It
-    still carries no `file_identity`: nothing prepares it, and attention is
-    the whole outcome.
+    still carries no `file_identity`: discovery records it as a work that
+    could not finish, for the reason stated here (#2430).
     """
     entry = _audio_entry(
         [_audio_record(f"part-{index}.m4b") for index in range(1, count + 1)]
@@ -1759,6 +1803,33 @@ def test_a_set_wider_than_composition_admits_is_attended_to_not_hidden(
 
     assert (entry.classification, entry.eligible) == (classification, eligible)
     assert (entry.file_identity is None) is not eligible
+    assert entry.excluded == excluded
+
+
+@pytest.mark.parametrize(
+    ("count", "stated"),
+    (
+        # Counted over every included file, not the 513 the width scan reads.
+        pytest.param(MAX_AUDIO_TRACKS + 40, True, id="past-the-width-scan"),
+        pytest.param(MAX_AUDIO_FILE_RECORDS + 1, False, id="past-the-record-bound"),
+    ),
+)
+def test_a_set_too_wide_to_prepare_still_states_its_format_and_size(
+    count: int, stated: bool
+) -> None:
+    """The Duplicates view compares it by both (#1342)."""
+    dropped = {**_audio_record("extra.m4b"), "exclude": True}
+    records: list[object] = [
+        _audio_record(f"part-{index}.m4b") for index in range(1, count + 1)
+    ]
+    if stated:
+        records.insert(0, dropped)
+    entry = _audio_entry(records)
+
+    assert (entry.format, entry.size) == (
+        ("m4b", 7 * count) if stated else (None, None)
+    )
+    assert entry.excluded == "too_many_audio_files"
 
 
 def test_the_excluded_records_are_dropped_before_the_set_is_counted() -> None:
@@ -1824,21 +1895,6 @@ def test_a_mounted_single_file_audiobook_is_singular_supported() -> None:
         pytest.param(None, [_audio_record()], id="unmounted"),
         pytest.param(
             MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            [_audio_record("part-1.m4b"), _audio_record("book.wav", ".wav")],
-            id="one-unsupported-track",
-        ),
-        pytest.param(
-            MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            [_audio_record("book.wav", ".wav")],
-            id="unsupported-format",
-        ),
-        pytest.param(
-            MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            [_audio_record("part-1.m4b"), "not-a-record"],
-            id="not-a-record",
-        ),
-        pytest.param(
-            MediaMountConfiguration("audiobooks", "/media", "/library", True),
             [],
             id="no-audio-file",
         ),
@@ -1849,7 +1905,7 @@ def test_a_mounted_single_file_audiobook_is_singular_supported() -> None:
         ),
     ),
 )
-def test_audiobook_shapes_outside_the_slice_stay_uneligible_without_attention(
+def test_an_item_with_no_mounted_audio_file_needs_no_attention(
     mount: MediaMountConfiguration | None, files: object
 ) -> None:
     entry = catalogue_entry(
@@ -1865,9 +1921,195 @@ def test_audiobook_shapes_outside_the_slice_stay_uneligible_without_attention(
         False,
         False,
     )
+    assert entry.excluded is None
 
 
 _AUDIO_MOUNT = MediaMountConfiguration("audiobooks", "/media", "/library", True)
+
+
+def _wide(title: str = "Recorded title") -> dict[str, object]:
+    records = [_audio_record(f"{index}.m4b") for index in range(MAX_AUDIO_TRACKS + 1)]
+    return _titled(_audio_item(records), title)
+
+
+def _titled(detail: dict[str, object], title: str) -> dict[str, object]:
+    media = cast("dict[str, object]", detail["media"])
+    return {
+        **detail,
+        "media": {**media, "metadata": {"title": title, "authors": [{"name": "Ada"}]}},
+    }
+
+
+def _ebook(extension: str, relative: str = "books/title") -> dict[str, object]:
+    return {
+        **_item(),
+        "media": {
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
+            "ebookFile": {
+                "ebookFormat": extension,
+                "ino": "inode",
+                "metadata": {"relPath": f"{relative}.{extension}", "size": 7},
+            },
+        },
+    }
+
+
+def _several_ebooks() -> dict[str, object]:
+    return {
+        **_item(),
+        "media": {
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
+            "ebookFiles": [{}],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("detail", "excluded", "media_format", "digest"),
+    (
+        pytest.param(
+            _item(),
+            None,
+            "epub",
+            "0858270f838bc1d9b966c92b43514293ff531a310ccd41cac9f26537c67253d2",
+            id="prepared",
+        ),
+        pytest.param(
+            _wide(),
+            "too_many_audio_files",
+            "m4b",
+            "bc742cdfe5333137ce2b75c3efce31f774196d24598eb006caf6d15cc323b73c",
+            id="over-512",
+        ),
+        pytest.param(
+            _ebook("pdf"),
+            "format_not_prepared",
+            "pdf",
+            "f7a6379f21dbd656941364988af0548117eca409efd98364095d77304f751484",
+            id="pdf",
+        ),
+        pytest.param(
+            _audio_item([_audio_record("1.m4b"), _audio_record("2.wav", ".wav")]),
+            "format_not_prepared",
+            "wav",
+            "bdca62f895c7ddeab0cc01295e61d39e11698f9110d64c03bfe265cad149492c",
+            id="one-unsupported-track",
+        ),
+        pytest.param(
+            _ebook("epub", "../outside"),
+            "files_not_located",
+            None,
+            "f7a6379f21dbd656941364988af0548117eca409efd98364095d77304f751484",
+            id="ebook-not-located",
+        ),
+        pytest.param(
+            _audio_item([_audio_record("1.m4b"), "not-a-record"]),
+            "files_not_located",
+            None,
+            "bdca62f895c7ddeab0cc01295e61d39e11698f9110d64c03bfe265cad149492c",
+            id="track-not-located",
+        ),
+        pytest.param(
+            _audio_item([_audio_record("1.m4b"), _audio_record("1.m4b")]),
+            "files_not_located",
+            None,
+            "bdca62f895c7ddeab0cc01295e61d39e11698f9110d64c03bfe265cad149492c",
+            id="repeated-track",
+        ),
+        pytest.param(
+            _several_ebooks(),
+            "ebook_shape_not_prepared",
+            None,
+            "f7a6379f21dbd656941364988af0548117eca409efd98364095d77304f751484",
+            id="several-ebooks",
+        ),
+        pytest.param(
+            _titled(_item(), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title",
+        ),
+        pytest.param(
+            _wide(" Padded "),
+            "title_unreadable",
+            None,
+            "eec84b8cfb3c39d8199bab5629d0a2e8a5de71dbcca506850577bd82a63407ac",
+            id="title-over-too-many",
+        ),
+        pytest.param(
+            _titled(_ebook("pdf"), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title-over-format",
+        ),
+        pytest.param(
+            _titled(_ebook("epub", "../outside"), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title-over-location",
+        ),
+        pytest.param(
+            _titled(_several_ebooks(), " Padded "),
+            "title_unreadable",
+            None,
+            "b5c07f6b1a98ea1ce95742b51c3f71d89af0df83babbd68b582b70bc30e854b3",
+            id="title-over-shape",
+        ),
+    ),
+)
+def test_an_item_not_prepared_states_its_one_reason_and_keeps_its_fingerprint(
+    detail: dict[str, object],
+    excluded: str | None,
+    media_format: str | None,
+    digest: str,
+) -> None:
+    """The reason is new; the source fingerprint is the one main gave (#1343)."""
+    entry = catalogue_entry(
+        "primary",
+        _library("audio"),
+        _AUDIO_MOUNT,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+
+    assert (entry.excluded, entry.format) == (excluded, media_format)
+    assert (entry.classification == "needs-attention") is (excluded is not None)
+    assert entry.unread is None
+    assert entry.source_fingerprint == digest
+
+
+@pytest.mark.parametrize(
+    "detail",
+    (_ebook("epub", "../outside"), _wide()),
+    ids=("ebook-not-located", "over-512"),
+)
+def test_an_item_with_no_media_folder_blames_no_file(detail: dict[str, object]) -> None:
+    """Its library has no mount, so nothing about its own files was judged."""
+    entry = catalogue_entry(
+        "primary",
+        _library("audio"),
+        None,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+
+    assert (entry.excluded, entry.file_identity) == (None, None)
+
+
+def test_an_item_the_service_could_not_give_has_no_other_reason() -> None:
+    """Missing outranks a title and a shape that are also unusable (#2013)."""
+    with pytest.raises(CatalogueError) as raised:
+        catalogue_entry(
+            "primary",
+            _library("audio"),
+            _AUDIO_MOUNT,
+            {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+            {**_wide(" Padded "), "isMissing": True},
+        )
+    assert getattr(raised.value, "code", None) == "no_media"
 
 
 def _recorded_audio_item(revision: int, updated_at: int) -> dict[str, object]:
@@ -2120,7 +2362,9 @@ def test_single_medium_fingerprints_keep_their_exact_earlier_values() -> None:
                     {**_audio_record("part-2.m4b"), "index": 2},
                 ]
             ),
-            "442879632157a9c6de57d20f71dcb8df4920c6a611495e8207c4c78f433b35f4",
+            # Restated once: each entry is {"disc", "metadata", "track"}, no
+            # longer `index`, so every multi-file fingerprint moved (#1343).
+            "6d30fda6427d87434c389ca6c0e441a053b47ffc1be2a0b1c3daeae894302f7d",
             id="several_tracks",
         ),
         pytest.param(
@@ -2142,6 +2386,11 @@ def test_single_medium_fingerprints_keep_their_exact_earlier_values() -> None:
             _with("item-1", media=_ebook_media() | {"coverPath": "C:/covers/1.jpg"}),
             "551dc4d8ffa531356613c2d6dff02091bb9b6a07f36543a02ca53bf4b014c231",
             id="nested_windows_cover",
+        ),
+        pytest.param(
+            _with("item-1", media=_ebook_media() | {"tags": ["Owned"]}),
+            "f05da000a51a76aefee8aef6561cc5279e154d674cce70e376c96d6416e46396",
+            id="tags_beside_the_metadata",
         ),
     ),
 )

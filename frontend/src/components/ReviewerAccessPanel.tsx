@@ -4,7 +4,7 @@ import { TasteOpenRouterSettings } from './TasteReviewerSettings'
 import { StaleBuildRead } from './StaleBuildRead'
 import { ModelPicker } from './ModelPicker'
 import { modelFamilyLabels, reviewerStateLabels, reviewerTaskNames } from '../labels'
-import { BuildMismatchError } from '../api/http'
+import { ApiError, BuildMismatchError } from '../api/http'
 import type {
   LabEngine,
   ReviewHttp,
@@ -22,8 +22,14 @@ import {
   useReviewerAccess,
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
+import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
+import type { ReviewerPause } from '../reviewerPauses'
+import { dailyLimitParagraph, settingsLimitLine, useHoldingLimits } from '../reviewerLimits'
+import type { ReviewerLimit } from '../reviewerLimits'
+import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 const services: readonly ReviewerService[] = ['anthropic', 'openai', 'openrouter']
 const labs: readonly LabEngine[] = ['anthropic', 'openai']
@@ -73,16 +79,59 @@ const joinedNames = (names: readonly string[]) =>
 
 const dollars = (price: string) => `$${Number(price).toFixed(2)}`
 
+// Check again, which goes when the pause does. An answer elsewhere can end the
+// pause while the owner is on it: `onLost` then says so, before the button
+// leaves the page and takes focus with it (#2279).
+function CheckAgain({
+  locked,
+  nameId,
+  onCheck,
+  onLost,
+  children,
+}: {
+  locked: boolean
+  nameId: string
+  onCheck: () => void
+  onLost: () => void
+  children: ReactNode
+}) {
+  const button = useRef<HTMLButtonElement>(null)
+  const lost = useRef(onLost)
+  useLayoutEffect(() => {
+    lost.current = onLost
+  })
+  useLayoutEffect(() => {
+    const shown = button.current
+    return () => {
+      if (shown && document.activeElement === shown) lost.current()
+    }
+  }, [])
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-disabled={locked || undefined}
+      aria-describedby={nameId}
+      onClick={onCheck}
+    >
+      {children}
+    </button>
+  )
+}
+
 function ServiceRow({
   access,
   service,
   view,
   labView,
+  pause,
 }: {
   access: ReviewerAccessController
   service: ReviewerService
   view: ReviewerAccessView
   labView: ReviewerLabAccessView
+  /** Set while the service is paused for credit (#2279). */
+  pause: ReviewerPause | undefined
 }) {
   const { mutation, mutationFailure, inSync } = access
   const name = reviewerServiceNames[service]
@@ -94,7 +143,8 @@ function ServiceRow({
   const removeTrigger = useRef<HTMLButtonElement>(null)
   const keyField = useRef<HTMLInputElement>(null)
   // Where focus goes once the row has rendered its next state: the key field
-  // after Replace key or a removal, Replace key after a save or a kept key.
+  // after Replace key or a removal, Replace key after a save, a kept key or a
+  // pause that ended by itself.
   const focusNext = useRef<'key' | 'replace' | null>(null)
   useEffect(() => {
     const target =
@@ -114,12 +164,22 @@ function ServiceRow({
     mutation.variables.service === service
   const checking = ours && mutation.isPending && mutation.variables.kind === 'key'
   const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
+  // A saved key's check refused for the reason the pause line shows says
+  // nothing more: the line already says it, and how to check again. A
+  // different reason has a different remedy, and the line is not about a
+  // replacement key, so each is said (#2279).
+  const pauseShown = saved && pause !== undefined
+  const refusalCode = mutation.error instanceof ApiError ? mutation.error.code : null
+  const savedKeyChecked = ours && mutation.variables.kind === 'key' && mutation.variables.key === ''
+  const pauseSaysIt = pauseShown && savedKeyChecked && refusalCode === pause.reason
   const id = `reviewer-${service}-key`
   const nameId = `reviewer-${service}-name`
-  const save = () => {
-    if (locked || key === '') return
+  // An empty key checks the saved one again (Check again); a check that
+  // answers ends the pause, and its control with it.
+  const save = (checked: string) => {
+    if (locked) return
     mutation.mutate(
-      { kind: 'key', service, key },
+      { kind: 'key', service, key: checked },
       {
         onSuccess: () => {
           focusNext.current = 'replace'
@@ -134,6 +194,7 @@ function ServiceRow({
       <div>
         <h4 id={nameId}>{name}</h4>
         <p>{saved ? 'Key saved' : 'No key'}</p>
+        {pauseShown ? <p>{settingsPauseCopy(pause, new Date())}</p> : null}
         {service === 'openrouter' ? null : <p>{familyLists[service]}</p>}
       </div>
       <div className="settings-field-control">
@@ -154,7 +215,9 @@ function ServiceRow({
               disabled={key === ''}
               aria-disabled={locked || undefined}
               aria-describedby={nameId}
-              onClick={save}
+              onClick={() => {
+                if (key !== '') save(key)
+              }}
             >
               {checking ? 'Checking key…' : 'Check and save'}
             </button>
@@ -233,9 +296,22 @@ function ServiceRow({
             >
               Remove
             </button>
+            {/* Last: Confirm remove takes Remove's place, and with it focus. */}
+            {pause ? (
+              <CheckAgain
+                locked={locked}
+                nameId={nameId}
+                onCheck={() => save('')}
+                onLost={() => {
+                  focusNext.current = 'replace'
+                }}
+              >
+                {checking ? 'Checking key…' : checkAgainLabel}
+              </CheckAgain>
+            ) : null}
           </div>
         )}
-        {ours && mutation.isError ? <p role="alert">{mutationFailure}</p> : null}
+        {ours && mutation.isError && !pauseSaysIt ? <p role="alert">{mutationFailure}</p> : null}
       </div>
     </div>
   )
@@ -357,12 +433,15 @@ function TaskRow({
   task,
   view,
   labView,
+  limit,
 }: {
   access: ReviewerAccessController
   http: ReviewHttp
   task: ReviewerTask
   view: ReviewerAccessView
   labView: ReviewerLabAccessView
+  /** The task's daily limit, while it holds (#2773). */
+  limit: ReviewerLimit | undefined
 }) {
   const { mutation, mutationFailure, inSync } = access
   const saved = savedChoice(view, labView, task)
@@ -384,7 +463,7 @@ function TaskRow({
     <div className="settings-field-row settings-reviewer-task">
       <div>
         <h4>{name}</h4>
-        <TaskWords task={task} view={view} />
+        <TaskWords task={task} view={view} limit={limit} />
       </div>
       <div className="settings-field-control">
         <label htmlFor={id}>Model</label>
@@ -473,13 +552,25 @@ function TaskRow({
 }
 
 // Each task's line, then what is sent and its limits (U7).
-function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessView }) {
+function TaskWords({
+  task,
+  view,
+  limit,
+}: {
+  task: ReviewerTask
+  view: ReviewerAccessView
+  limit: ReviewerLimit | undefined
+}) {
+  // A limit that holds says when it was reached and when questions resume (#2773).
+  const reached = limit === undefined ? null : <p>{dailyLimitParagraph(limit, new Date())}</p>
   if (task === 'cover_observation')
     return (
       <>
         <p>Looks at each work’s covers and tells you what it sees.</p>
         <p>One request per work, with every cover it compares.</p>
         <p>A new model or service compares your covers again.</p>
+        <p>{settingsLimitLine(task, view.cover_daily_requests)}</p>
+        {reached}
       </>
     )
   if (task === 'description_rewrite')
@@ -497,6 +588,8 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
           Advice is written to your library only with your write permission.{' '}
           <a href="/activity">Review write permissions in Activity</a>.
         </p>
+        <p>{settingsLimitLine(task, view.description_daily_requests)}</p>
+        {reached}
       </>
     )
   if (task === 'cover_taste_build')
@@ -528,8 +621,18 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
   )
 }
 
-export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
-  const access = useReviewerAccess(http)
+export const ReviewerAccessPanel = ({
+  http,
+  onKeyReplaced,
+}: {
+  http: ReviewHttp
+  /** Called once a saved key is replaced or removed (#2770). */
+  onKeyReplaced?: () => void
+}) => {
+  const access = useReviewerAccess(http, onKeyReplaced)
+  const preparation = usePreparation().data
+  const pauses = preparation?.reviewer_pauses ?? []
+  const limits = useHoldingLimits(preparation?.reviewer_limits ?? [])
   const { query, labs: labsQuery, accessRetryTrigger } = access
   // Until both views are read, their loading line, failure and Reload share
   // one region, which holds focus while a Try again reads. Its key keeps
@@ -583,6 +686,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
             service={service}
             view={view}
             labView={labView}
+            pause={pauses.find((pause) => pause.service === service)}
           />
         ))}
       </section>
@@ -598,6 +702,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
             task={task}
             view={view}
             labView={labView}
+            limit={limits.find((limit) => limit.task === task)}
           />
         ))}
       </section>

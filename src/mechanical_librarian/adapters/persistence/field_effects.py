@@ -50,6 +50,12 @@ from dataclasses import replace
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.consent_libraries import (
+    ConsentLibraryIds,
+    bind_consent_library,
+    bind_consent_library_unknown,
+    consent_library_changed,
+)
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     FIELD_EFFECT_CONSENT_STATE_SCHEMA,
     _consent_state,
@@ -100,6 +106,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
+    database_revision,
     local_operation,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -110,6 +117,7 @@ from mechanical_librarian.domain.automatic_decision import (
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
     FIELD_EFFECT_HISTORY_LIMIT,
@@ -272,8 +280,19 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         resume_automatic_cover: Callable[[str, str, str, int], None] = (
             lambda _connection, _library, _item, _at: None
         ),
+        consent_library_ids: Callable[[], ConsentLibraryIds | None] = lambda: None,
+        keep_authority_source: Callable[
+            [
+                AutomaticDecision | AuthoredDescriptionDecision,
+                dict[str, object],
+                tuple[int, int] | None,
+            ],
+            None,
+        ] = lambda _decision, _source, _revision: None,
     ) -> None:
         super().__init__(connection, binding)
+        self._consent_library_ids = consent_library_ids
+        self._keep_authority_source = keep_authority_source
         self._record_field_effect_event = record_field_effect_event
         self.field_effect_consent_envelope_identity = (
             field_effect_consent_envelope_identity
@@ -320,7 +339,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if not explicit_absence_preservation and not value_already_written(
                 TargetDestination(decision.destination), source["pre_value"], desired
             ):
-                transaction.commit()
+                # Read while this transaction still holds every other writer
+                # out, so a commit after it always shows (#2829). A savepoint
+                # keeps nothing: what encloses it may still roll back.
+                revision = database_revision(self._connection)
+                transaction.commit(
+                    after_commit=lambda: self._keep_authority_source(
+                        decision, source, revision
+                    )
+                )
                 return False
             record = FieldEffectNoChange.create(
                 decision_id=decision.decision_id,
@@ -463,6 +490,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             transaction.begin()
             for library in libraries:
                 envelope_identity = self.field_effect_consent_envelope_identity(library)
+                changed = self._consent_library_changed(connection, library)
                 for destination in destinations:
                     row = self._connection.execute(
                         "SELECT document FROM field_effect_consents WHERE current=1 "
@@ -477,7 +505,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         consent = EffectConsent.from_data(raw["consent"])
                         if raw.get("current") is not True:
                             raise FieldEffectError("invalid_consent")
-                        if consent.envelope_identity == envelope_identity:
+                        if (
+                            consent.envelope_identity == envelope_identity
+                            and not changed
+                        ):
                             granted.append(consent)
                             continue
                         revoked = canonical_effect_json(
@@ -519,6 +550,14 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         (consent.consent_id, granted_at, document),
                     )
                     granted.append(consent)
+                bind_consent_library(
+                    self._connection,
+                    self._consent_library_ids(),
+                    connection,
+                    library,
+                    granted_at,
+                    granted=True,
+                )
             transaction.commit()
             return tuple(granted)
         except (
@@ -570,6 +609,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             transaction.begin()
             for library, destinations in grants:
                 envelope_identity = self.field_effect_consent_envelope_identity(library)
+                changed = self._consent_library_changed(connection, library)
                 eligible_destinations = set(destinations)
                 current_rows = self._connection.execute(
                     "SELECT document FROM field_effect_consents WHERE current=1 "
@@ -618,7 +658,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         consent = EffectConsent.from_data(raw["consent"])
                         if raw.get("current") is not True:
                             raise FieldEffectError("invalid_consent")
-                        if consent.envelope_identity == envelope_identity:
+                        if (
+                            consent.envelope_identity == envelope_identity
+                            and not changed
+                        ):
                             granted.append(consent)
                             continue
                         self._connection.execute(
@@ -666,6 +709,14 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         ),
                     )
                     granted.append(consent)
+                bind_consent_library(
+                    self._connection,
+                    self._consent_library_ids(),
+                    connection,
+                    library,
+                    granted_at,
+                    granted=True,
+                )
             transaction.commit()
             return tuple(granted)
         except (
@@ -709,7 +760,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             consent = EffectConsent.from_data(raw["consent"])
             if consent.envelope_identity != self.field_effect_consent_envelope_identity(
                 library
-            ):
+            ) or self._consent_library_changed(connection, library):
                 raise FieldEffectError("consent")
             return consent
         except FieldEffectError:
@@ -738,7 +789,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             "SELECT current FROM field_effect_consents WHERE consent_id=?",
             (consent.consent_id,),
         ).fetchone() == (1,)
-        if not persisted:
+        if not persisted or self._consent_library_changed(
+            consent.connection, consent.library
+        ):
             return False
         try:
             return (
@@ -747,6 +800,55 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             )
         except (FieldEffectError, MetadataReportError):
             return False
+
+    def _consent_library_changed(self, connection: str, library: str) -> bool:
+        return consent_library_changed(
+            self._connection, self._consent_library_ids(), connection, library
+        )
+
+    @local_operation
+    def adopt_consent_libraries(self, adopted_at: int) -> None:
+        """Bind each kept permission to the library it is running with.
+
+        A permission an earlier build kept has no binding. At startup the
+        Settings composed are the ones it ran under before the upgrade, so
+        binding them now makes a later change to another library read as a
+        lapse even where no write came first. One for a library those
+        Settings do not name is bound to no library, since nothing records
+        the one it was given for (#2418).
+        """
+        library_ids = self._consent_library_ids()
+        if library_ids is None:
+            return
+        transaction = self._transaction("adopt_consent_libraries")
+        try:
+            transaction.begin()
+            held = self._connection.execute(
+                "SELECT DISTINCT json_extract(document,'$.consent.connection'),"
+                "json_extract(document,'$.consent.library') "
+                "FROM field_effect_consents WHERE current=1"
+            ).fetchall()
+            for connection, library in held:
+                if (connection, library) in library_ids:
+                    bind_consent_library(
+                        self._connection,
+                        library_ids,
+                        connection,
+                        library,
+                        adopted_at,
+                        granted=False,
+                    )
+                else:
+                    bind_consent_library_unknown(
+                        self._connection, connection, library, adopted_at
+                    )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def revoke_library_field_effect_consents(
@@ -2599,7 +2701,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         return len(rows)
 
     def _keep_sent_for_readback(
-        self, operation: FieldEffectOperation, state: str, changed_at: int
+        self,
+        operation: FieldEffectOperation,
+        state: str,
+        changed_at: int,
+        *,
+        withdraw_authority: bool = True,
     ) -> bool:
         """Keep a waiting plan whose request may have reached Audiobookshelf
         for read-back instead of closing it unread (#2566).
@@ -2612,7 +2719,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         authority after its keep: its case never authorizes it again, so its
         read alone decides it, a lost connection keeps that read waiting, it
         is never sent again, and no other plan writes the field before that
-        read settles. Whether it was kept.
+        read settles. Where only the permission ended, the decision stands and
+        keeps its authority, so a new permission can write a change that did
+        not land (#2812). Whether it was kept.
         """
         if (
             self._connection.execute(
@@ -2632,11 +2741,40 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             kept, "targeted_read", "pending", 0, changed_at
         )
         for member in (kept.plan, kept.plan.subtitle_plan()):
-            if member is not None:
+            if member is not None and withdraw_authority:
                 self._revoke_field_effect_authority_in_transaction(
                     member.authority.decision_id, changed_at, required=False
                 )
         return True
+
+    def _withdraw_automatic_cover_in_transaction(
+        self, decision_id: str, changed_at: int
+    ) -> None:
+        """Withdraw an automatic cover choice that another comparison, a
+        changed cover policy or a changed taste replaces.
+
+        Its waiting write closes, unless its request may have reached
+        Audiobookshelf: that one is read back, never closed unread, and the
+        next choice's write waits for the read (#2329, #2566).
+        """
+        for document, state in self._connection.execute(
+            "SELECT document,state FROM field_effects WHERE decision_id=? "
+            "AND (state='retryable' OR (state='stale' "
+            "AND json_extract(document,'$.failure')='connection')) ORDER BY rowid",
+            (decision_id,),
+        ).fetchall():
+            waiting = FieldEffectOperation.from_json(document)
+            # A keep's revocation may already have closed a later row of the
+            # same decision.
+            if self._connection.execute(
+                "SELECT state FROM field_effects WHERE plan_id=?",
+                (waiting.plan.plan_id,),
+            ).fetchone() != (state,):
+                continue
+            self._keep_sent_for_readback(waiting, state, changed_at)
+        self._revoke_field_effect_authority_in_transaction(
+            decision_id, changed_at, required=False
+        )
 
     def _supersede_waiting_consent_plans(
         self, connection: str, library: str, consent_id: str, changed_at: int
@@ -2644,28 +2782,39 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Supersede the waiting plans of a consent the caller's transaction
         retires, so a later grant's new plan never stands beside one (#1543)."""
         rows = self._connection.execute(
-            # A plan a lost connection released waits on this consent,
-            # so it closes with it rather than reading as waiting. The
-            # consent names one library, whose effects the target index
-            # finds without walking every terminal effect (#1402).
+            # A plan waiting for its next try, or one a lost connection
+            # released, waits on this consent, so it closes with it rather
+            # than reading as waiting. The consent names one library, whose
+            # effects the target index finds without walking every terminal
+            # effect (#1402, #2812).
             "SELECT document,state FROM field_effects WHERE connection_name=? "
-            "AND library_name=? AND state='stale' "
-            "AND json_extract(document,'$.failure')='connection' AND "
+            "AND library_name=? AND (state='retryable' OR (state='stale' "
+            "AND json_extract(document,'$.failure')='connection')) AND "
             "(json_extract(document,'$.plan.consent.consent_id')=? OR "
             "json_extract(document,'$.plan.subtitle_companion.consent.consent_id')=?) "
             "ORDER BY rowid",
             (connection, library, consent_id, consent_id),
         ).fetchall()
         for document, state in rows:
-            operation = FieldEffectOperation.from_json(document).transition(
-                "superseded", at=changed_at, failure="consent_revoked"
-            )
-            self._update_field_effect(operation, state)
-            self._record_field_effect_event(
-                operation, "superseded", operation.updated_at
-            )
-            self._schedule_field_effect_cleanup(operation, changed_at)
+            self._close_plan_without_consent(document, state, changed_at)
         return len(rows)
+
+    def _close_plan_without_consent(
+        self, document: str, state: str, changed_at: int
+    ) -> None:
+        """Close a waiting plan whose consent ended, unless its request may have
+        reached Audiobookshelf: that one is read back first (#2812)."""
+        waiting = FieldEffectOperation.from_json(document)
+        if self._keep_sent_for_readback(
+            waiting, state, changed_at, withdraw_authority=False
+        ):
+            return
+        operation = waiting.transition(
+            "superseded", at=changed_at, failure="consent_revoked"
+        )
+        self._update_field_effect(operation, state)
+        self._record_field_effect_event(operation, "superseded", operation.updated_at)
+        self._schedule_field_effect_cleanup(operation, changed_at)
 
     def _supersede_retired_case_waiting_plans(
         self,
@@ -2778,14 +2927,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 (consent_id, consent_id),
             ).fetchall()
             for document, state in rows:
-                operation = FieldEffectOperation.from_json(document).transition(
-                    "superseded", at=changed_at, failure="consent_revoked"
-                )
-                self._update_field_effect(operation, state)
-                self._record_field_effect_event(
-                    operation, "superseded", operation.updated_at
-                )
-                self._schedule_field_effect_cleanup(operation, changed_at)
+                self._close_plan_without_consent(document, state, changed_at)
             waiting = self._supersede_waiting_consent_plans(
                 raw["consent"]["connection"],
                 raw["consent"]["library"],
@@ -2978,15 +3120,24 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         return row == ("pending",)
 
     @local_operation
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
-        if type(limit) is not int or not 1 <= limit <= 100:
+    def pending_field_effect_cleanups(self, limit: int, now: int) -> tuple[str, ...]:
+        """Each pending cleanup that is due: one with attempts left, or one
+        that ran out of them `CLEANUP_RETRY_SECONDS` after its last failure,
+        so it is tried again once a day for as long as it fails (#2211)."""
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 100
+            or type(now) is not int
+            or now < 0
+        ):
             raise FieldEffectError("invalid_limit")
         return tuple(
             row[0]
             for row in self._connection.execute(
-                "SELECT plan_id FROM field_effect_cleanups WHERE state='pending' AND attempt<3 "
+                "SELECT plan_id FROM field_effect_cleanups WHERE state='pending' "
+                "AND (attempt<3 OR updated_at<=?) "
                 "ORDER BY updated_at,plan_id LIMIT ?",
-                (limit,),
+                (now - CLEANUP_RETRY_SECONDS, limit),
             ).fetchall()
         )
 

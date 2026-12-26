@@ -1059,6 +1059,7 @@ def test_field_results_are_complete_canonical_and_separate_from_claims() -> None
                 FieldSourceResult(FieldSource.AUDIO_SIDECAR, FieldState.ABSENT),
                 FieldSourceResult(FieldSource.AUDIO_PATH, FieldState.ABSENT),
                 FieldSourceResult(FieldSource.PRIOR_ADMISSION, FieldState.UNSUPPORTED),
+                FieldSourceResult(FieldSource.KINDLE_HEADER, FieldState.ABSENT),
             ),
         )
         if value.kind is ClaimKind.TITLE
@@ -2067,6 +2068,56 @@ def test_a_composed_audio_section_round_trips_its_manifest_and_observations() ->
     )
 
 
+def _two_disc_report() -> MetadataReport:
+    claim = _audio_claim(ClaimKind.SERIES, "Discworld")
+    digests = (f"{1:064x}", f"{2:064x}")
+    return MetadataReport.create(
+        target=TargetFacts(
+            "primary", "audio", "item-1", default_target_fields("Recorded title")
+        ),
+        file=FileFacts(0, "a" * 64, audio_set_content_digest(digests), "m4b"),
+        local_claims=(claim,),
+        local_reasons=("embedded_tag",),
+        providers=(),
+        audio=AudioFacts(
+            composition=AudioChapterComposition.PER_TRACK,
+            tracks=(
+                replace(_audio_track(1, digests[0]), sequence=1, disc=1),
+                replace(_audio_track(2, digests[1]), sequence=1, disc=2),
+            ),
+        ),
+    )
+
+
+def test_each_track_s_declared_disc_round_trips_beside_its_number() -> None:
+    report = _two_disc_report()
+
+    reopened = MetadataReport.from_json(report.to_json())
+
+    assert reopened == report
+    assert reopened.audio is not None
+    assert [(value.disc, value.sequence) for value in reopened.audio.tracks] == [
+        (1, 1),
+        (2, 1),
+    ]
+
+
+@pytest.mark.parametrize("member", ("disc", "sequence"))
+@pytest.mark.parametrize(
+    "value", (True, -1, 100_001), ids=("boolean", "negative", "over-bound")
+)
+def test_a_malformed_declared_part_number_is_refused_as_an_invalid_manifest(
+    member: str, value: object
+) -> None:
+    """A disc is held to exactly the bound and type a track number is (#1343)."""
+    document = json.loads(_two_disc_report().to_json())
+    document["audio"]["tracks"][0][member] = value
+
+    with pytest.raises(ReportValueError, match="^audio facts are invalid$") as raised:
+        MetadataReport.from_json(json.dumps(document))
+    assert str(raised.value.__cause__) == "audio track manifest is invalid"
+
+
 def _work_scope_candidate_lane(identity: str) -> ProviderObservation:
     """One retained candidate, work scope only, so a citation can resolve to it.
 
@@ -2868,11 +2919,11 @@ def test_incumbent_paragraph_roundtrip_keeps_source_fingerprint_exact() -> None:
 
 
 @pytest.mark.parametrize("kind", [ClaimKind.TITLE, ClaimKind.SUBTITLE])
-@pytest.mark.parametrize("value", ["Example\u200b Book", "\u200b", "Example\u2060Book"])
+@pytest.mark.parametrize("value", ["Example\u200b Book", "\u200b", "\u2060"])
 def test_valid_provider_title_requires_comparison_safe_text(
     kind: ClaimKind, value: str
 ) -> None:
-    with pytest.raises(ReportValueError, match="title is invalid"):
+    with pytest.raises(ReportValueError, match="is invalid"):
         ProviderClaim.create(
             provider="catalogue",
             candidate="edition-1",
@@ -2886,7 +2937,8 @@ def test_valid_provider_title_requires_comparison_safe_text(
 
 @pytest.mark.parametrize("kind", [ClaimKind.TITLE, ClaimKind.SUBTITLE])
 @pytest.mark.parametrize(
-    "value", ["Café — 日本語!", "Cafe\u0301", "A: Different Title"]
+    "value",
+    ["Café — 日本語!", "Cafe\u0301", "A: Different Title", "Example\u2060Book"],
 )
 def test_valid_provider_title_retains_exact_unicode(
     kind: ClaimKind, value: str

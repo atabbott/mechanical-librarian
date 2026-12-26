@@ -84,6 +84,12 @@ from mechanical_librarian.application.duplicate_works import (
     ReviewDuplicatesSchemaVersion,
 )
 from mechanical_librarian.application.field_effects import GuardedApplicationError
+from mechanical_librarian.application.file_health import (
+    FILE_HEALTH_KINDS,
+    FILE_HEALTH_PAGE_SIZE,
+    MAX_FILE_HEALTH_AUTHORS,
+    ReviewFileHealthSchemaVersion,
+)
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
     LiveUpdateSubscription,
@@ -560,7 +566,9 @@ _TargetDestination: TypeAlias = Literal[
     "tags",
     "cover",
 ]
-_MediaKind: TypeAlias = Literal["epub", "m4b", "m4a", "mp3", "audio", "unknown"]
+_MediaKind: TypeAlias = Literal[
+    "epub", "azw3", "mobi", "m4b", "m4a", "mp3", "audio", "unknown"
+]
 _SuspensionReason: TypeAlias = Literal[
     "connection_unavailable",
     "insufficient_permission",
@@ -1013,7 +1021,10 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
-    reviewer_failure_code: OpenRouterPublicFailure | None = None
+    # The daily limit's refusal is never a provider's (#2773).
+    reviewer_failure_code: OpenRouterPublicFailure | Literal["daily_limit"] | None = (
+        None
+    )
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
     supersedes_id: str | None
@@ -1195,6 +1206,8 @@ class _ReviewField(_ClosedModel):
     classification_cause: ReviewFieldClassificationCause
     classification_reason: str
     current: _TargetField
+    # The current ISBN or ASIN is stored text that is not a valid one (#2429).
+    current_not_valid: bool = False
     deterministic_disposition: Literal[
         "propose_change",
         "acceptable_choice",
@@ -1244,6 +1257,8 @@ class _ReviewField(_ClosedModel):
     pin: _FieldPin | None
     # A refused pin waits only for the next scan: the change is written (#1984).
     change_written: bool
+    # The owner's cover choice was written and checked (#2611).
+    cover_choice_written: bool
     pin_control: _PinControl | None
     # The owner's accept holds the value already written (ADR-0105).
     no_change_required: bool = False
@@ -1394,6 +1409,7 @@ class _RecordingMatchBasis(_ClosedModel):
             "provider_associated_series_suffix",
             "author_prefix_then_underscores",
             "latin_combining_marks",
+            "script_spelling",
         ]
         | None
     )
@@ -1852,6 +1868,25 @@ class _ReviewCounts(_ClosedModel):
     preparation_failed: _Count
 
 
+_MediaHealthKind: TypeAlias = Literal[
+    "runtime_short_of_provider",
+    "runtime_short_of_every_edition",
+    "runtime_longer_than_every_edition",
+    "chapter_structure_mismatch",
+    "track_sequence_gap",
+    "track_sequence_disorder",
+    "track_duration_unavailable",
+    "chapter_atoms_partial",
+    "tag_disagrees_across_tracks",
+    "asin_disagrees_across_tracks",
+    "container_unexpected",
+    "codec_unexpected",
+    "duration_unstated",
+    "stream_encrypted",
+    "media_unreadable",
+]
+
+
 class _MediaHealthObservation(_ClosedModel):
     """One typed statement about an item's media, with its citation and bound.
 
@@ -1868,26 +1903,12 @@ class _MediaHealthObservation(_ClosedModel):
     expected: str | None = Field(default=None, max_length=256)
     # Closed on the wire so a client can switch on `kind` exhaustively and a
     # value outside the vocabulary fails validation here rather than reaching
-    # a reader as a statement it cannot render. The thirteen values are
+    # a reader as a statement it cannot render. The values are
     # transcribed rather than taken from `AudioHealthKind` because this model
     # validates strictly, which would demand enum members where the projection
     # hands it strings; `tests/unit/test_review_web_read_models.py` pins this
     # set equal to the domain's so the two cannot drift.
-    kind: Literal[
-        "runtime_short_of_provider",
-        "chapter_structure_mismatch",
-        "track_sequence_gap",
-        "track_sequence_disorder",
-        "track_duration_unavailable",
-        "chapter_atoms_partial",
-        "tag_disagrees_across_tracks",
-        "asin_disagrees_across_tracks",
-        "container_unexpected",
-        "codec_unexpected",
-        "duration_unstated",
-        "stream_encrypted",
-        "media_unreadable",
-    ]
+    kind: _MediaHealthKind
     observed: str | None = Field(default=None, max_length=256)
     tracks: list[_Count] = Field(max_length=512)
 
@@ -1973,6 +1994,7 @@ class _PreparationFailure(_ClosedModel):
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",
@@ -2472,6 +2494,87 @@ class _DuplicatesResponse(_ClosedModel):
     schema_version: ReviewDuplicatesSchemaVersion
 
 
+# The failures and the catalogue reasons File health lists, transcribed as
+# `_MediaHealthKind` is; `tests/unit/test_file_health.py` pins them to the
+# listing's own.
+_StoppedFileKind: TypeAlias = Literal[
+    "unsupported_media",
+    "unreadable_media",
+    "parser_refused",
+    "multi_file_budget_exceeded",
+    "item_no_media",
+]
+_ExcludedFileKind: TypeAlias = Literal[
+    "format_not_prepared",
+    "files_not_located",
+    "ebook_shape_not_prepared",
+    "title_unreadable",
+]
+_FileHealthKind: TypeAlias = Literal[
+    _MediaHealthKind, _StoppedFileKind, _ExcludedFileKind
+]
+
+
+class _FileHealthCount(_ClosedModel):
+    kind: _FileHealthKind
+    works: int = Field(ge=1)
+
+
+class _FileHealthLink(_ClosedModel):
+    """The Works search parameter that opens the work, and its value."""
+
+    key: Literal["preview", "work"]
+    value: str = Field(min_length=1, max_length=512)
+
+
+class _FileHealthPreparation(_ClosedModel):
+    status: _StoppedFileKind
+    reason: str
+    recovery: str
+
+
+class _FileHealthExcluded(_ClosedModel):
+    reason: _ExcludedFileKind
+    # The catalogue's file type for the item, null where it states none.
+    format: str | None = Field(max_length=16)
+    # Whether the item is an audiobook.
+    audiobook: bool
+
+
+class _FileHealthWork(_ClosedModel):
+    """One work: its media-health statements, the failure that stopped it, or
+    why the catalogue leaves it unprepared. No path or file name."""
+
+    authors: list[Annotated[str, Field(max_length=512)]] = Field(
+        max_length=MAX_FILE_HEALTH_AUTHORS
+    )
+    connection: str = Field(max_length=512)
+    excluded: _FileHealthExcluded | None
+    item: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+    library_display_name: str = Field(max_length=512)
+    # Null for a work Library has no row for.
+    link: _FileHealthLink | None
+    media_health: list[_MediaHealthObservation] = Field(
+        max_length=MAX_HEALTH_OBSERVATIONS
+    )
+    preparation: _FileHealthPreparation | None
+    title: str = Field(max_length=512)
+
+
+class _FileHealthResponse(_ClosedModel):
+    """Works with something wrong with their files, read on each request (#1343)."""
+
+    # Every kind some listed work has, whatever the filter.
+    counts: list[_FileHealthCount] = Field(max_length=len(FILE_HEALTH_KINDS))
+    items: list[_FileHealthWork] = Field(max_length=FILE_HEALTH_PAGE_SIZE)
+    page: int = Field(ge=1)
+    schema_version: ReviewFileHealthSchemaVersion
+    # The works the filter keeps.
+    total: int = Field(ge=0)
+    works: int = Field(ge=0)
+
+
 _NameText = Annotated[str, Field(min_length=1, max_length=512)]
 _NameToken = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _NameFold = Literal["composition", "case", "spacing", "punctuation", "name_order"]
@@ -2667,6 +2770,7 @@ class _ReportEvidence(_ClosedModel):
         "sidecar",
         "path",
         "prior_admission",
+        "kindle_header",
     ]
     excerpt: str = Field(max_length=1024)
     kind: Literal[
@@ -3129,7 +3233,7 @@ class _ActivityLapsedConsent(_ClosedModel):
 
     connection: str
     library: str
-    reason: Literal["library_unresolved", "policy_changed"]
+    reason: Literal["library_changed", "library_unresolved", "policy_changed"]
 
 
 class _ActivityPermissionReadiness(_ClosedModel):
@@ -3145,6 +3249,7 @@ class _ActivityConsentState(_ClosedModel):
     capabilities: list[_ActivityCapability]
     configured_libraries: list[_ActivityLibrary]
     lapsed_consents: list[_ActivityLapsedConsent]
+    paused: bool
     waiting: _ActivityWaitingReasons
 
 
@@ -3428,6 +3533,27 @@ class _PreparationThrottling(_ClosedModel):
     answered: list[_PreparationThrottleSource] = Field(max_length=256)
 
 
+class _ReviewerPause(_ClosedModel):
+    """A reviewer service paused after it refused for credit (#2279):
+    `next_check_at` is when its next question goes through, null when no
+    failed cover comparison a projection will reach waits on it."""
+
+    service: Literal["anthropic", "openai", "openrouter"]
+    reason: Literal["quota_exhausted", "spend_limit_reached"]
+    next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
+
+
+class _ReviewerLimit(_ClosedModel):
+    """A reviewer task at its daily limit today (#2773): the limit, when a
+    question was first refused at it, and the UTC midnight questions resume
+    at."""
+
+    task: Literal["cover_observation", "description_rewrite"]
+    limit: int = Field(ge=1, le=50_000)
+    reached_at: int = Field(ge=0, le=8_640_000_000_000)
+    resumes_at: int = Field(ge=0, le=8_640_000_000_000)
+
+
 class _PreparationResponse(_ClosedModel):
     libraries: list[_PreparationProgress]
     connections: list[_PreparationConnection] = Field(default_factory=list)
@@ -3440,6 +3566,8 @@ class _PreparationResponse(_ClosedModel):
     first_boot_works: int | None = Field(default=None, ge=0)
     presentation: _PreparationPresentation | None = None
     provider_throttling: _PreparationThrottling | None = None
+    reviewer_pauses: list[_ReviewerPause] = Field(default_factory=list, max_length=3)
+    reviewer_limits: list[_ReviewerLimit] = Field(default_factory=list, max_length=2)
     schema_version: ReviewPreparationSchemaVersion = REVIEW_PREPARATION_SCHEMA
 
 
@@ -3919,6 +4047,7 @@ class _OperationalIncident(_ClosedModel):
             "unreadable_media",
             "parser_refused",
             "multi_file_budget_exceeded",
+            "multi_file_time_exceeded",
             "missing_required_input",
             "malformed_retained_data",
             "internal_failure",
@@ -4028,6 +4157,9 @@ class _PreviewSampleResponse(_ClosedModel):
     authority: Literal["none"]
     items: list[_PreviewOutcomeSetResponse]
     next_cursor: None
+    # True when no listed result's work has a recorded automatic decision, so
+    # Preview may say none was decided (#2612).
+    none_decided: bool
     schema_version: PreviewOutcomeSampleSchemaVersion
 
 
@@ -5077,6 +5209,7 @@ def _register_session_routes(
                 "invalid_credentials": 401,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
         # Lax, so a link opened from another site arrives signed in (#2109).
@@ -5192,6 +5325,7 @@ def _register_session_routes(
                 "invalid_password": 422,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
                 "unauthorized": 401,
             }.get(error.code, 500)
             raise HTTPException(status, detail={"code": error.code}) from None
@@ -5402,7 +5536,7 @@ def _register_policy_routes(
         "/api/v1/metadata-policy/preview-mode/enter",
         response_model=_PreviewPostureResponse,
         responses={
-            status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)
+            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
         },
     )
     def enter_preview_mode(
@@ -5414,7 +5548,9 @@ def _register_policy_routes(
             return _PreviewPostureResponse.model_validate(
                 notebook.enter_preview(application.now())
             )
-        except MetadataPolicyApplicationError:
+        except MetadataPolicyApplicationError as error:
+            if str(error) == "policy transition is processing":
+                raise _policy_application_http_error(error) from None
             raise HTTPException(503, detail={"code": "persistence"}) from None
 
     @app.post(
@@ -6841,6 +6977,31 @@ def _register_browse_and_preparation_routes(
                 _query_call(
                     lambda: application.duplicates(
                         WorkIdentityLevel(match), check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/file-health",
+        response_model=_FileHealthResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_file_health(
+        request: Request,
+        kind: Annotated[_FileHealthKind | None, Query()] = None,
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _FileHealthResponse | Response:
+        """Read-only: works with something wrong with their files (#1343)."""
+
+        def read(check_active: Callable[[], None]) -> _FileHealthResponse:
+            _require_session(sessions, ml_session)
+            return _FileHealthResponse.model_validate(
+                _query_call(
+                    lambda: application.file_health(
+                        kind, page, check_active=check_active
                     )
                 )
             )

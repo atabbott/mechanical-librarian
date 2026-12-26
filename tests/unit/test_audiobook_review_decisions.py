@@ -35,6 +35,8 @@ from mechanical_librarian.domain import (
     shadow_outcome,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
+    F46_AUDIOBOOK_IDENTITIES,
+    F46_PASSING_AUTOMATIC_OPTIONS,
     identity_for_effect,
     narrator_cast_disjoint,
 )
@@ -1487,6 +1489,22 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
             "isbn_form:prefer_isbn13:audiobook_isbn_replace",
         ),
         (
+            "isbn",
+            "isbn_form",
+            "prefer_isbn13",
+            "12345",
+            "9781861972712",
+            "isbn_form:prefer_isbn13:audiobook_isbn_replace_invalid",
+        ),
+        (
+            "isbn",
+            "isbn_form",
+            "preserve_exact",
+            "1234567890128",
+            "9781861972712",
+            "isbn_form:preserve_exact:audiobook_isbn_replace_invalid",
+        ),
+        (
             "explicit",
             "explicit",
             "adult_product",
@@ -1563,6 +1581,8 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "series-add-beside-separate-accents",
         "isbn-same-book",
         "isbn-another-book",
+        "isbn-invalid-is-replaced",
+        "isbn-ean-is-replaced",
         "explicit-boolean",
         "explicit-text",
         "explicit-number",
@@ -1587,6 +1607,22 @@ def test_qualification_names_the_effect_on_the_retained_value(
     assert (
         identity_for_effect(destination, category, option, current, desired) == identity
     )
+
+
+def test_replacing_an_invalid_isbn_is_outside_the_passing_set():
+    """A record must name the replacement before Automatic makes it (#2429)."""
+    assert (
+        not {
+            identity
+            for identity in F46_AUDIOBOOK_IDENTITIES
+            if identity.endswith(":audiobook_isbn_replace_invalid")
+        }
+        & F46_PASSING_AUTOMATIC_OPTIONS
+    )
+    assert {
+        "isbn_form:preserve_exact:audiobook_isbn_replace_invalid",
+        "isbn_form:prefer_isbn13:audiobook_isbn_replace_invalid",
+    } <= F46_AUDIOBOOK_IDENTITIES
 
 
 def test_rich_effect_reconstruction_rejects_fill_identity_for_replacement():
@@ -2595,14 +2631,16 @@ def _routing(outcome: ShadowFieldOutcome) -> tuple[str, str, str | None]:
 
 
 @pytest.mark.parametrize("category", ("title_layout", "subtitle"))
-def test_a_subtitle_answers_to_its_own_policy_only_when_that_is_automatic(category):
+def test_a_subtitle_not_split_from_the_title_answers_to_its_own_policy(category):
+    """The title is not split for this subtitle, so it follows Subtitle
+    whichever control is Automatic (#2729)."""
     report = synthetic_audiobook_bibliographic_report(
         title="Synthetic Journey",
         source_title="Synthetic Journey",
         source_subtitle="A Voyage Beyond the Shore",
     )
     subtitle = _recording_outcomes(report, (category,))["subtitle"]
-    assert subtitle.policy_category == category
+    assert subtitle.policy_category == "subtitle"
 
 
 def test_an_unsupported_policy_leaves_a_rich_field_unsupported():
@@ -3367,8 +3405,8 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             },
             "narrators",
             "contributor_names",
-            "The proposed value drops accents from a name you already have, so "
-            "it is never written for you.",
+            "The proposed value drops accents or other marks from the one you "
+            "already have, so it is never written for you.",
         ),
         (
             {
@@ -3378,8 +3416,8 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             },
             "narrators",
             "contributor_names",
-            "The proposed value drops accents from a name you already have, so "
-            "it is never written for you.",
+            "The proposed value drops accents or other marks from the one you "
+            "already have, so it is never written for you.",
         ),
         (
             {

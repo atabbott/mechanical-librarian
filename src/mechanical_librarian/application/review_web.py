@@ -36,6 +36,7 @@ from mechanical_librarian.application.review_pipeline import (
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_health import (
+    AWAITING_OWNER_QUALIFICATION,
     derive_audio_health,
     hours_minutes,
     media_unreadable_observation,
@@ -91,6 +92,7 @@ from mechanical_librarian.domain.human_decision import (
     list_union,
     offer_digest,
     owner_entry_admitted,
+    owner_names,
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
@@ -100,6 +102,7 @@ from mechanical_librarian.domain.human_decision import (
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
+    PREPARED_EBOOK_FORMATS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -131,6 +134,7 @@ from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
     case_series_names,
+    malformed_identifier,
     subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
@@ -218,9 +222,10 @@ OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
 )
 
 # v10: a row's link says how it was made, and a file link names no source (#1478);
-# v12: a current description carries its formatted copy (#1995).
-ReviewLibrarySchemaVersion = Literal["review-library-v13"]
-REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
+# v12: a current description carries its formatted copy (#1995);
+# v14: a failed work can be an audiobook read too slowly (#2597).
+ReviewLibrarySchemaVersion = Literal["review-library-v14"]
+REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v14"
 
 # v8: the files beside the audio that were set aside, and why (#1795).
 # v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
@@ -266,6 +271,7 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.file_health import FileHealthPage
     from mechanical_librarian.application.name_variants import (
         NameGroupsPage,
         NameRole,
@@ -374,6 +380,9 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
+    # The owner's latest cover choice was written and checked, and no write of
+    # it is in flight (#2611).
+    cover_choice_written: bool = False
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -470,9 +479,11 @@ class CurrentReviewCaseSnapshot:
     # running, as Policy's count of works that could not be checked reads it.
     check_given_up: bool = False
     # Set when no preparation has read the work's current book link state:
-    # the current link, or None once withdrawn, and the failure code of the
-    # work's latest preparation if it could not finish (#2219).
-    link_pending: tuple[OwnerLinkTarget | None, str | None] | None = None
+    # the current link, or None once withdrawn, and the failure code and root
+    # of the work's latest preparation if it could not finish (#2219).
+    link_pending: (
+        tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None
+    ) = None
     # Whether the library is in Preview, so a held field says turning on
     # Automatic leaves it as it is.
     preview: bool = False
@@ -570,7 +581,12 @@ class ReviewSessionStore(Protocol):
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool: ...
+    ) -> bool | Literal["overall_limit"]:
+        """True when the attempt is admitted and counted. Refused, False when
+        this client's own limit refused it, including when both are reached,
+        and ``overall_limit`` when only the limit over every client did."""
+        ...
+
     def create_review_session(
         self,
         session_digest: str,
@@ -860,6 +876,13 @@ class ReviewLibraryStore(Protocol):
     ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage: ...
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
     def read_name_groups(
         self, connection: str, library: str, role: NameRole, limit: int, offset: int
@@ -994,7 +1017,11 @@ class OwnerSessionService:
         except Exception as error:
             raise ReviewWebError("persistence") from error
         if permitted is not True:
-            raise ReviewWebError("throttled")
+            # Only the limit over every device refused it, so it is not said
+            # to be this device's attempts (#2616).
+            raise ReviewWebError(
+                "throttled_all" if permitted == "overall_limit" else "throttled"
+            )
         try:
             verified = verify(password)
         except Exception as error:
@@ -1189,7 +1216,10 @@ class OwnerSessionService:
         except Exception as error:
             raise ReviewWebError("persistence") from error
         if permitted is not True:
-            raise ReviewWebError("throttled")
+            # As in ``login``: only the limit over every device (#2616).
+            raise ReviewWebError(
+                "throttled_all" if permitted == "overall_limit" else "throttled"
+            )
         try:
             verified = credential.verify(current_password)
         except Exception as error:
@@ -1271,6 +1301,7 @@ _OWNER_PASSWORD_CHANGE_OUTCOMES: Final = frozenset(
         "persistence",
         "runtime",
         "throttled",
+        "throttled_all",
         "unauthorized",
     }
 )
@@ -1294,7 +1325,13 @@ def _owner_password_change_event(outcome: str, sessions_ended: int | None) -> No
         "level": (
             "info"
             if (known == "changed" and ended is not None)
-            or known in {"current_password_invalid", "throttled", "unauthorized"}
+            or known
+            in {
+                "current_password_invalid",
+                "throttled",
+                "throttled_all",
+                "unauthorized",
+            }
             else "warning"
         ),
         "outcome": known,
@@ -1666,6 +1703,7 @@ def _classify_field(
             )
         ),
         changeable=bool(actions) or owner_entry,
+        choice_written=destination == "cover" and snapshot.cover_choice_written,
         # With no alternative to list, an unsupported field is a
         # contextual row, which offers no controls (below).
         owner_entry=owner_entry and bool(alternatives),
@@ -2506,6 +2544,14 @@ class InspectCurrentReviewCase:
         current_cover_consideration = context.current_cover_consideration
         field = {
             "current": target_fields[destination],
+            # The current ISBN or ASIN is stored text that is not a valid one,
+            # so the page says so beside it (#2429).
+            "current_not_valid": destination in {"isbn", "asin"}
+            and malformed_identifier(
+                canonical_target_fields(report.target.fields)[
+                    TargetDestination(destination)
+                ]
+            ),
             "deterministic_disposition": result["outcome"],
             "destination": destination,
             "manual_required": proposal["manual_required"],
@@ -2599,6 +2645,10 @@ class InspectCurrentReviewCase:
             # value back: the field's change is written (#1984).
             "change_written": destination in snapshot.change_waiting_destinations
             and destination not in snapshot.write_waiting_destinations,
+            # The owner's cover choice was written and checked, so the cover
+            # stays closed here rather than being written still (#2611).
+            "cover_choice_written": destination == "cover"
+            and snapshot.cover_choice_written,
             # The offer a choice binds: its value, proposal and rule (#1355).
             "offer_digest": offer_digest(proposals, destination),
             "proposal_id": proposal["proposal_id"],
@@ -2638,8 +2688,23 @@ class InspectCurrentReviewCase:
         except Exception as error:
             raise ReviewWebError("unavailable") from error
 
-    def run(self, review_case_id: str) -> dict[str, object]:
+    def run(
+        self,
+        review_case_id: str,
+        configured: frozenset[tuple[str, str]] | None = None,
+    ) -> dict[str, object]:
+        """The case detail. `configured` is the libraries the settings name,
+        so `link_pending` gives the next step the work's Library row gives;
+        None reads every library as named."""
         detail, report, snapshot = self._read(review_case_id)
+        pending = detail["link_pending"]
+        if isinstance(pending, dict) and isinstance(pending["recovery"], str):
+            pending["recovery"] = _configured_recovery(
+                pending["recovery"],
+                report.target.connection,
+                report.target.library,
+                configured,
+            )
         if snapshot.resolved_policy_document is None:
             return detail
         try:
@@ -3391,15 +3456,19 @@ class BrowseReviewLibrary:
         search: str | None,
         limit: int,
         cursor: str | None,
-        library_labels: LibraryLabels = (),
+        library_labels: LibraryLabels | None = None,
         now: int = 0,
         find_offer: FindOffer | None = None,
     ) -> dict[str, object]:
         """One Library page. `now` is the clock the visit boundary is read at:
         a caller with no clock reads the boundary of the visit in progress.
         `find_offer` says whether Find this book is offered on a row; with
-        none, it is offered on no row (#1477).
+        none, it is offered on no row (#1477). `library_labels` is every
+        library the settings name, so a library missing from it is removed,
+        even when it is empty; None names no settings, and every library
+        reads as named.
         """
+        labels: LibraryLabels = () if library_labels is None else library_labels
         normalized = _review_search(search)
         if type(lens) is not str or lens not in _LIBRARY_LENSES:
             raise ReviewWebError("request")
@@ -3411,7 +3480,7 @@ class BrowseReviewLibrary:
                 bounded_limit + 1,
                 offset,
                 _LIBRARY_LENSES[lens],
-                library_labels,
+                labels,
                 self._validated,
                 now,
             )
@@ -3448,6 +3517,16 @@ class BrowseReviewLibrary:
                     # The promise is display-only: a recovery store that cannot
                     # answer withdraws it and never fails the page (#1407).
                     _recovery_schedule_unavailable(type(error).__name__)
+            # The libraries the settings name, for the next step a failed
+            # row gives, known and empty when every library was removed; a
+            # caller that names no settings reads every one as named.
+            configured = (
+                None
+                if library_labels is None
+                else frozenset(
+                    (connection, library) for connection, library, _label in labels
+                )
+            )
             for index, (row, scope, match_reason) in enumerate(visible):
                 (
                     case_document,
@@ -3481,6 +3560,7 @@ class BrowseReviewLibrary:
                         report_facts=unavailable.get(index),
                         link=_library_link(links[index], terminal_document is not None),
                         find_offer=find_offer,
+                        configured=configured,
                     )
                 )
         except Exception as error:
@@ -3837,9 +3917,14 @@ def _media_health(recorded: MetadataReport) -> list[dict[str, object]]:
     retained report through the same rule, so the case an owner opens and the
     evidence view behind it can never state different things about one
     recording. A report with nothing wrong with it, or nothing audio about it,
-    states an empty list rather than an absent member.
+    states an empty list rather than an absent member. The kinds still awaiting
+    the owner's qualification are derived but not stated here.
     """
-    return [value.to_data() for value in derive_audio_health(recorded)]
+    return [
+        value.to_data()
+        for value in derive_audio_health(recorded)
+        if value.kind not in AWAITING_OWNER_QUALIFICATION
+    ]
 
 
 def _sidecars_set_aside(recorded: MetadataReport) -> list[dict[str, object]]:
@@ -4280,10 +4365,7 @@ def _owner_control(
             "max_items": OWNER_NAMES_MAXIMUM,
             "max_characters": OWNER_TEXT_MAXIMUM,
             "previous": previous
-            if type(previous) is list
-            and previous != current
-            and 1 <= len(previous) <= OWNER_NAMES_MAXIMUM
-            and all(owner_text(item) for item in previous)
+            if previous != current and owner_names(previous)
             else None,
         }
     if (
@@ -5471,6 +5553,34 @@ def _provider_comparison_notices(report: MetadataReport) -> list[str]:
 # instead.
 _SCAN_AGAIN = "Scan this library again to retry it."
 _NO_LIBRARY_STEP = "Library has no step that fixes this."
+# A library the settings no longer name has no Scan now, and its failed works
+# wait for no scan (#2208), so a step that ends in a scan of it, or promises
+# an automatic one, is not true there (#2603). Adding the library back scans
+# it, and that scan queues the failed work again.
+_REMOVED_LIBRARY_STEP = (
+    "Its library is not in Settings → Libraries, so it is not tried again. "
+    "Add the library there to retry it."
+)
+
+
+def _configured_recovery(
+    recovery: str,
+    connection: object,
+    library: object,
+    configured: frozenset[tuple[str, str]] | None,
+) -> str:
+    """The next step a failed work gives, read against the libraries the
+    settings name: a removed library's work is told to add the library back
+    (#2603). None for `configured` reads every library as named."""
+    if (
+        configured is not None
+        and recovery != _NO_LIBRARY_STEP
+        and (connection, library) not in configured
+    ):
+        return _REMOVED_LIBRARY_STEP
+    return recovery
+
+
 _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     "provider": ("A source stopped without a usable answer.", _SCAN_AGAIN),
     "configuration": (
@@ -5515,6 +5625,12 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
         "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
+    # Slow storage or a busy machine, not the size of the item (#2597).
+    "multi_file_time_exceeded": (
+        "Mechanical Librarian could not read this audiobook’s files within ten minutes.",
+        "Check the storage they are on and how busy the machine running "
+        "Mechanical Librarian is, then scan this library again.",
+    ),
     "missing_required_input": (
         "Something this work needs for preparation is missing.",
         "Check this work’s files in Audiobookshelf, then scan this library again.",
@@ -5546,15 +5662,28 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         _SCAN_AGAIN,
     ),
 }
+# A failure whose recorded root names its cause gives that cause and its own
+# next step instead of the pair its status gives (#1343, #2430).
+_CAUSE_PREPARATION_GUIDANCE: dict[tuple[str, str | None], tuple[str, str]] = {
+    ("multi_file_budget_exceeded", "file_count"): (
+        f"This audiobook has more than {MAX_AUDIO_TRACKS} audio files.",
+        "Split its files into smaller works, then scan this library again.",
+    ),
+    ("unsupported_media", "encrypted"): (
+        "This EPUB is protected by DRM.",
+        "Replace it with an edition sold without DRM, then scan this library again.",
+    ),
+}
 # The terminal statuses one file of a composed audiobook can end a whole item
-# on. Their recorded root is a track ordinal rather than a provider name, so it
-# is read into the owner's reason and never into the provider field.
+# on. Their recorded root is a track ordinal or a cause rather than a provider
+# name, so it is read into the owner's reason and never into the provider field.
 _TRACK_ROOT_STATUSES = frozenset(
     (
         "unsupported_media",
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
     )
 )
 # The writer's own grammar, transcribed: `review_pipeline_stages` records
@@ -5566,8 +5695,11 @@ _TRACK_ROOT_STATUSES = frozenset(
 # observation agree by construction.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
 # Statuses whose recorded track is only where reading stopped, not the cause:
-# an oversized audiobook is too large as a whole, so no track is named.
-_UNNAMED_TRACK_STATUSES = frozenset(("multi_file_budget_exceeded",))
+# an audiobook too large, or too slow to read, is so as a whole, so no track is
+# named.
+_UNNAMED_TRACK_STATUSES = frozenset(
+    ("multi_file_budget_exceeded", "multi_file_time_exceeded")
+)
 
 
 def _refusing_track_sentence(status: str, root: str | None) -> str:
@@ -5588,6 +5720,19 @@ def _refusing_track_sentence(status: str, root: str | None) -> str:
     if matched is None:
         return ""
     return f" It is track {matched.group(1)} of its audio files."
+
+
+def _failure_guidance(status: str, root: str | None) -> tuple[str, str] | None:
+    """The reason a failed work gives and its next step, or None for a status
+    this build does not know."""
+    cause = _CAUSE_PREPARATION_GUIDANCE.get((status, root))
+    if cause is not None:
+        return cause
+    guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+    if guidance is None:
+        return None
+    reason, recovery = guidance
+    return reason + _refusing_track_sentence(status, root), recovery
 
 
 def _terminal_media_health(status: str, root: str | None) -> list[dict[str, object]]:
@@ -5624,10 +5769,14 @@ _NOT_MATCHED_STATES = frozenset(
 )
 
 
-def _terminal_library_item(document: str) -> dict[str, object] | None:
+def _terminal_library_item(
+    document: str, configured: frozenset[tuple[str, str]] | None = None
+) -> dict[str, object] | None:
     """The Library row of a work that stopped before a report.
 
     None for any other document, which is a report and is read as one.
+    `configured` is the libraries the settings name; None reads every library
+    as named.
     """
     try:
         terminal = json.loads(document)
@@ -5644,11 +5793,13 @@ def _terminal_library_item(document: str) -> dict[str, object] | None:
                 or (root is not None and type(root) is not str)
             ):
                 raise ValueError
-            guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+            guidance = _failure_guidance(status, root)
             if guidance is None:
                 raise ValueError
             reason, recovery = guidance
-            reason += _refusing_track_sentence(status, root)
+            recovery = _configured_recovery(
+                recovery, terminal.get("connection"), terminal["library"], configured
+            )
             # Set by the store on a case's row whose Book matching check
             # gave up, by the rule Policy counts it with (#1355).
             check_given_up = terminal.get("check_given_up", False)
@@ -5833,7 +5984,11 @@ def owner_link_view(
             raise ReviewWebError("unavailable") from error
         link = {
             "creators": list(target.display_creators),
-            "identifier": _link_identifier(target),
+            # A whole book's link names the number it was read by only to say
+            # that it is not an ISBN (#2452).
+            "identifier": target.identity
+            if state.reason == "not_an_isbn"
+            else _link_identifier(target),
             "link_row_id": current.row_id,
             "paused": state.paused,
             "provider": target.provider,
@@ -5853,15 +6008,17 @@ def _link_identifier(target: OwnerLinkTarget) -> str | None:
 
 
 def _link_pending(
-    pending: tuple[OwnerLinkTarget | None, str | None] | None,
+    pending: tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None,
 ) -> dict[str, object] | None:
     """A case's `link_pending`: the link no preparation has read, null where
     it was withdrawn, and the next step its Library row gives when the latest
-    preparation could not finish, null otherwise."""
+    preparation could not finish, null otherwise. That step is read against
+    the configured libraries by `InspectCurrentReviewCase.run`, which knows
+    them."""
     if pending is None:
         return None
     target, failure = pending
-    guidance = None if failure is None else _TERMINAL_PREPARATION_GUIDANCE.get(failure)
+    guidance = None if failure is None else _failure_guidance(*failure)
     if failure is not None and guidance is None:
         raise ReviewWebError("unavailable")
     return {
@@ -5922,9 +6079,10 @@ def _library_item(
     report_facts: LibraryReportFacts | None = None,
     link: dict[str, object] | None = None,
     find_offer: FindOffer | None = None,
+    configured: frozenset[tuple[str, str]] | None = None,
 ) -> dict[str, object]:
     if case_document is None:
-        stopped = _terminal_library_item(report_document)
+        stopped = _terminal_library_item(report_document, configured)
         if stopped is not None:
             return stopped
     case: CaseBrowseFacts | None
@@ -6064,7 +6222,9 @@ def _library_item(
         "work_id": work_id,
         "preparation": None
         if terminal_document is None
-        else _library_item(None, terminal_document, ())["preparation"],
+        else _library_item(None, terminal_document, (), configured=configured)[
+            "preparation"
+        ],
         "preparation_outcomes": _provider_outcomes(report.providers),
         # A work with no current review case has no case identity to open, so
         # its current values were unreachable from Library. The bounded target
@@ -6114,8 +6274,14 @@ def _field_inventory_role(
 
 
 def _omitted_for_epub(destination: str, media_kind: str) -> bool:
-    """Keep EPUB-inapplicable fields out of every owner-facing projection."""
-    return media_kind == "epub" and destination in {"narrators", "explicit"}
+    """Keep ebook-inapplicable fields out of every owner-facing projection.
+
+    An AZW3 or MOBI file is an ebook as an EPUB is (#751).
+    """
+    return media_kind in PREPARED_EBOOK_FORMATS and destination in {
+        "narrators",
+        "explicit",
+    }
 
 
 def _attention_item(

@@ -6,11 +6,15 @@ import base64
 import json
 import re
 import time
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 
 import httpx
 
-from mechanical_librarian.adapters.reviewers.transport import BoundedTransport
+from mechanical_librarian.adapters.reviewers.transport import (
+    BoundedTransport,
+    error_object,
+)
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     admit_cover_review_request,
@@ -60,6 +64,16 @@ _MAX_CATALOGUE_ENTRY = 65_536
 # the provider envelope.
 _MAX_CHAT_RESPONSE = 1_048_576
 _MAX_ERROR_RESPONSE = 8_192
+# The documented `limit_source` of a 402 or 403: the account's credit, a limit
+# or budget set on the key or workspace, or an in-flight budget that frees up
+# (#2279).
+_LIMIT_SOURCES: dict[str, OpenRouterFailure] = {
+    "openrouter_credits": "quota_exhausted",
+    "openrouter_key_limit": "spend_limit_reached",
+    "openrouter_guardrail_budget": "spend_limit_reached",
+    "openrouter_workspace_budget": "spend_limit_reached",
+    "openrouter_in_flight_budget": "rate_limited",
+}
 # One taste build sends up to 100 images and asks for up to 4,096 tokens, so
 # its completion phase gets a longer bound than the 30-second default.
 _TASTE_SECONDS = 300.0
@@ -186,6 +200,8 @@ class OpenRouterReviewer:
         packet: bytes,
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
         deadline = self._deadline()
         if profile != openrouter_cover_profile(self._model):
@@ -239,6 +255,7 @@ class OpenRouterReviewer:
             _MAX_CHAT_RESPONSE,
             deadline,
             json_body=chat_body,
+            on_sent=sent,
         )
         try:
             choices = response["choices"]
@@ -273,7 +290,13 @@ class OpenRouterReviewer:
             raise OpenRouterReviewerError("malformed_response") from error
 
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
         deadline = self._deadline()
         if profile != openrouter_profile(self._model):
@@ -319,6 +342,7 @@ class OpenRouterReviewer:
                     },
                 },
             },
+            on_sent=sent,
         )
         try:
             choices = response["choices"]
@@ -371,7 +395,11 @@ class OpenRouterReviewer:
         return TasteBuildReply(result if type(result) is dict else None, usage_reported)
 
     def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
         """Send one admitted taste judgement and return its reply text.
 
@@ -390,6 +418,7 @@ class OpenRouterReviewer:
                 TASTE_JUDGE_OUTPUT_TOKENS,
                 "cover_taste_verdict",
                 request.output_schema,
+                sent=sent,
             )
         )
 
@@ -401,9 +430,12 @@ class OpenRouterReviewer:
         max_tokens: int,
         schema_name: str,
         output_schema: str,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """One strict structured completion over sealed images: its content
-        text, or None, and whether the provider reported usage.
+        text, or None, and whether the provider reported usage; `sent` runs
+        once the completion, never a lookup, has gone to the provider.
 
         A completion that times out after it was sent, or whose 200 body cannot
         be read, may still be charged, so it raises `TasteChargeUnknownError`
@@ -437,7 +469,12 @@ class OpenRouterReviewer:
         if reasoning_supported:
             chat_body["reasoning"] = {"effort": "minimal", "exclude": True}
         response = self._http.charged_request(
-            _CHAT_PATH, _MAX_CHAT_RESPONSE, deadline, chat_body, _TASTE_SECONDS
+            _CHAT_PATH,
+            _MAX_CHAT_RESPONSE,
+            deadline,
+            chat_body,
+            _TASTE_SECONDS,
+            on_sent=sent,
         )
         usage_reported = type(response.get("usage")) is dict
         # The provider answered: content that is not from the selected model
@@ -467,17 +504,22 @@ class OpenRouterReviewer:
 
 
 def _refusal(status_code: int, body: bytes) -> OpenRouterFailure | None:
-    """Recognise two documented refusals; the provider's words never leave here."""
-    try:
-        error = json.loads(body.decode("utf-8", "strict"))["error"]
-        message = error["message"]
-        if type(message) is not str:
-            return None
-    except (UnicodeError, ValueError, KeyError, TypeError):
-        return None
+    """Recognise the documented refusals; the provider's words never leave here."""
+    error = error_object(body)
     # Metadata is optional context: a missing, null or misshapen one is ignored.
-    metadata = error.get("metadata")
-    raw = metadata.get("raw") if type(metadata) is dict else None
+    metadata = None if error is None else error.get("metadata")
+    if type(metadata) is not dict:
+        metadata = {}
+    if status_code in {402, 403}:
+        # Which limit the request reached (#2279). A 402 that names none is the
+        # account's credit; such a 403 is not about money.
+        source = metadata.get("limit_source")
+        limit = _LIMIT_SOURCES.get(source) if type(source) is str else None
+        return "quota_exhausted" if limit is None and status_code == 402 else limit
+    message = None if error is None else error.get("message")
+    if type(message) is not str:
+        return None
+    raw = metadata.get("raw")
     text = (message + ("\n" + raw if type(raw) is str else "")).casefold()
     if status_code == 404 and "no endpoints found matching your data policy" in text:
         return "data_policy_refused"

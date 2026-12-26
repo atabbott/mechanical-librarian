@@ -5,10 +5,9 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
-from mechanical_librarian.application.cover_observation import Reviewer
 from mechanical_librarian.application.cover_taste_contract import TASTE_OUTPUT_TOKENS
 from mechanical_librarian.application.cover_taste_judge_contract import (
     TASTE_JUDGE_OUTPUT_TOKENS,
@@ -34,7 +33,17 @@ OpenRouterPublicFailure = Literal[
     "timed_out",
     "data_policy_refused",
     "image_limit_exceeded",
+    # A spending limit the owner set on the account (#2279).
+    "spend_limit_reached",
+    # A refusal the adapter does not recognise; `transport` is a redirect,
+    # a server error or a protocol fault (#2279).
+    "request_refused",
 ]
+# The refusals that pause a service for every task until it answers again
+# (#2279, ADR-0109).
+CREDIT_REFUSALS: frozenset[OpenRouterPublicFailure] = frozenset(
+    {"quota_exhausted", "spend_limit_reached"}
+)
 ReviewerStatus = Literal[
     "usable",
     "unconfigured",
@@ -176,14 +185,34 @@ def description_reviewer_identity(
     return model, hashlib.sha256(profile).hexdigest()
 
 
+class ReviewerRunner(Protocol):
+    """One dispatched question; `sent` runs once it has gone to the engine,
+    never for a lookup before it or a question that could not be sent."""
+
+    def __call__(
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        images: tuple[tuple[str, str, bytes], ...],
+        /,
+        *,
+        sent: Callable[[], object] | None = None,
+    ) -> str: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewerDispatch:
     access_revision: int
     engine: ReviewerEngine
     model: str
     profile: bytes
-    runner: Reviewer
+    runner: ReviewerRunner
     close: Callable[[], None] = lambda: None
+    # Counts the question for the upgrade notice when it is sent (#2189);
+    # a caller passes it as the runner's `sent` only for a first question.
+    count: Callable[[], None] = lambda: None
 
     def __post_init__(self) -> None:
         if type(self.access_revision) is not int or self.access_revision < 1:
@@ -199,12 +228,14 @@ class ReviewerDispatch:
 
 
 __all__ = [
+    "CREDIT_REFUSALS",
     "OpenRouterAccountStatus",
     "OpenRouterFailure",
     "OpenRouterPublicFailure",
     "OpenRouterReviewerError",
     "LAB_OUTPUT_TOKENS",
     "ReviewerDispatch",
+    "ReviewerRunner",
     "ReviewerStatus",
     "ReviewerStatusReason",
     "description_reviewer_identity",

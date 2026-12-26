@@ -40,7 +40,11 @@ Each result has one outcome:
 
 The active metadata profile is replayed from its persisted per-library
 resolution. Ask leaves results for owner review. Ignore turns the category
-into a non-actionable `policy_ignored` result before combinations are formed.
+into a non-actionable `policy_ignored` result. For subtitle and series this
+happens after the title combinations are formed, so the title is decided as
+it is on Ask me. The result each would have had on Ask me is kept in
+`policy_withheld` for that decision only. It is never offered to the owner or
+sent to the reviewer.
 Automatic applies only where the active policy and safety posture qualify, and
 creates no plan or write. The ID is derived from the canonical bytes, not
 stored in the document.
@@ -195,12 +199,16 @@ AI.
   print, another format such as an audiobook as ambiguous), when the back of
   the book states another ISBN (an ISBN there with a format named on its line
   or the line before reads as ambiguous), when the ISBN is a placeholder
-  (a repeated digit, the counting sequence, or no 978 or 979 prefix), or when
+  (a repeated digit or the counting sequence), or when
   a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
   lacks a title or a complete author list. A record reached only through the
-  owner's link can stop the election but is never a witness. A populated
-  ISBN, an audiobook and an ASIN are left alone. Automatic holds both reasons
+  owner's link can stop the election but is never a witness. A valid
+  populated ISBN, an audiobook and an ASIN are left alone. A current ISBN or
+  ASIN whose stored text is not a valid one is decided as an empty field is,
+  so a valid alternative is proposed in its place. Automatic holds that ISBN
+  replacement until its qualification record exists, and is never offered the
+  ASIN replacement. Automatic holds both reasons
   until each has its
   [qualification record](../product/rich-metadata-qualification.md#separate-records)
   ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
@@ -230,7 +238,8 @@ A title may be elected by any of these, each with its own reason:
 - **ISBN and creator** (`isbn_creator_supported_title`): a provider title from
   a successful ISBN lane plus positive creator identity. One provider is
   enough, and same-work print and ebook ISBNs may coexist. Competing work,
-  author, title or variant evidence withholds it
+  author, title or variant evidence withholds it. So does a title that takes a
+  volume number off the current one and leaves only the series' name
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A

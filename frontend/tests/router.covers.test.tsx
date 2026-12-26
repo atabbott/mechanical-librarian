@@ -2786,16 +2786,9 @@ describe('Covers → Taste profile (#1372)', () => {
       null,
       'The model returned a profile that was too long or incomplete, so it was not kept.',
     ],
-    [
-      'ceiling',
-      86_400,
-      /^Mechanical Librarian has asked for 8 taste profiles today, the daily limit\. Try again after \S+\.$/u,
-    ],
-    [
-      'unknown_charge',
-      86_400,
-      /^OpenRouter did not confirm what the last request cost, so taste profiles wait until \S+\.$/u,
-    ],
+    // Past its reset time a limit's build is one that was not written (#2615).
+    ['ceiling', 86_400, 'The taste profile could not be written.'],
+    ['unknown_charge', 86_400, 'The taste profile could not be written.'],
     ['interrupted', null, 'Writing the taste profile stopped when Mechanical Librarian restarted.'],
   ] as const)('says why %s failed and offers Try again', async (failure, retryAfter, copy) => {
     const user = userEvent.setup()
@@ -5758,5 +5751,64 @@ describe("Covers in Works' frame (#2194)", () => {
     expect(within(side()).getByRole('button', { name: /Next/u })).toBeVisible()
     expect(within(side()).queryByRole('button', { name: /Previous/u })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Show more covers' })).toBeNull()
+  })
+})
+
+// Status-truth check (25 Dec 2026): a ceiling failure stays the
+// latest build after the day it names, since no cadence build follows it
+// without new choices (adapters/persistence/cover_taste.schedule).
+describe('a taste build stopped by the daily limit', () => {
+  it.each([
+    [
+      'ceiling',
+      /^Mechanical Librarian has asked for 8 taste profiles today, the daily limit\. Try again after \S+\.$/u,
+    ],
+    [
+      'unknown_charge',
+      /^OpenRouter did not confirm what the last request cost, so taste profiles wait until \S+\.$/u,
+    ],
+  ] as const)(
+    'says why %s waits until its reset time, with no Try again',
+    async (failure, copy) => {
+      const tomorrow = Math.floor(Date.now() / 1000) + 86_400
+      renderRoute(
+        tasteRoute,
+        tasteHttp(
+          tasteView({
+            chosen: 25,
+            build: {
+              build_id: `taste_build_${'a'.repeat(32)}`,
+              state: 'failed',
+              failure,
+              retry_after: tomorrow,
+            },
+          }),
+        ),
+      )
+      expect(await screen.findByText(copy)).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    },
+  )
+
+  it('does not say the limit was reached today once its reset time has passed', async () => {
+    const yesterday = Math.floor(Date.now() / 1000) - 86_400
+    renderRoute(
+      tasteRoute,
+      tasteHttp(
+        tasteView({
+          chosen: 25,
+          build: {
+            build_id: `taste_build_${'a'.repeat(32)}`,
+            state: 'failed',
+            failure: 'ceiling',
+            retry_after: yesterday,
+          },
+        }),
+      ),
+    )
+    expect(await screen.findByRole('heading', { name: 'No taste profile yet' })).toBeVisible()
+    // Try again is offered: the reset time has passed.
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/taste profiles today/u)
   })
 })

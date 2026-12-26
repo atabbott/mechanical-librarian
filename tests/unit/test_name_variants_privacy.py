@@ -24,7 +24,7 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsDocument,
 )
 from tests.support.prepared_library import PRODUCER, prepared
-from tests.unit.test_browser_wire_fixtures import _signed_in
+from tests.support.signed_in_app import _signed_in
 
 AUTHORS = ("Sentinelauthor Quillfeather", "SENTINELAUTHOR QUILLFEATHER")
 NARRATORS = ("Quietvoice, Sentinelreader", "Sentinelreader Quietvoice")

@@ -187,12 +187,14 @@ export const consentOf = ({
   capabilities,
   configured_libraries,
   lapsed_consents,
+  paused,
   waiting,
 }: ActivityView): ActivityConsentView => ({
   backup_ready,
   capabilities,
   configured_libraries,
   lapsed_consents,
+  paused,
   waiting,
 })
 
@@ -352,6 +354,8 @@ export const idlePreparation: PreparationView = {
   connections: [],
   presentation: null,
   provider_throttling: null,
+  reviewer_pauses: [],
+  reviewer_limits: [],
 }
 // How the fake's `previewPolicy` and `activatePolicy` reach `policyCommand`
 // (below): by path, outside the typed union, for tests only.
@@ -482,6 +486,7 @@ export const createHttp = (): ReviewHttp => ({
       previous_cursor: null,
     }),
   ),
+  getFileHealth: vi.fn(async () => ({ counts: [], works: 0, total: 0, page: 1, items: [] })),
   getNameWorks: vi.fn(
     async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
       schema_version: 'review-name-variants-v1' as const,
@@ -582,6 +587,7 @@ export const createHttp = (): ReviewHttp => ({
     authority: 'none',
     items: [],
     next_cursor: null,
+    none_decided: true,
   })),
   getPolicyTransition: vi.fn(async () => null),
   policyCommand: async <T,>() => ({}) as T,

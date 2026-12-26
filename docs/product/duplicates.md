@@ -10,7 +10,7 @@ beside Works and Covers.
 
 A copy is any current catalogue item whose folder Mechanical Librarian can
 see: its library is mounted and Audiobookshelf states the item's folder. That
-includes an AZW3 or PDF, an item that needs attention and one not prepared
+includes a PDF, an item that needs attention and one not prepared
 yet. An item with included audio is an audiobook, even with an EPUB beside
 it; every other copy is an ebook. A group never mixes the two: an ebook and an audiobook of one
 work are listed under "Ebook and audiobook pairs", apart from the groups.
@@ -70,8 +70,8 @@ identifiers, publisher, year, language, narrators, running time, number of
 audio files and file contents come only from a current report for the copy's
 current file. The running time, number of audio files and file contents were
 read from the file; the others are the item's own fields in Audiobookshelf, not
-values found in the file. A copy with no such report has not been read: an AZW3
-or PDF, an item not prepared yet, or one whose file changed since it was read.
+values found in the file. A copy with no such report has not been read: a PDF,
+an item not prepared yet, or one whose file changed since it was read.
 It is compared on the catalogue's facts, its other rows read "Not read", and a
 row is marked as differing only when the copies that were read differ. It is
 never in a Same file group. A group with no recommendation has no Keep chosen
@@ -89,13 +89,20 @@ Audiobookshelf, is not compared; the page counts these items.
 
 The view uses the Works layout: a list column with the Match level, a search
 and 25 works a page, beside the open work's comparison. The search keeps the
-works whose title or authors hold every word typed, in either case and either
-Unicode form of its letters; it and the page are held in
-the page address. "Select this page" selects the works on the page shown.
+works whose title or authors hold every word typed, in either case and with or
+without accents or Arabic and Hebrew vowel marks. The search and the page are
+held in the page address. "Select this page" selects the works on the page shown.
 "Select all" with a number, such as "Select all 12", selects every work in the
 result that has a copy to keep, on every page. The line above the copy button,
 which reads for example "Copy 3 paths", says how many of the selected works are
 on other pages. With a search, both act only on the works that match it.
+
+A folder is left out of the copied list, and of the number on the button, when
+moving it would also move a copy to keep: two copies share the folder, or it
+holds the folder of the copy to keep. The copies to keep of works that are not
+selected, or that a search hides, count too. A note under the button says how many
+folders are left out; look at the files in those folders yourself. When every
+folder is left out there is nothing to copy, and the note says why.
 
 ## Keep choices and Resolved
 
@@ -110,10 +117,10 @@ stop at 5,000 too.
 
 The running service remembers the last groups it showed for each Match level.
 When a later read finds the groups changed, an earlier group whose work now has
-one copy is listed as resolved, until the groups change again. A work is not
-listed as resolved while an item with a matching title is not compared because
-its folder can't be seen. After a restart nothing is listed as resolved until
-the groups next change.
+one copy is listed as resolved, until the groups change again or that copy is
+gone. A work is not listed as resolved while an item with a matching title is
+not compared because its folder can't be seen. After a restart nothing is listed
+as resolved until the groups next change.
 
 Each copy shows its path, the folder Audiobookshelf names for the item, so you
 can find it to move it.

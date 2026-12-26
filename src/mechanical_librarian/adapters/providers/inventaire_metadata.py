@@ -68,6 +68,7 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -87,6 +88,7 @@ from mechanical_librarian.domain.metadata_report import (
     WorkIdentityContradiction,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
     normalize_date_value,
     provider_candidate_work_identity_contradiction,
@@ -846,7 +848,9 @@ class InventaireMetadataProvider(SchemaRejections):
             payload = self._request(
                 INVENTAIRE_SEARCH_URL,
                 {
-                    "search": " ".join((query.title or "", *query.authors)),
+                    "search": without_spelling_marks(
+                        " ".join((query.title or "", *query.authors))
+                    ),
                     "types": "works",
                     "limit": str(OWNER_SEARCH_REQUEST_LIMIT),
                     "lang": "en",
@@ -1376,11 +1380,12 @@ def _edition_candidate(
     # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for value in sorted(
         {
-            _compact_isbn(value)
+            normalized
             for value in (
                 *_claim_strings(edition, "wdt:P212"),
                 *_claim_strings(edition, "wdt:P957"),
             )
+            if (normalized := _normalized_isbn(value)) is not None
         }
     ):
         claims.append(
@@ -1475,10 +1480,18 @@ def _work_candidate(
     )
 
 
-def _compact_isbn(value: str) -> str:
-    return "".join(
+def _normalized_isbn(value: str) -> str | None:
+    """The stated ISBN, compact; ``None`` for a valid EAN-13 outside 978/979.
+
+    That product code is no ISBN (#2452) and costs only itself. Another
+    invalid ISBN is kept, as a malformed claim (#2734).
+    """
+    compact = "".join(
         character for character in value if character.isdigit() or character in "Xx"
     ).upper()
+    if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+        return None
+    return compact
 
 
 def _cover_descriptor(

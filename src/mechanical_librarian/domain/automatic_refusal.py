@@ -31,7 +31,8 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "description_quality_floor_not_met": "No source description meets the rules for choosing one for you.",
         "candidate_language_differs": "The value comes from a source in a different language from this book.",
         "candidate_credit_prefixed": 'The proposed value starts with a credit label such as "Narrated by", so it is never written for you.',
-        "candidate_strips_marks": "The proposed value drops accents from a name you already have, so it is never written for you.",
+        "candidate_strips_marks": "The proposed value drops accents or other marks from the one you already have, so it is never written for you.",
+        "candidate_changes_script": "The proposed title uses none of the writing systems in the title you already have, so it is never written for you.",
         "candidate_promotional_title": 'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
         "insufficient_support": "Not enough sources agree to choose a value for you.",
         "target_only_preservation": "No source confirms the current value, so changing it is left to you.",
@@ -60,5 +61,6 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "owner_link_unqualified": "Only the book you linked supports this value, so it is left to you.",
         "file_isbn_unqualified": "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
         "file_page_isbn_unqualified": "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        "malformed_isbn_unqualified": "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.",
     }
 )

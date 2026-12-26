@@ -37,9 +37,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
-from mechanical_librarian.adapters.persistence.retained_covers import (
-    STUCK_REMOVAL_RETRY_SECONDS,
-)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _FAILED_ANSWER_DUE_SQL,
 )
@@ -66,6 +63,7 @@ from mechanical_librarian.application.provider_recovery_runner import (
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FieldEffectError,
     FieldEffectOperation,
     FieldEffectPlan,
@@ -1232,7 +1230,7 @@ def _fail_cover_answers(
                 "replay_digest,document_digest,consideration_id,?,"
                 "currentness_document,json_set(document,'$.reviewer_failure',"
                 "json(?),'$.reviewer_engine','openrouter','$.reviewer_model',"
-                "'synthetic/reviewer','$.reviewer_access_revision',7) "
+                "'synthetic/reviewer','$.reviewer_access_revision',1) "
                 "FROM cover_considerations WHERE consideration_id=?",
                 (
                     later,
@@ -1252,14 +1250,21 @@ def _fail_cover_answers(
 
 def _asked_again_by_its_pace(database: Path) -> bool:
     """Whether discovery's own test asks the current failed answer again at
-    some time under a ready reviewer at the answer's revision."""
+    some time under a ready reviewer at the answer's revision. That is the
+    live access revision, which is 1 with no reviewer access saved: one that
+    moved is due by its own save, not by the pace (#2292)."""
     connection = sqlite3.connect(database)
     try:
         (due,) = connection.execute(
             "SELECT " + _FAILED_ANSWER_DUE_SQL + " FROM current_cover_considerations "
             "pointer JOIN cover_considerations consideration "
             "ON consideration.consideration_id=pointer.consideration_id",
-            {"ready": 7, "now": 1_000_000_000},
+            {
+                "ready": 1,
+                "cover_engine": "openrouter",
+                "now": 1_000_000_000,
+                "check": None,
+            },
         ).fetchone()
     finally:
         connection.close()
@@ -1417,7 +1422,12 @@ def _cover_chosen_then_read_again(tmp_path: Path, *, fetching: bool) -> Path:
                 later.report_id,
                 later_case,
             ),
-            (json.loads(compared)["policy_reference"], service.replay_reference, None),
+            (
+                json.loads(compared)["policy_reference"],
+                service.replay_reference,
+                None,
+                None,
+            ),
             100,
         )
         assert stage[:2] == (
@@ -1925,7 +1935,9 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         repository._connection.commit()
 
         def check() -> None:
-            assert repository.pending_field_effect_cleanups(100) == (
+            # At its last failure: one with attempts left is due, one out of
+            # them waits a day (#2211).
+            assert repository.pending_field_effect_cleanups(100, 1) == (
                 (plan_id,) if name == "cleanup" else ()
             )
 
@@ -1939,7 +1951,6 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         ("interrupted", "will_run.writes_interrupted", False, False),
         ("retrying", "will_run.writes_retrying", False, False),
         ("cleanup", "will_run.write_cleanups", False, False),
-        ("cleanup-exhausted", None, True, True),
         ("paused", "waiting_for_owner.writes_paused", True, False),
         ("automatic-off", "waiting_for_owner.writes_automatic_off", True, False),
         ("automatic-off-paused", "waiting_for_owner.writes_paused", True, False),
@@ -1985,7 +1996,6 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         "interrupted",
         "retrying",
         "cleanup",
-        "cleanup-exhausted",
         "paused",
         "automatic-off",
         "automatic-off-paused",
@@ -2087,7 +2097,7 @@ def test_a_retained_cover_removal_out_of_attempts_is_a_daily_retry(
         store.publish(report)
         failed_at = 10**6
         digest = _owe_removal(store, 3, failed_at)
-        now = failed_at + STUCK_REMOVAL_RETRY_SECONDS - (0 if day_passed else 1)
+        now = failed_at + CLEANUP_RETRY_SECONDS - (0 if day_passed else 1)
         database = tmp_path / "owner.sqlite"
         recovery = _recovery(tmp_path / "recovery.sqlite")
 
@@ -2149,6 +2159,38 @@ def test_a_retained_cover_removal_with_attempts_left_is_no_daily_retry(
         )
         assert retention.run_removals() == 1
         assert files.removed == [digest]
+    finally:
+        store.close()
+
+
+def test_a_recovery_file_cleanup_out_of_attempts_is_a_daily_retry(
+    tmp_path: Path,
+) -> None:
+    """A cleanup of a write's recovery bytes that failed its three attempts
+    is tried again a day after its last failure, as a retained cover's
+    removal is, so it is a daily retry: the install is quiet only apart from
+    daily retries, and not settled. The old `attempt<3` filter reported the
+    same store quiet and settled (#2211)."""
+    store, report, _ = title_store(tmp_path)
+    try:
+        store.publish(report)
+        check = _write_state(store, "cleanup-exhausted")
+        assembled = _assemble(
+            tmp_path / "owner.sqlite", _recovery(tmp_path / "recovery.sqlite")
+        )
+
+        assert _write_queue(assembled) == {"will_run.write_cleanups_daily": 1}
+        assert _flags(assembled) == (False, True, False)
+        check()
+        # Due once its day has passed.
+        assert (
+            len(
+                store.repository.pending_field_effect_cleanups(
+                    100, 1 + CLEANUP_RETRY_SECONDS
+                )
+            )
+            == 1
+        )
     finally:
         store.close()
 

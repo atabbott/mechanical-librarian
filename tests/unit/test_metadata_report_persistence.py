@@ -79,6 +79,7 @@ from tests.support.metadata_report_schemas import (
     synthetic_report,
     undo_2038_tables,
     undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 from tests.support.report_schema_version import (
     CURRENT_REPORT_SCHEMA,
@@ -667,6 +668,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("automatic_safety_state",),
             ("browse_fact_identity",),
             ("carry_outcomes",),
+            ("change_numbers",),
             ("cover_automatic_held",),
             ("cover_consideration_events",),
             ("cover_considerations",),
@@ -688,6 +690,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("field_effect_actions",),
             ("field_effect_authorities",),
             ("field_effect_cleanups",),
+            ("field_effect_consent_libraries",),
             ("field_effect_consents",),
             ("field_effect_control",),
             ("field_effect_events",),
@@ -711,6 +714,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("metadata_report_browse_authors",),
             ("metadata_report_browse_facts",),
             ("metadata_report_cover_references",),
+            ("metadata_report_media_health",),
             ("metadata_report_name_forms",),
             ("metadata_report_value_flags",),
             ("metadata_reports",),
@@ -750,6 +754,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("reviewer_access",),
             ("reviewer_access_secrets",),
             ("reviewer_requests",),
+            ("reviewer_service_holds",),
             ("reviewer_task_requests",),
             ("shadow_decision_outcomes",),
             ("shadow_outcome_field_facts",),
@@ -1037,6 +1042,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP TABLE cover_taste_profile_versions;"
                 "DROP TABLE cover_taste_builds;"
                 "DROP TABLE reviewer_task_requests;"
+                "DROP TABLE reviewer_service_holds;"
                 "DROP TABLE library_visit;"
                 "DROP VIEW current_owner_links;"
                 "DROP TABLE owner_links;"
@@ -1046,6 +1052,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP TABLE metadata_report_browse_authors;"
                 "DROP TABLE metadata_report_value_flags;"
                 "DROP TABLE metadata_report_name_forms;"
+                "DROP TABLE metadata_report_media_health;"
                 "DROP TABLE metadata_report_browse_facts;"
                 "DROP TRIGGER proposal_sets_project_browse_facts;"
                 "DROP TABLE proposal_set_browse_facts;"
@@ -1073,6 +1080,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
             )
             undo_2252_field_facts(repository._connection)
+            undo_2833_pending_retry(repository._connection)
             rows = repository._connection.execute(
                 "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
@@ -2602,6 +2610,8 @@ def test_current_schema_cannot_relabel_falsely_valid_predecessor_title() -> None
     document["owner_link"] = None
     # v86 added the records a scheduled search carries (#1353).
     document["carried_records"] = []
+    # v90 added a Kindle file's header section (#751).
+    document["local"]["kindle"] = None
     document.pop("report_id")
     document["report_id"] = (
         "report_" + hashlib.sha256(canonical_json(document).encode()).hexdigest()
@@ -2861,6 +2871,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE cover_taste_profile_versions;"
                     "DROP TABLE cover_taste_builds;"
                     "DROP TABLE reviewer_task_requests;"
+                    "DROP TABLE reviewer_service_holds;"
                     "DROP TABLE library_visit;"
                     "DROP VIEW current_owner_links;"
                     "DROP TABLE owner_links;"
@@ -2870,6 +2881,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE metadata_report_browse_authors;"
                     "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_name_forms;"
+                    "DROP TABLE metadata_report_media_health;"
                     "DROP TABLE metadata_report_browse_facts;"
                     "DROP TRIGGER proposal_sets_project_browse_facts;"
                     "DROP TABLE proposal_set_browse_facts;"
@@ -2909,6 +2921,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE identifier_imports;"
                     "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_name_forms;"
+                    "DROP TABLE metadata_report_media_health;"
                     "ALTER TABLE browse_fact_identity DROP COLUMN value_flag_rules;"
                     "DROP TABLE retained_cover_listings;"
                     "DROP TABLE retained_cover_removals;"
@@ -2919,6 +2932,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE cover_taste_profile_versions;"
                     "DROP TABLE cover_taste_builds;"
                     "DROP TABLE reviewer_task_requests;"
+                    "DROP TABLE reviewer_service_holds;"
                     "DROP TABLE review_case_episodes;"
                     "DROP TABLE review_case_level_offers;"
                     "DROP TABLE level_decision_notes;"
@@ -2935,6 +2949,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "ON metadata_policy_resolutions(library_name,resolved_policy_id,generation);"
                 )
             undo_2252_field_facts(repository._connection)
+            undo_2833_pending_retry(repository._connection)
             rows = repository._connection.execute(
                 "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()

@@ -12,20 +12,35 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from itertools import product
+from pathlib import Path
 from random import Random
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    _automatic_decision_value,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_policy import (
     PolicyFieldComparison,
     preview_policy,
 )
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_qualification_policy import (
     cover_aware_qualified_policy_options,
 )
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
+    human_review_destinations,
+)
+from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from tests.support.audiobook_reports import (
+    publish_audiobook_preview,
+    synthetic_audiobook_bibliographic_report,
 )
 from tests.support.decision_books import (
     Book,
@@ -33,6 +48,7 @@ from tests.support.decision_books import (
     decide,
     generated_book,
     policy_profile,
+    report_for,
 )
 from tests.support.policy_preview import _Capture
 
@@ -55,7 +71,6 @@ GOVERNED_BY = {
     "isbn": "isbn_form",
     "asin": "asin",
 }
-IGNORED_SUBTITLE = {"ignore", "manual", "unsupported"}
 LISTS = {"series", "genres", "tags"}
 # Decided together: a title that drops its series label asks unless the series is
 # kept or filled, or a subtitle split keeps the label.
@@ -170,12 +185,11 @@ def test_settings_in_combination_keep_the_policy_page_promises(
                 continue
             if decision.writes:
                 written.add(name)
-            # Automatic acts only on a field set to Automatic. A subtitle set to
-            # Ignore can still be asked about (#2729), but is never decided.
+            # Automatic acts only on a field set to Automatic, and a field set
+            # to Ignore is left alone, a subtitle too (#2729).
             assert not decision.writes or settings[field] == "automatic", name
             if settings[field] == "ignore":
-                left = {"ignore"} if name != "subtitle" else IGNORED_SUBTITLE
-                assert decision.disposition in left, name
+                assert decision.disposition == "ignore", name
             # Preview names what Automatic decides. A list is written joined to
             # the members the library holds, so its value is not compared.
             preview = previewed.get(name)
@@ -188,8 +202,201 @@ def test_settings_in_combination_keep_the_policy_page_promises(
             else:
                 value = _same(decision.value) if decision.writes else None
                 assert preview == value, name
-            # Another field's setting changes nothing about this one.
+            # Another field's setting changes nothing about this one. Subtitle
+            # or Series on Ignore decides the rest of the group as on Ask me
+            # (#2722); Title and subtitle on Ignore keeps the title as it is.
             beside = JOINED.values() if name in JOINED else (field,)
-            own = (name, *(settings[other] for other in beside))
+            own = (
+                name,
+                *(
+                    "ask"
+                    if other != field
+                    and other in {"subtitle", "series"}
+                    and settings[other] == "ignore"
+                    else settings[other]
+                    for other in beside
+                ),
+            )
             assert decided.setdefault(own, decision) == decision, own
     assert written
+
+
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("option", ("fill_empty", "corroborated_split"))
+def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
+    tmp_path: Path, option: str, subtitle: str
+) -> None:
+    """ "Use a confirmed split" stops the title only when there is a split (#2810)."""
+    report = report_for(generated_book(67, "audiobook"))
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, policy = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={"subtitle": option},
+        selected_destinations={"subtitle": subtitle},
+    )
+    draft = MetadataPolicyProfile.create(
+        "Draft", dict(policy.options), dict(policy.destinations)
+    )
+    ignored = MetadataPolicyProfile.create(
+        "Ignored",
+        dict(policy.options),
+        {**dict(policy.destinations), **{field: "ignore" for field in FIELDS}},
+    )
+    (library,) = preview_policy(
+        draft,
+        (report.target.library,),
+        {},
+        _Capture((report,), ignored),
+    ).libraries
+    previewed = {
+        row.destination: _previewed_write(row) for row in library.comparisons[0].fields
+    }
+
+    outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
+    proposal = evaluate_report(
+        report, policy.resolved_id, human_review_destinations(policy)
+    )
+    case = ReviewCase.create(proposal, report)
+    written = {
+        decision.destination: _automatic_decision_value(
+            decision, case, report, proposal, outcome
+        )
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+
+    assert previewed["title"] == _same("WINTER'S LEDGER")
+    assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
+
+
+@pytest.mark.parametrize("stored", (None, "Another Subtitle", "of Courage"))
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("layout", ("preserve", "title_and_subtitle"))
+@pytest.mark.parametrize(
+    "current,source_title,source_subtitle",
+    (
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            "A Tale of Courage",
+            id="confirmed",
+        ),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            "A Voyage Beyond",
+            id="another_subtitle",
+        ),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            None,
+            id="no_subtitle",
+        ),
+        pytest.param(
+            "旅の物語勇気の話", "旅の物語", "勇気の話", id="no_spaces_between_words"
+        ),
+        pytest.param(
+            "Synthetic Journey: Courage",
+            "Synthetic Journey Again",
+            "Courage",
+            id="as_many_words",
+        ),
+        pytest.param(
+            "Synthetic Journey: Courage",
+            "Synthetic Journey The Complete Saga",
+            "Courage",
+            id="more_words",
+        ),
+    ),
+)
+def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
+    tmp_path: Path,
+    current: str,
+    source_title: str,
+    source_subtitle: str | None,
+    layout: str,
+    subtitle: str,
+    stored: str | None,
+) -> None:
+    """Half a split is never decided, whatever Subtitle is set to (#2810), nor
+    beside a stored subtitle that says something else (#2838)."""
+    report = synthetic_audiobook_bibliographic_report(
+        title=current,
+        source_title=source_title,
+        source_subtitle=source_subtitle,
+        target_subtitle=stored,
+    )
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, _ = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={"title_layout": layout, "subtitle": "corroborated_split"},
+        selected_destinations={"subtitle": subtitle},
+    )
+    outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
+    title = next(field for field in outcome.outcomes if field.destination == "title")
+    decided = {
+        decision.destination
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+
+    assert title.disposition == "candidate"
+    assert decided in (set(), {"title", "subtitle"})
+
+
+@pytest.mark.parametrize("stored", ("Another Subtitle", "A Tale of Courage"))
+def test_a_respelled_title_beside_an_ignored_subtitle_is_decided(
+    tmp_path: Path, stored: str
+) -> None:
+    """A change of case, spacing or punctuation loses no word (#2838)."""
+    report = synthetic_audiobook_bibliographic_report(
+        title="Synthetic's_Journey",
+        source_title="Synthetics Journey",
+        source_subtitle=None,
+        target_subtitle=stored,
+    )
+    assert _decided_beside_a_split(tmp_path, report, "ignore") == {"title"}
+
+
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("stored", ("A Tale of Courage", "a tale of courage!"))
+def test_a_title_that_repeats_an_ignored_subtitle_is_decided_alone(
+    tmp_path: Path, stored: str, subtitle: str
+) -> None:
+    """Leaving out what the ignored subtitle already says loses nothing (#2838);
+    the other settings decide the pair, so they still hold the title."""
+    report = synthetic_audiobook_bibliographic_report(target_subtitle=stored)
+    decided = _decided_beside_a_split(tmp_path, report, subtitle)
+    assert decided == ({"title"} if subtitle == "ignore" else set())
+
+
+def _decided_beside_a_split(
+    tmp_path: Path, report: MetadataReport, subtitle: str
+) -> set[str]:
+    """What Automatic decides with "Use a confirmed split" and this setting."""
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, _ = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={"subtitle": "corroborated_split"},
+        selected_destinations={"subtitle": subtitle},
+    )
+    repository.persist_shadow_outcome(case_id, 4)
+    decided = {
+        decision.destination
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+    return decided

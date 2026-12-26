@@ -6,6 +6,18 @@ import base64
 
 from mechanical_librarian.adapters.reviewers.lab import Images, LabReviewer
 from mechanical_librarian.adapters.reviewers.schema_subset import OPENAI_SCHEMA
+from mechanical_librarian.adapters.reviewers.transport import error_object
+from mechanical_librarian.application.reviewer_contracts import OpenRouterFailure
+
+# The 429 codes of a monthly limit the owner set (#2279).
+_SPEND_LIMITS = frozenset(
+    {
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "api_key_spend_limit_exceeded",
+    }
+)
+_CREDIT = frozenset({"credit_balance_exhausted", "insufficient_quota"})
 
 
 class OpenAIReviewer(LabReviewer):
@@ -20,6 +32,23 @@ class OpenAIReviewer(LabReviewer):
 
     def model_path(self) -> str:
         return f"/v1/models/{self._model}"
+
+    @staticmethod
+    def refusal(status: int, body: bytes) -> OpenRouterFailure | None:
+        """A 429's billing cause from its documented `code`, a spend limit
+        before the broader `insufficient_quota` type (#2279); any other 429
+        is a rate limit."""
+        if status != 429:
+            return None
+        error = error_object(body) or {}
+        code = error.get("code")
+        if type(code) is not str:
+            code = None
+        if code in _SPEND_LIMITS:
+            return "spend_limit_reached"
+        if code in _CREDIT or error.get("type") == "insufficient_quota":
+            return "quota_exhausted"
+        return "rate_limited"
 
     def body(
         self,

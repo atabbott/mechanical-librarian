@@ -74,6 +74,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     MAX_FIELD_VALUE_LENGTH,
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
@@ -98,9 +99,10 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
     normalize_date_value,
-    normalize_title,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -1314,13 +1316,16 @@ def _candidate(
     edition_isbns: list[str] = []
     for key in ("isbn_10", "isbn_13"):
         for value in _string_list(edition.get(key, []), _MAX_VALUES):
-            edition_isbns.append(
-                "".join(
-                    character
-                    for character in value
-                    if character.isdigit() or character in "Xx"
-                ).upper()
-            )
+            compact = "".join(
+                character
+                for character in value
+                if character.isdigit() or character in "Xx"
+            ).upper()
+            # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip that
+            # value alone. Another invalid ISBN is kept as malformed (#2734).
+            if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+                continue
+            edition_isbns.append(compact)
     if requested_family is not None and requested_family not in {
         family for value in edition_isbns if (family := isbn_family(value)) is not None
     }:
@@ -1787,7 +1792,11 @@ def _canonical_discovery_results(
             and claim.role == "author"
         )
         if not creators or len(creators) != len(
-            {claim.value.casefold() for claim in creators if claim.value is not None}
+            {
+                without_spelling_marks(claim.value).casefold()
+                for claim in creators
+                if claim.value is not None
+            }
         ):
             continue
         work_claim_content = {
@@ -2757,7 +2766,7 @@ def _search_authors(names: object, keys: object) -> tuple[tuple[str, str | None]
     for index, raw_name in enumerate(names):
         try:
             name = _text(raw_name)
-            normalized = normalize_title(name).casefold()
+            normalized = title_key(name)
         except (ValueError, EvidenceValueError):
             continue
         if normalized in seen:

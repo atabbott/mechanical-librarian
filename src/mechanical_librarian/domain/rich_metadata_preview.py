@@ -37,6 +37,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     synopsis_missing,
     values_match,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
@@ -60,6 +61,7 @@ from mechanical_librarian.domain.metadata_report import (
     field_evidence_providers,
     isbn_family,
     normalize_title,
+    title_key,
     provider_candidate_work_identity_contradiction,
     echoed_target_values,
     report_work_identity_context,
@@ -79,6 +81,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueKind,
     case_series_names,
     level_evidence,
+    malformed_identifier,
     ordinary_provider_description_source_is_safe,
     provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
@@ -693,7 +696,9 @@ def _unprojectable_preview(
         return RichFieldPreview(
             field, option, target.state.value, current, "abstain", None, "policy_off"
         )
-    if target.state is TargetFieldState.VALUE and (
+    # A current ISBN or ASIN that is not a valid one is never kept as if it
+    # were: the empty path's evidence may replace it (#2429).
+    if target.state is TargetFieldState.VALUE and not malformed_identifier(target) and (
         (field == "subtitle" and option != "replace_descriptive")
         or (
             field == "isbn_form"
@@ -1122,7 +1127,7 @@ def _subtitle_corroboration(
     value = candidate.value.value
     if type(value) is not str:
         return (), None
-    desired = normalize_title(value).casefold()
+    desired = title_key(value)
     explicit = tuple(
         claim.reference
         for claim in report.local_claims
@@ -1130,7 +1135,7 @@ def _subtitle_corroboration(
         and claim.state is FieldState.VALID
         and type(observed := claim.canonical or claim.observed) is str
         and observed
-        and normalize_title(observed).casefold() == desired
+        and title_key(observed) == desired
     )
     if explicit:
         return tuple(sorted(explicit)), None
@@ -1825,7 +1830,9 @@ def _isbn(
     result: ProposalResult,
     report: MetadataReport,
 ) -> RichFieldPreview:
-    if target.state in _EMPTY and result.reasons not in _ELECTED_ISBN_REASONS:
+    if (
+        target.state in _EMPTY or malformed_identifier(target)
+    ) and result.reasons not in _ELECTED_ISBN_REASONS:
         return _abstain(
             field,
             option,
@@ -2003,8 +2010,12 @@ def _subtitle_bundle(
         current_title.state is not TargetFieldState.VALUE
         or type(current_title.value) is not str
         or not any(
-            report.target.work_title
-            == normalize_title(title_candidate.value.value + separator + candidate.value.value)
+            # Spelled as the library spells it, but a spelling mark alone
+            # never splits the title from its subtitle (#2554).
+            without_spelling_marks(report.target.work_title)
+            == without_spelling_marks(
+                normalize_title(title_candidate.value.value + separator + candidate.value.value)
+            )
             for separator in _SUBTITLE_SEPARATORS
         )
     ):

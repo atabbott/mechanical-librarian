@@ -51,9 +51,10 @@ uses for preparation, with the same key or contact email:
   chose and no other.
 
 A title or author is 1 to 512 characters with no web address or file path. An
-ISBN is 10 or 13 digits with a valid check digit, which may be X in a 10-digit
-one; spaces and hyphens in it are dropped. An ASIN is 10 letters and digits. A
-value outside these is refused beside its field and kept as typed.
+ISBN is 10 digits, or 13 starting 978 or 979, with a valid check digit, which
+may be X in a 10-digit one; spaces and hyphens in it are dropped. An ASIN is 10
+letters and digits. A value outside these is refused beside its field and kept
+as typed.
 
 ## Limits
 
@@ -151,7 +152,7 @@ your own answer, beside one line; what Automatic chose is not shown:
 |---|---|
 | "Finding options for Dune from Hardcover…" | Preparation is to read the link. A link from a file names its ISBN or ASIN. |
 | "Link withdrawn. Finding options again…" | Preparation is to run without the link. |
-| "Options will appear when preparation resumes." | Preparation is paused, or stopped until you act. |
+| "Options will appear when preparation resumes." | Preparation is paused, stopped until you act, or a connection check holds the work's own connection. |
 | "Preparation could not finish, so …" | The last preparation could not finish. The line gives the next step. |
 | "Could not be checked against the new Book matching setting, so …" | A Book matching check gave up. The line says how to retry it. |
 

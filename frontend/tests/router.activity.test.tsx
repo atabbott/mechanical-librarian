@@ -6127,6 +6127,376 @@ describe('owner language in Activity (#1286)', () => {
     for (const calm of ['No action needed']) expect(screen.queryByText(calm)).toBeNull()
   })
 
+  // A reviewer service out of credit is said after a limiting source, with
+  // when its next question goes through (#2279).
+  it.each([
+    [
+      'out of credit',
+      [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: 'later' }],
+      'Anthropic is out of credit',
+      'Books are prepared without its advice until you add credit to your Anthropic account. Next automatic retry {when}.',
+      'Check Anthropic in Settings',
+    ],
+    [
+      'at its spending limit, retry due',
+      [{ service: 'openai', reason: 'spend_limit_reached', next_check_at: 'past' }],
+      'OpenAI reached its spending limit',
+      'Books are prepared without its advice until you raise the spending limit on your OpenAI account or the limit resets. Retry due now.',
+      'Check OpenAI in Settings',
+    ],
+    [
+      'asking about no cover',
+      [{ service: 'openrouter', reason: 'quota_exhausted', next_check_at: null }],
+      'OpenRouter is out of credit',
+      'Books are prepared without its advice until you add credit to your OpenRouter account.',
+      'Check OpenRouter in Settings',
+    ],
+    [
+      'two services',
+      [
+        { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 'later' },
+        { service: 'openai', reason: 'spend_limit_reached', next_check_at: null },
+      ],
+      'Reviewer questions are paused',
+      'Anthropic is out of credit and OpenAI reached its spending limit. Books are prepared without their advice.',
+      'Check reviewers in Settings',
+    ],
+  ] as const)(
+    'says a reviewer service is paused: %s',
+    async (_name, paused, heading, paragraph, link) => {
+      const now = Math.floor(Date.now() / 1000)
+      const later = now + 7_200
+      const pauses = paused.map((pause) => ({
+        ...pause,
+        next_check_at:
+          pause.next_check_at === 'later'
+            ? later
+            : pause.next_check_at === 'past'
+              ? now - 60
+              : null,
+      }))
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity()),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_pauses: pauses,
+        })),
+      }
+      renderRoute('/activity', http)
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(
+        screen.getByText(paragraph.replace('{when}', formatWhen(later, new Date()))),
+      ).toBeVisible()
+      expect(screen.getByRole('link', { name: link })).toHaveAttribute(
+        'href',
+        '/settings?group=reviewer',
+      )
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent('Action needed')
+    },
+  )
+
+  it('names a limiting source before a paused reviewer service', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity()),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        provider_throttling: {
+          generation: 1,
+          retry: 'available',
+          entries: [
+            {
+              library: 'fiction',
+              adapter: 'google_books',
+              reasons: ['burst_throttled'],
+              deferred: 3,
+              next_retry_at: null,
+              notice_at: null,
+              untried: false,
+              state: 'waiting',
+              remedy: null,
+            },
+          ],
+          answered: [],
+        },
+        reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+      })),
+    }
+    renderRoute('/activity', http)
+    expect(
+      await screen.findByRole('heading', { name: 'A source is limiting lookups' }),
+    ).toBeVisible()
+    expect(screen.queryByText('Anthropic is out of credit')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
+  })
+
+  // The owner's own pause and a lapse come before a paused reviewer service,
+  // in the heading and in the pill (#2279).
+  it.each(['paused', 'lapse'] as const)(
+    'names %s writes before a paused reviewer service',
+    async (state) => {
+      const view =
+        state === 'paused'
+          ? activity({
+              paused: true,
+              enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+            })
+          : activity({
+              configured_libraries: ['fiction', 'history'].map((library) => ({
+                connection: 'primary',
+                library,
+                prepared: { automatic: 0, human: 0, stale_manifest: 0, total: 0 },
+              })),
+              capabilities: ['fiction', 'history'].map((library) => ({
+                connection: 'primary',
+                library,
+                state: 'allowed',
+                destinations: [
+                  {
+                    destination: 'title',
+                    state: 'allowed',
+                    consented: library === 'fiction',
+                    prepared: 0,
+                  },
+                ],
+              })),
+              consented_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+              enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+              lapsed_consents: [
+                { connection: 'primary', library: 'history', reason: 'policy_changed' },
+              ],
+            })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => view),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_pauses: [
+            { service: 'anthropic', reason: 'quota_exhausted', next_check_at: null },
+          ],
+        })),
+      }
+      renderRoute('/activity', http)
+      await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
+      if (state === 'paused') {
+        expect(await screen.findByRole('heading', { name: 'Writes are paused' })).toBeVisible()
+        expect(
+          screen.getByText(
+            'No new write starts until you resume writes. Writes already under way finish.',
+          ),
+        ).toBeVisible()
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes paused$/u)
+      } else {
+        expect(await screen.findByRole('heading', { name: 'Some writes are off' })).toBeVisible()
+        expect(
+          screen.getByText(
+            'Write permission for history lapsed because it was given under a policy that is no longer active.',
+          ),
+        ).toBeVisible()
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
+      }
+      expect(screen.queryByText('Anthropic is out of credit')).toBeNull()
+      expect(screen.queryByText(/Books are prepared without its advice/u)).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
+    },
+  )
+
+  // A reviewer task at its daily limit is said after a paused reviewer
+  // service, with a pill of its own and no link: it lifts by itself (#2773).
+  it.each([
+    [
+      'cover comparisons',
+      ['cover_observation'],
+      'Cover comparisons reached their daily limit',
+      'Mechanical Librarian reached its daily limit of 5,000 cover comparisons at {reached}. Books are prepared without them until {resume}. Each comparison left out is then asked for again.',
+    ],
+    [
+      'description suggestions',
+      ['description_rewrite'],
+      'Description suggestions reached their daily limit',
+      'Mechanical Librarian reached its daily limit of 5,000 description suggestions at {reached}. Books are prepared without them until {resume}. Each suggestion left out is then asked for again.',
+    ],
+    [
+      'both',
+      ['cover_observation', 'description_rewrite'],
+      'Reviewer questions reached their daily limits',
+      'Books are prepared without cover comparisons and description suggestions until {resume}. Each one left out is then asked for again.',
+    ],
+  ] as const)(
+    'says a reviewer task reached its daily limit: %s',
+    async (_name, tasks, heading, paragraph) => {
+      const now = Math.floor(Date.now() / 1000)
+      const reached = now - 7_200
+      const resume = now + 18_000
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity()),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_limits: tasks.map((task) => ({
+            task,
+            limit: 5_000,
+            reached_at: reached,
+            resumes_at: resume,
+          })),
+        })),
+      }
+      renderRoute('/activity', http)
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(
+        screen.getByText(
+          paragraph
+            .replace('{reached}', formatWhen(reached, new Date()))
+            .replace('{resume}', formatWhen(resume, new Date())),
+        ),
+      ).toBeVisible()
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(
+        /^Daily limit reached$/u,
+      )
+      expect(screen.queryByRole('link', { name: /in Settings$/u })).toBeNull()
+    },
+  )
+
+  it('names a paused reviewer service before a daily limit', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity()),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+        reviewer_limits: [
+          {
+            task: 'cover_observation',
+            limit: 5_000,
+            reached_at: Math.floor(Date.now() / 1000) - 7_200,
+            resumes_at: Math.floor(Date.now() / 1000) + 18_000,
+          },
+        ],
+      })),
+    }
+    renderRoute('/activity', http)
+    expect(await screen.findByRole('heading', { name: 'Anthropic is out of credit' })).toBeVisible()
+    expect(screen.queryByText('Cover comparisons reached their daily limit')).toBeNull()
+    expect(screen.queryByText(/daily limit of 5,000 cover comparisons/u)).toBeNull()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
+  })
+
+  // The owner acts on writes being off and not on a daily limit, so the
+  // limit gives way; and a limit whose questions have resumed since the view
+  // was read is over. The third case is the control: the same limit is said.
+  it.each([
+    ['writes are off', 'consent_required', 18_000, 'Writes are off', /^Writes are off$/u],
+    ['its questions have resumed', 'none', -60, 'No action needed', /^No action needed$/u],
+    [
+      'control',
+      'none',
+      18_000,
+      'Cover comparisons reached their daily limit',
+      /^Daily limit reached$/u,
+    ],
+  ] as const)(
+    'says a daily limit only while it holds and nothing needs the owner: %s',
+    async (name, state, resumes, heading, pill) => {
+      const now = Math.floor(Date.now() / 1000)
+      const view =
+        state === 'none'
+          ? activity()
+          : activity({
+              configured_libraries: [
+                {
+                  connection: 'primary',
+                  library: 'fiction',
+                  prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+                },
+              ],
+              capabilities: [
+                {
+                  connection: 'primary',
+                  library: 'fiction',
+                  state: 'allowed',
+                  destinations: [
+                    { destination: 'title', state: 'allowed', consented: false, prepared: 0 },
+                  ],
+                },
+              ],
+            })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => view),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_limits: [
+            {
+              task: 'cover_observation',
+              limit: 5_000,
+              reached_at: now - 7_200,
+              resumes_at: now + resumes,
+            },
+          ],
+        })),
+      }
+      const { queryClient } = renderRoute('/activity', http)
+      await waitFor(() => expect(queryClient.getQueryData(['review-preparation'])).toBeDefined())
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      await waitFor(() =>
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(pill),
+      )
+      if (name !== 'control') expect(screen.queryByText(/daily limit/iu)).toBeNull()
+    },
+  )
+
+  it('leaves writes being off to the permission card beside a daily limit', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 2, human: 0, total: 2, stale_manifest: 0 },
+        },
+      ],
+      capabilities: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          state: 'allowed',
+          destinations: [{ destination: 'title', state: 'allowed', consented: false, prepared: 2 }],
+        },
+      ],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 2,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    const { queryClient } = renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        reviewer_limits: [
+          {
+            task: 'cover_observation',
+            limit: 5_000,
+            reached_at: now - 7_200,
+            resumes_at: now + 18_000,
+          },
+        ],
+      })),
+    })
+    await waitFor(() => expect(queryClient.getQueryData(['review-preparation'])).toBeDefined())
+    expect(await screen.findByRole('region', { name: 'Writes are off.' })).toBeVisible()
+    expect(document.querySelector('.cm-activity-status h2')).toBeNull()
+    expect(screen.queryByText(/daily limit/iu)).toBeNull()
+  })
+
   it('gives every disclosure in a page a distinct accessible name', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {
@@ -6446,5 +6816,248 @@ describe('Library progress on Activity', () => {
       expect(document.querySelector('.cm-activity-route [data-route-focus]')).toHaveFocus(),
     )
     expect(region).not.toHaveFocus()
+  })
+})
+
+// Status sentences while writes are paused: each is said only in the state it
+// is true in (#2260, #2607).
+describe('Activity while writes are paused', () => {
+  // One library holding write permission for its title, one prepared change
+  // consented and planned, and writes paused by the owner.
+  const pausedWithPlanned = (scheduled: number): ActivityView =>
+    activity({
+      paused: true,
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: scheduled, human: 0, total: scheduled, stale_manifest: 0 },
+        },
+      ],
+      enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+      capabilities: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          state: 'allowed',
+          destinations: [
+            { destination: 'title', state: 'allowed', consented: true, prepared: scheduled },
+          ],
+        },
+      ],
+      counts: { planned: scheduled },
+      waiting: {
+        applying: 0,
+        awaiting_permission: 0,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled,
+      },
+    })
+
+  it('the pill does not say writes are on while writes are paused (#2260)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(1))
+    renderRoute('/activity', http)
+    expect(await screen.findByRole('heading', { name: 'Writes are paused' })).toBeVisible()
+    expect(
+      screen.getByText(
+        'No new write starts until you resume writes. Writes already under way finish.',
+      ),
+    ).toBeVisible()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes paused$/u)
+  })
+
+  it.each([
+    [1, '1 prepared change waits until you resume writes.'],
+    [3, '3 prepared changes wait until you resume writes.'],
+  ])(
+    'the write card says %i prepared changes wait for Resume writes (#2260)',
+    async (scheduled, line) => {
+      const http = createHttp()
+      vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(scheduled))
+      renderRoute('/activity', http)
+      const card = await screen.findByRole('region', { name: 'Writes are paused.' })
+      expect(within(card).getByText(line)).toBeVisible()
+      expect(card).not.toHaveTextContent('Writes are on.')
+      expect(card).not.toHaveTextContent(
+        'Mechanical Librarian is starting to write the prepared changes.',
+      )
+      // The disabled button reads as the pill does, not as writes on.
+      expect(within(card).getByRole('button', { name: 'Writes paused' })).toBeDisabled()
+      expect(within(card).queryByRole('button', { name: 'Writes on' })).toBeNull()
+    },
+  )
+
+  it('the write card still says writes are starting once writes are resumed (#2260)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue({ ...pausedWithPlanned(1), paused: false })
+    renderRoute('/activity', http)
+    const card = await screen.findByRole('region', { name: 'Writes are on.' })
+    expect(
+      within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),
+    ).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Writes on' })).toBeDisabled()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes on$/u)
+  })
+
+  // Writes paused, then the owner removed permission for the only library that
+  // held it: the pause stays (revoke does not clear it), and nothing holds
+  // permission now. Resume writes alone would write nothing, so the page
+  // leads with giving permission; a later grant still waits for Resume.
+  it('with no library holding permission, giving permission is the next step', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        paused: true,
+        configured_libraries: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+          },
+        ],
+        enabled_libraries: [],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { destination: 'title', state: 'allowed', consented: false, prepared: 0 },
+            ],
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    expect(await screen.findByRole('heading', { name: 'Writes are off' })).toBeVisible()
+    expect(
+      screen.getByText('No library has write permission. Nothing is written until you give it.'),
+    ).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Writes are paused' })).toBeNull()
+    expect(
+      screen.queryByText(
+        'No new write starts until you resume writes. Writes already under way finish.',
+      ),
+    ).toBeNull()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes are off$/u)
+    expect(screen.queryByRole('button', { name: 'Resume writes' })).toBeNull()
+  })
+
+  // Changes scheduled before fiction's permission lapsed: no library can write
+  // them, paused or not, so giving permission is the next step (#1370).
+  const lapsedWithPlanned = (paused: boolean, consented: boolean): ActivityView =>
+    activity({
+      ...pausedWithPlanned(2),
+      paused,
+      enabled_libraries: consented
+        ? [{ connection: 'primary', library: 'fiction', prepared: null }]
+        : [],
+      capabilities: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          state: 'allowed',
+          destinations: [{ destination: 'title', state: 'allowed', consented, prepared: 2 }],
+        },
+      ],
+      lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+    })
+
+  it.each([true, false])(
+    'changes scheduled before a lapse wait for permission, not for writes (paused: %s, #1370)',
+    async (paused) => {
+      const http = createHttp()
+      vi.mocked(http.getActivity).mockResolvedValue(lapsedWithPlanned(paused, false))
+      renderRoute('/activity', http)
+      const card = await screen.findByRole('region', { name: 'Writes are off.' })
+      expect(within(card).getByRole('button', { name: 'Review write permissions' })).toBeEnabled()
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes are off$/u)
+      expect(screen.queryByText('Writes are on.')).toBeNull()
+      expect(screen.queryByText(/starting to write/u)).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Writes on' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Writes paused' })).toBeNull()
+    },
+  )
+
+  it('changes scheduled beside a library that still holds permission are written (#1370)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(lapsedWithPlanned(false, true))
+    renderRoute('/activity', http)
+    const card = await screen.findByRole('region', { name: 'Writes are on.' })
+    expect(within(card).getByRole('button', { name: 'Writes on' })).toBeDisabled()
+    expect(
+      within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),
+    ).toBeVisible()
+  })
+
+  it.each([
+    [false, 'Nothing is checked or written until you resume writes.'],
+    [true, null],
+  ])(
+    'the waiting item says it waits for resume only beside a library that writes it (lapsed: %s)',
+    async (lapsed, line) => {
+      const http = createHttp()
+      vi.mocked(http.getActivity).mockResolvedValue({
+        ...(lapsed ? lapsedWithPlanned(true, false) : pausedWithPlanned(2)),
+        current_waiting: {
+          destination: 'title',
+          library: 'fiction',
+          state: 'planned',
+          work_id: 'current-work',
+          work_label: 'Current waiting work',
+        },
+      })
+      renderRoute('/activity', http)
+      const title = await screen.findByText('Current waiting work')
+      const row = title.closest<HTMLElement>('.cm-activity-waiting')
+      if (!row) throw new Error('the waiting item renders as its row')
+      if (line) expect(within(row).getByText(line)).toBeVisible()
+      else {
+        // Resuming would write nothing here, so the row says nothing of it.
+        expect(row.querySelector('span:not(.cm-activity-pulse)')).toBeNull()
+        expect(
+          screen.queryByText('Nothing is checked or written until you resume writes.'),
+        ).toBeNull()
+      }
+    },
+  )
+
+  it('a write already under way is not said to wait for resume (#2607)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        paused: true,
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        counts: { reconciling: 1 },
+        waiting: {
+          applying: 1,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 0,
+        },
+        current_waiting: {
+          destination: 'title',
+          library: 'fiction',
+          state: 'reconciling',
+          work_id: 'current-work',
+          work_label: 'Current waiting work',
+        },
+      }),
+    )
+    renderRoute('/activity', http)
+    // The status says writes under way finish: this one is under way (its
+    // read-back runs while paused).
+    expect(
+      await screen.findByText(
+        'No new write starts until you resume writes. Writes already under way finish.',
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText('This write is already under way and finishes while writes are paused.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Nothing is checked or written until you resume writes.')).toBeNull()
   })
 })

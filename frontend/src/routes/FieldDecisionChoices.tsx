@@ -341,7 +341,8 @@ export function MetadataChoice({
   plainText?: boolean
   label: string
   longDescription: boolean
-  // What choosing this value also does, said on the card (#1300).
+  // A line beside the value: what choosing it also does (#1300), or that a
+  // current ISBN or ASIN is not valid (#2429).
   note?: ReactNode
   onChoose: () => void
   // The pin at the card's foot, where the field offers one (#1346).

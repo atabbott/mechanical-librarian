@@ -22,6 +22,7 @@ from mechanical_librarian.adapters.persistence.catalogue import (
     open_catalogue,
 )
 from mechanical_librarian.application.catalogue import (
+    EXCLUDED_CODES,
     CatalogueBusyError,
     CatalogueEntry,
     CatalogueError,
@@ -915,11 +916,86 @@ def test_an_unread_entry_has_nothing_to_prepare(fields: dict[str, object]) -> No
         replace(_unread(), **fields)
 
 
+_V7_COLUMNS = (
+    " excluded TEXT CHECK(excluded IS NULL OR (classification='needs-attention' "
+    "AND unread IS NULL AND file_identity IS NULL AND excluded IN "
+    "('too_many_audio_files','format_not_prepared','files_not_located',"
+    "'ebook_shape_not_prepared','title_unreadable'))),"
+)
+
+
+def _excluded(item: str, code: str) -> CatalogueEntry:
+    return CatalogueEntry(
+        "primary",
+        "books",
+        "library-id",
+        item,
+        1,
+        "Title",
+        (),
+        True,
+        False,
+        "needs-attention",
+        mount="books",
+        excluded=code,
+    )
+
+
+def test_an_excluded_entry_round_trips_and_its_check_is_closed() -> None:
+    """An item not prepared keeps its reason, and the reason moves no
+    fingerprint (#1343)."""
+    reasons = tuple(
+        _excluded(f"excluded-{index}", code)
+        for index, code in enumerate(sorted(EXCLUDED_CODES))
+    )
+    stored = (*reasons, _entry(), _unread())
+    assert len({value.source_fingerprint for value in reasons}) == len(reasons)
+    assert (
+        replace(reasons[0], excluded=None).source_fingerprint
+        == reasons[0].source_fingerprint
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        repository = open_catalogue(Path(directory) / "catalogue.sqlite", create=True)
+        repository.acquire_refresh()
+        repository.publish("a" * 64, stored)
+        assert repository.inspect("a" * 64) == stored
+        for change in (
+            # On a prepared entry, and on one the service could not give.
+            "excluded='title_unreadable' WHERE item_id='item-1'",
+            "excluded='title_unreadable' WHERE item_id='unread-1'",
+            # Beside anything that contradicts it.
+            "excluded='too_wide' WHERE item_id='excluded-0'",
+            "unread='no_media' WHERE item_id='excluded-0'",
+            f"file_identity='{'a' * 64}' WHERE item_id='excluded-0'",
+            "classification='none' WHERE item_id='excluded-0'",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                repository._connection.execute(
+                    f"UPDATE catalogue_entries SET {change}"  # noqa: S608 - fixed changes
+                )
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    (
+        {"excluded": "too_wide"},
+        {"classification": "none"},
+        {"file_identity": "a" * 64},
+        {"unread": "no_media", "mount": None},
+    ),
+)
+def test_an_excluded_entry_has_nothing_to_prepare(fields: dict[str, object]) -> None:
+    with pytest.raises(CatalogueError):
+        replace(_excluded("excluded", "format_not_prepared"), **fields)
+
+
 def test_a_catalogue_v3_main_without_unread_reasons_is_refused_unchanged(
     tmp_path: Path,
 ) -> None:
     """The catalogue-v3 shape, rebuilt here from the current DDL without its
-    `unread` column, fails schema validation and is left as it was (#2013)."""
+    `unread` and `excluded` columns, fails schema validation and is left as it
+    was (#2013)."""
     from mechanical_librarian.adapters.persistence import catalogue as module
 
     unread = (
@@ -927,8 +1003,11 @@ def test_a_catalogue_v3_main_without_unread_reasons_is_refused_unchanged(
         "AND unread IN ('no_media','unreadable','oversized','changed'))),"
     )
     assert unread in module._SQL[3]
+    assert _V7_COLUMNS in module._SQL[3]
     statements = [
-        sql.replace(module.CATALOGUE_SCHEMA, "catalogue-v3").replace(unread, "")
+        sql.replace(module.CATALOGUE_SCHEMA, "catalogue-v3")
+        .replace(unread, "")
+        .replace(_V7_COLUMNS, "")
         for sql in module._SQL
     ]
     path = tmp_path / "catalogue.sqlite"
@@ -978,28 +1057,50 @@ def test_a_size_or_added_time_of_another_shape_is_refused(
         replace(_entry(), **fields)
 
 
-def test_a_catalogue_v4_main_without_sizes_is_refused_unchanged(
-    tmp_path: Path,
+_V6_COLUMNS = (
+    " listing_digest TEXT CHECK(listing_digest IS NULL OR (length(listing_digest)=64"
+    " AND listing_digest NOT GLOB '*[^0-9a-f]*')),"
+    " read_at INTEGER CHECK(read_at IS NULL OR read_at >= 0),"
+)
+_V5_COLUMNS = (
+    " size INTEGER CHECK(size IS NULL OR size >= 0),"
+    " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
+)
+
+
+@pytest.mark.parametrize(
+    ("version", "removed"),
+    [
+        ("catalogue-v6", (_V7_COLUMNS,)),
+        ("catalogue-v5", (_V7_COLUMNS, _V6_COLUMNS)),
+        ("catalogue-v4", (_V7_COLUMNS, _V6_COLUMNS, _V5_COLUMNS)),
+    ],
+    ids=[
+        "v6_without_excluded_reasons",
+        "v5_without_read_bookkeeping",
+        "v4_without_sizes",
+    ],
+)
+def test_an_earlier_catalogue_main_is_refused_unchanged(
+    tmp_path: Path, version: str, removed: tuple[str, ...]
 ) -> None:
-    """The catalogue-v4 shape, rebuilt from the current DDL without `size` and
-    `added_at`, fails schema validation and is left as it was (#1342)."""
-    columns = (
-        " size INTEGER CHECK(size IS NULL OR size >= 0),"
-        " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
-    )
-    assert columns in catalogue_module._SQL[3]
+    """The catalogue-v6 shape, rebuilt from the current DDL without `excluded`
+    (#1343), the catalogue-v5 shape, without `listing_digest` and `read_at`
+    too (#2373), and the catalogue-v4 shape, without `size` and `added_at`
+    either (#1342), each fail schema validation and are left as they were."""
+    statements = list(catalogue_module._SQL)
+    for columns in removed:
+        assert columns in statements[3]
+        statements[3] = statements[3].replace(columns, "")
     statements = [
-        sql.replace(catalogue_module.CATALOGUE_SCHEMA, "catalogue-v4").replace(
-            columns, ""
-        )
-        for sql in catalogue_module._SQL
+        sql.replace(catalogue_module.CATALOGUE_SCHEMA, version) for sql in statements
     ]
     path = tmp_path / "catalogue.sqlite"
     connection = sqlite3.connect(path)
     try:
         connection.executescript("".join(statements))
         connection.execute(
-            "INSERT INTO catalogue_schema(version) VALUES('catalogue-v4')"
+            "INSERT INTO catalogue_schema(version) VALUES(?)", (version,)
         )
         connection.commit()
     finally:

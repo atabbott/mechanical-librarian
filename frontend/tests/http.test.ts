@@ -205,6 +205,8 @@ const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
   judge_mapping: null,
   judge_metadata: null,
   judge_daily_requests: 5_000,
+  cover_daily_requests: 5_000,
+  description_daily_requests: 5_000,
   judge_recommendations: ['openai/gpt-6-luna'],
   cover_metadata: null,
   cost_evidence: { models: [] },
@@ -891,6 +893,8 @@ describe('ReviewApiClient', () => {
       'response_too_large',
       'data_policy_refused',
       'image_limit_exceeded',
+      'spend_limit_reached',
+      'request_refused',
     ] as const)
       expect((await retryCover(payload('failed', code))).reviewerFailureCode).toBe(code)
     expect(await retryCover(payload('failed', null))).not.toHaveProperty('reviewerFailureCode')
@@ -901,6 +905,19 @@ describe('ReviewApiClient', () => {
       uncertain('enum@/reviewer_failure_code'),
     )
     await expect(retryCover(payload('completed', 'timed_out'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // A question not sent while its service was out of credit says why (#2279).
+    for (const code of ['quota_exhausted', 'spend_limit_reached'] as const)
+      expect((await retryCover(payload('unavailable', code))).reviewerFailureCode).toBe(code)
+    await expect(retryCover(payload('unavailable', 'request_refused'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // A question not sent at the cover daily limit says so, and only unsent (#2773).
+    expect((await retryCover(payload('unavailable', 'daily_limit'))).reviewerFailureCode).toBe(
+      'daily_limit',
+    )
+    await expect(retryCover(payload('failed', 'daily_limit'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
   })
@@ -1004,6 +1021,26 @@ describe('ReviewApiClient', () => {
         ?.currentValue,
     ).toBe(shown)
   })
+
+  it.each([
+    ['isbn', '12345', true, 'Not a valid ISBN'],
+    ['asin', 'B00-BAD', true, 'Not a valid ASIN'],
+    ['isbn', '9780306406157', false, null],
+  ])(
+    'notes a current %s the server read as not a valid one (#2429)',
+    async (destination, value, notValid, note) => {
+      const field = (
+        await readCase(
+          closedDetail({
+            destination,
+            current: targetField({ destination, state: 'value', value }),
+            current_not_valid: notValid,
+          }),
+        )
+      ).fields[0]
+      expect([field?.currentValue, field?.currentNote]).toEqual([value, note])
+    },
+  )
 
   it('reads whether a field’s accept needs no write (ADR-0105)', async () => {
     expect((await readCase(closedDetail())).fields[0]?.noChangeRequired).toBe(false)
@@ -3032,6 +3069,62 @@ describe('ReviewApiClient', () => {
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
   })
 
+  it('reads only closed, bounded reviewer pauses (#2279)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const pause = { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 1_800_003_600 }
+    const absent = { ...base }
+    delete absent.reviewer_pauses
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_pauses'),
+    )
+    expect(
+      (
+        await readPreparation({
+          ...base,
+          reviewer_pauses: [pause, { ...pause, service: 'openai', next_check_at: null }],
+        })
+      ).reviewer_pauses,
+    ).toEqual([pause, { ...pause, service: 'openai', next_check_at: null }])
+    for (const [invalid, failure] of [
+      [[{ ...pause, reason: 'request_refused' }], 'enum@/reviewer_pauses/0/reason'],
+      [[{ ...pause, service: 'codex' }], 'enum@/reviewer_pauses/0/service'],
+      [[{ ...pause, next_check_at: -1 }], 'min@/reviewer_pauses/0/next_check_at'],
+      [[pause, pause, pause, pause], 'max_items@/reviewer_pauses'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_pauses: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
+  })
+
+  it('reads only closed, bounded reviewer daily limits (#2773)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const limit = {
+      task: 'cover_observation',
+      limit: 5_000,
+      reached_at: 1_800_000_000,
+      resumes_at: 1_800_028_800,
+    }
+    const absent = { ...base }
+    delete absent.reviewer_limits
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_limits'),
+    )
+    const both = [limit, { ...limit, task: 'description_rewrite', limit: 1 }]
+    expect((await readPreparation({ ...base, reviewer_limits: both })).reviewer_limits).toEqual(
+      both,
+    )
+    for (const [invalid, failure] of [
+      [[{ ...limit, task: 'cover_taste_judge' }], 'enum@/reviewer_limits/0/task'],
+      [[{ ...limit, limit: 0 }], 'min@/reviewer_limits/0/limit'],
+      [[{ ...limit, limit: 50_001 }], 'max@/reviewer_limits/0/limit'],
+      [[{ ...limit, reached_at: -1 }], 'min@/reviewer_limits/0/reached_at'],
+      [[limit, limit, limit], 'max_items@/reviewer_limits'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_limits: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
+  })
+
   it('reads only closed, bounded provider throttling (#1282)', async () => {
     const base: Record<string, unknown> = preparation()
     const entry = {
@@ -3412,7 +3505,7 @@ describe('ReviewApiClient', () => {
       csrf,
       fetch: vi.fn(async () =>
         Response.json(
-          { schema_version: 'review-library-v13', error: { code: 'busy' } },
+          { schema_version: 'review-library-v14', error: { code: 'busy' } },
           { status: 503 },
         ),
       ),
@@ -3516,7 +3609,7 @@ describe('ReviewApiClient', () => {
       readLibrary({ ...page, schema_version: 'review-library-v11' }),
     ).rejects.toMatchObject(refused('const@/schema_version'))
     await expect(
-      readLibrary({ ...page, schema_version: 'review-library-v13' }),
+      readLibrary({ ...page, schema_version: 'review-library-v14' }),
     ).resolves.toBeDefined()
   })
 
@@ -3838,7 +3931,7 @@ describe('mapReportDetail', () => {
   })
 
   it('accepts every media-health kind and refuses one outside the vocabulary', async () => {
-    expect(MEDIA_HEALTH_KINDS).toHaveLength(13)
+    expect(MEDIA_HEALTH_KINDS).toHaveLength(15)
     for (const kind of MEDIA_HEALTH_KINDS) {
       const mapped = await readReport(
         detail({ media_health: [{ ...detail().media_health[0], kind }] }),
@@ -3933,9 +4026,9 @@ describe('mapCaseDetail media health', () => {
   const observation = {
     bound: 'A complete recording runs within 1 min 30 s of the edition’s stated running time.',
     cited: ['local_abc123', 'audible-product-B0SYNE7P1K'],
-    expected: '20 h stated by the matched edition',
+    expected: '20 h stated by this edition',
     kind: 'runtime_short_of_provider',
-    observed: '12 h of local audio, 8 h shorter than the matched edition',
+    observed: '12 h of local audio, 8 h shorter than this edition',
     tracks: [],
   }
   const detail = async (media_health: unknown) => {
@@ -4868,13 +4961,22 @@ describe('deferred Activity permission contract', () => {
     const lapsed_consents = [
       { connection: 'primary', library: 'Fiction', reason: 'policy_changed' },
     ]
-    const response = { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting }
-    const history = await readActivity({ ...currentActivity, lapsed_consents, waiting })
+    const paused = true
+    const response = {
+      backup_ready,
+      capabilities,
+      configured_libraries,
+      lapsed_consents,
+      paused,
+      waiting,
+    }
+    const history = await readActivity({ ...currentActivity, lapsed_consents, paused, waiting })
     expect(await readActivityConsent(response)).toEqual({
       backup_ready: history.backup_ready,
       capabilities: history.capabilities,
       configured_libraries: history.configured_libraries,
       lapsed_consents: history.lapsed_consents,
+      paused: history.paused,
       waiting: history.waiting,
     })
     expect(history.lapsed_consents).toEqual(lapsed_consents)

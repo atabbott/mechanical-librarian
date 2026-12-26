@@ -20,7 +20,10 @@ from mechanical_librarian.domain.failure_diagnostics import (
 from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderStatus,
+    provider_access_time,
 )
+
+_PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
 def _limited(
@@ -76,6 +79,56 @@ def test_a_daily_quota_met_a_second_before_the_reset_waits_that_second() -> None
     assert ("quota_exhausted", 1) == provider_recovery_decision(
         _limited("hardcover", FailureCategory.DAILY_QUOTA_EXHAUSTED), now=last
     )
+
+
+@pytest.mark.parametrize(
+    ("authority", "zone", "day", "length"),
+    (
+        ("hardcover", timezone.utc, (2026, 8, 27), 86_400),
+        ("google_books", _PACIFIC, (2026, 8, 27), 86_400),
+        ("google_books", _PACIFIC, (2026, 3, 8), 82_800),
+        ("google_books", _PACIFIC, (2026, 11, 1), 90_000),
+    ),
+    ids=("utc", "pacific", "spring", "autumn"),
+)
+def test_a_daily_quota_read_late_waits_for_the_reset_after_it_was_met(
+    authority: str,
+    zone: timezone | ZoneInfo,
+    day: tuple[int, int, int],
+    length: int,
+) -> None:
+    """Reading the answer after the reset adds no second day (#2814)."""
+    midnight = int(datetime(*day, tzinfo=zone).timestamp())
+    reset = midnight + length
+    for met in (midnight, reset - 1):
+        observation = replace(
+            _limited(authority, FailureCategory.DAILY_QUOTA_EXHAUSTED),
+            accessed_at=provider_access_time(met + 0.5),
+        )
+        for read in (met, reset - 1, reset, reset + 1, reset + 600):
+            assert provider_recovery_decision(observation, now=read) == (
+                "quota_exhausted",
+                max(1, reset - read),
+            )
+        # A clock set back since never stretches the wait past one day.
+        assert provider_recovery_decision(observation, now=midnight - 1) == (
+            "quota_exhausted",
+            1,
+        )
+
+
+def test_a_daily_quota_waits_for_the_hold_its_answer_set() -> None:
+    """A newer answer's hold is the wait, though this one was met before (#2814)."""
+    observation = replace(
+        _limited("hardcover", FailureCategory.DAILY_QUOTA_EXHAUSTED),
+        accessed_at=provider_access_time(86_399),
+    )
+    for held in (1, 70_000):
+        assert provider_recovery_decision(
+            observation,
+            now=86_401,
+            retry_after_remaining={"quota_exhausted": held}.get,
+        ) == ("quota_exhausted", held)
 
 
 def test_conflicting_or_unknown_specific_evidence_stays_ambiguous() -> None:

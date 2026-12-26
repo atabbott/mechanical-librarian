@@ -17,6 +17,7 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationError,
     CoverConsiderationService,
     ReviewRunner,
+    _dispatch_failure,
     cover_consideration_currentness,
     cover_consideration_currentness_document,
     cover_consideration_is_current,
@@ -37,6 +38,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
+    OpenRouterReviewerError,
     ReviewerDispatch,
 )
 from mechanical_librarian.domain.cover_evidence import (
@@ -85,7 +87,7 @@ def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
     profile = b"openrouter-profile"
     dispatches: list[str] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append("openrouter")
         return _observer_result(
             *cast(
@@ -134,13 +136,18 @@ def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
 def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
     case: _Case,
 ) -> None:
-    """A live first check is a question the reviewer had not answered; the
-    owner's Try again asks live too, but is not counted (#2155, ADR-0112)."""
+    """A live first check is a question the reviewer had not answered, so
+    its runner is handed the dispatch's count; the owner's Try again asks
+    live too, but is handed none (#2189). Only preparation's own question
+    meets a request to ask a failed answer again (#2289)."""
     profile = b"openrouter-profile"
-    dispatches: list[str] = []
+    given: list[object] = []
 
-    def reviewer(*args: object) -> str:
-        dispatches.append("openrouter")
+    def count() -> None:
+        return None
+
+    def reviewer(*args: object, sent: object = None) -> str:
+        given.append(sent)
         return _observer_result(
             *cast(
                 "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
@@ -155,18 +162,14 @@ def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
         asked.append((values["preparation_kind"], values["reviewer_asked"]))
         return record(document, **values)
 
-    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service hands the store's counter
+    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service tells the store it asked
     service = CoverConsiderationService(
         case.store,
         read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
         read_preview_digest=lambda digest: case.payload_by_preview[digest],
         clock=lambda: case.now,
         reviewer_dispatch=lambda: ReviewerDispatch(
-            7,
-            "openrouter",
-            "example/vision",
-            profile,
-            cast("ReviewRunner", reviewer),
+            7, "openrouter", "example/vision", profile, reviewer, count=count
         ),
         reviewer_identity=lambda: (7, "openrouter", "example/vision", profile),
         reviewer_revision_current=lambda revision: revision == 7,
@@ -176,8 +179,115 @@ def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
     case.now += 1
     service.ensure(case_id, case.report.to_json(), case.proposal, retry=True)
 
-    assert dispatches == ["openrouter", "openrouter"]
+    assert given == [count, None]
     assert asked == [("automatic_prepared", True), ("owner_retry_prepared", False)]
+
+
+class _KeptAnswers:
+    """An in-memory kept-answer store (ADR-0112)."""
+
+    def __init__(self) -> None:
+        self.kept: dict[tuple[str, str], str] = {}
+
+    def get(self, task: str, key: str) -> str | None:
+        return self.kept.get((task, key))
+
+    def put(self, task: str, key: str, document: str) -> None:
+        self.kept[(task, key)] = document
+
+    def discard(self, task: str, key: str, document: str) -> None:
+        if self.kept.get((task, key)) == document:
+            del self.kept[(task, key)]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ("stale_after_send", "try_again", "dispatch_raises", "unsent", "kept_answer"),
+    ids=("stale_after_send", "try_again", "dispatch_raises", "unsent", "kept_answer"),
+)
+def test_a_cover_question_is_counted_once_it_is_sent(
+    case: _Case, scenario: str
+) -> None:
+    """The staged path counts a question when its runner sends it: one that
+    then goes stale is still counted; the owner's Try again, a dispatch that
+    fails, a refusal before sending and a kept answer are not (#2189)."""
+    profile = b"openrouter-profile"
+    revision = [7]
+    counted: list[int] = []
+    asked: list[object] = []
+
+    def reviewer(*args: object, sent: Any = None) -> str:
+        asked.append(sent is not None)
+        if scenario == "unsent":
+            raise OpenRouterReviewerError("model_unavailable")
+        if sent is not None:
+            sent()
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    def dispatch() -> ReviewerDispatch:
+        if scenario == "dispatch_raises":
+            raise ReviewerAccessApplicationError(
+                "unreachable", (revision[0], "openrouter", "example/vision", profile)
+            )
+        return ReviewerDispatch(
+            revision[0],
+            "openrouter",
+            "example/vision",
+            profile,
+            reviewer,
+            count=lambda: counted.append(1),
+        )
+
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=dispatch,
+        reviewer_identity=lambda: (
+            revision[0],
+            "openrouter",
+            "example/vision",
+            profile,
+        ),
+        reviewer_revision_current=lambda value: value == revision[0],
+        answers=_KeptAnswers() if scenario == "kept_answer" else None,
+    )
+    report = case.report.to_json()
+
+    def compare(case_id: str, *, retry: bool = False) -> dict[str, object]:
+        request = service.prepare_observation(case_id, report)
+        evidence = service.observe(request, retry=retry)
+        if scenario == "stale_after_send":
+            revision[0] = 8
+        return service.ensure(
+            case_id, report, case.proposal, retry=retry, reviewer_evidence=evidence
+        )
+
+    first = "review_case_" + "1" * 64
+    if scenario == "stale_after_send":
+        with pytest.raises(CoverConsiderationError, match="stale"):
+            compare(first)
+        assert (asked, counted) == ([True], [1])
+    elif scenario == "try_again":
+        compare(first, retry=True)
+        assert (asked, counted) == ([False], [])
+    elif scenario == "dispatch_raises":
+        assert compare(first)["reviewer_status"] == "unavailable"
+        assert (asked, counted) == ([], [])
+    elif scenario == "unsent":
+        assert compare(first)["reviewer_status"] == "failed"
+        assert (asked, counted) == ([True], [])
+    else:
+        assert compare(first)["reviewer_status"] == "completed"
+        # Another case with the same pictures reads the kept answer.
+        assert compare("review_case_" + "2" * 64)["reviewer_status"] == "completed"
+        assert (asked, counted) == ([True], [1])
 
 
 def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -> None:
@@ -209,6 +319,65 @@ def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -
     assert projected["reviewer_engine"] == "openrouter"
     assert projected["reviewer_model"] == "example/vision"
     assert projected["reviewer_access_revision"] == 7
+
+
+def test_a_dispatch_fault_is_an_unavailable_answer_of_the_live_reviewer(
+    case: _Case,
+) -> None:
+    """A dispatch that raises anything but a reviewer access refusal names no
+    reviewer, so its comparison is bound to the live one and says only
+    `unavailable`, whatever code the fault carries (#2327). A save made since
+    the identity was read is still refused by the revision fence."""
+    identity = (7, "openrouter", "example/vision", b"openrouter-profile")
+    revision = [7]
+
+    class _Fault(RuntimeError):
+        code = "synthetic private detail"
+
+    def faults() -> ReviewerDispatch:
+        raise _Fault
+
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=faults,
+        reviewer_identity=lambda: identity,
+        reviewer_revision_current=lambda value: value == revision[0],
+    )
+    case_id = "review_case_" + "8" * 64
+    report = case.report.to_json()
+    evidence = service.observe(service.prepare_observation(case_id, report))
+    revision[0] = 8
+    with pytest.raises(CoverConsiderationError, match="stale"):
+        service.ensure(case_id, report, case.proposal, reviewer_evidence=evidence)
+    revision[0] = 7
+    projected = service.ensure(
+        case_id, report, case.proposal, reviewer_evidence=evidence
+    )
+
+    assert projected["reviewer_status"] == "unavailable"
+    assert projected["reviewer_engine"] == "openrouter"
+    assert projected["reviewer_model"] == "example/vision"
+    assert projected["reviewer_access_revision"] == 7
+    stored = json.loads(case.store.current[case_id])
+    assert stored["reviewer_failure"] == {"attempts": [], "code": "unavailable"}
+    assert stored["reviewer_attempt_id"] is not None
+
+
+def test_an_access_refusal_is_recorded_against_the_reviewer_it_names() -> None:
+    live = (8, "openrouter", "example/vision", b"live-profile")
+    named = (7, "openrouter", "example/vision", b"named-profile")
+    refusal = ReviewerAccessApplicationError("unreachable", named)
+    assert _dispatch_failure(refusal, live) == (
+        {"attempts": [], "code": "unreachable"},
+        named,
+    )
+    assert _dispatch_failure(RuntimeError(), live) == (
+        {"attempts": [], "code": "unavailable"},
+        live,
+    )
 
 
 def _revisioned_service(
@@ -243,7 +412,7 @@ def test_a_kept_answer_reused_at_a_new_level_is_bound_to_the_live_revision(
     after it was captured is still refused."""
     dispatches: list[int] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(1)
         return _observer_result(
             *cast(
@@ -299,7 +468,7 @@ def test_a_failed_answer_asked_again_at_a_new_level_is_not_reused(
     dispatches: list[int] = []
     failing = [True]
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(1)
         if failing[0]:
             raise RuntimeError("synthetic reviewer failure")
@@ -365,6 +534,154 @@ def test_a_failed_answer_asked_again_at_a_new_level_is_not_reused(
     assert dispatches == [1, 1]
 
 
+def test_each_comparison_names_the_reviewer_attempt_it_came_from(
+    case: _Case,
+) -> None:
+    """S1 (#2292): a comparison whose answer came from a reviewer attempt
+    made for it names a fresh attempt, derived from the case, the comparison
+    it supersedes and its replay digest; a failure copied at a new
+    Book matching level carries the attempt it copied; a comparison with no
+    reviewer names none. The validator refuses any other value.
+
+    Negative control: with no attempt recorded (main before #2292), the copy
+    cannot be told from a failure of its own."""
+    from mechanical_librarian.application import cover_consideration
+
+    def reviewer(*_args: object) -> str:
+        raise RuntimeError("synthetic reviewer failure")
+
+    revision = [7]
+    case_id = "review_case_" + "a" * 64
+    report = case.report.to_json()
+    _revisioned_service(
+        case, revision, reviewer, provider_fetching=lambda _report: False
+    ).ensure(case_id, report, case.proposal)
+    failed = json.loads(case.store.current[case_id])
+    assert failed["reviewer_status"] == "failed"
+    assert failed["reviewer_attempt_id"] == cover_consideration._reviewer_attempt_id(
+        case_id, None, failed["replay_digest"]
+    )
+    _revisioned_service(
+        case,
+        revision,
+        reviewer,
+        work_identity_level=WorkIdentityLevel.TITLE_AND_CREATOR,
+        provider_fetching=lambda _report: False,
+    ).ensure(case_id, report, case.proposal)
+    copied = json.loads(case.store.current[case_id])
+    assert copied["supersedes_id"] == failed["consideration_id"]
+    assert copied["reviewer_attempt_id"] == failed["reviewer_attempt_id"]
+    none = "review_case_" + "b" * 64
+    case.service.ensure(none, report, case.proposal)
+    assert json.loads(case.store.current[none])["reviewer_attempt_id"] is None
+
+    for value in ("cover_reviewer_attempt_" + "G" * 64, 7):
+        malformed = dict(failed, reviewer_attempt_id=value)
+        identity = dict(malformed)
+        identity.pop("consideration_id")
+        identity.pop("created_at")
+        malformed["consideration_id"] = (
+            "cover_consideration_"
+            + hashlib.sha256(canonical_packet_json(identity).encode()).hexdigest()
+        )
+        with pytest.raises(ValueError, match="cover consideration document is invalid"):
+            cover_consideration._validated_cover_consideration(
+                canonical_packet_json(malformed)
+            )
+
+
+@pytest.mark.parametrize("fault", ["observe", "finalize"])
+@pytest.mark.parametrize("callback_fails", [False, True])
+def test_a_dispatch_that_records_no_comparison_calls_its_fault_callback(
+    case: _Case, fault: str, callback_fails: bool
+) -> None:
+    """S5 (#2292): when a request bound for the reviewer's dispatch got no
+    answer and the comparison is then not recorded, because observing or the
+    finalizing gate raised, the dispatch fault callback is called before the
+    error is raised; a failure inside it leaves the original error raised. A
+    request that reuses stored output reaches no dispatch and calls nothing,
+    and an answer that fails to be recorded calls nothing.
+
+    Negative control: with no callback (main before #2292), the owner's
+    request outlives a dispatch that stored nothing."""
+    from unittest.mock import Mock
+
+    from mechanical_librarian.application.cover_consideration import (
+        _ObservationRequest,
+        _ReviewerEvidence,
+    )
+    from mechanical_librarian.application.review_application import (
+        prepare_cover_consideration,
+    )
+
+    cover = Mock(spec=CoverConsiderationService)
+    cover.current.return_value = None
+    cover.existing.return_value = None
+    cover.latest_id.return_value = None
+    cover.prepare_observation.return_value = _ObservationRequest("d" * 64, b"{}", ())
+    if fault == "observe":
+        cover.observe.side_effect = RuntimeError("original")
+    else:
+        # The reviewer gave no answer: a refused or failed dispatch.
+        cover.observe.return_value = _ReviewerEvidence(
+            "d" * 64, None, "failed", {"attempts": [], "code": "runtime"}
+        )
+    report = case.report.to_json()
+    faults: list[str] = []
+
+    def dispatch_fault() -> None:
+        faults.append("fault")
+        if callback_fails:
+            raise RuntimeError("callback")
+
+    def finalize(_call: Any) -> Any:
+        raise RuntimeError("original")
+
+    with pytest.raises(RuntimeError, match="original"):
+        prepare_cover_consideration(
+            None,
+            cover,
+            "review_case_" + "t" * 64,
+            serialized=lambda call: call(),
+            snapshot=lambda: (report, "proposal", False),
+            finalize=finalize,
+            dispatch_fault=dispatch_fault,
+        )
+    assert faults == ["fault"]
+
+    cover.prepare_observation.return_value = _ObservationRequest(
+        "d" * 64, b"{}", (), reused=cast(Any, object())
+    )
+    with pytest.raises(RuntimeError, match="original"):
+        prepare_cover_consideration(
+            None,
+            cover,
+            "review_case_" + "t" * 64,
+            serialized=lambda call: call(),
+            snapshot=lambda: (report, "proposal", False),
+            finalize=finalize,
+            dispatch_fault=dispatch_fault,
+        )
+    assert faults == ["fault"]
+
+    # An answer the reviewer gave that then fails to be recorded leaves the
+    # owner's request for the retry (second review of #2441).
+    cover.prepare_observation.return_value = _ObservationRequest("d" * 64, b"{}", ())
+    cover.observe.side_effect = None
+    cover.observe.return_value = _ReviewerEvidence("d" * 64, "{}", "completed", None)
+    with pytest.raises(RuntimeError, match="original"):
+        prepare_cover_consideration(
+            None,
+            cover,
+            "review_case_" + "t" * 64,
+            serialized=lambda call: call(),
+            snapshot=lambda: (report, "proposal", False),
+            finalize=finalize,
+            dispatch_fault=dispatch_fault,
+        )
+    assert faults == ["fault"]
+
+
 def test_the_owners_retry_does_not_reuse_a_failed_answer(case: _Case) -> None:
     """The owner's Retry asks a failed answer again rather than copy it to a
     new Book matching level (#2289): its observation is prepared with
@@ -402,7 +719,7 @@ def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
     comparison out of date (#2289); a changed model does."""
     dispatches: list[int] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(1)
         return _observer_result(
             *cast(
@@ -447,7 +764,7 @@ def test_preparation_asks_a_failed_answer_again_unless_the_owner_decided(
     never once the owner decided on it (#2289)."""
     answers = ["fail", "answer"]
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         if answers.pop(0) == "fail":
             raise RuntimeError("contained reviewer exited")
         return _observer_result(
@@ -1140,7 +1457,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
         clock=lambda: case.now + 1,
     )
     assert model_free.replay_reference == (
-        "cover_replay_3aea18de6152271c7a4e99387fd1fc5d77c3b9f3d4b70f41729063bc02c34d9d"
+        "cover_replay_0d4f427089e11885dff301150650c7620a22dea3f6a1b410313ebe21155c864d"
     )
     assert (
         model_free.ensure(case_id, case.report.to_json(), case.proposal)[
@@ -1157,7 +1474,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
 
     dispatches: list[object] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(args)
         return _observer_result(
             *cast(
@@ -1183,7 +1500,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
     assert len(dispatches) == 1
     replayed_qualified = qualified()
     assert replayed_qualified.replay_reference == (
-        "cover_replay_7ac67e3e41122a2aa6ff31e4dfc6e2693f17f56ca0588aa92a7dccd735286eb4"
+        "cover_replay_0039ba60c4bab2d9ac50b2c05774023d946e59f50a13e3a19d8edaa59d91074a"
     )
     assert (
         replayed_qualified.ensure(
@@ -1205,7 +1522,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
 def test_legacy_observations_never_project_as_complete_current_visual_checks(
     case: _Case,
 ) -> None:
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         return _observer_result(
             *cast(
                 "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
@@ -1351,7 +1668,7 @@ def test_local_projection_fault_is_not_recorded_as_reviewer_failure(
     """
     dispatches: list[object] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(args)
         raise RuntimeError("contained reviewer exited")
 
@@ -1403,7 +1720,7 @@ def test_assembly_fault_after_the_reviewer_returns_is_not_reviewer_failure(
     """
     dispatches: list[object] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(args)
         return _observer_result(
             *cast(
@@ -1526,7 +1843,7 @@ def _audiobook_case() -> tuple[
     }
     dispatches: list[str] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append("dispatched")
         return _observer_result(
             *cast(
@@ -1916,7 +2233,7 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
     profile = openrouter_cover_profile(model)
     dispatches = []
 
-    def reviewer(*args):
+    def reviewer(*args, sent=None):
         dispatches.append(args)
         return _observer_result(*args)
 
@@ -2012,6 +2329,9 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
         # A direct lab's failure is the same closed code (ADR-0109 s4).
         ("lab", "invalid_key", "invalid_key"),
         ("lab", "rate_limited", "rate_limited"),
+        ("lab", "quota_exhausted", "quota_exhausted"),
+        ("lab", "spend_limit_reached", "spend_limit_reached"),
+        ("lab", "request_refused", "request_refused"),
         ("lab", "transport", None),
         ("untyped", "timeout", None),
     ),
@@ -2026,7 +2346,7 @@ def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
 
     profile = b"reviewer-profile"
 
-    def reviewer(*_args: object) -> str:
+    def reviewer(*_args: object, sent: object = None) -> str:
         if kind in {"openrouter", "lab"}:
             raise OpenRouterReviewerError(cast("OpenRouterFailure", code))
         error = RuntimeError("private reviewer canary")
@@ -3306,3 +3626,230 @@ def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
         "below_floor",
     )
     assert policy["acceptable_candidate_references"] == [policy["stage"]["choice"]]
+
+
+@pytest.mark.parametrize(
+    ("code", "exposed"),
+    (
+        ("quota_exhausted", "quota_exhausted"),
+        ("spend_limit_reached", "spend_limit_reached"),
+        ("daily_limit", "daily_limit"),
+        ("not_configured", None),
+        ("credential_unavailable", None),
+    ),
+    ids=("out-of-credit", "spending-limit", "daily-limit", "not-configured", "no-key"),
+)
+def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
+    case: _Case, code: str, exposed: str | None
+) -> None:
+    """A question the paused service was never sent is unavailable, and only
+    a credit refusal names its code; a stored code that is no string reads
+    as none (#2279)."""
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessApplicationError,
+    )
+    from mechanical_librarian.interfaces.web.app import _CoverConsiderationResponse
+
+    profile = b"reviewer-profile"
+    identity = (7, "anthropic", "claude-haiku-5-5", profile)
+
+    def refused() -> ReviewerDispatch:
+        raise ReviewerAccessApplicationError(cast("Any", code), identity)
+
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=refused,
+        reviewer_identity=lambda: identity,
+        reviewer_revision_current=lambda revision: revision == 7,
+    )
+    case_id = "review_case_" + "p" * 64
+    projected = service.ensure(case_id, case.report.to_json(), case.proposal)
+    assert projected["reviewer_status"] == "unavailable"
+    assert projected["reviewer_engine"] == "anthropic"
+    assert projected["reviewer_failure_code"] == exposed
+    # The refusal is an attempt, so a waiting Scan now is met by it (#2292).
+    assert json.loads(case.store.current[case_id])["reviewer_attempt_id"] is not None
+    response = _CoverConsiderationResponse.model_validate(projected)
+    assert response.reviewer_failure_code == exposed
+    misshapen = json.loads(case.store.current[case_id])
+    misshapen["reviewer_failure"]["code"] = [code]
+    identity_document = {
+        key: value
+        for key, value in misshapen.items()
+        if key not in {"consideration_id", "created_at"}
+    }
+    misshapen["consideration_id"] = (
+        "cover_consideration_"
+        + hashlib.sha256(canonical_packet_json(identity_document).encode()).hexdigest()
+    )
+    historical = service.project_historical(canonical_packet_json(misshapen))
+    assert historical["reviewer_failure_code"] is None
+
+
+@pytest.mark.parametrize(
+    ("code", "exposed"),
+    (("daily_limit", "daily_limit"), ("reviewer_access_invalid", None)),
+)
+def test_a_cover_its_runner_refuses_unsent_is_unavailable_and_not_asked(
+    case: _Case, code: str, exposed: str | None
+) -> None:
+    """Criterion 3: a question reviewer access refuses as it would be sent,
+    at its daily limit or when its count cannot be kept, is unavailable
+    with nothing asked, keeps the reviewer it was for, and names only the
+    daily limit (#2773).
+
+    Negative control: a reviewer's own failure is failed, and asked."""
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessApplicationError,
+    )
+    from mechanical_librarian.interfaces.web.app import _CoverConsiderationResponse
+
+    profile = b"reviewer-profile"
+    identity = (7, "anthropic", "claude-haiku-5-5", profile)
+    failures: list[Exception] = [ReviewerAccessApplicationError(cast("Any", code))]
+
+    def runner(*_args: object, sent: object = None) -> str:
+        raise failures[0]
+
+    asked: list[object] = []
+    record = case.store.record_cover_consideration
+
+    def recording(document: str, **values: object) -> object:
+        asked.append(values["reviewer_asked"])
+        return record(document, **values)
+
+    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service hands the store's counter
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=lambda: ReviewerDispatch(
+            *identity, cast("ReviewRunner", runner)
+        ),
+        reviewer_identity=lambda: identity,
+        reviewer_revision_current=lambda revision: revision == 7,
+    )
+    projected = service.ensure(
+        "review_case_" + "q" * 64, case.report.to_json(), case.proposal
+    )
+    assert projected["reviewer_status"] == "unavailable"
+    assert (
+        projected["reviewer_engine"],
+        projected["reviewer_model"],
+        projected["reviewer_access_revision"],
+    ) == ("anthropic", "claude-haiku-5-5", 7)
+    assert projected["reviewer_failure_code"] == exposed
+    assert _CoverConsiderationResponse.model_validate(
+        projected
+    ).reviewer_failure_code == (exposed)
+    assert asked == [False]
+    # The refusal is an attempt, so a waiting Scan now is met by it (#2292).
+    stored = json.loads(case.store.current["review_case_" + "q" * 64])
+    assert stored["reviewer_attempt_id"] is not None
+    failures[0] = RuntimeError("reviewer fault")
+    projected = service.ensure(
+        "review_case_" + "r" * 64, case.report.to_json(), case.proposal
+    )
+    assert projected["reviewer_status"] == "failed"
+    assert asked == [False, True]
+
+
+def test_no_provider_wording_from_a_credit_refusal_is_kept_shown_or_logged(
+    case: _Case, tmp_path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """#2279 criterion 5: the real Anthropic adapter, over recorded refusals
+    carrying a canary, through reviewer access over the real store. The
+    canary reaches no pause row, no preparation answer, no stored cover
+    failure, no cover detail and nothing written to stderr or stdout."""
+    import httpx
+
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.adapters.reviewers.anthropic import AnthropicReviewer
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+    from mechanical_librarian.interfaces.web.app import (
+        _CoverConsiderationResponse,
+        _PreparationResponse,
+    )
+
+    canary = "private provider canary 2279 sk-ant-account-detail"
+    refusal = {
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "Your credit balance is too low. " + canary,
+            "details": {"error_code": "credit_balance_too_low", "account": canary},
+        },
+        "request_id": canary,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"type": "model", "id": request.url.path.rsplit("/", 1)[1]}
+            )
+        return httpx.Response(400, json=refusal, headers={"x-canary": canary})
+
+    repository = open_repository(tmp_path / "reports.sqlite")
+    operations = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=lambda _key, _model: (_ for _ in ()).throw(AssertionError),
+        lab_factory=lambda _engine, key, model: AnthropicReviewer(
+            key, model, transport=httpx.MockTransport(handler)
+        ),
+        clock=lambda: case.now,
+    )
+    operations.configure_lab(
+        "anthropic", 1, "sk-ant-synthetic-key", "claude_sonnet", "cover_observation"
+    )
+    identity = operations.current_cover_observation_identity
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=operations.dispatch_cover_observation,
+        reviewer_identity=identity,
+        reviewer_revision_current=operations.revision_is_current,
+    )
+    texts: list[str] = []
+    for letter in "lm":
+        case_id = "review_case_" + letter * 64
+        projected = service.ensure(case_id, case.report.to_json(), case.proposal)
+        assert projected["reviewer_failure_code"] == "quota_exhausted"
+        texts.append(case.store.current[case_id])
+        texts.append(
+            _CoverConsiderationResponse.model_validate(projected).model_dump_json()
+        )
+    # The first was refused by the service, the second never sent.
+    assert [json.loads(text)["reviewer_status"] for text in texts[::2]] == [
+        "failed",
+        "unavailable",
+    ]
+    # These comparisons are kept outside the store, so none drives a check.
+    pauses = operations.paused_services()
+    assert pauses == (
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": None},
+    )
+    texts.append(
+        _PreparationResponse.model_validate(
+            {"libraries": [], "reviewer_pauses": list(pauses)}
+        ).model_dump_json()
+    )
+    texts.extend(
+        repr(row)
+        for row in repository._connection.execute(
+            "SELECT * FROM reviewer_service_holds"
+        )
+    )
+    repository.close()
+    captured = capfd.readouterr()
+    texts.extend((captured.out, captured.err))
+    assert all(canary not in text and "credit balance" not in text for text in texts)

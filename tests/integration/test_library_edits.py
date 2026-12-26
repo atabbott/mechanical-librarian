@@ -337,9 +337,12 @@ def test_a_one_character_change_is_recorded(tmp_path: Path) -> None:
 
 
 def test_the_ledger_migration_adds_the_table() -> None:
-    migration = LEDGER_MIGRATIONS[-1]
+    (migration,) = (
+        step
+        for step in LEDGER_MIGRATIONS
+        if ("table", "owner_library_edits") in step.created
+    )
     assert migration.source == 7
-    assert ("table", "owner_library_edits") in migration.created
 
 
 # Found by the second review of #2394: a retry that a read showed had not

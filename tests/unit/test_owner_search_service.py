@@ -32,6 +32,7 @@ from mechanical_librarian.application.owner_search import (
     OwnerSearchService,
 )
 from mechanical_librarian.application.review_application import ReviewApplication
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -76,7 +77,8 @@ def _report(item: str = ITEM, title: str = "Current title") -> str:
             LocalClaim.create(
                 kind=ClaimKind.TITLE,
                 observed=title,
-                canonical=title,
+                # A book file's title reads without its soft hyphens (#2522).
+                canonical=title.replace("\u00ad", ""),
                 excerpt=title,
                 applicability="not_applicable",
                 checksum="not_applicable",
@@ -299,6 +301,23 @@ def test_the_sources_are_the_librarys_enabled_dispatch_sources() -> None:
 
 
 @pytest.mark.parametrize(
+    "spelled",
+    ["\u06a9\u062a\u0627\u0628\u200c\u0647\u0627", "Donau\u00addampf", "Sefer 2\u200f"],
+    ids=["joiner", "soft-hyphen", "direction-mark"],
+)
+def test_the_prefilled_form_is_a_search_the_server_takes(spelled: str) -> None:
+    harness = _harness()
+    harness.works.documents[ITEM] = _report(title=spelled)
+    prefill = harness.service.subject(CONNECTION, LIBRARY, ITEM).to_offer()["prefill"]
+    assert prefill["title"] == without_spelling_marks(spelled)
+    harness.clocks.advance(61)
+    harness.service.search(
+        TOKEN, _request(title=prefill["title"], authors=tuple(prefill["authors"]))
+    )
+    assert [query.title for query in harness.source.queries] == [prefill["title"]]
+
+
+@pytest.mark.parametrize(
     ("changes", "code"),
     [
         ({"item": "missing"}, "work_not_found"),
@@ -310,6 +329,8 @@ def test_the_sources_are_the_librarys_enabled_dispatch_sources() -> None:
         ({"authors": ()}, "author_invalid"),
         ({"authors": ("a", "b", "c", "d", "e")}, "author_invalid"),
         ({"lane": "isbn", "isbn": "9780306406158"}, "isbn_invalid"),
+        # An EAN-13 outside 978 and 979 is no ISBN (#2452).
+        ({"lane": "isbn", "isbn": "1234567890128"}, "isbn_invalid"),
     ],
     ids=[
         "unknown-item",
@@ -321,6 +342,7 @@ def test_the_sources_are_the_librarys_enabled_dispatch_sources() -> None:
         "no-authors",
         "five-authors",
         "bad-isbn-checksum",
+        "ean-not-isbn",
     ],
 )
 def test_a_search_is_refused_before_any_request(

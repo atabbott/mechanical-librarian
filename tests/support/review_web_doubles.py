@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Generic, NoReturn, TypeVar, cast
+from typing import Any, Generic, Literal, NoReturn, TypeVar, cast
 
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
@@ -28,6 +28,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -39,6 +40,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+from mechanical_librarian.application.file_health import FileHealthPage
 from mechanical_librarian.application.identifier_import import IdentifierImportRefused
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
@@ -229,6 +231,7 @@ class FakeReviewRepository:
         self.policy_transition: PolicyTransition | None = None
         self.shadow_mode = "review"
         self.shadow_outcomes: tuple[tuple[str, int], ...] = ()
+        self.shadow_outcomes_decided = False
         self.case_ready_at = 990
         # The two trailing attention columns the real adapter selects, keyed by
         # destination so a work's rows carry different values: the shadow
@@ -267,6 +270,8 @@ class FakeReviewRepository:
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
         self.duplicate_candidates = DuplicateCandidates((), (), ())
+        self.file_health = FileHealthPage({}, 0, 0, ())
+        self.file_health_reads: list[tuple[object, ...]] = []
         self.name_variant_counts: tuple[NameVariantCount, ...] = ()
         self.name_groups = NameGroupsPage(0, 0, ())
         self.name_works = NameWorksPage(None, 0, ())
@@ -383,6 +388,9 @@ class FakeReviewRepository:
             lambda parent: lapse_restore_point(parent, now, lambda: None), False
         )
 
+    def restamp_kept_copies(self) -> None:
+        self._restore_point(restamp_restore_point, None)
+
     def regeneration_notice_store(self) -> RegenerationNoticeStore:
         return self
 
@@ -469,7 +477,10 @@ class FakeReviewRepository:
         return self.case_ready_at
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
         return PolicyPreviewCapture(
             MetadataPolicyProfile.from_data(json.loads(self.active_metadata_policy())),
@@ -566,6 +577,12 @@ class FakeReviewRepository:
     def list_shadow_outcomes(self, limit):
         return self.shadow_outcomes[:limit]
 
+    def list_shadow_sample(self, limit):
+        return tuple(
+            (document, evaluated_at, self.shadow_outcomes_decided)
+            for document, evaluated_at in self.shadow_outcomes[:limit]
+        )
+
     def begin_login(
         self,
         now: int,
@@ -573,16 +590,17 @@ class FakeReviewRepository:
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool:
+    ) -> bool | Literal["overall_limit"]:
         self.failures = [
             value for value in self.failures if value[0] >= now - window_seconds
         ]
-        permitted = len(self.failures) < global_maximum and (
+        own = (
             sum(client == client_digest for _, client in self.failures) < client_maximum
         )
+        permitted = len(self.failures) < global_maximum and own
         if permitted:
             self.failures.append((now, client_digest))
-        return permitted
+        return "overall_limit" if not permitted and own else permitted
 
     def create_review_session(
         self,
@@ -1268,6 +1286,17 @@ class FakeReviewRepository:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates
 
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage:
+        # The page a test sets; a fresh double holds none (#1343).
+        self.file_health_reads.append((libraries, kind, limit, offset))
+        return self.file_health
+
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
         # The counts a test sets; a fresh double holds none (#1522).
         return self.name_variant_counts
@@ -1671,6 +1700,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 "capabilities",
                 "configured_libraries",
                 "lapsed_consents",
+                "paused",
                 "waiting",
             )
         }

@@ -43,6 +43,8 @@ import {
 import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
+import { activityPauseCopy } from '../reviewerPauses'
+import { activityLimitCopy, dailyLimitPill, useHoldingLimits } from '../reviewerLimits'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -218,6 +220,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   )
   const throttled = throttles.length > 0
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
+  // A reviewer service out of credit is said after a limiting source (#2279).
+  const reviewerPause = activityPauseCopy(preparation?.reviewer_pauses ?? [], new Date())
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
   const ledger = data.ledger
@@ -744,6 +748,23 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Guarded work continues automatically only while some library holds write
   // permission; with none, the status says writes are off and why (#1370).
   const writesHeld = enabled.length > 0 || !needsConsent
+  // A reviewer task at its daily limit is said after a reviewer out of credit,
+  // and not while writes are off, which is the owner's to change (#2773).
+  const holdingLimits = useHoldingLimits(preparation?.reviewer_limits ?? [])
+  const reviewerLimit = writesHeld ? activityLimitCopy(holdingLimits, new Date()) : null
+  // Prepared changes ready to write wait for Resume writes while paused, and
+  // Resume writes is offered only beside a library holding permission (#2260).
+  const pausedReady = consentState === 'enabled' && data.paused && enabled.length > 0
+  // The current waiting item's one line. A write already under way finishes
+  // while paused (#2607); with no library holding permission, resuming writes
+  // would not write it, so the row says nothing of resuming.
+  const waitingLine = !data.paused
+    ? 'The current value is checked again before anything is written.'
+    : waitingEvent && ['claimed', 'applying', 'reconciling'].includes(waitingEvent.state)
+      ? 'This write is already under way and finishes while writes are paused.'
+      : enabled.length > 0
+        ? 'Nothing is checked or written until you resume writes.'
+        : null
   // A lapse is stated once: by the write card while it is offering permission,
   // otherwise by the status paragraph, even beside a library that kept its
   // permission. The paragraph is not a live region, so until Settings settles
@@ -764,8 +785,16 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     recoveryCount > 0 ||
     ownerAction > 0 ||
     throttled ||
+    reviewerPause !== null ||
+    reviewerLimit !== null ||
     data.paused ||
     data.writes_failing
+  // The pill follows the status heading: a reviewer out of credit gives way
+  // to failing writes, the owner's pause and a lapse, which say their own
+  // (#2279).
+  const pausePill = reviewerPause !== null && !data.writes_failing && !data.paused && !lapse
+  // A daily limit gives way to the same, and asks nothing of the owner (#2773).
+  const limitPill = reviewerLimit !== null && !data.writes_failing && !data.paused && !lapse
   // A checking or failed connection is said by the shell's connection notice
   // directly above, so the status panel adds no heading of its own (#1765).
   // That notice does not say writes are failing (#2711).
@@ -829,19 +858,25 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                       ? 'Action needed'
                       : throttled
                         ? 'A source is limited'
-                        : permissionNeeded
+                        : permissionNeeded || pausePill
                           ? 'Action needed'
-                          : consentState === 'enabling'
-                            ? 'Turning writes on'
-                            : consentState === 'enabled' || consentState === 'applying'
-                              ? 'Writes on'
-                              : data.paused
-                                ? 'Writes paused'
-                                : !writesHeld
+                          : limitPill
+                            ? dailyLimitPill
+                            : consentState === 'enabling'
+                              ? 'Turning writes on'
+                              : consentState === 'applying' ||
+                                  (consentState === 'enabled' && !data.paused)
+                                ? 'Writes on'
+                                : // With no library holding permission, Resume
+                                  // writes would write nothing: permission is the
+                                  // next step, so writes read as off.
+                                  !writesHeld
                                   ? 'Writes are off'
-                                  : consent.lapsed
-                                    ? 'Action needed'
-                                    : 'No action needed'}
+                                  : data.paused
+                                    ? 'Writes paused'
+                                    : consent.lapsed
+                                      ? 'Action needed'
+                                      : 'No action needed'}
         </StatusPill>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
@@ -1175,18 +1210,24 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                     : writesOff
                   : consentState === 'enabling'
                     ? 'Turning writes on…'
-                    : consentState === 'enabled'
-                      ? 'Writes are on.'
-                      : 'Writing prepared changes.'}
+                    : pausedReady
+                      ? 'Writes are paused.'
+                      : consentState === 'enabled'
+                        ? 'Writes are on.'
+                        : 'Writing prepared changes.'}
               </h2>
               <p>
                 {consentState === 'off'
                   ? `${consent.lapsed ? `${consent.lapsed} ` : ''}${writing ? 'Nothing else' : 'Nothing'} is written until you give permission.`
                   : consentState === 'enabling'
                     ? 'Confirming permission…'
-                    : consentState === 'enabled'
-                      ? 'Mechanical Librarian is starting to write the prepared changes.'
-                      : `Writing ${String(reasons.applying)} ${reasons.applying === 1 ? 'change' : 'changes'}. ${String(reasons.scheduled)} more ${reasons.scheduled === 1 ? 'is' : 'are'} ready.`}
+                    : pausedReady
+                      ? reasons.scheduled === 1
+                        ? '1 prepared change waits until you resume writes.'
+                        : `${String(reasons.scheduled)} prepared changes wait until you resume writes.`
+                      : consentState === 'enabled'
+                        ? 'Mechanical Librarian is starting to write the prepared changes.'
+                        : `Writing ${String(reasons.applying)} ${reasons.applying === 1 ? 'change' : 'changes'}. ${String(reasons.scheduled)} more ${reasons.scheduled === 1 ? 'is' : 'are'} ready.`}
               </p>
             </div>
             <dl>
@@ -1260,7 +1301,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                   ? 'Turning writes on…'
                   : consentState === 'applying'
                     ? 'Writing changes…'
-                    : 'Writes on'}
+                    : // The pill's words: the heading above says writes
+                      // are paused (#2260).
+                      pausedReady
+                      ? 'Writes paused'
+                      : 'Writes on'}
             </Button>
             {consentBlocked ? <p className="cm-write-consent-reason">{consentBlocked}</p> : null}
           </div>
@@ -1325,6 +1370,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 filtered={Boolean(search.q) || search.eventType !== 'all'}
                 throttled={throttled}
                 throttleRemedy={throttleRemedy}
+                reviewerPause={reviewerPause}
+                reviewerLimit={reviewerLimit}
                 paused={data.paused}
                 writesHeld={writesHeld}
                 lapse={lapse}
@@ -1380,11 +1427,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <bdi>{waitingEvent.work_label}</bdi> · {destinationLabel(waitingEvent.destination)}{' '}
                 update
               </strong>
-              <span>
-                {data.paused
-                  ? 'Nothing is checked or written until you resume writes.'
-                  : 'The current value is checked again before anything is written.'}
-              </span>
+              {waitingLine ? <span>{waitingLine}</span> : null}
             </div>
           </div>
         ) : null}

@@ -7,6 +7,7 @@ import hashlib
 import struct
 import time
 import zlib
+from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import cast
@@ -22,6 +23,11 @@ from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
 from mechanical_librarian.application.duplicate_works import REVIEW_DUPLICATES_SCHEMA
+from mechanical_librarian.application.file_health import (
+    FileHealthPage,
+    FileHealthWork,
+    read_file_health,
+)
 from mechanical_librarian.application.metadata_policy import (
     PREVIEW_OUTCOME_SAMPLE_SCHEMA,
     rich_qualification,
@@ -49,6 +55,10 @@ from mechanical_librarian.application.review_web import (
     REVIEW_LIBRARY_SCHEMA,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audio_health import (
+    AudioHealthKind,
+    AudioHealthObservation,
+)
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
@@ -680,6 +690,7 @@ def _field(
         "no_change_required": False,
         "restore_unavailable": False,
         "change_written": False,
+        "cover_choice_written": False,
         "uncertainty": [],
         # Absent members the lenient reader took as none.
         "cover_consideration": None,
@@ -2934,10 +2945,129 @@ def _names(path: str, query: dict[str, list[str]]) -> dict[str, object]:
     )
 
 
+# Library → File health (#1343). Synthetic works answered through the real read
+# model, so the bounds, reasons, next steps and links are the server's: every
+# source of a finding, a work with two, one with a hostile title and enough
+# works for a second page.
+def _file_health_work(
+    item: str, title: str, authors: tuple[str, ...] = ("Mara Venn",), **found: object
+) -> FileHealthWork:
+    library = "ebooks" if item in {"locked", "pdf", "shape"} else "audiobooks"
+    return FileHealthWork(
+        "primary",
+        library,
+        item,
+        title,
+        authors,
+        "observations" in found,
+        None,
+        **found,  # type: ignore[arg-type]
+    )
+
+
+def _file_health_works() -> tuple[FileHealthWork, ...]:
+    gap = AudioHealthObservation(
+        AudioHealthKind.TRACK_SEQUENCE_GAP,
+        ("track 7 declares sequence 9", "track 6 declares sequence 7"),
+        (7,),
+    )
+    short = AudioHealthObservation(
+        AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER,
+        ("audible-product-B000000001",),
+        observed="6 h 2 min of local audio, 3 h 39 min shorter than this edition",
+        expected="9 h 41 min stated by this edition",
+    )
+    every = AudioHealthObservation(
+        AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
+        ("audible-product-B000000001",),
+        observed="6 h 2 min of local audio, 3 h 39 min shorter than the edition",
+        expected="9 h 41 min stated by the only edition compared",
+    )
+    longer = AudioHealthObservation(
+        AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
+        ("audible-product-B000000003",),
+        observed="11 h 20 min of local audio, 2 h 5 min longer than the edition",
+        expected="9 h 15 min stated by the only edition compared",
+    )
+    listed = [
+        _file_health_work("short", "Harbour Lights", observations=(every, short, gap)),
+        _file_health_work("longer", "Winter Signals", observations=(longer,)),
+        _file_health_work("hostile", HOSTILE_TEXT, observations=(gap,)),
+        _file_health_work(
+            "wide",
+            "The Collected Lectures",
+            ("June Asare", "Iris Vale"),
+            stopped=("work-wide", "multi_file_budget_exceeded", "file_count"),
+        ),
+        _file_health_work(
+            "locked",
+            "Paper Moons",
+            stopped=("work-locked", "unsupported_media", "encrypted"),
+        ),
+        _file_health_work(
+            "pdf", "A Field Guide", excluded=("format_not_prepared", "pdf", False)
+        ),
+        _file_health_work(
+            "flac", "Night Ferry", excluded=("format_not_prepared", "flac", True)
+        ),
+        _file_health_work(
+            "elsewhere", "Low Water", excluded=("files_not_located", None, False)
+        ),
+        _file_health_work(
+            "shape", "Two Editions", excluded=("ebook_shape_not_prepared", None, False)
+        ),
+        _file_health_work(
+            "untitled", "Untitled", excluded=("title_unreadable", None, True)
+        ),
+    ]
+    listed += (
+        _file_health_work(f"gap-{n}", f"Volume {n:02}", observations=(gap,))
+        for n in range(1, 48)
+    )
+    return tuple(listed)
+
+
+class _CohortFileHealthStore:
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage:
+        listed = _file_health_works()
+        kinds = [
+            {value.kind.value for value in work.observations}
+            | {work.stopped[1] if work.stopped else None}
+            | {work.excluded[0] if work.excluded else None}
+            for work in listed
+        ]
+        counts = Counter(value for of in kinds for value in of if value is not None)
+        kept = [
+            work
+            for work, of in zip(listed, kinds, strict=True)
+            if kind is None or kind in of
+        ]
+        return FileHealthPage(
+            counts, len(listed), len(kept), tuple(kept[offset : offset + limit])
+        )
+
+
+def _file_health(query: dict[str, list[str]]) -> dict[str, object]:
+    assert set(query) <= {"kind", "page"}, query
+    return read_file_health(
+        _CohortFileHealthStore(),
+        _NAME_LIBRARIES,
+        query["kind"][0] if "kind" in query else None,
+        int(query.get("page", ["1"])[0]),
+    )
+
+
 def with_formatted_copies(payload: object) -> object:
     """Give every target field the `formatted` copy and every review field the
     `proposed_formatted` list the server always sends (#1995): null here,
-    since no cohort description carries a copy."""
+    since no cohort description carries a copy. A review field also always says
+    whether its current identifier is not a valid one (#2429); none here is."""
     if isinstance(payload, dict):
         if set(payload) == _TARGET_FIELD_KEYS:
             payload["formatted"] = None
@@ -2945,6 +3075,8 @@ def with_formatted_copies(payload: object) -> object:
             payload["proposed_formatted"] = [None] * len(
                 cast("list[object]", payload["proposed_values"])
             )
+        if "proposed_values" in payload:
+            payload.setdefault("current_not_valid", False)
         for item in payload.values():
             with_formatted_copies(item)
     elif isinstance(payload, list):
@@ -3211,6 +3343,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "entries": _throttling_entries(),
                 "answered": [],
             },
+            "reviewer_pauses": [],
+            "reviewer_limits": [],
         }
     if path == "/api/v1/library":
         return _library(query)
@@ -3218,6 +3352,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return _owner_link_view(query)
     if path == "/api/v1/library/duplicates":
         return _duplicates(query)
+    if path == "/api/v1/library/file-health":
+        return _file_health(query)
     if path.startswith("/api/v1/library/names"):
         return _names(path, query)
     if path == "/api/v1/covers":
@@ -3610,6 +3746,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 _shadow_outcome_set("preview-2", ("series",)),
             ],
             "next_cursor": None,
+            "none_decided": True,
         }
     if path == "/api/v1/metadata-policy/transition":
         return {
@@ -3650,6 +3787,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "capabilities",
                     "configured_libraries",
                     "lapsed_consents",
+                    "paused",
                     "waiting",
                 )
             },

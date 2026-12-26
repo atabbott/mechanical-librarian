@@ -47,6 +47,7 @@ from tests.support.metadata_report_schemas import (
     pre_2038_attention_objects,
     undo_2038_tables,
     undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
@@ -284,6 +285,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE metadata_report_browse_authors;"
         "DROP TABLE metadata_report_value_flags;"
         "DROP TABLE metadata_report_name_forms;"
+        "DROP TABLE metadata_report_media_health;"
         "DROP TABLE metadata_report_browse_facts;"
         "DROP TRIGGER proposal_sets_project_browse_facts;"
         "DROP TABLE proposal_set_browse_facts;"
@@ -318,8 +320,10 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE cover_taste_profile_versions;"
         "DROP TABLE cover_taste_builds;"
         "DROP TABLE reviewer_task_requests;"
+        "DROP TABLE reviewer_service_holds;"
     )
     undo_2252_field_facts(connection)
+    undo_2833_pending_retry(connection)
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()

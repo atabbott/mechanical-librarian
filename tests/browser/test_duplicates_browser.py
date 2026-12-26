@@ -38,8 +38,8 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.fidelity_cohort import rich_payload
-from tests.browser.test_react_platform_artifact import _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"
@@ -479,6 +479,39 @@ _AFTER_PAGE_MOVE = """() => {
 def _hex(text: str) -> str:
     """A key in the read's form: 64 hex digits."""
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _shared_folders(route: Route) -> None:
+    """Answer the duplicates read with both copies of each work in one folder."""
+    read = cast("dict[str, Any]", rich_payload(route.request.url))
+    for group in read["groups"]:
+        for member in group["members"]:
+            member["path"] = f"/books/Together/{group['title']}"
+    route.fulfill(content_type="application/json", body=json.dumps(read))
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize(("width", "text"), [(1440, None), (320, "200%")])
+def test_folders_that_hold_a_copy_to_keep_are_named_whole_and_not_copied(
+    browser: Browser, width: int, text: str | None, scheme: str
+) -> None:
+    context = _context(browser, width, scheme)
+    try:
+        page = context.new_page()
+        _serve_cohort(page)
+        page.route("**/api/v1/library/duplicates*", _shared_folders)
+        page.goto(_VIEW_URL)
+        expect(_list(page)).to_be_visible()
+        if text:
+            set_root_text(page, text)
+        page.get_by_role("checkbox", name="Select Night Ferry").click()
+        button = page.get_by_role("button", name="Copy paths")
+        expect(button).to_have_attribute("aria-disabled", "true")
+        expect(page.locator(".dup-batch-left")).to_contain_text("No paths to copy")
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
+    finally:
+        context.close()
 
 
 def _thirty_groups(route: Route) -> None:

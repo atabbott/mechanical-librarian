@@ -7,8 +7,10 @@ admission carries a work's active hold to its successor case, and its
 Amendment 1 has every owner answer but a withdrawal set a hold.
 Issue #1370 amends consent across an owner's policy activation: see
 [Consent across policy activation](#consent-across-policy-activation).
-Issue #2184 amends consent across upgrades: see
+Issue #2184 amends consent across upgrades, and #2772 adds its item 5: see
 [Consent across upgrades](#consent-across-upgrades).
+Issue #2418 amends consent across a changed library: see
+[Consent across a changed library](#consent-across-a-changed-library).
 Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
@@ -16,6 +18,9 @@ Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
 amends preparation. Issue #2566 reads back, rather than closes, such a plan
 whose request may have reached Audiobookshelf: see item 4 of
 [Consent across policy activation](#consent-across-policy-activation).
+Issue #2812 reads back, rather than closes, a waiting plan whose consent ends
+after its request may have reached Audiobookshelf: see
+[Read-back across an upgrade](#read-back-across-an-upgrade).
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
 Issue #2200 amends reconciliation for a write kept across an upgrade: see
@@ -110,7 +115,9 @@ recovery copy with no cleanup until it is superseded or ends
 `connection_exhausted` (#1415).
 
 Withdrawn authority or consent supersedes a `retryable` plan or a
-connection-stale plan waiting on it; neither sends anything.
+connection-stale plan waiting on it; neither sends anything. One whose consent
+ends after its history reached `applying` is read back instead, as
+[Read-back across an upgrade](#read-back-across-an-upgrade) says (#2812).
 A superseded or abandoned plan whose history reached `applying` is never planned
 afresh, since that would send an unknown outcome again. A superseded automatic
 cover is planned again only once its recovery cleanup has completed, and the
@@ -211,9 +218,54 @@ Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 4. Each ledger format records its destination set and envelope schema, and
    the ledger pin covers them, so a build that changes either ships a
    migration and therefore a run.
+5. A consent names one action, `apply_field`. It covers setting a field and
+   the owner clearing one ([ADR-0105](0105-going-back-after-a-write.md)). A
+   build that adds another kind of write to a destination, such as emptying
+   a field without the owner's own answer, asks the owner for consent to
+   that kind before its first write. An upgrade run never grants it, unlike
+   a destination the build adds (point 2). Writes already consented to go on
+   meanwhile. Accepted by the owner on 2026-12-25 (#2772).
 
 This replaces, for later builds, the lapse ADR-0071 describes when a
 destination is added.
+
+### Consent across a changed library
+
+Amended by #2418, because a consent followed a configured library to
+whichever Audiobookshelf library ID Settings later named for it.
+
+1. The authority scope a consent is given for includes the Audiobookshelf
+   library ID the library names when the consent is granted.
+2. While Settings or the configuration file names another library ID for
+   that library, on the same server or another, the consent reads as lapsed
+   with reason `library_changed`. Activity states the lapse and its reason,
+   and the applier neither plans nor claims under the consent.
+3. The endpoint is not part of the scope. The owner's answers and pins also
+   follow the library's items to a new address, and Audiobookshelf library
+   IDs are unique per library, so a new address for the same library ID
+   keeps the consent.
+4. An owner's grant binds the consent to the library ID named then and
+   retires the consent it replaces. Plans waiting under the retired consent
+   are superseded as under any replaced consent.
+5. Naming the original library ID again before a new grant makes the
+   earlier consent current again, since nothing was withdrawn.
+6. A consent kept from a build before this one has no binding. When the
+   process starts, the Settings it starts with, never a Settings change's
+   candidate, bind each such consent to the library ID they name, for
+   every configured library that holds a current consent. A current
+   consent for a library those Settings do not name is bound to no
+   library: nothing records the library it was given for, so it reads as
+   lapsed whichever library ID Settings later name for that library, even
+   the original one, until the owner grants again. A claim still binds an
+   unbound consent as a backstop, but it never replaces a binding,
+   including a binding to no library; only a grant does. Binding only at
+   the next claim
+   would let a library with nothing to write keep its permission after
+   Settings point it at another library. One case remains: a
+   configuration file edited while the product is stopped across the
+   upgrade binds the edited ID, since nothing records the earlier one.
+7. The binding is per connection and library, not per consent, so a policy
+   activation and an upgrade carry keep it.
 
 ### Server errors around a write
 
@@ -266,6 +318,17 @@ written (`not_applied`), or a third value. A lost connection keeps it waiting
 for its connection with no attempt limit and nothing recorded, and
 withdrawing authority or consent never closes it unread. It is never sent
 again.
+
+A waiting plan whose history reached `applying` is kept for the same
+read-back, in the same transaction, when its consent is revoked or replaced by
+a grant (#2812). One whose request was still on its way then, or whose consent
+a carry replaced, is read the same way at its next try. Only the read happens
+without consent. Unlike a plan of item 4 of
+[Consent across policy activation](#consent-across-policy-activation), its
+decision keeps its authority: a write the read finds not written ends `stale`
+with `consent`, and one whose read fails for another reason than a lost
+connection ends `stale` with `restart_readback`. After either, a new consent
+plans the decision again as a new plan, which reads before it writes.
 
 ### Writes that stopped
 
@@ -342,3 +405,51 @@ A plan is in one of nine states: `planned`, `claimed`, `applying`,
 `reconciling`, `retryable`, `verified`, `stale`, `superseded` or `abandoned`.
 The record changes because the word was a mistake and adding the state would
 serve nothing. No owner decision was found on record before 2026-12-24.
+
+## Amendment: a full database check answers for 15 minutes (2026-12-25)
+
+- Status: accepted (accepted by the owner on 2026-12-25)
+
+This amends "Backup readiness means the exact-current SQLite store passes its
+consistency check" and, for the preclaim only, "confirmation and preclaim
+retain their fresh checks" (#2654). Confirmation and the permission disclosure
+still run the full check each time.
+
+A write needs a full check that passed, started less than 15 minutes ago, and
+since which the database file shows only the server's own saves. When that
+cannot be shown, the write runs the full check first. So it runs before the
+first write after a start, after a change by another program that the server
+can see, and after a save the server did not follow. Both runs of the guards
+still ask for backup readiness, in the same place as before. The second takes
+the first's answer, so a write runs the full check at most once unless the file
+is touched in between or those 15 minutes end in between.
+
+The server knows the file by its change counter, device, inode, size and
+modification time. Each save it follows moves the expected state on to the file
+as it is when the save ends. Any other difference in these facts costs one full
+check.
+
+The check reads the whole database, and ran twice before each write: about 2.5
+seconds at 1.75 GB. The owner chose "When touched, or every 15 min". The card
+said: "Writes go out without delay; a silently failing disk could go unnoticed
+for 15 minutes." and "A file changed by another program still stops the very
+next write." So damage that leaves no trace on the file can go unnoticed for
+up to 15 minutes. Before, the next write found it.
+
+The card's last sentence does not hold for every change. A change that another
+program makes through SQLite is always seen. Bytes that another program writes
+into the file in any other way can show by their new time stamp alone. They are
+not seen when:
+
+- it writes them while the server is saving something that changes the
+  database: their new time stamp is taken as the save's;
+- it writes them straight after a save, within the same step of a file clock
+  that moves in steps of milliseconds (Linux before 6.13): they get the same
+  time stamp;
+- it writes them through a memory map onto a page already marked changed: they
+  get no new time stamp; or
+- it puts the old time stamp back.
+
+Until the next full check, writes can then go out on a damaged database. That
+check finds the damage, at most 15 minutes later: no write goes out on a check
+that is 15 minutes old. The owner accepted this wording on 2026-12-26.

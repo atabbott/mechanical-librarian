@@ -49,6 +49,28 @@ export type NameFold = NameGroup['folds'][number]
 export type NameRole = NameGroupsView['role']
 export type NameWorksView = ResponseSchema<'_NameWorksResponse'>
 export type NameWork = NameWorksView['works'][number]
+// File health (#1343): the works with a finding about their files.
+type FileHealthDto = ResponseSchema<'_FileHealthResponse'>
+export type FileHealthKind = FileHealthDto['counts'][number]['kind']
+export interface FileHealthWork {
+  /** The work's connection, library and item, as one list key. */
+  key: string
+  title: string
+  authors: readonly string[]
+  libraryName: string
+  /** The Works search that opens the work; null when Library has no row for it. */
+  link: FileHealthDto['items'][number]['link']
+  mediaHealth: readonly MediaHealthObservationView[]
+  preparation: FileHealthDto['items'][number]['preparation']
+  excluded: FileHealthDto['items'][number]['excluded']
+}
+export interface FileHealthView {
+  counts: FileHealthDto['counts']
+  /** Every listed work, and those of the chosen kind. */
+  works: number
+  total: number
+  items: readonly FileHealthWork[]
+}
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
 // Taste profile is a Covers tab with no page of books (#1372). Picks is the
@@ -110,8 +132,12 @@ const reviewerFailureCodes = [
   'timed_out',
   'data_policy_refused',
   'image_limit_exceeded',
+  'spend_limit_reached',
+  'request_refused',
 ] as const
 export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
+// A cover comparison may also be refused unsent at its daily limit (#2773).
+export type CoverReviewerFailureCode = ReviewerFailureCode | 'daily_limit'
 // The reviewer-access answers are decoded whole (#1690); these are their
 // response-truth types, and the mappers below keep only the named checks.
 export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
@@ -253,12 +279,14 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers (#1633), Duplicates (#1342) or Names (#1522) view; absent is Works. */
-  view?: 'covers' | 'duplicates' | 'names'
+  /** Library's Covers (#1633), Duplicates (#1342), Names (#1522) or File health (#1343) view; absent is Works. */
+  view?: 'covers' | 'duplicates' | 'names' | 'file_health'
+  /** File health: the chosen kind of finding; absent is every kind. */
+  kind?: FileHealthKind
   /** Duplicates: the open group's key; Names: the open group's token. */
   group?: string
   match?: DuplicatesMatch
-  /** Duplicates: the list page after the first; Works and Covers page by `cursor`.
+  /** Duplicates and File health: the list page after the first; Works and Covers page by `cursor`.
    * Names pages by `cursor` and shows `page` beside it. */
   page?: number
   /** Names: narrators when not authors, the library's name when there are
@@ -320,9 +348,11 @@ export interface ProviderOutcomeView {
 // closed on the wire too, so a view switches on it exhaustively and a value
 // outside it is a server this client does not understand rather than a row it
 // renders blank; `_MediaHealthObservation` in the FastAPI adapter carries the
-// same thirteen values.
+// same fifteen values.
 export const MEDIA_HEALTH_KINDS = [
   'runtime_short_of_provider',
+  'runtime_short_of_every_edition',
+  'runtime_longer_than_every_edition',
   'chapter_structure_mismatch',
   'track_sequence_gap',
   'track_sequence_disorder',
@@ -374,7 +404,16 @@ export const TARGET_FIELD_STATES = [
 export type TargetFieldState = (typeof TARGET_FIELD_STATES)[number]
 // A file format, or for a work whose preparation stopped before its file was
 // read, `audio` (an audiobook) or `unknown`.
-export const MEDIA_KINDS = ['epub', 'm4b', 'm4a', 'mp3', 'audio', 'unknown'] as const
+export const MEDIA_KINDS = [
+  'epub',
+  'azw3',
+  'mobi',
+  'm4b',
+  'm4a',
+  'mp3',
+  'audio',
+  'unknown',
+] as const
 export type MediaKind = (typeof MEDIA_KINDS)[number]
 export const PROVIDER_QUERY_KINDS = [
   'isbn',
@@ -438,6 +477,7 @@ export const CLAIM_BASES = [
   'sidecar',
   'path',
   'prior_admission',
+  'kindle_header',
 ] as const
 export type ClaimBasis = (typeof CLAIM_BASES)[number]
 export const FIELD_STATES = [
@@ -480,6 +520,7 @@ export const PREPARATION_FAILURE_STATUSES = [
   'unreadable_media',
   'parser_refused',
   'multi_file_budget_exceeded',
+  'multi_file_time_exceeded',
   'missing_required_input',
   'malformed_retained_data',
   'internal_failure',
@@ -881,6 +922,8 @@ export interface ReviewFieldView {
   // A description's formatted copy, which its card shows in place of the
   // visible text (#1995); names and sentences keep the visible text.
   currentFormatted?: string | null
+  // The note beside a current ISBN or ASIN that is not a valid one (#2429).
+  currentNote?: string | null
   proposedValues: readonly ResponseSchema<'_ProposedValue'>[]
   // Each proposed value's formatted copy, beside it (#1995).
   proposedFormatted?: readonly (string | null)[]
@@ -920,6 +963,9 @@ export interface ReviewFieldView {
   // A refused pin waits only for the next scan to read the written value
   // back: the field's change is written (#1984).
   changeWritten?: boolean
+  // The owner's cover choice was written and checked, so it stays closed
+  // here (#2611).
+  coverChoiceWritten?: boolean
   // An owner pin on the field with the value it keeps: in force, waiting for
   // the chosen value to be read back, or changed. And whether a pin or an
   // unpin is accepted now (ADR-0085, Amendment 2): a pin is available, or
@@ -1034,7 +1080,7 @@ export interface CoverConsiderationView {
     | 'profile contract requires memory_bytes=1073741824'
     | 'profile contract requires process_limit=32'
     | null
-  reviewerFailureCode?: ReviewerFailureCode
+  reviewerFailureCode?: CoverReviewerFailureCode
   supersedesId?: string
   targetFingerprint: string
 }
@@ -1635,6 +1681,13 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<NameWorksView>
+  /** Library → File health: a page of the works of one kind, or of every kind. */
+  getFileHealth(
+    kind: FileHealthKind | undefined,
+    page: number,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<FileHealthView>
   /** Covers → picks: up to 25 works whose cover the owner can pick now. */
   getCoverCalibration(
     signal?: AbortSignal,
@@ -2240,6 +2293,15 @@ export class ReviewApiClient implements ReviewHttp {
     })
     if (at.cursor) p.set('cursor', at.cursor)
     return await this.read(`/api/v1/library/names/works?${p}`, signal, workClass)
+  }
+  async getFileHealth(
+    kind: FileHealthKind | undefined,
+    page: number,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ ...(kind ? { kind } : {}), page: String(page) })
+    return mapFileHealth(await this.read(`/api/v1/library/file-health?${p}`, signal, workClass))
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)
@@ -3267,6 +3329,22 @@ const mapMediaHealth = (value: readonly MediaHealthDto[]): MediaHealthObservatio
     tracks,
   }))
 
+const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
+  counts: value.counts,
+  works: value.works,
+  total: value.total,
+  items: value.items.map((work) => ({
+    key: JSON.stringify([work.connection, work.library, work.item]),
+    title: work.title,
+    authors: work.authors,
+    libraryName: work.library_display_name,
+    link: work.link,
+    mediaHealth: mapMediaHealth(work.media_health),
+    preparation: work.preparation,
+    excluded: work.excluded,
+  })),
+})
+
 const mapProviderOutcome = (value: ProviderOutcomeDto): ProviderOutcomeView => ({
   companionIsbn: value.companion_isbn,
   coverOnly: value.cover_only,
@@ -3701,6 +3779,12 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
   }
 }
 
+// What the page says beside a current ISBN or ASIN the server read as not a
+// valid one (#2429).
+const notValidNote: Readonly<Partial<Record<string, string>>> = {
+  isbn: 'Not a valid ISBN',
+  asin: 'Not a valid ASIN',
+}
 const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   classification: field.classification,
   classificationCause: field.classification_cause,
@@ -3727,6 +3811,7 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
       : targetValueText(field.current.state, field.current.value),
   currentRaw: field.current.value,
   currentFormatted: field.current.formatted ?? null,
+  currentNote: field.current_not_valid ? (notValidNote[field.destination] ?? null) : null,
   proposedValues: field.proposed_values,
   proposedFormatted: mapProposedFormatted(field),
   choiceContexts: mapChoiceContexts(field.choice_contexts, field.proposed_values.length),
@@ -3752,6 +3837,7 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   restoreUnavailable: field.restore_unavailable,
   pin: field.pin,
   changeWritten: field.change_written,
+  coverChoiceWritten: field.cover_choice_written,
   pinControl: field.pin_control,
   coverConsideration:
     field.cover_consideration === null ? null : mapCoverConsideration(field.cover_consideration),
@@ -4002,7 +4088,7 @@ const linkReasonsByState: Readonly<Record<OwnerLinkState, readonly (OwnerLinkRea
   preparation_failed: [null],
   waiting: [null],
   contradicted: ['format', 'runtime', 'narrators', 'variant'],
-  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed'],
+  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed', 'not_an_isbn'],
 }
 // The checks the link view's schema cannot state: a work link names no
 // identifier and a narrower one does, only waiting carries a retry, only
@@ -4355,8 +4441,21 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
   // X61: an unavailable reason needs the unavailable status.
   if (reviewerUnavailableReason !== null && reviewerStatus !== 'unavailable')
     throw new ApiError(502, 'invalid_cover_reviewer_unavailable_reason')
+  // A reviewer failure code needs the failed status, or the unavailable one
+  // for a question not sent while its service was out of credit (#2279) or
+  // at the cover daily limit (#2773), which is never a failed one.
   const reviewerFailureCode = value.reviewer_failure_code
-  if (reviewerFailureCode !== null && reviewerStatus !== 'failed')
+  if (
+    reviewerFailureCode !== null &&
+    (reviewerFailureCode === 'daily_limit'
+      ? reviewerStatus !== 'unavailable'
+      : reviewerStatus !== 'failed' &&
+        !(
+          reviewerStatus === 'unavailable' &&
+          (reviewerFailureCode === 'quota_exhausted' ||
+            reviewerFailureCode === 'spend_limit_reached')
+        ))
+  )
     throw new ApiError(502, 'invalid_cover_reviewer_failure_code')
   const recommendedReference = policy === null ? null : policy.recommended_candidate_reference
   const acceptable = policy === null ? [] : policy.acceptable_candidate_references

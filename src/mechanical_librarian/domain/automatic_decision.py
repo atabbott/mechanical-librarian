@@ -107,6 +107,19 @@ def audiobook_title_subtitle_bundle(members: tuple[ShadowFieldOutcome, ...]) -> 
     })
 
 
+def audiobook_split_requested(members: tuple[ShadowFieldOutcome, ...]) -> bool:
+    """Whether an audiobook's subtitle outcome asks to split a combined title, so
+    title and subtitle are decided together or not at all. The preserve identity
+    is kept only beside a title that loses nothing, which is decided alone
+    (#2810)."""
+    return any(
+        member.policy_category == "subtitle"
+        and (member.policy_option or "").startswith("corroborated_split:")
+        and member.policy_option != "corroborated_split:audiobook_subtitle_preserve"
+        for member in members
+    )
+
+
 class AutomaticDecisionError(ValueError):
     """Automatic authority is incomplete, stale, or outside its envelope."""
 
@@ -165,8 +178,11 @@ _C = AutomaticCondition
 AUTOMATIC_SAFETY = frozenset(
     {_C.NOT_PAUSED, _C.NOT_SUSPENDED, _C.CATEGORY_NOT_SUSPENDED}
 )
+# Automatic's advised description also needs Description set to Automatic,
+# so Ask me and Ignore hold against the advice switch (the #2354 amendment of
+# ADR-0115).
 _DESCRIPTION = AUTOMATIC_SAFETY | {
-    _C.POSTURE, _C.DESCRIPTION_APPLICATION, _C.DESCRIPTION_FLOOR
+    _C.POSTURE, _C.FIELD_AUTOMATIC, _C.DESCRIPTION_APPLICATION, _C.DESCRIPTION_FLOOR
 }
 # Each site's declared set. A missing or malformed state row is answered per
 # site, outside these sets. Attention shows a field held when its set fails.
