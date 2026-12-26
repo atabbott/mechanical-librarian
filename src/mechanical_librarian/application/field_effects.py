@@ -908,18 +908,10 @@ class GuardedFieldApplication:
             for member in (operation.plan, operation.plan.subtitle_plan())
             if member is not None
         )
-        # A write kept because its permission ended is read the same way, but
-        # its decision stands, so a change that did not land ends as one whose
-        # permission ended and is planned again under a new one (#2812).
-        without_consent = (
-            not withdrawn
-            and operation.failure == "restart_readback"
-            and not all(
-                self._consent.current(member.consent)
-                for member in (operation.plan, operation.plan.subtitle_plan())
-                if member is not None
-            )
-        )
+        # A write whose permission ended is read the same way, but its decision
+        # stands, so a change that did not land ends as one whose permission
+        # ended and is planned again under a new one (#2812).
+        without_consent = not withdrawn and not self._consents_current(operation.plan)
         try:
             with self._timing.measure("reconciliation", "recovery"):
                 observed = self._target.read(operation.plan)
@@ -1140,6 +1132,13 @@ class GuardedFieldApplication:
             for event in self._repository.field_effect_event_documents(plan_id)
         )
 
+    def _consents_current(self, plan: FieldEffectPlan) -> bool:
+        return all(
+            self._consent.current(member.consent)
+            for member in (plan, plan.subtitle_plan())
+            if member is not None
+        )
+
     def _may_have_landed(self, operation: FieldEffectOperation) -> bool:
         """Whether a retry's earlier request may have reached the target.
 
@@ -1194,6 +1193,13 @@ class GuardedFieldApplication:
         # plan waits, unclaimed, for the ordinary guards (#1568, #2246, #2325).
         if self._repository.field_effect_deferred(plan.plan_id):
             raise GuardedApplicationError("deferred")
+        # Removing permission keeps the plans that wait. One that was still on
+        # its way then, or whose consent a policy activation replaced, reaches
+        # its next try without a consent: its read comes first here too (#2812).
+        if self._may_have_landed(operation) and not self._consents_current(plan):
+            return self._repository.schedule_field_effect_reconciliation(
+                plan.plan_id, operation.state, self._clock(), "restart_readback"
+            )
         if self._repository.field_effect_restore_refused(plan):
             return self._stale(operation, "restore_unavailable")
         if not self._backup.ready(plan):

@@ -321,11 +321,14 @@ again.
 
 A waiting plan whose history reached `applying` is kept for the same
 read-back, in the same transaction, when its consent is revoked or replaced by
-a grant (#2812). Only the read happens without consent. Unlike a plan of item
-4 of [Consent across policy activation](#consent-across-policy-activation),
-its decision keeps its authority: a write the read finds not written ends
-`stale` with `consent`, and a new consent plans the decision again as a new
-plan.
+a grant (#2812). One whose request was still on its way then, or whose consent
+a carry replaced, is read the same way at its next try. Only the read happens
+without consent. Unlike a plan of item 4 of
+[Consent across policy activation](#consent-across-policy-activation), its
+decision keeps its authority: a write the read finds not written ends `stale`
+with `consent`, and one whose read fails for another reason than a lost
+connection ends `stale` with `restart_readback`. After either, a new consent
+plans the decision again as a new plan, which reads before it writes.
 
 ### Writes that stopped
 

@@ -15,6 +15,7 @@ holds, and the write goes through the real guarded application.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -419,6 +420,7 @@ class _Unconfirmed:
         *,
         landed: bool,
         next_try: bool = False,
+        removed_during: str | None = None,
     ) -> None:
         self.library = library
         self.scheduler, _, self.target = _applier(library, tmp_path)
@@ -436,6 +438,8 @@ class _Unconfirmed:
 
         def unreachable_read(plan: FieldEffectPlan) -> Any:
             if not self.reachable:
+                if removed_during == "read":
+                    self.scheduler.revoke("primary", "ebooks")
                 raise TargetServiceUnavailable("connection", "connection_unavailable")
             return read(plan)
 
@@ -444,11 +448,14 @@ class _Unconfirmed:
             result = apply(plan)
             # Only the first send loses its answer and the connection.
             self.reachable = self.reachable and plan.plan_id != self.plan_id
+            if removed_during == "request" and plan.plan_id == self.plan_id:
+                self.scheduler.revoke("primary", "ebooks")
+                raise TargetServiceUnavailable("connection", "connection_unavailable")
             return result
 
         self.target.read = unreachable_read  # type: ignore[method-assign]  # reason: the lost connection after the send is the seam under test.
         self.target.apply = counted  # type: ignore[method-assign]  # reason: counting sends proves the write is never sent twice.
-        with pytest.raises(GuardedApplicationError):
+        with suppress(GuardedApplicationError):
             self.scheduler._run_until_idle()
         self.capability.category = "connection_unavailable"
         events = ["planned", "claimed", "applying", "reconciling", "retryable"]
@@ -456,7 +463,8 @@ class _Unconfirmed:
             # The next try finds the connection lost.
             self.scheduler._run_until_idle()
             events.append("stale")
-        assert _plan_events(library, self.plan_id) == events
+        if removed_during is None:
+            assert _plan_events(library, self.plan_id) == events
         if landed:
             desired = operation.plan.desired_value
             _held(library).write(
@@ -688,6 +696,70 @@ def test_a_write_sent_before_its_permission_was_removed_is_read_back(
     again = write.sent[1:]
     assert len(again) == (found == "not_landed" and regrant != "never")
     assert write.plan_id not in again
+
+
+@pytest.mark.parametrize("origin", ("owner", "automatic"))
+@pytest.mark.parametrize("landed", (False, True))
+@pytest.mark.parametrize("regrant", ("before_read", "after_read"))
+def test_a_failed_read_after_a_removed_permission_leaves_the_choice_to_a_new_one(
+    library: _Library, tmp_path: Path, regrant: str, landed: bool, origin: str
+) -> None:
+    """A read Audiobookshelf answers with an error proves nothing, so the plan
+    ends unconfirmed, and the choice waits for the next permission (#2812)."""
+    destination = "title" if origin == "owner" else "authors"
+    decision_id = (
+        _owner_title(library) if origin == "owner" else _automatic_authors(library)
+    )
+    write = _Unconfirmed(library, tmp_path, decision_id, landed=landed)
+
+    def grant() -> None:
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), (destination,), library.now[0] + 1
+        )
+
+    write.scheduler.revoke("primary", "ebooks")
+    if regrant == "before_read":
+        grant()
+    write.target.fail_read_next = True
+    write.reconnect()
+    assert library.root._connection.execute(
+        "SELECT state,json_extract(document,'$.failure') FROM field_effects "
+        "WHERE plan_id=?",
+        (write.plan_id,),
+    ).fetchone() == ("stale", "restart_readback")
+    if regrant == "after_read":
+        assert write.sent == [write.plan_id]
+        grant()
+        write.reconnect()
+
+    again = _planned(library)[decision_id]
+    assert again.plan.plan_id != write.plan_id
+    # The new plan reads before it writes, so a change that landed is not sent.
+    assert (again.state, len(write.sent)) == (
+        ("stale", 1) if landed else ("verified", 2)
+    )
+
+
+@pytest.mark.parametrize("landed", (False, True))
+@pytest.mark.parametrize("during", ("request", "read"))
+def test_a_permission_removed_while_a_change_is_on_its_way_does_not_close_it_unread(
+    library: _Library, tmp_path: Path, during: str, landed: bool
+) -> None:
+    """The plan is neither waiting nor finished when the permission ends (#2812)."""
+    decision_id = _owner_title(library)
+    write = _Unconfirmed(
+        library, tmp_path, decision_id, landed=landed, removed_during=during
+    )
+    _offline_passes(write)
+    assert write.sent == [write.plan_id]
+    write.reconnect()
+
+    operation = _planned(library)[decision_id]
+    assert operation.plan.plan_id == write.plan_id
+    assert (operation.state, operation.failure) == (
+        ("verified", None) if landed else ("stale", "consent")
+    )
+    assert write.sent == [write.plan_id]
 
 
 def test_a_write_never_sent_closes_with_its_permission(

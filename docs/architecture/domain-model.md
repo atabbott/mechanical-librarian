@@ -281,9 +281,9 @@ retires or displaces its case also moves it to `reconciling` instead of
 `superseded` once its history reached `applying`, so a request that may have
 reached Audiobookshelf is read back before anything else writes the field
 (#2566). The end of its consent does the same, and for a `retryable` plan
-too; its decision then keeps its authority, and a write found not written ends
-`stale` with `consent` and is planned again, as a new plan, under a new consent
-(#2812). The store also puts some ended plans back to work outside the table,
+too; its decision then keeps its authority, and is planned again, as a new plan,
+under a new consent unless the read finds the change written or another value
+there (#2812). The store also puts some ended plans back to work outside the table,
 and each meets every guard again before anything is sent:
 
 - A plan staled by an unavailable connection returns to `planned` or
