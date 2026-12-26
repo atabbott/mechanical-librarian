@@ -131,11 +131,13 @@ from tests.support.audiobook_providers import (
     target_title_claim,
 )
 from tests.support.audiobook_reports import recorded_dispatch
+from tests.support.audiobookshelf_targets import (
+    audiobook_snapshot as _audiobook_snapshot,
+)
 from tests.support.audiobookshelf_targets import synthetic_audio_file
 from tests.support.hardcover_evidence import hardcover_envelope
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.metadata_report_schemas import synthetic_latin_work_report
-from tests.unit.test_audiobookshelf_item import _audiobook_snapshot
 
 
 class _Target:

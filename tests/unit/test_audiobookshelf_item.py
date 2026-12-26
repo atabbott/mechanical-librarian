@@ -34,7 +34,6 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     TargetCover,
     TargetNotFoundError,
-    TargetSnapshot,
 )
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
@@ -52,6 +51,9 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.audiobookshelf_targets import (
+    audiobook_snapshot as _audiobook_snapshot,
+)
 from tests.support.audiobookshelf_targets import synthetic_audio_file as _audio_file
 from tests.support.audiobookshelf_targets import target_snapshot
 from tests.support.proposal_evidence import (
@@ -1283,35 +1285,6 @@ def test_credential_and_private_path_target_titles_fail_without_raw_values(
     with pytest.raises(MetadataReportError) as raised:
         reader.read("item-1")
     assert hostile not in str(raised.value)
-
-
-def _audiobook_snapshot(
-    media: dict[str, object], root: dict[str, object] | None = None
-) -> TargetSnapshot:
-    payload = {
-        "id": "item-1",
-        "libraryId": "library-id",
-        "isInvalid": False,
-        "isMissing": False,
-        "mediaType": "book",
-        "media": {"metadata": {"title": "Recorded title"}, **media},
-        **(root or {}),
-    }
-    return AudiobookshelfItemReader(
-        client_factory=lambda: httpx.Client(
-            transport=httpx.MockTransport(
-                lambda _request: httpx.Response(
-                    200,
-                    headers={"content-type": "application/json"},
-                    json=payload,
-                )
-            )
-        ),
-        endpoint="https://example.invalid",
-        library_id="library-id",
-        service_path="/library",
-        maximum_bytes=262_144,
-    ).read("item-1")
 
 
 @pytest.mark.parametrize(

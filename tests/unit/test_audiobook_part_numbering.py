@@ -14,9 +14,11 @@ import pytest
 
 from mechanical_librarian.domain.audio_composition import compose_audio_inspections
 from mechanical_librarian.domain.audio_inspection import AudioObservationKind
+from tests.support.audiobookshelf_targets import (
+    audiobook_snapshot as _audiobook_snapshot,
+)
 from tests.support.audiobookshelf_targets import synthetic_audio_file
-from tests.unit.test_audio_composition import _duration, _track
-from tests.unit.test_audiobookshelf_item import _audiobook_snapshot
+from tests.support.inspected_tracks import _duration, _track
 
 _GAP = AudioObservationKind.TRACK_SEQUENCE_GAP
 _DISORDER = AudioObservationKind.TRACK_SEQUENCE_DISORDER
