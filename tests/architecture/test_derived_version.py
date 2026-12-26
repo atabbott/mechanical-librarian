@@ -204,6 +204,8 @@ PINNED: dict[int, tuple[str, int]] = {
     # The title half of a split is held beside a stored subtitle that says
     # something else (#2838; shadow decision policy v37).
     63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
+    # Media health compares a recording with every edition (#1343).
+    64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -322,7 +324,8 @@ def _media_health() -> list[list[str]]:
     """The kinds each fixed report states, at both sides of each rule's bound.
 
     The recording runs 58,244.201 s. Its edition's two chapters run 29,100 s
-    each.
+    each. A recording of 3,601 s stands beside the last four editions, at ten
+    minutes; the long one stands at a tenth of an edition's running time.
     """
     chapters = (
         tuple(
@@ -342,6 +345,23 @@ def _media_health() -> list[list[str]]:
             ),
             *(admitted_audiobook_report(chapters=value) for value in chapters),
             numbered_audiobook_report(library="audio", item="item-1"),
+            *(
+                asserted_asin_report(
+                    provider_duration=stated,
+                    local_duration=local,
+                    local_asin="B0SYNE7P1K",
+                )
+                for local, stated in (
+                    ("58244.201", "64715.000"),
+                    ("58244.201", "64716.000"),
+                    ("58244.201", "52950.000"),
+                    ("58244.201", "52949.000"),
+                    ("3601.000", "4200.000"),
+                    ("3601.000", "4201.000"),
+                    ("3601.000", "3002.000"),
+                    ("3601.000", "3001.000"),
+                )
+            ),
         )
     ]
 
@@ -426,6 +446,14 @@ def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
         [],
         ["chapter_structure_mismatch"],
         ["container_unexpected", "track_sequence_disorder", "track_sequence_gap"],
+        ["runtime_short_of_provider"],
+        ["runtime_short_of_every_edition", "runtime_short_of_provider"],
+        [],
+        ["runtime_longer_than_every_edition"],
+        ["runtime_short_of_provider"],
+        ["runtime_short_of_every_edition", "runtime_short_of_provider"],
+        [],
+        ["runtime_longer_than_every_edition"],
     ]
 
 
@@ -434,6 +462,8 @@ def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
     (
         ("audio_health", "derive_audio_health", lambda _report: ()),
         ("audio_health", "RUNTIME_BAND_TIGHT_SECONDS", 91),
+        ("audio_health", "RUNTIME_FAR_SECONDS", 601),
+        ("audio_health", "RUNTIME_FAR_DIVISOR", 9),
         ("audiobook_corroboration", "CHAPTER_DURATION_TOLERANCE_SECONDS", 3),
     ),
 )

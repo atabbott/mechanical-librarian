@@ -28,9 +28,14 @@ The works are listed 50 to a page, each with its title, authors, library and
 findings. The title opens the work where it has a page in Library. File
 names and paths are not shown.
 
-Two findings about track numbers, "A track is missing from the sequence" and
-"Tracks are out of order", appear here and not yet in a work's Media health.
-They stay out of Media health until they have been checked on a real library.
+An audiobook is "Shorter than every edition" when it runs at least 10 minutes
+and at least 10% shorter than every edition the sources gave a running time
+for. "Longer than every edition" is the same in the other direction. Each says
+how many editions were compared. Neither changes which edition was matched.
+
+Four findings appear here and not yet in a work's Media health: those two, "A
+track is missing from the sequence" and "Tracks are out of order". They stay
+out of Media health until they have been checked on a real library.
 
 The list changes when a library is scanned again. A kind that was chosen and
 no longer has any work says so.

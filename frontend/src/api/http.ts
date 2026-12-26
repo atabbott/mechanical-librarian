@@ -348,9 +348,11 @@ export interface ProviderOutcomeView {
 // closed on the wire too, so a view switches on it exhaustively and a value
 // outside it is a server this client does not understand rather than a row it
 // renders blank; `_MediaHealthObservation` in the FastAPI adapter carries the
-// same thirteen values.
+// same fifteen values.
 export const MEDIA_HEALTH_KINDS = [
   'runtime_short_of_provider',
+  'runtime_short_of_every_edition',
+  'runtime_longer_than_every_edition',
   'chapter_structure_mismatch',
   'track_sequence_gap',
   'track_sequence_disorder',

@@ -455,13 +455,14 @@ def asin_lane_observation(
 def asserted_asin_report(
     *,
     provider_duration: str,
+    local_duration: str = "58244.201",
     local_asin: str | None = None,
     connection: str = "primary",
     library: str = "audio",
     item: str = "item-1",
 ) -> MetadataReport:
     """A recording whose only provider answer came from an ASIN lane."""
-    claims = audio_local_claims()
+    claims = audio_local_claims(local_duration)
     if local_asin is not None:
         claims = (
             *claims,

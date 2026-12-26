@@ -24,6 +24,7 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.app import _FileHealthCount
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
+    asserted_asin_report,
     numbered_audiobook_report,
 )
 from tests.support.file_health_library import (
@@ -111,6 +112,48 @@ def test_every_source_of_a_file_problem_is_listed_and_counted(
         {"reason": "format_not_prepared", "format": "pdf", "audiobook": False},
         {"reason": "format_not_prepared", "format": "flac", "audiobook": True},
     ]
+
+
+def test_a_running_time_far_from_every_edition_is_listed(
+    library: FileHealthLibrary,
+) -> None:
+    """Both directions, though a work's own Media health holds them back (#1343)."""
+    for item, provider in (("short", "72000.000"), ("long", "36000.000")):
+        library.publish(
+            asserted_asin_report(
+                provider_duration=provider,
+                local_asin="B0SYNE7P1K",
+                library="audiobooks",
+                item=item,
+            )
+        )
+
+    assert _counts(_listed(library)) == {
+        "runtime_short_of_provider": 1,
+        "runtime_short_of_every_edition": 1,
+        "runtime_longer_than_every_edition": 1,
+    }
+    for kind, item, observed, expected in (
+        (
+            "runtime_short_of_every_edition",
+            "short",
+            "16 h 11 min of local audio, 3 h 49 min shorter than the edition",
+            "20 h stated by the only edition compared",
+        ),
+        (
+            "runtime_longer_than_every_edition",
+            "long",
+            "16 h 11 min of local audio, 6 h 11 min longer than the edition",
+            "10 h stated by the only edition compared",
+        ),
+    ):
+        (listed,) = _listed(library, kind)["items"]
+        assert listed["item"] == item
+        assert [
+            (value["observed"], value["expected"])
+            for value in listed["media_health"]
+            if value["kind"] == kind
+        ] == [(observed, expected)]
 
 
 def test_a_work_is_listed_for_its_newest_reading_only(
