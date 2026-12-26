@@ -632,9 +632,9 @@ _RECORDING_FORMAT = re.compile(
 
 
 def _states_recording_format(title: str) -> bool:
-    return _RECORDING_FORMAT.search(title) is not None or has_closing_edition_label(
-        title
-    )
+    return _RECORDING_FORMAT.search(
+        without_spelling_marks(title)
+    ) is not None or has_closing_edition_label(title)
 
 
 # A whitespace token of single letters, each followed by a full stop.
@@ -1083,6 +1083,7 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
 
 def without_unabridged_suffix(title: str) -> str | None:
     """A title without its one closing " (Unabridged)", or None without one."""
+    title = without_spelling_marks(title).rstrip()
     suffix = " (Unabridged)"
     if not title.endswith(suffix) or title.count(suffix) != 1:
         return None
@@ -1583,7 +1584,10 @@ def work_title_has_variant_marker(value: str) -> bool:
     """Return whether the closed work-title variant vocabulary excludes a value."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return _VARIANT.search(value) is not None or closing_edition_cut(value) == ABRIDGED
+    return (
+        _VARIANT.search(without_spelling_marks(value)) is not None
+        or closing_edition_cut(value) == ABRIDGED
+    )
 
 
 # The producers whose name at the end of a local credit says the recording is
@@ -1596,6 +1600,13 @@ PRODUCER_CREDIT_SUFFIXES: Mapping[str, AudioPerformanceType] = MappingProxyType(
 )
 
 
+_CREDIT_DASH = re.compile(
+    r"(?P<name>.*) [\u00ad\u061c\u200c-\u200f\u2060\ufeff]*[-–—]"
+    r"[\u00ad\u061c\u200c-\u200f\u2060\ufeff]* (?P<suffix>.*)",
+    re.DOTALL,
+)
+
+
 def split_credit_suffix[T](
     value: str, suffixes: Mapping[str, T]
 ) -> tuple[str, T] | None:
@@ -1603,16 +1614,18 @@ def split_credit_suffix[T](
 
     The suffix follows the credit's last spaced hyphen, en dash or em dash and
     must equal a key of the caller's table once NFC-normalised,
-    whitespace-collapsed and case-folded; a name must stand before it. The
+    whitespace-collapsed, case-folded and without spelling marks; a name must stand before it. The
     table is the caller's, so each kind of credit suffix keeps its own.
     """
     if type(value) is not str:
         raise ValueError("credit is invalid")
-    index = max(value.rfind(separator) for separator in _SPACED_DASHES)
-    if index < 0:
+    # The last spaced dash, which may hold spelling marks beside it.
+    split = _CREDIT_DASH.fullmatch(value)
+    if split is None:
         return None
-    name = value[:index].strip()
-    suffix = " ".join(unicodedata.normalize("NFC", value[index + 3 :]).split())
+    name = split["name"].strip()
+    suffix = without_spelling_marks(split["suffix"])
+    suffix = " ".join(unicodedata.normalize("NFC", suffix).split())
     meaning = suffixes.get(suffix.casefold())
     # Spelling marks alone are no name (#2554).
     if not without_spelling_marks(name).strip() or meaning is None:
