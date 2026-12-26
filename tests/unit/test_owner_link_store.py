@@ -856,7 +856,7 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             )
             + ";"
             # The cover and description daily limits came later (#2773).
-            + ledger_migrations._V8_REVIEWER_TASK_REQUESTS_SQL.replace(
+            + ledger_migrations._V10_REVIEWER_TASK_REQUESTS_SQL.replace(
                 "('cover_taste_build','cover_taste_judge')", "('cover_taste_build')"
             )
             + ";"
