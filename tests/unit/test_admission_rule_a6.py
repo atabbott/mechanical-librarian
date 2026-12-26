@@ -368,6 +368,35 @@ def test_a_relaxation_refuses_what_main_refuses_for_another_candidate(
     )
 
 
+def test_several_lists_are_ambiguous_before_they_are_refused_for_another() -> None:
+    text = Sentinels()
+    names = (["Ann Lee"], ["Bo Park"], ["Ann Lee", "Zoe Hart"])
+    short, other, complete = (
+        _work(
+            text,
+            value={"kind": "text_list", "value": value},
+            local=0,
+            correlations=correlations,
+            eligible=False,
+        )
+        for value, correlations in zip(names, (1, 1, 0), strict=True)
+    )
+    current = {"kind": "text_list", "value": ["Ann Lee", "Zoe Hart"]}
+    one = _proposal(text, "authors", [short, complete], current=current)
+    assert a6.relax(one) == ("refused_rival", None)
+    both = _proposal(text, "authors", [short, other, complete], current=current)
+    assert a6.relax(both) == ("refused_ambiguous", None)
+
+
+def test_the_refusal_cell_counts_in_its_headings_order() -> None:
+    order = ("none", "degraded", "rival", "ambiguous", "conflict")
+    tally = a6.RelaxationTally()
+    tally.outcomes.update(
+        {f"refused_{name}": count for count, name in enumerate(order, start=1)}
+    )
+    assert "1 / 2 / 3 / 4 / 5" in a6._relaxation_cells(a6._relaxation_entry(tally))
+
+
 @pytest.mark.parametrize(
     "reason",
     [

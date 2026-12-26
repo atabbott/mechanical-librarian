@@ -82,7 +82,7 @@ records the decision they support: keep the gate.
   - Since #2844 it also refuses a value that main refuses because of another
     candidate (`refused_rival`): a title beside one withheld for its marks,
     script or article, or a list of authors without a current name that another
-    list has. The tables below were measured before that.
+    list has. This changes no number in the tables below.
   - The authors relaxation as measured (`authors_one_correlation`) counts one
     agreeing provider only. It does not check that a record is bound to this
     book's identity, as the version proposed in #1745 does. A later change that
