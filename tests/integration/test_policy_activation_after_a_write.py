@@ -455,7 +455,12 @@ class _Unconfirmed:
 
         self.target.read = unreachable_read  # type: ignore[method-assign]  # reason: the lost connection after the send is the seam under test.
         self.target.apply = counted  # type: ignore[method-assign]  # reason: counting sends proves the write is never sent twice.
-        with suppress(GuardedApplicationError):
+        # A write without a permission waits for its read, so nothing is raised.
+        with (
+            suppress(GuardedApplicationError)
+            if removed_during
+            else pytest.raises(GuardedApplicationError)
+        ):
             self.scheduler._run_until_idle()
         self.capability.category = "connection_unavailable"
         events = ["planned", "claimed", "applying", "reconciling", "retryable"]
@@ -752,6 +757,8 @@ def test_a_permission_removed_while_a_change_is_on_its_way_does_not_close_it_unr
     )
     _offline_passes(write)
     assert write.sent == [write.plan_id]
+    waiting = _planned(library)[decision_id]
+    assert (waiting.plan.plan_id, waiting.state) == (write.plan_id, "reconciling")
     write.reconnect()
 
     operation = _planned(library)[decision_id]

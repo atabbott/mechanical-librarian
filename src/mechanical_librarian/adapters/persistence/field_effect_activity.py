@@ -378,7 +378,7 @@ _WAITING_STAMP_SQL = (
 # written, the same way (#2245).
 # Stops nothing plans again as they stand, so status reads them as history
 # (#2608). A consent stop released its decision, which a later grant plans
-# again (#2245).
+# again (#2245), as does a failed read after the consent ended (#2812).
 _CLOSED_FAILURES = ("consent", "dependency", "not_applied", "restart_readback")
 
 _OWNER_ACTION_FAILURES = (
@@ -605,8 +605,8 @@ def _effect_signal(
     tried again by itself (#2245); one that stopped for the owner, a stopped
     cover among them, is read on its own and never reaches here. Any other
     stop, such as a write that could not be confirmed after a restart
-    (`restart_readback`), is closed: nothing plans it again, so status leaves
-    it out rather than call it planned work (#2608).
+    (`restart_readback`), is closed: nothing plans it again as it stands, so
+    status leaves it out rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
