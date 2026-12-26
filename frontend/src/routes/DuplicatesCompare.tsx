@@ -53,7 +53,6 @@ const copy = {
   noMatch: 'No works match this search.',
   clearSearch: 'Clear search',
   copyPaths: (n: number) => (n ? `Copy ${count(n, 'path', 'paths')}` : 'Copy paths'),
-  // N13, pending the owner's approval (#2807).
   leftOut: (n: number) =>
     n === 1
       ? '1 folder is not in the list, because moving it would also move a copy to keep. Look at the files in that folder yourself.'
