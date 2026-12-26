@@ -4322,10 +4322,18 @@ def _validate_schema_contents_without_attention_facts(
 
     Each consideration's report is parsed once for both of its checks. Given a
     root's ``documents``, what validates is kept there by its exact bytes for
-    the Activity reader (#1231).
+    the Activity reader (#1231), and a report's considerations are first tried
+    while the no-change rows hold that report (#2852). Those that passed are not
+    checked again here; every other one is, in the table's own order, so the
+    first refusal is the one this walk alone would give.
     """
+    tried = (
+        None
+        if documents is None
+        else _HeldReportConsiderations(connection, documents.report)
+    )
     _validate_schema_contents_without_review_field_facts(
-        connection, documents, offline=offline
+        connection, documents, offline=offline, held=tried
     )
     _validate_review_field_facts(connection)
     parse = (
@@ -4333,12 +4341,59 @@ def _validate_schema_contents_without_attention_facts(
         if documents is None
         else documents.report
     )
-    for row in connection.execute(
-        "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id,consideration.currentness_document FROM cover_considerations consideration LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id"
-    ):
-        document = expand_cover_consideration(*row[:5], parse_report=parse)
-        if cover_consideration_currentness_document(document, parse) != row[5]:
-            raise MetadataReportError("database is unavailable or incompatible")
+    for row in connection.execute(_CONSIDERATIONS_SQL):
+        if tried is None or row[6] not in tried.passed:
+            _validate_cover_consideration(row, parse)
+
+
+_CONSIDERATIONS_SQL = "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id,consideration.currentness_document,consideration.rowid FROM cover_considerations consideration LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id"
+
+
+def _validate_cover_consideration(
+    row: tuple[Any, ...], parse: Callable[[str], MetadataReport]
+) -> None:
+    """One row of `_CONSIDERATIONS_SQL` expands, and holds its currentness."""
+    document = expand_cover_consideration(*row[:5], parse_report=parse)
+    if cover_consideration_currentness_document(document, parse) != row[5]:
+        raise MetadataReportError("database is unavailable or incompatible")
+
+
+class _HeldReportConsiderations:
+    """Tries a report's considerations while that report is still parsed.
+
+    It only ever notes a pass, by rowid. A consideration that is refused, or
+    cannot be read, is left out and nothing is raised: this runs before checks
+    that come first, and the walk in the table's order refuses it instead.
+    """
+
+    __slots__ = ("_connection", "_named", "_parse", "passed")
+
+    def __init__(
+        self, connection: sqlite3.Connection, parse: Callable[[str], MetadataReport]
+    ) -> None:
+        self._connection = connection
+        self._parse = parse
+        self._named: dict[object, list[int]] | None = None
+        self.passed: set[int] = set()
+
+    def __call__(self, report_id: object) -> None:
+        try:
+            if self._named is None:
+                self._named = {}
+                for rowid, named in self._connection.execute(
+                    "SELECT rowid,report_id FROM cover_considerations"
+                ):
+                    self._named.setdefault(named, []).append(rowid)
+            for rowid in self._named.get(report_id, ()):
+                _validate_cover_consideration(
+                    self._connection.execute(
+                        _CONSIDERATIONS_SQL + " WHERE consideration.rowid=?", (rowid,)
+                    ).fetchone(),
+                    self._parse,
+                )
+                self.passed.add(rowid)
+        except Exception:
+            return
 
 
 def _validate_schema_contents_without_review_field_facts(
@@ -4346,6 +4401,7 @@ def _validate_schema_contents_without_review_field_facts(
     documents: ActivityDocuments | None = None,
     *,
     offline: bool = False,
+    held: Callable[[object], None] | None = None,
 ) -> None:
     if connection.execute("PRAGMA foreign_key_check").fetchall() or connection.execute(
         "PRAGMA integrity_check"
@@ -4363,6 +4419,7 @@ def _validate_schema_contents_without_review_field_facts(
         connection,
         offline=offline,
         parse_report=None if documents is None else documents.report,
+        held=held,
     )
     if (
         connection.execute(_OWNER_ITEM_KEY_DISAGREES_SQL).fetchone()

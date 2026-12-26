@@ -30,7 +30,11 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
-from mechanical_librarian.adapters.persistence import activity_documents, schema
+from mechanical_librarian.adapters.persistence import (
+    activity_documents,
+    cover_consideration_documents,
+    schema,
+)
 from mechanical_librarian.adapters.persistence import metadata_reports as metadata
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -3063,6 +3067,165 @@ def test_the_cover_check_finds_the_reports_the_no_change_rows_parsed(
             assert {parses[("MetadataReport", report)] for report in reports} == {times}
     finally:
         repository.close()
+
+
+def test_a_works_comparison_is_checked_while_its_report_is_held(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store with room for one report parses each once all the same, as a
+    library larger than the root's store needs (#2852)."""
+    connection = sqlite3.connect(no_change_works[0])
+    schema._register_casefold(connection)
+    try:
+        reports = [
+            document
+            for (document,) in connection.execute(
+                "SELECT document FROM metadata_reports"
+            )
+        ]
+        assert len(reports) >= 2
+        parses = _counted_parses(monkeypatch)
+        schema._validate_schema_contents(
+            connection, ActivityDocuments(report_characters=max(map(len, reports)))
+        )
+    finally:
+        connection.close()
+    assert [parses[("MetadataReport", report)] for report in reports] == [1] * len(
+        reports
+    )
+
+
+def _contents_refusal(
+    path: Path, documents: ActivityDocuments | None
+) -> tuple[tuple[type, str], ...]:
+    """What a start's content check raises: the error and each cause under it."""
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+    try:
+        schema._validate_schema_contents(connection, documents)
+    except Exception as error:
+        chain: list[tuple[type, str]] = []
+        found: BaseException | None = error
+        while found is not None:
+            chain.append((type(found), str(found)))
+            found = found.__cause__
+        return tuple(chain)
+    finally:
+        connection.close()
+    return ()
+
+
+# Each edit damages one work's cover comparison and nothing an earlier check
+# reads; a comparison is refused with one of two texts, which tell them apart.
+_COMPARISON_DAMAGE = {
+    "digest": "UPDATE cover_considerations SET document_digest=printf('%064d',0) "
+    "WHERE report_id=?",
+    "canonical": "UPDATE cover_considerations SET document=document||' ' "
+    "WHERE report_id=?",
+    "currentness": "UPDATE cover_considerations SET currentness_document='null' "
+    "WHERE report_id=?",
+}
+_COMPARISON_TEXT = {
+    "digest": "cover consideration is unavailable",
+    "canonical": "cover consideration is unavailable",
+    "currentness": "database is unavailable or incompatible",
+}
+
+
+@pytest.mark.parametrize("rowless", (False, True))
+@pytest.mark.parametrize("damage", tuple(_COMPARISON_DAMAGE))
+def test_a_damaged_cover_comparison_is_refused_with_and_without_no_change_rows(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damage: str, rowless: bool
+) -> None:
+    """The check beside a work's no-change rows only passes: what it does not
+    pass, and every work without such rows, meets the full check (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    if rowless:
+        rewrite(
+            path, "DELETE FROM field_effect_no_changes WHERE report_id=?", (by_report,)
+        )
+    assert _contents_refusal(path, ActivityDocuments()) == ()
+    assert rewrite(path, _COMPARISON_DAMAGE[damage], (by_report,)) == 1
+    refusal = _contents_refusal(path, ActivityDocuments())
+    assert refusal == _contents_refusal(path, None)
+    assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT[damage])
+    assert len(refusal) == (1 if damage == "currentness" else 2)
+
+
+@pytest.mark.parametrize("first", ("digest", "currentness"))
+def test_the_first_damaged_cover_comparison_in_table_order_is_refused(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, first: str
+) -> None:
+    """Comparisons are tried a report at a time and refused in the table's own
+    order, whichever of two damaged ones the reports' order meets first."""
+    source = no_change_works[0]
+    connection = sqlite3.connect(source)
+    reports = [
+        report
+        for (report,) in connection.execute(
+            "SELECT report_id FROM cover_considerations ORDER BY rowid"
+        )
+    ]
+    connection.close()
+    second = "currentness" if first == "digest" else "digest"
+    for number, earlier in enumerate(reports[:-1]):
+        later = reports[number + 1]
+        path = Path(shutil.copy(source, tmp_path / f"{number}.sqlite"))
+        assert rewrite(path, _COMPARISON_DAMAGE[first], (earlier,)) == 1
+        assert rewrite(path, _COMPARISON_DAMAGE[second], (later,)) == 1
+        refusal = _contents_refusal(path, ActivityDocuments())
+        assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT[first])
+        assert refusal == _contents_refusal(path, None)
+
+
+def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
+    no_change_works: tuple[Path, str, str], tmp_path: Path
+) -> None:
+    """The try beside the no-change rows raises nothing, so a defect of a check
+    between the two is still the one reported (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    assert rewrite(path, _COMPARISON_DAMAGE["digest"], (by_report,)) == 1
+    assert (
+        rewrite(
+            path,
+            "DELETE FROM review_case_field_facts WHERE destination='cover' "
+            "AND review_case_id=(SELECT review_case_id FROM review_cases "
+            "WHERE report_id=?)",
+            (by_report,),
+        )
+        == 1
+    )
+    for documents in (ActivityDocuments(), None):
+        assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
+
+
+def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    """One currentness check for each comparison, and no compaction: that is
+    what the start saves (#2852)."""
+    path = no_change_works[0]
+    connection = sqlite3.connect(path)
+    ((comparisons,),) = connection.execute("SELECT count(*) FROM cover_considerations")
+    connection.close()
+    for documents in (ActivityDocuments(), None):
+        with (
+            patch.object(
+                schema,
+                "cover_consideration_currentness_document",
+                wraps=schema.cover_consideration_currentness_document,
+            ) as currentness,
+            patch.object(
+                cover_consideration_documents,
+                "compact_cover_consideration",
+                wraps=compact_cover_consideration,
+            ) as compacted,
+        ):
+            assert _contents_refusal(path, documents) == ()
+        assert currentness.call_count == comparisons
+        assert compacted.call_count == 0
 
 
 @pytest.mark.parametrize(
