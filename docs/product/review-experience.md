@@ -430,6 +430,7 @@ running times names it:
 - a series name and book number after a colon are removed
 - an author's name at the start is removed and underscores are read as spaces
 - accents are ignored
+- different spellings such as “ö” and “oe” are read as the same
 - the title is close and the narrator or series position agrees
 
 For a series name, the sentence quotes it and says the source lists the

@@ -1444,6 +1444,11 @@ describe('owner settings route', () => {
     http.getReviewerLabAccess = vi.fn(async () =>
       labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: true } }),
     )
+    // A kept restore point is offered for deletion only after a key changes.
+    http.getRestorePoint = vi.fn(async () => ({
+      revision: 'a'.repeat(64),
+      deletes_at: 1_900_000_000,
+    }))
     // The check answers only when the test says, so its pending words show.
     let answer!: () => void
     const checked = new Promise<void>((resolve) => (answer = resolve))
@@ -1477,6 +1482,8 @@ describe('owner settings route', () => {
     await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
     await waitFor(() => expect(row.queryByText(/press Check again/u)).toBeNull())
     expect(row.getByText('Key saved')).toBeVisible()
+    // Checking the saved key replaced nothing, so nothing is offered (#2770).
+    expect(screen.queryByRole('region', { name: 'Restore point notice' })).toBeNull()
   })
 
   // A saved key's check refused for the reason the row's pause line gives adds

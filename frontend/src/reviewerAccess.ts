@@ -213,8 +213,9 @@ export const useReviewerAccess = (http: ReviewHttp, onKeyReplaced?: () => void) 
     },
     retry: false,
     // Whether the key this action replaces or removes was saved when it was sent.
+    // An empty key checks the saved one and replaces nothing (#2279).
     onMutate: (action) =>
-      action.kind === 'key' || action.kind === 'remove'
+      (action.kind === 'key' && action.key !== '') || action.kind === 'remove'
         ? action.service === 'openrouter'
           ? query.data?.openrouter_key_configured === true
           : labs.data?.keys_configured[action.service] === true

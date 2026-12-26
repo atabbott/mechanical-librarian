@@ -22,7 +22,7 @@ status line that says who accepted it and when.
 | [0008](0008-transient-epub-opening-parser.md) | accepted | Parse EPUB openings in the transient child |
 | [0009](0009-durable-epub-opening-evidence.md) | superseded by 0012; schema rules by 0013 | Bind EPUB opening evidence to inventory snapshots |
 | [0010](0010-0-4-neutral-evidence-baseline.md) | accepted | Set the clean-state neutral evidence baseline |
-| [0011](0011-isolated-epub-inspector.md) | accepted | Keep EPUB inspection private to an isolated child |
+| [0011](0011-isolated-epub-inspector.md) | accepted; amendment accepted 2026-12-25 | Keep EPUB inspection private to an isolated child |
 | [0012](0012-metadata-report-activation.md) | accepted; schema policy superseded by 0013 | Activate the two-table metadata-report runtime |
 | [0013](0013-pre-release-clean-schema.md) | accepted; superseded for the application database from the C-minus cutover by 0108; amended by 0103, 0104 and 0105 | Require clean schemas until the first production release |
 | [0014](0014-review-case-admission.md) | accepted; amended by 0105 and 0108 | Admit immutable review cases atomically |
