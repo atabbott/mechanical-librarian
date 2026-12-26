@@ -2983,7 +2983,7 @@ def prepare_cover_consideration(
 
         answered = False
         try:
-            evidence = cover_considerations.observe(request)
+            evidence = cover_considerations.observe(request, retry=retry)
             # An answer the reviewer gave is not an attempt that used up the
             # owner's request: if recording it fails, the retry records it.
             answered = evidence.observation_document is not None

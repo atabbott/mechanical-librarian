@@ -54,7 +54,8 @@ DESCRIPTION_KEY = "synthetic-openrouter-key-0000"
 
 class DescriptionOpenRouter:
     """An OpenRouter client that reports a priced model and runs the
-    description request on ``runner``; a cover request fails the test."""
+    description request on ``runner`` once it is sent; a cover request
+    fails the test."""
 
     def __init__(self, model: str, runner) -> None:
         self._model = model
@@ -73,7 +74,11 @@ class DescriptionOpenRouter:
             request_price="0",
         )
 
-    def run_description(self, profile, instruction, packet, schema) -> str:
+    def run_description(
+        self, profile, instruction, packet, schema, *, sent=None
+    ) -> str:
+        if sent is not None:
+            sent()
         return self._runner(profile, instruction, packet, schema, ())
 
     def probe(self) -> OpenRouterAccountStatus:
@@ -86,7 +91,7 @@ class DescriptionOpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args):
+    def run(self, *_args, sent=None):
         pytest.fail("unexpected cover request")
 
     def close(self) -> None:
@@ -153,6 +158,24 @@ def _preserved_description_report():
         local_claims=source.local_claims,
         providers=source.providers,
     )
+
+
+def description_set_to_automatic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read Description as set to Automatic for every case.
+
+    Automatic's advised description needs it (the #2354 amendment of
+    ADR-0115). This is for tests whose policy keeps Description on Ask me so
+    that Automatic records no field decision for it: admission, the write and
+    the Resume offer then read the field as Automatic.
+    """
+    from mechanical_librarian.adapters.persistence import description_advice, schema
+
+    monkeypatch.setattr(
+        description_advice.SQLiteDescriptionAdviceRepository,
+        "_description_field_automatic",
+        lambda *_: True,
+    )
+    monkeypatch.setattr(schema, "_description_field_automatic_sql", lambda _case: "1")
 
 
 def _prepared(

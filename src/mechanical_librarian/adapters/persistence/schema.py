@@ -101,6 +101,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_KEPT_VALUE_SQL,
     _REPORT_TITLE_VALUE_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
+    _description_field_automatic_sql,
 )
 from mechanical_librarian.application.cover_consideration import (
     cover_consideration_currentness_document,
@@ -1670,8 +1671,9 @@ def _resume_offer_sql(case: str, destination: str) -> str:
     (C0 `resume_offer`, S11 as D4 amends it): the record holds an unpinned
     answer for the field of the case's book, Automatic is on, and the field
     is Automatic: the case's policy sets it to Automatic, or, for the
-    description, the owner's Automatic description advice setting is on,
-    which is what admits Automatic's description (C2b-13). A pause, a
+    description, the owner's Automatic description advice setting is on and
+    the active policy sets Description to Automatic, which is what admits
+    Automatic's description (C2b-13; the #2354 amendment of ADR-0115). A pause, a
     suspension or a stale qualification does not hide it: the request waits
     for a scan that succeeds, and every write still checks them. A cover
     offers Resume by its own `cover_automatic_held` mark instead (ADR-0108).
@@ -1684,6 +1686,8 @@ def _resume_offer_sql(case: str, destination: str) -> str:
         + _AUTOMATIC_POSTURE_SQL
         + f" AND CASE WHEN {destination}='description' THEN "
         + _DESCRIPTION_AUTOMATIC_APPLICATION_SQL
+        + " AND "
+        + _description_field_automatic_sql(case)
         + " ELSE EXISTS (SELECT 1 FROM shadow_outcome_field_facts offered "
         f"WHERE offered.review_case_id={case} AND offered.destination={destination} "
         "AND offered.automatic_destination=1) END)"
@@ -2685,7 +2689,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 56
+DERIVED_VERSION = 57
 
 
 def _whole(column: str, minimum: int) -> str:

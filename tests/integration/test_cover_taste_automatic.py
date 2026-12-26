@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -112,8 +112,14 @@ class _Client:
         self.plan = plan
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         real = {reference for _opaque, reference in request.references}
         item = next(
             item
@@ -158,6 +164,9 @@ class _Access:
 
     def open_taste_judge(self) -> tuple[str, str, bytes, _Client]:
         return "openrouter", "example/vision", b"profile", self.client
+
+    def counting(self, _task: str) -> Callable[[], None]:
+        return lambda: None
 
 
 def _automatic_policy(repository: Any, library: str) -> tuple[str, dict[str, str]]:

@@ -1578,8 +1578,12 @@ class CoverConsiderationService:
             None if dynamic_identity is None else dynamic_identity[3],
         )
 
-    def observe(self, request: _ObservationRequest) -> _ReviewerEvidence:
-        """Run optional external advice over an immutable captured request."""
+    def observe(
+        self, request: _ObservationRequest, *, retry: bool = False
+    ) -> _ReviewerEvidence:
+        """Run optional external advice over an immutable captured request;
+        the owner's Try again (`retry`) is not counted for the upgrade
+        notice."""
         if request.reused is not None:
             return request.reused
         if request.packet_payload is None:
@@ -1603,6 +1607,7 @@ class CoverConsiderationService:
             request.image_payloads,
             binding=request.dispatch,
             replay_reference=request.replay_reference,
+            counted=not retry,
         )
 
     def _reused_evidence(
@@ -1676,7 +1681,7 @@ class CoverConsiderationService:
         )
 
     def _observe_packet(
-        self, replay_digest: str, packet: PreparedCoverPacket
+        self, replay_digest: str, packet: PreparedCoverPacket, *, counted: bool
     ) -> _ReviewerEvidence:
         return self._observe_payloads(
             replay_digest,
@@ -1685,6 +1690,7 @@ class CoverConsiderationService:
                 (image.reference, image.digest, image.payload)
                 for image in packet.images
             ),
+            counted=counted,
         )
 
     def _observe_payloads(
@@ -1695,7 +1701,11 @@ class CoverConsiderationService:
         *,
         binding: ReviewerDispatch | None = None,
         replay_reference: str | None = None,
+        counted: bool,
     ) -> _ReviewerEvidence:
+        """The reviewer's evidence for one packet; a question sent under a
+        dispatch binding is counted for the upgrade notice when `counted`
+        (#2189)."""
         engine: str | None = None
         model: str | None = None
         profile = self._reviewer_profile
@@ -1706,7 +1716,6 @@ class CoverConsiderationService:
             engine = binding.engine
             model = binding.model
             profile = binding.profile
-            reviewer = binding.runner
         elif self._reviewer_dispatch is not None:
             live_identity = (
                 None if self._reviewer_identity is None else self._reviewer_identity()
@@ -1717,7 +1726,6 @@ class CoverConsiderationService:
                 engine = binding.engine
                 model = binding.model
                 profile = binding.profile
-                reviewer = binding.runner
             except Exception as error:
                 refusal, identity = _dispatch_failure(error, live_identity)
                 return _ReviewerEvidence(
@@ -1736,8 +1744,10 @@ class CoverConsiderationService:
                     ),
                     attempted=True,
                 )
-        if profile is None or reviewer is None:
+        runner = None if binding is None else binding.runner
+        if profile is None or (runner is None and reviewer is None):
             return _ReviewerEvidence(replay_digest, None, "unavailable", None)
+        sent = binding.count if binding is not None and counted else None
         dispatched = False
         observed = False
 
@@ -1754,6 +1764,10 @@ class CoverConsiderationService:
             # dispatched.
             nonlocal dispatched
             dispatched = True
+            if runner is not None:
+                return runner(profile, instruction, packet, schema, images, sent=sent)
+            # The static test reviewer is never counted.
+            assert reviewer is not None
             return reviewer(profile, instruction, packet, schema, images)
 
         def settle() -> None:
@@ -1926,6 +1940,7 @@ class CoverConsiderationService:
             reviewer_evidence,
             provider_fetching,
             reask_failed,
+            counted=not retry,
         )
         persisted = self._store.record_cover_consideration(
             document,
@@ -1942,8 +1957,10 @@ class CoverConsiderationService:
                 if reviewer_evidence is None
                 else reviewer_evidence.reviewer_access_revision
             ),
-            # The owner's Try again is not a question the upgrade asked
-            # (#2155, ADR-0112).
+            # Preparation's own question, asked live, meets a request to ask
+            # a failed answer again (#2289); the owner's Try again is not
+            # that question. The upgrade notice counted it as it was sent
+            # (#2189).
             reviewer_asked=asked and not retry,
         )
         return self._project(persisted, current=True)
@@ -1959,10 +1976,12 @@ class CoverConsiderationService:
         reviewer_evidence: _ReviewerEvidence | None,
         provider_fetching: bool,
         reask_failed: bool,
+        *,
+        counted: bool,
     ) -> tuple[str, bool]:
         """The consideration's document, and whether the reviewer was sent
         its question live; with ``reask_failed`` a failed answer is not
-        reused."""
+        reused, and a question it sends is counted when ``counted``."""
         packet = self._packet(report_document, report)
 
         evidence = reviewer_evidence
@@ -1989,7 +2008,7 @@ class CoverConsiderationService:
                     if self._reviewer_identity is None
                     else self._reviewer_identity(),
                     reuse_failure=not reask_failed,
-                ) or self._observe_packet(replay_digest, packet)
+                ) or self._observe_packet(replay_digest, packet, counted=counted)
             observation_document = evidence.observation_document
             reviewer_status = evidence.reviewer_status
             reviewer_failure = evidence.reviewer_failure
