@@ -275,6 +275,30 @@ brackets are GitHub issues.
   library poll prepared one cover again. That cover is now tried 1, 2, 4, 8
   and 16 hours after each such failure in a row, then daily, and Activity and
   Settings → Reviewer show that time (#2831).
+- Duplicates no longer keeps a work listed as resolved once an item with a
+  matching title is not compared because its folder can't be seen, or once
+  the work's last copy is gone. The list was checked only when the groups
+  changed and is now checked at every read (#2813).
+- When Hardcover or Google Books answers that the day's quota is spent and
+  the answer is read only after the source's midnight, recovery no longer
+  waits a further day. The wait ends at the first midnight after the request
+  was sent (#2814).
+- Duplicates reads faster and in far less memory when one work has hundreds
+  of copies: 1,000 copies took about 70 MB and 0.6 seconds, and now take
+  under 1 MB and 0.1 seconds. The same duplicates are listed (#2811).
+- While Duplicates reads another Match level, or Names another page, the
+  earlier results stay on screen. Their actions still worked on results you
+  had left, and now do nothing until the new results show. Back still works,
+  as do Match and the search in Duplicates (#2808).
+- **Derived regeneration required.** A proposed title that drops the accent of
+  a one-letter word and also adds words, such as "Voyage a Paris: Roman" for
+  "Voyage à Paris", is no longer automatic, and you decide. It was held back
+  only when it added no words (#2809).
+- **Derived regeneration required.** On an audiobook with Subtitle set to "Use
+  a confirmed split", Automatic now decides a title change alone when there is
+  nothing to split and the subtitle stays as it is. It decided nothing,
+  although Preview showed the change. A split still changes title and
+  subtitle together or not at all (#2810).
 
 ## 0.39.0 — Owner trust (in progress)
 
