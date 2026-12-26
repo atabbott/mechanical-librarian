@@ -283,9 +283,11 @@ def test_a_draft_that_changes_only_subtitle_lists_the_title_it_holds_back() -> N
 def test_outcomes_compile_at_most_twice_a_work(
     monkeypatch,
 ) -> None:
+    # Only the last one's split is read by the subtitle's row as well as the title's.
     reports = (
         corroborated_audiobook_report(),
         synthetic_audiobook_original_date_report(),
+        synthetic_audiobook_bibliographic_report(),
     )
     library = reports[0].target.library
     assert {library} == {report.target.library for report in reports}
