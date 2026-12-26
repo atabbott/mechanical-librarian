@@ -21,8 +21,8 @@ parent then:
   against the source's own verdict for every candidate;
 - evaluates one closed relaxation per scalar destination under the current
   checkout's checks: the unique candidate that fails only one named support
-  threshold, passes it relaxed by one step, and is not degraded. Ordering is
-  never used;
+  threshold, passes it relaxed by one step, is not degraded, and is not
+  refused because of another candidate. Ordering is never used;
 - screens an admitted candidate by identity (the ledger's natural controls),
   by AO's field classes (tied, discriminable, no right-work alternative), by
   whether it only preserves the current value, and by value agreement with
@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from mechanical_librarian.domain import shadow_decision
+from mechanical_librarian.domain.shadow_review_actions import PolicyAction, _action_id
 
 # Direct execution puts scripts/ on sys.path and the ledger aliases itself
 # there before importing this module; the test import resolves the scripts
@@ -169,6 +170,7 @@ OUTCOMES = (
     "admitted",
     "refused_none",
     "refused_degraded",
+    "refused_rival",
     "refused_ambiguous",
     "refused_conflict",
     "refused_reason",
@@ -666,6 +668,36 @@ def degraded(proposal: Proposal, candidate: Candidate) -> bool:
     )
 
 
+def refused_for_rival(proposal: Proposal, candidate: Candidate) -> bool:
+    """The checkout's own refusals of a choice because of another candidate: a
+    title beside a withheld one (#2555), and authors or narrators without a
+    current name that another list has (#2820, #2824)."""
+    packet: dict[str, object] = {
+        "destination": proposal.destination,
+        "current": proposal.current,
+        "candidates": [
+            {"candidate_id": item.candidate_id, "value": item.value}
+            for item in proposal.candidates
+        ],
+    }
+    kind = "recommend_candidate"
+    action = PolicyAction(
+        action_id=_action_id(KEY, kind, candidate.candidate_id),
+        proposal_id=KEY,
+        destination=proposal.destination,
+        recommendation=kind,
+        candidate_id=candidate.candidate_id,
+        citation_ids=(),
+        combination_ids=(),
+    )
+    if proposal.destination == "title":
+        return (
+            shadow_decision._changes_title(packet, (action,))
+            and shadow_decision._title_rival_withheld(packet) is not None
+        )
+    return shadow_decision._name_rival_withheld(packet, action) is not None
+
+
 def preserves_current(proposal: Proposal, candidate: Candidate) -> bool:
     return shadow_decision._packet_value(
         candidate.value
@@ -738,6 +770,8 @@ def relax(proposal: Proposal) -> tuple[str, Candidate | None]:
     ]
     clean = [candidate for candidate in admissible if not degraded(proposal, candidate)]
     if len(clean) == 1:
+        if refused_for_rival(proposal, clean[0]):
+            return "refused_rival", None
         return "admitted", clean[0]
     if len(clean) > 1:
         return "refused_ambiguous", None
@@ -1413,7 +1447,8 @@ def _relaxation_cells(entry: Mapping[str, object]) -> list[str]:
         _n(evaluated_fields),
         _n(outcomes["main_passes"]),
         f"{_n(outcomes['refused_none'])} / {_n(outcomes['refused_degraded'])} / "
-        f"{_n(outcomes['refused_ambiguous'])} / {_n(outcomes['refused_conflict'])}",
+        f"{_n(outcomes['refused_rival'])} / {_n(outcomes['refused_ambiguous'])} / "
+        f"{_n(outcomes['refused_conflict'])}",
         _n(outcomes["admitted"]),
         f"{entry['true_positive']}/{entry['false_positive']}/{entry['unlabelled']}",
         _ratio(entry),
@@ -1503,7 +1538,7 @@ def render(section: Mapping[str, object]) -> list[str]:
             )
     header = (
         "| Relaxation | Snapshot | Population | Evaluated | Main already passes | "
-        "Refused: none / degraded / ambiguous / conflict | Admitted | "
+        "Refused: none / degraded / rival / ambiguous / conflict | Admitted | "
         "Cited records: right work / wrong work / unlabelled | "
         "Identity precision (Wilson 95% lower limit) | "
         "Fields: tied / decided (admitted is the right-work one) / no right-work | "
