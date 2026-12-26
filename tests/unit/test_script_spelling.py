@@ -26,6 +26,7 @@ from tests.support.audiobook_reports import audiobook_candidate
 from tests.support.decision_books import (
     Book,
     Connection,
+    FieldDecision,
     Record,
     decide,
     generated_book,
@@ -537,3 +538,48 @@ def test_a_family_first_listing_never_drops_a_mark_of_the_author(last: str) -> N
         authors = decide(replace(book, sources=sources)).fields["authors"]
         assert not authors.writes
         assert authors.reason == "candidate_strips_marks"
+
+
+@pytest.mark.parametrize("field", ("authors", "narrators"))
+def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None:
+    """Refusing one list never lets another remove a person it names (#2820)."""
+    first, second = "Haröld Finch Jr.", "Ada Marlöwe"
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (record,) = book.sources[0].records
+
+    def listed(number: int, names: tuple[str, ...]) -> Record:
+        if field == "authors":
+            return replace(record, number=number, authors=names)
+        return replace(record, number=number, narrators=names)
+
+    def decided(held: tuple[str, ...], stated: tuple[str, ...]) -> FieldDecision:
+        lists: dict[str, tuple[str, ...]] = {
+            "audible_catalog": ("Harold Finch Jr", "Ada Marlowe"),
+            "audnexus": stated,
+        }
+        current = {**dict(book.current), field: held}
+        return decide(
+            replace(
+                book,
+                current=tuple(current.items()),
+                destinations=(("contributor_names", "automatic"),),
+                sources=tuple(
+                    Connection(name, name, (listed(number, names),))
+                    for number, (name, names) in enumerate(lists.items(), 11)
+                ),
+            )
+        ).fields[field]
+
+    # The other list leaves the second name out, or gives it other letters.
+    for stated in ((first,), (first, "Ada M. Marlöwe")):
+        withheld = decided((first, second), stated)
+        assert not withheld.writes
+        assert withheld.reason == "candidate_strips_marks"
+    # Only the capitals change, or the refused list does not have the current
+    # name that goes.
+    for held in (
+        (first.upper(), second),
+        (first, second, "Lucy Ng"),
+        (first, "A. Marlöwe"),
+    ):
+        assert decided(held, (first, second)).disposition == "candidate"

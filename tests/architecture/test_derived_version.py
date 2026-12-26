@@ -154,6 +154,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A title labelled abridged or unabridged refuses an Audible listing of the
     # other cut (#2797; metadata-report-v93, fixed-conservative-v60).
     51: ("30f96f1efd1687b7bec886fc36485317e9122a171b82b05749d57f23a037c96b", 2797),
+    # A name list refused for its marks still counts against one that leaves a
+    # person out (#2820; deterministic-shadow-decision-policy-v33).
+    52: ("d17d08bef7c772dd96a9b5bb2e48abe37c1a03a708783e442497d6cb900fde72", 2820),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

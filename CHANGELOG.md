@@ -2334,6 +2334,10 @@ brackets are GitHub issues.
   text with vowel marks is found without them. Titles sort with their base
   letter, so Ä is listed with A, not after Z. This holds in Library, Covers,
   Attention, Activity and Duplicates. Titles still show as written (#2794).
+- **Derived regeneration required.** Automatic no longer removes or rewrites an
+  author or narrator when another source still gives the name you have, and was
+  refused only for writing names without their accents. You decide instead
+  (#2820).
 - **Derived regeneration required.** An audiobook whose title is labelled
   abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
   recording Audible lists as unabridged, and the reverse, so it no longer takes

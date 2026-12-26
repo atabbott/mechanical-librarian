@@ -1685,6 +1685,19 @@ def mark_stripped_letters(current: str, candidate: str) -> bool:
     )
 
 
+def same_name_letters(name: str, other: str) -> bool:
+    """Whether two forms of a name have the same letters, whatever their marks,
+    punctuation, spacing or order: "Toemas de la Fuente" and
+    "Fuente, Tömas de la" (#2820)."""
+
+    def letters(text: str) -> list[str]:
+        return sorted(base for base, _ in _letter_clusters(text))
+
+    return letters(name) == letters(other) or letters(_umlauts_with_e(name)) == letters(
+        _umlauts_with_e(other)
+    )
+
+
 def _word_letters(text: str) -> tuple[list[tuple[str, list[str]]], set[int], set[int]]:
     """A text's letter and digit clusters, with the indexes that begin and
     end a word."""
@@ -8825,6 +8838,7 @@ __all__ = [
     "mark_stripped_letters",
     "mark_stripped_member",
     "mark_stripped_title",
+    "same_name_letters",
     "script_changed_title",
     "provider_candidate_represents_target_work",
     "segment_corroboration",

@@ -26,6 +26,7 @@ from mechanical_librarian.domain.proposal_set import (
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
     mark_stripped_title,
+    same_name_letters,
     script_changed_title,
 )
 from mechanical_librarian.domain.script_spelling import article_behind
@@ -39,7 +40,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v32"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v33"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -295,6 +296,7 @@ _RULE_TABLE = {
         "credit_prefixed_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
+        "mark_stripping_contributor_withheld": "refuses_a_chosen_list_without_a_current_name_it_has",
         "mark_stripping_title_refused": True,
         "mark_or_script_withheld_title_abstains_for_the_field": True,
         "article_behind_title": "refused_and_abstains_for_the_field_unless_the_current_title_is",
@@ -873,6 +875,33 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
             in _TITLE_RIVAL_REASONS
         ),
         default=None,
+    )
+
+
+def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> bool:
+    """Whether the chosen authors or narrators lack a current name that a list
+    withheld for its marks still has. How that list spells a name does not say
+    the person is gone, or that another form of the name is right (#2820)."""
+    chosen = _candidate_for_action(proposal, action)
+    current = _current_value(proposal)
+    if (
+        proposal["destination"] not in {"authors", "narrators"}
+        or chosen is None
+        or type(current) is not list
+    ):
+        return False
+
+    def names(candidate: dict[str, object], person: str) -> bool:
+        return any(
+            same_name_letters(person, member)
+            for member in cast("list[str]", _packet_value(candidate["value"]))
+        )
+
+    missing = [person for person in current if not names(chosen, person)]
+    return bool(missing) and any(
+        any(names(candidate, person) for person in missing)
+        for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+        if _degraded_candidate_reason(proposal, candidate) == "candidate_strips_marks"
     )
 
 
@@ -1481,6 +1510,9 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
                     ShadowDecision.create(action, "owner_link_unqualified", would_admit)
                 )
                 continue
+        if _name_rival_withheld(proposal, action):
+            action = _manual_action(catalogue, proposal_id)
+            reason = "candidate_strips_marks"
         decisions.append(ShadowDecision.create(action, reason))
     if tuple(value.proposal_id for value in decisions) != tuple(
         value["proposal_id"] for value in packet.proposals
