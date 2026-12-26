@@ -1160,11 +1160,16 @@ def test_consent_revocation_supersedes_in_its_original_order(
     superseded: list[tuple[object, str]] = []
     events: list[object] = []
     monkeypatch.setattr(field_effects, "FieldEffectOperation", Operation)
-    monkeypatch.setattr(
-        effects,
-        "_update_field_effect",
-        lambda operation, state: superseded.append((operation, state)),
-    )
+
+    def supersede(operation: object, state: str) -> None:
+        superseded.append((operation, state))
+        # A closed plan waits no longer, so the next lookup leaves it out.
+        connection.execute(
+            "UPDATE field_effects SET state='superseded' WHERE document=?",
+            (str(operation),),
+        )
+
+    monkeypatch.setattr(effects, "_update_field_effect", supersede)
     monkeypatch.setattr(
         effects,
         "_record_field_effect_event",

@@ -270,8 +270,8 @@ A `FieldEffectOperation` moves through a closed state machine:
 | `claimed` | `applying`, `reconciling`, `retryable`, `stale` |
 | `applying` | `verified`, `reconciling`, `retryable`, `stale` |
 | `reconciling` | `verified`, `retryable`, `stale` |
-| `retryable` | `claimed`; `verified` when a pre-read shows the value already landed; `superseded` when authority or consent is withdrawn; `stale`; `abandoned`; `reconciling` (`restart_readback`) when a regeneration keeps a sent write for read-back |
-| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back, or when an activation or preparation retires or displaces its case after its request may have been sent |
+| `retryable` | `claimed`; `verified` when a pre-read shows the value already landed; `superseded` when authority or consent is withdrawn; `stale`; `abandoned`; `reconciling` (`restart_readback`) when a regeneration keeps a sent write for read-back, or when its consent ends after its request may have been sent |
+| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back, or when an activation or preparation retires or displaces its case, or its consent ends, after its request may have been sent |
 
 In this table `verified`, `superseded` and `abandoned` are terminal. `stale`
 is terminal too, except that a plan staled by an unavailable connection becomes
@@ -280,9 +280,11 @@ regeneration keeps it, sent, for read-back. An activation or preparation that
 retires or displaces its case also moves it to `reconciling` instead of
 `superseded` once its history reached `applying`, so a request that may have
 reached Audiobookshelf is read back before anything else writes the field
-(#2566). The store also puts some ended
-plans back to work outside the table, and each meets every guard again before
-anything is sent:
+(#2566). The end of its consent does the same, and for a `retryable` plan
+too; its decision then keeps its authority, and a write found not written ends
+`stale` with `consent` and is planned again, as a new plan, under a new consent
+(#2812). The store also puts some ended plans back to work outside the table,
+and each meets every guard again before anything is sent:
 
 - A plan staled by an unavailable connection returns to `planned` or
   `retryable` after a healthy probe, at most three times per decision.
@@ -298,9 +300,9 @@ anything is sent:
   a request of the plan may have been sent or one of its cleanups is still
   pending.
 
-A plan kept for read-back is reconciled with its authority withdrawn: its read
-alone decides it, and a lost connection keeps it waiting, unread, with no
-attempt limit
+A plan kept for read-back is reconciled with its authority withdrawn, or with
+its consent ended (#2812): its read alone decides it, and a lost connection
+keeps it waiting, unread, with no attempt limit
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)).
 An operation makes at most three attempts before it first stops. Each
 transition is recorded as an append-only event that Activity reads. The guards

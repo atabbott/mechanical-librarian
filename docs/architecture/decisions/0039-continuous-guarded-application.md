@@ -18,6 +18,9 @@ Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
 amends preparation. Issue #2566 reads back, rather than closes, such a plan
 whose request may have reached Audiobookshelf: see item 4 of
 [Consent across policy activation](#consent-across-policy-activation).
+Issue #2812 reads back, rather than closes, a waiting plan whose consent ends
+after its request may have reached Audiobookshelf: see
+[Read-back across an upgrade](#read-back-across-an-upgrade).
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
 Issue #2200 amends reconciliation for a write kept across an upgrade: see
@@ -112,7 +115,9 @@ recovery copy with no cleanup until it is superseded or ends
 `connection_exhausted` (#1415).
 
 Withdrawn authority or consent supersedes a `retryable` plan or a
-connection-stale plan waiting on it; neither sends anything.
+connection-stale plan waiting on it; neither sends anything. One whose consent
+ends after its history reached `applying` is read back instead, as
+[Read-back across an upgrade](#read-back-across-an-upgrade) says (#2812).
 A superseded or abandoned plan whose history reached `applying` is never planned
 afresh, since that would send an unknown outcome again. A superseded automatic
 cover is planned again only once its recovery cleanup has completed, and the
@@ -313,6 +318,14 @@ written (`not_applied`), or a third value. A lost connection keeps it waiting
 for its connection with no attempt limit and nothing recorded, and
 withdrawing authority or consent never closes it unread. It is never sent
 again.
+
+A waiting plan whose history reached `applying` is kept for the same
+read-back, in the same transaction, when its consent is revoked or replaced by
+a grant (#2812). Only the read happens without consent. Unlike a plan of item
+4 of [Consent across policy activation](#consent-across-policy-activation),
+its decision keeps its authority: a write the read finds not written ends
+`stale` with `consent`, and a new consent plans the decision again as a new
+plan.
 
 ### Writes that stopped
 

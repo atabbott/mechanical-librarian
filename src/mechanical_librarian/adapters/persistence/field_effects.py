@@ -2764,13 +2764,14 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Supersede the waiting plans of a consent the caller's transaction
         retires, so a later grant's new plan never stands beside one (#1543)."""
         rows = self._connection.execute(
-            # A plan a lost connection released waits on this consent,
-            # so it closes with it rather than reading as waiting. The
-            # consent names one library, whose effects the target index
-            # finds without walking every terminal effect (#1402).
+            # A plan waiting for its next try, or one a lost connection
+            # released, waits on this consent, so it closes with it rather
+            # than reading as waiting. The consent names one library, whose
+            # effects the target index finds without walking every terminal
+            # effect (#1402, #2812).
             "SELECT document,state FROM field_effects WHERE connection_name=? "
-            "AND library_name=? AND state='stale' "
-            "AND json_extract(document,'$.failure')='connection' AND "
+            "AND library_name=? AND (state='retryable' OR (state='stale' "
+            "AND json_extract(document,'$.failure')='connection')) AND "
             "(json_extract(document,'$.plan.consent.consent_id')=? OR "
             "json_extract(document,'$.plan.subtitle_companion.consent.consent_id')=?) "
             "ORDER BY rowid",

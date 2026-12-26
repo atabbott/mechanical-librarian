@@ -1223,6 +1223,7 @@ def test_guarded_suspension_commit_flushes_affected_cases_before_propagating(
             self.operation = SimpleNamespace(
                 plan=plan,
                 state="planned" if method_name == "apply" else "reconciling",
+                failure=None if method_name == "apply" else "target_failure",
                 affected_review_case_ids=(),
             )
             self.suspension_committed = False

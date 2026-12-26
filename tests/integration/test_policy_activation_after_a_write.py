@@ -412,7 +412,13 @@ class _Unconfirmed:
     """
 
     def __init__(
-        self, library: _Library, tmp_path: Path, decision_id: str, *, landed: bool
+        self,
+        library: _Library,
+        tmp_path: Path,
+        decision_id: str,
+        *,
+        landed: bool,
+        next_try: bool = False,
     ) -> None:
         self.library = library
         self.scheduler, _, self.target = _applier(library, tmp_path)
@@ -445,15 +451,12 @@ class _Unconfirmed:
         with pytest.raises(GuardedApplicationError):
             self.scheduler._run_until_idle()
         self.capability.category = "connection_unavailable"
-        self.scheduler._run_until_idle()
-        assert _plan_events(library, self.plan_id) == [
-            "planned",
-            "claimed",
-            "applying",
-            "reconciling",
-            "retryable",
-            "stale",
-        ]
+        events = ["planned", "claimed", "applying", "reconciling", "retryable"]
+        if not next_try:
+            # The next try finds the connection lost.
+            self.scheduler._run_until_idle()
+            events.append("stale")
+        assert _plan_events(library, self.plan_id) == events
         if landed:
             desired = operation.plan.desired_value
             _held(library).write(
@@ -618,8 +621,14 @@ def _offline_passes(write: _Unconfirmed) -> None:
 @pytest.mark.parametrize("origin", ("owner", "automatic"))
 @pytest.mark.parametrize("found", ("landed", "not_landed", "other"))
 @pytest.mark.parametrize("regrant", ("never", "before_read", "after_read"))
+@pytest.mark.parametrize("waits_for", ("connection", "next_try"))
 def test_a_write_sent_before_its_permission_was_removed_is_read_back(
-    library: _Library, tmp_path: Path, regrant: str, found: str, origin: str
+    library: _Library,
+    tmp_path: Path,
+    waits_for: str,
+    regrant: str,
+    found: str,
+    origin: str,
 ) -> None:
     """Removing permission stops new writes at once, but a change already sent is
     read before it is closed, so Activity says whether it landed (#2812). A new
@@ -628,7 +637,13 @@ def test_a_write_sent_before_its_permission_was_removed_is_read_back(
     decision_id = (
         _owner_title(library) if origin == "owner" else _automatic_authors(library)
     )
-    write = _Unconfirmed(library, tmp_path, decision_id, landed=found == "landed")
+    write = _Unconfirmed(
+        library,
+        tmp_path,
+        decision_id,
+        landed=found == "landed",
+        next_try=waits_for == "next_try",
+    )
     if found == "other":
         write.target.drift(
             _planned(library)[decision_id].plan,
