@@ -142,6 +142,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
+    database_revision,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
@@ -2372,6 +2373,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         *,
         review_case_accepts_authority: Callable[[str], bool],
         get_review_case: Callable[[str], str],
+        checked_review_case: Callable[[str], tuple[ReviewCase, bool]],
         validate_shadow_outcome_row: Callable[[tuple[object, ...]], tuple[str, int]],
         current_resolved_policy_id: Callable[[str], str],
         field_effect_paused: Callable[[], bool],
@@ -2394,6 +2396,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
         self.get_review_case = get_review_case
+        self._checked_review_case = checked_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
         self.current_resolved_policy_id = current_resolved_policy_id
         self.field_effect_paused = field_effect_paused
@@ -2460,6 +2463,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # The waiting decisions' keys a walk has still to page through (#2822).
         self._pending_keys: _PendingKeys | None = None
+        # What the no-change test read for a decision it left waiting, for the
+        # one read that follows it (#2829).
+        self._kept_authority: (
+            tuple[object, tuple[int, int], dict[str, object]] | None
+        ) = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
         # snapshot read to its parse, so it never serves a value a later
@@ -2492,8 +2500,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         | CoverAutomaticDecision
         | AuthoredDescriptionDecision,
     ) -> dict[str, object]:
-        """Resolve one exact persisted decision against its current case lineage."""
+        """Resolve one exact persisted decision against its current case lineage.
+
+        The read that follows the no-change test takes what that test read,
+        once: for the same decision object, outside any transaction, and only
+        while nothing has been committed since (#2829). Any other read
+        evaluates in full and drops it.
+        """
+        kept, self._kept_authority = self._kept_authority, None
         try:
+            # The revision is asked first: on a closed connection it cannot
+            # be read, so the read below refuses as it always has.
+            if (
+                kept is not None
+                and kept[0] is decision
+                and kept[1] == database_revision(self._connection)
+                and not self._connection.in_transaction
+            ):
+                return kept[2]
             return self._authority_source(decision)
         except sqlite3.Error as error:
             # Only a storage fault is a storage fault. This is deliberately
@@ -2506,6 +2530,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Every `FieldEffectError` raised below passes through untouched
             # because nothing but `sqlite3.Error` is caught here.
             raise FieldEffectError("persistence") from error
+
+    def keep_authority_source(
+        self,
+        decision: AutomaticDecision | AuthoredDescriptionDecision,
+        source: dict[str, object],
+        revision: tuple[int, int] | None,
+    ) -> None:
+        """Keep what one evaluation read at ``revision`` for the next read.
+
+        Only an automatic field decision: a cover's authority also stands on
+        files and provider state, and an authored description's on settings
+        and a reviewer profile held in memory, none of which a revision shows;
+        an owner's decision has no no-change test before it.
+        """
+        if revision is not None and type(decision) is AutomaticDecision:
+            self._kept_authority = (decision, revision, source)
 
     def _authority_source(
         self,
@@ -2880,14 +2920,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return cast("dict[str, object]", field) if type(field) is dict else None
 
     def _read_current_case(self, review_case_id: str) -> ReviewCase:
-        envelope = json.loads(self.get_review_case(review_case_id))
-        if (
-            type(envelope) is not dict
-            or envelope.get("current") is not True
-            or type(envelope.get("case")) is not dict
-        ):
+        case, current = self._checked_review_case(review_case_id)
+        if not current:
             raise FieldEffectError("authority_binding")
-        return self._documents.case(_canonical_json(envelope["case"]))
+        return case
 
     def _automatic_authority_value(
         self,
@@ -2949,12 +2985,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ).fetchone()
                 if outcome_row is None:
                     raise FieldEffectError("authority_binding")
+                report = self._parsed_report(report_row[0])
+                proposal = self._parsed_proposal(proposal_row[0])
+                outcome_set = self._parsed_outcome(outcome_row[0])
                 value = _automatic_decision_value(
                     cast(AutomaticDecision, automatic),
                     case,
-                    self._parsed_report(report_row[0]),
-                    self._parsed_proposal(proposal_row[0]),
-                    self._parsed_outcome(outcome_row[0]),
+                    report,
+                    proposal,
+                    outcome_set,
                 )
                 from mechanical_librarian.domain.automatic_decision import (
                     audiobook_title_subtitle_bundle,
@@ -2962,7 +3001,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
                 members = tuple(
                     field
-                    for field in self._parsed_outcome(outcome_row[0]).outcomes
+                    for field in outcome_set.outcomes
                     if field.destination in {"title", "subtitle"}
                 )
                 if (
@@ -2996,9 +3035,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     _automatic_decision_value(
                         sibling,
                         case,
-                        self._parsed_report(report_row[0]),
-                        self._parsed_proposal(proposal_row[0]),
-                        self._parsed_outcome(outcome_row[0]),
+                        report,
+                        proposal,
+                        outcome_set,
                     )
                     paired_decision_id = sibling.decision_id
         except (

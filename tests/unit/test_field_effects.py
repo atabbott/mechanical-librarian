@@ -7718,6 +7718,97 @@ def test_audiobook_pair_happy_pair_scheduler_reopen_and_activity(audiobook_pair)
     )
 
 
+def _counted_evaluations(pair, monkeypatch):
+    """The decision objects whose authority is evaluated in full, in order."""
+    activity = pair.repo._field_effect_activity
+    evaluate, evaluated = activity._authority_source, []
+
+    def counted(decision):
+        evaluated.append(decision)
+        return evaluate(decision)
+
+    monkeypatch.setattr(activity, "_authority_source", counted)
+    return evaluated
+
+
+def test_the_worker_evaluates_a_waiting_change_once_and_its_sibling_in_full(
+    audiobook_pair, monkeypatch
+):
+    """The schedule's read follows the no-change test, so it takes what that
+    read. The subtitle a title is paired with has no such test before it and
+    is read from its document, so it is evaluated (#2829)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    record = pair.repo.record_current_field_effect_no_change
+    plan = lane._plan_paired_title
+    tested, unread, during = [], [], {}
+
+    def recorded(waiting, at):
+        evaluated.clear()
+        assert not record(waiting, at)
+        tested.append(waiting)
+        assert len(evaluated) == 1 and evaluated[0] is waiting
+        return False
+
+    def planned(waiting, *rest):
+        # The schedule's own read came between the test and here.
+        unread.append(len(evaluated) == 1)
+        operation = plan(waiting, *rest)
+        during[waiting.destination] = evaluated[1:]
+        return operation
+
+    monkeypatch.setattr(pair.repo, "record_current_field_effect_no_change", recorded)
+    monkeypatch.setattr(lane, "_plan_paired_title", planned)
+    assert lane.schedule() == 1
+    assert tested and unread and all(unread)
+    # The sibling is read first; planning the pair then reads both, as before.
+    sibling = during["title"][0]
+    assert sibling.destination == "subtitle"
+    assert all(sibling is not waiting for waiting in tested)
+
+
+def test_a_sibling_the_no_change_test_just_declined_takes_its_read(
+    audiobook_pair, monkeypatch
+):
+    """The same decision with nothing committed since has the same answer,
+    whichever call reads it; the pairing check then reads what it would."""
+    pair = audiobook_pair
+    title, subtitle = pair.decisions["title"], pair.decisions["subtitle"]
+    full = pair.authority.resolve(subtitle)
+    assert full.paired_decision_id == title.decision_id
+    assert not pair.repo.record_current_field_effect_no_change(subtitle, 9)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    assert pair.authority.resolve(subtitle) == full
+    assert evaluated == []
+    # A title read in between takes it away from its sibling.
+    assert not pair.repo.record_current_field_effect_no_change(subtitle, 9)
+    evaluated.clear()
+    pair.authority.resolve(title)
+    assert pair.authority.resolve(subtitle) == full
+    assert evaluated == [title, subtitle]
+
+
+def test_the_plan_rows_and_readiness_never_take_a_kept_read(
+    audiobook_pair, monkeypatch
+):
+    """Both read their decisions from documents, so they evaluate in full."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    documents = pair.repo.pending_field_effect_decision_documents(100)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    waiting = AutomaticDecision.from_json(documents[0])
+    assert not pair.repo.record_current_field_effect_no_change(waiting, 9)
+    evaluated.clear()
+    row = lane._plan_row(waiting.to_json())
+    assert row is not None and row.destination == waiting.destination
+    assert evaluated == [waiting] and evaluated[0] is not waiting
+    assert not pair.repo.record_current_field_effect_no_change(waiting, 9)
+    evaluated.clear()
+    assert lane._capability_readiness(("audio",), force=True)
+    assert evaluated and all(value is not waiting for value in evaluated)
+
+
 def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
     audiobook_pair, tmp_path
 ):

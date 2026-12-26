@@ -2583,6 +2583,11 @@ brackets are GitHub issues.
   and when the last check is 15 minutes old. For that long it can miss damage
   from a silently failing disk, or from a program that writes into the file
   during a save (#2654).
+- After a start, each waiting change is evaluated once instead of twice, and
+  each stored document is written out once to check it instead of three or four
+  times. On a synthetic library, a whole pass over 10,000 waiting changes takes
+  about 47% less processor time: 88 seconds against 166, measured side by side.
+  Every answer is the same (#2829).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
