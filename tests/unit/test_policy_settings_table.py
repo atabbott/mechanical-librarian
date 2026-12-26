@@ -273,7 +273,7 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
     assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
 
 
-@pytest.mark.parametrize("stored", (None, "Another Subtitle"))
+@pytest.mark.parametrize("stored", (None, "Another Subtitle", "of Courage"))
 @pytest.mark.parametrize("subtitle", SETTINGS)
 @pytest.mark.parametrize("layout", ("preserve", "title_and_subtitle"))
 @pytest.mark.parametrize(
