@@ -8,6 +8,7 @@ the shipped build can write:
 - one work prepared under a qualified Automatic contributor-names policy;
 - the owner's answers of each outcome, one carried to a later case and
   carried `settled` once written, through a write a targeted read confirms;
+- the Audiobookshelf library each write permission was given for;
 - Resume, a suspended destination, a held one and its step, Automatic's
   write and the no-change row of its next decision, with the value it kept,
   and the owner's change of that value in Audiobookshelf;
@@ -65,6 +66,7 @@ from mechanical_librarian.adapters.persistence.schema import LEDGER_FORMAT_VERSI
 from mechanical_librarian.adapters.persistence.setup_state import SetupStateStore
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application.catalogue import CatalogueEntry
+from mechanical_librarian.application.configuration import LibraryConfiguration
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     canonical_json,
@@ -572,6 +574,11 @@ def generate(root: Path) -> Path:
         # through an answer that leaves the write's outcome unknown until a
         # targeted read confirms it.
         _reread(library, 20)
+        # The library Settings names, as composition binds it, so the grant
+        # records which Audiobookshelf library it was given for (#2418).
+        library.root.bind_consent_library_ids(
+            (LibraryConfiguration("ebooks", "primary", "lib-1", "ebook", "ebooks", ()),)
+        )
         library.root.grant_field_effect_consents(
             "primary", ("ebooks",), ("authors",), 21
         )

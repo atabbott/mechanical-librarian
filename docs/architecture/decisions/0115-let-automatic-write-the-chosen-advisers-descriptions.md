@@ -178,8 +178,9 @@ character references is read.
 The check looks for the addresses a browser or a common link finder reads,
 and reads some text as an address that they do not. It reads a rewrite more
 widely than a source, so a doubtful one is left to the owner: a source with
-`example.com-shop.net` does not cover `example.com`. It is not a proof
-against every disguise: an address spelled out in words, such as
+`example.com-shop.net` does not cover `example.com`. Link finders differ, and
+the check copies none of them exactly, so it is not a proof against every
+unusual shape or disguise: an address spelled out in words, such as
 "example dot com", or in signs that only resemble letters, is not found.
 Two sentences run together without a space, such as "end.next", read as an
 address and leave that rewrite to the owner unless a source has the same
@@ -206,7 +207,7 @@ admission and at the write.
 proves that a decision the earlier build admitted is retired by the upgrade,
 through the command and through the container's start.
 
-The derived version moves to 45. It is a manual revision: the derived schema
+The derived version moves to 46. It is a manual revision: the derived schema
 digest is unchanged. The earlier build could leave such a decision waiting to
 be written, which kept the field out of Attention. The upgrade's regeneration
 retires it where it is not yet written, and the field asks again. Its

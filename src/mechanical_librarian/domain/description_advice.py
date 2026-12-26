@@ -182,13 +182,14 @@ def automatic_description_floor_met(text: str) -> bool:
 # input takes longer than linear time to read.
 
 
-def _mark_class() -> str:
-    """The combining marks of the first two planes, as ranges for a regular
-    expression's character class: they are letters' parts inside a name."""
+def _class_of(major: str, first: int) -> str:
+    """The characters of the first two planes, from `first`, whose category
+    starts with `major`, as ranges for a regular expression's character
+    class."""
     category = unicodedata.category
     ranges: list[tuple[int, int]] = []
-    for point in range(0x20000):
-        if category(chr(point))[0] == "M":
+    for point in range(first, 0x20000):
+        if category(chr(point))[0] == major:
             if ranges and ranges[-1][1] == point - 1:
                 ranges[-1] = (ranges[-1][0], point)
             else:
@@ -199,11 +200,14 @@ def _mark_class() -> str:
     )
 
 
-_MARKS = _mark_class()
+# Combining marks are letters' parts inside a name, and a sign or emoji outside
+# ASCII is a character of its own there (`☃.net`).
+_MARKS = _class_of("M", 0)
+_SIGNS = _class_of("S", 0x80)
 _UNMARKED = re.compile(f"[{_MARKS}]+")
 _HOST_TRAIL = re.compile(rf"[.\-_{_MARKS}]*")
 _WORDS = re.compile(r"\S+")
-_RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
+_RUNS = re.compile(rf"[\w.\-{_MARKS}{_SIGNS}]+")
 # What may follow a host in a web address: a path, port, query or fragment.
 _ADDRESS_TAILS = frozenset("/:?#")
 # The characters of an email address's local part besides letters, digits and
@@ -229,9 +233,17 @@ _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|tel|sms):"
     r"""|(?<![a-z0-9])mailto:[^\s?<>"]*+"""
 )
-# This machine's own address or a number after slashes with no scheme, which
-# link finders read too (`//localhost/x`).
-_NO_SCHEME = re.compile(r"(?<![a-z0-9:/])//(?=localhost|[0-9])")
+# This machine's own address, a number, a name with a dot or a user's name
+# after slashes with no scheme, which link finders read too (`//localhost/x`).
+_NO_SCHEME = re.compile(
+    r"(?<![a-z0-9:/])//(?=localhost|[0-9]|[^\s/?#@.]++\.[^\s/?#.]|[^\s/?#@]++@)"
+)
+# Some link finders read a name after `www.`, and an email address's domain,
+# whatever its last label is (`www.nas1/admin`, `jane@example.ab1`).
+_WWW = re.compile(r"(?<![^\W_])www\.[^.\-_]")
+_MAILBOX = re.compile(
+    r"(?<![a-z0-9.+_\-])[a-z0-9.+_\-]++@[a-z0-9_\-]++(?:\.[a-z0-9_\-]++)++"
+)
 _LINK_OPENINGS = ("](", "]:")
 # Four numbers that may be an IPv4 address with other text beside it.
 _IPV4 = re.compile(
@@ -256,7 +268,10 @@ _LABEL_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\\": "/"})
 # A percent-encoded letter, digit, dot, hyphen or underscore, which a browser
 # decodes in a host; text and sources are read both with it and decoded.
 _PERCENT = re.compile(r"%(2[de]|3[0-9]|[46][1-9a-f]|[57][0-9a]|5f)", re.IGNORECASE)
-_LABEL = re.compile(rf"[^\W_](?:[\w\-{_MARKS}]{{0,61}}(?:[^\W_]|[{_MARKS}]))?")
+_LABEL = re.compile(
+    rf"(?:[^\W_]|[{_SIGNS}])"
+    rf"(?:[\w\-{_MARKS}{_SIGNS}]{{0,61}}(?:[^\W_]|[{_MARKS}{_SIGNS}]))?"
+)
 # Scripts written without spaces between words: a domain never ends in their
 # letters, so a sentence that ends in one and runs on is not read as one.
 _UNSPACED_SCRIPTS = (
@@ -287,12 +302,12 @@ _UNSPACED_TOP_LEVELS = frozenset(
 
 # A top-level domain that another script runs straight on from, as Korean,
 # Japanese and Chinese are written: `example.com에서`, or `example.中国的`
-# where the name before it ends as an ASCII name does, so a sentence there
-# does not count.
+# where the name before it does not end in such a script itself, so a sentence
+# there does not count.
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
-    rf"|(?<=[a-z0-9])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})"
-    rf"(?=[\w{_MARKS}])"
+    rf"|(?<=[^\W_])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})"
+    rf"(?=[\w{_MARKS}{_SIGNS}])"
 )
 # What stands between a top-level domain and the next dot, and the label after
 # that dot, where there is one.
@@ -406,11 +421,14 @@ def _parted(shown: str, *, as_source: bool) -> str:
 
     def part(match: re.Match[str]) -> str:
         following = shown[match.end()]
-        if (as_source or match.group().isascii()) and (
-            _mark(following) or unicodedata.name(following, "").startswith("LATIN")
-        ):
-            return match.group()
-        return match.group() + " "
+        joined = _mark(following) or unicodedata.name(following, "").startswith("LATIN")
+        if match.group().isascii():
+            ends = not joined
+        elif shown[match.start() - 1].isascii():
+            ends = not (joined and as_source)
+        else:
+            ends = joined and not as_source and not _unspaced(shown[match.start() - 1])
+        return match.group() + " " if ends else match.group()
 
     parted = _RUN_ON.sub(part, shown)
     return parted if as_source else _TAIL_ON.sub(_ended, parted)
@@ -422,6 +440,10 @@ def _in_local_part(character: str) -> bool:
         or character.isalnum()
         or unicodedata.category(character)[0] == "M"
     )
+
+
+def _unspaced(character: str) -> bool:
+    return unicodedata.name(character, "").startswith(_UNSPACED_SCRIPTS)
 
 
 def _top_level(label: str) -> bool:
@@ -436,10 +458,7 @@ def _top_level(label: str) -> bool:
         )
         and (
             label in _UNSPACED_TOP_LEVELS
-            or not any(
-                unicodedata.name(character, "").startswith(_UNSPACED_SCRIPTS)
-                for character in label
-            )
+            or not any(_unspaced(character) for character in label)
         )
     )
 
@@ -536,6 +555,8 @@ def _word_addresses(
     no_scheme = _NO_SCHEME.search(word)
     if no_scheme is not None:
         whole = no_scheme.end() if whole is None else min(whole, no_scheme.end())
+    for mailbox_match in _MAILBOX.finditer(word):
+        found.add(mailbox_match.group().rstrip(".-_"))
     runs = list(_RUNS.finditer(word))
     # An email address is a name that starts right after an `@`, with the
     # local part read back from the `@` over atext; the `@` before it stops
@@ -571,6 +592,13 @@ def _word_addresses(
             continue
         hosts, _ = _hosts(match.group())
         found.update(host for host, _, _ in hosts)
+        www = _WWW.search(match.group())
+        # Text that runs straight on from a domain is not part of the name.
+        if www is not None and not _RUN_ON.search(match.group(), www.start()):
+            found.add(match.group()[www.start() :].rstrip(".-_"))
+            if word[match.end() : match.end() + 1] in _ADDRESS_TAILS:
+                start = match.start() + www.start()
+                whole = start if whole is None else min(whole, start)
         if not hosts or word[match.end() : match.end() + 1] not in _ADDRESS_TAILS:
             continue
         # Dots, hyphens, underscores and marks between a host and its port,
