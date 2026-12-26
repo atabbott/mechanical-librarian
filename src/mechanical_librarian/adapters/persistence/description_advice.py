@@ -64,6 +64,7 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     case_target_part,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.validation import shows_visible_character
@@ -563,8 +564,18 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         posture = self._connection.execute(
             "SELECT posture FROM metadata_policy_state WHERE singleton=1"
         ).fetchone()
+        # An AZW3 or MOBI work is outside the qualified automatic matrix
+        # until the owner has run its qualification (#751, #1482).
+        file_format = self._connection.execute(
+            "SELECT json_extract(m.document,'$.file.format') FROM review_cases c "
+            "JOIN metadata_reports m ON m.report_id=c.report_id "
+            "WHERE c.review_case_id=?",
+            (case_id,),
+        ).fetchone()
         return (
-            not self.current_settings().automatic_application
+            file_format is None
+            or automatic_excluded_format(file_format[0])
+            or not self.current_settings().automatic_application
             or candidate.output.disposition != "ready"
             or not automatic_floor_met(candidate.output.description)
             or self._connection.execute(

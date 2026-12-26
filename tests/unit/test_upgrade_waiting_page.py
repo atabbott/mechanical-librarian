@@ -230,6 +230,7 @@ _RESET_WORDS = (
     "enter_password",
     "wrong_password",
     "throttled",
+    "throttled_all",
     "restarted",
     "out_of_date",
     "no_password",
@@ -375,7 +376,14 @@ def test_the_reset_page_says_when_the_confirmation_was_out_of_date() -> None:
 
 @pytest.mark.parametrize(
     "status",
-    ["enter_password", "wrong_password", "throttled", "restarted", "out_of_date"],
+    [
+        "enter_password",
+        "wrong_password",
+        "throttled",
+        "throttled_all",
+        "restarted",
+        "out_of_date",
+    ],
     ids=str,
 )
 def test_focus_starts_in_the_field_whenever_a_line_is_shown(status: str) -> None:
@@ -716,6 +724,30 @@ def test_the_overall_throttle_caps_every_client_together() -> None:
     assert not finish.admit("client:new")
     clock.now = 1000.0 + 300
     assert finish.admit("client:new")
+
+
+def test_a_device_refused_by_the_overall_cap_is_not_told_its_own_attempts() -> None:
+    """Twenty devices spend the hundred attempts the page allows in five
+    minutes. A device that has made no attempt is then refused by the overall
+    cap: the line names the last five minutes, not this device (#2616). A
+    device that spent its own five is still told it did."""
+    clock = _Clock()
+    finish, _ = _finish(clock=clock)
+    client = _reset_client(finish, trusted_proxy_ips=("testclient",))
+    for number in range(100):
+        sender = {"x-forwarded-for": f"192.0.2.{number // 5 + 1}"}
+        answer = _post(client, _form(finish, "wrong"), headers=sender)
+        assert answer.status_code == 401
+    fresh = _post(client, _form(finish), headers={"x-forwarded-for": "198.51.100.7"})
+    assert fresh.status_code == 429
+    assert _status(fresh.text) != COPY["throttled"]
+    assert _status(fresh.text) == (
+        "Too many password attempts in the last five minutes. Wait five minutes, "
+        "then try again."
+    )
+    # Both limits reached: this device spent its own five, so it is told so.
+    spent = _post(client, _form(finish), headers={"x-forwarded-for": "192.0.2.1"})
+    assert (spent.status_code, _status(spent.text)) == (429, COPY["throttled"])
 
 
 def test_the_password_is_verified_off_the_event_loop(

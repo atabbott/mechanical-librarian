@@ -298,6 +298,7 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (403, "csrf"): "pre-commit",
         (422, "invalid_password"): "pre-commit",
         (429, "throttled"): "pre-commit",
+        (429, "throttled_all"): "pre-commit",
         (403, "current_password_invalid"): "pre-commit",
         (500, "runtime"): "pre-commit",
         (503, "persistence"): "pre-commit",

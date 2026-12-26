@@ -63,7 +63,7 @@ changed bytes never reuse stale evidence.
 Each entry also keeps Audiobookshelf's `addedAt` time and, when its media was
 read, its media size in bytes (the ebook file, or the sum of the audio files
 Audiobookshelf plays) and format, even for an item that is not prepared, such
-as an AZW3. An entry in a mounted library keeps the mount's name whatever its
+as a PDF. An entry in a mounted library keeps the mount's name whatever its
 classification; only an eligible entry is prepared. None of these is part of
 the fingerprint, so none prepares an item again;
 [Duplicates](../product/duplicates.md) reads them to compare copies.

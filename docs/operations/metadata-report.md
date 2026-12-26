@@ -38,9 +38,10 @@ against disposable state.
   owner-only regular files.
 - Ebook libraries map to a read-only media mount. An audiobook library is
   prepared only when it does too.
-- The item is an ebook whose selected file is EPUB, or an audiobook with 1 to
-  512 audio files, all `m4b`, `m4a` or `mp3`, counted after Audiobookshelf's
-  own exclusions.
+- The item is an ebook whose selected file is EPUB,
+  [AZW3 or MOBI](../product/opening-ebook-evidence.md#kindle-files), or an
+  audiobook of 1 to 512 `m4b`, `m4a` or `mp3` files, counted after
+  Audiobookshelf's exclusions.
 
 Any other target fails before inspection, credential access, network traffic or
 publication. A mounted item over 512 audio files is `needs-attention` in the
@@ -123,9 +124,10 @@ and the results compose into one running time, one chapter list
 observation carrying the ordinals of the tracks that stated it. Disagreeing
 tracks keep both values; disagreeing ASINs each get a discovery lane.
 
-- The item is bounded by file count, summed bytes (`audio_source_bytes`) and a
-  600-second reading wall. Exceeding one is `multi_file_budget_exceeded`.
-  Revalidation has the same wall, where an overrun leaves the report stale.
+- Exceeding the item's file count or summed bytes (`audio_source_bytes`) is
+  `multi_file_budget_exceeded`; its 600-second reading wall,
+  `multi_file_time_exceeded`. Revalidation has the same wall, where an overrun
+  leaves the report stale.
 - One unreadable or hostile track ends the item, recorded as `track_<ordinal>`
   in the owner's reason. A zero-byte file ends it as `unreadable_media`.
   The owner sees missing, empty and unreadable files alike.

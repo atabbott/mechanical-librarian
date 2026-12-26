@@ -560,7 +560,9 @@ _TargetDestination: TypeAlias = Literal[
     "tags",
     "cover",
 ]
-_MediaKind: TypeAlias = Literal["epub", "m4b", "m4a", "mp3", "audio", "unknown"]
+_MediaKind: TypeAlias = Literal[
+    "epub", "azw3", "mobi", "m4b", "m4a", "mp3", "audio", "unknown"
+]
 _SuspensionReason: TypeAlias = Literal[
     "connection_unavailable",
     "insufficient_permission",
@@ -1246,6 +1248,8 @@ class _ReviewField(_ClosedModel):
     pin: _FieldPin | None
     # A refused pin waits only for the next scan: the change is written (#1984).
     change_written: bool
+    # The owner's cover choice was written and checked (#2611).
+    cover_choice_written: bool
     pin_control: _PinControl | None
     # The owner's accept holds the value already written (ADR-0105).
     no_change_required: bool = False
@@ -1975,6 +1979,7 @@ class _PreparationFailure(_ClosedModel):
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",
@@ -2669,6 +2674,7 @@ class _ReportEvidence(_ClosedModel):
         "sidecar",
         "path",
         "prior_admission",
+        "kindle_header",
     ]
     excerpt: str = Field(max_length=1024)
     kind: Literal[
@@ -3147,6 +3153,7 @@ class _ActivityConsentState(_ClosedModel):
     capabilities: list[_ActivityCapability]
     configured_libraries: list[_ActivityLibrary]
     lapsed_consents: list[_ActivityLapsedConsent]
+    paused: bool
     waiting: _ActivityWaitingReasons
 
 
@@ -3430,6 +3437,16 @@ class _PreparationThrottling(_ClosedModel):
     answered: list[_PreparationThrottleSource] = Field(max_length=256)
 
 
+class _ReviewerPause(_ClosedModel):
+    """A reviewer service paused after it refused for credit (#2279):
+    `next_check_at` is when its next question goes through, null when no
+    failed cover comparison a projection will reach waits on it."""
+
+    service: Literal["anthropic", "openai", "openrouter"]
+    reason: Literal["quota_exhausted", "spend_limit_reached"]
+    next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
+
+
 class _PreparationResponse(_ClosedModel):
     libraries: list[_PreparationProgress]
     connections: list[_PreparationConnection] = Field(default_factory=list)
@@ -3442,6 +3459,7 @@ class _PreparationResponse(_ClosedModel):
     first_boot_works: int | None = Field(default=None, ge=0)
     presentation: _PreparationPresentation | None = None
     provider_throttling: _PreparationThrottling | None = None
+    reviewer_pauses: list[_ReviewerPause] = Field(default_factory=list, max_length=3)
     schema_version: ReviewPreparationSchemaVersion = REVIEW_PREPARATION_SCHEMA
 
 
@@ -3921,6 +3939,7 @@ class _OperationalIncident(_ClosedModel):
             "unreadable_media",
             "parser_refused",
             "multi_file_budget_exceeded",
+            "multi_file_time_exceeded",
             "missing_required_input",
             "malformed_retained_data",
             "internal_failure",
@@ -5082,6 +5101,7 @@ def _register_session_routes(
                 "invalid_credentials": 401,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
         # Lax, so a link opened from another site arrives signed in (#2109).
@@ -5197,6 +5217,7 @@ def _register_session_routes(
                 "invalid_password": 422,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
                 "unauthorized": 401,
             }.get(error.code, 500)
             raise HTTPException(status, detail={"code": error.code}) from None

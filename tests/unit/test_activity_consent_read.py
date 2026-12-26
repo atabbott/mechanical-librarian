@@ -50,6 +50,7 @@ CONSENT_KEYS = (
     "capabilities",
     "configured_libraries",
     "lapsed_consents",
+    "paused",
     "waiting",
 )
 BASIS_KEYS = ("capabilities", "configured_libraries")

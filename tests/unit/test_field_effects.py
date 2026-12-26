@@ -128,6 +128,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.readable_activity import (
+    failure_reason,
     policy_option_label,
     policy_setting_label,
 )
@@ -10679,3 +10680,20 @@ def test_a_title_whose_subtitle_answer_was_withdrawn_still_plans_its_pair(
         "SELECT plan_id FROM field_effects WHERE destination='title'"
     ).fetchone()
     assert pair.service.apply(plan_id).state == "verified"
+
+
+def test_a_write_whose_permission_was_withdrawn_is_not_said_never_given(
+    effects: _EffectEnvironment,
+) -> None:
+    """A write is planned only under a write permission. `consent` is recorded
+    when that permission is no longer current at the claim, because the owner
+    removed it or it lapsed, so Activity says it ended (#2606)."""
+    operation = _plan(effects, suffix="c")
+    _current_case(effects, operation)
+    assert operation.plan.consent is not None  # given when planned
+    effects.consent.revoked.add(operation.plan.consent.consent_id)
+    stopped = effects.service.apply(operation.plan.plan_id)
+    assert (stopped.state, stopped.failure) == ("stale", "consent")
+    reason = failure_reason(stopped.failure, stopped.state)
+    assert reason != "Write permission was not given"
+    assert reason == "Write permission ended before this change was written"
