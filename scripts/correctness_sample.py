@@ -80,6 +80,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.identifiers import canonical_json
 from mechanical_librarian.domain.metadata_report import (
+    PREPARED_EBOOK_FORMATS,
     MetadataReport,
     TargetDestination,
     TargetFieldState,
@@ -348,7 +349,7 @@ def _work_fields(
     )
     fields: dict[str, Field] = {}
     for destination in FIELDS:
-        if destination == "narrators" and report.file.format == "epub":
+        if destination == "narrators" and report.file.format in PREPARED_EBOOK_FORMATS:
             continue
         if destination in owner:
             fields[destination] = Field("owner")

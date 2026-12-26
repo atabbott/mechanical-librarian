@@ -1668,6 +1668,7 @@ def test_supported_fixture_activity_projects_real_owner_history(tmp_path: Path) 
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
         consent = fixture.application.activity_consent()

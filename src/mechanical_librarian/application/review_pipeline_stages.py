@@ -72,12 +72,14 @@ from mechanical_librarian.application.review_pipeline import (
     _log_storage_failure,
     audio_inspection_failure_code,
     inspection_failure_code,
+    kindle_inspection_failure_code,
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.epub_inspection import EpubInspectionOutcome
+from mechanical_librarian.domain.kindle_inspection import KindleInspectionOutcome
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     MetadataReport,
@@ -146,7 +148,7 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
         self,
         action: PipelineAction,
         replay_reference: str | None,
-        ready_revision: int | None,
+        ready_reviewer: tuple[int, str] | None,
         now: int,
     ) -> bool: ...
 
@@ -189,7 +191,7 @@ class ReviewPipelineStages:
         prepare_description: DescriptionPreparation | None = None,
         observation_repository_factory: Callable[[], ReviewPipelineRepository]
         | None = None,
-        cover_observation_ready: Callable[[], int | None] | None = None,
+        cover_observation_ready: Callable[[], tuple[int, str] | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
         self._retry_after_remaining = retry_after_remaining
@@ -280,9 +282,10 @@ class ReviewPipelineStages:
 
     def cover_comparison(
         self, repository: ReviewPipelineRepository
-    ) -> tuple[str, int | None] | None:
+    ) -> tuple[str, tuple[int, str] | None] | None:
         """The live cover replay reference and the ready reviewer's access
-        revision, which discovery holds each current cover against (#2289).
+        revision and service, which discovery holds each current cover
+        against (#2289).
 
         Reading them composes the cover service over ``repository`` and reads
         reviewer access, either of which may fail: a reviewer save between
@@ -387,6 +390,10 @@ class ReviewPipelineStages:
             if type(error.outcome) is EpubInspectionOutcome:
                 raise ReviewPipelineError(
                     inspection_failure_code(error.outcome)
+                ) from error
+            if type(error.outcome) is KindleInspectionOutcome:
+                raise ReviewPipelineError(
+                    kindle_inspection_failure_code(error.outcome)
                 ) from error
             if type(error.outcome) is AudioInspectionOutcome:
                 # A composed item that stopped on one track says which one:

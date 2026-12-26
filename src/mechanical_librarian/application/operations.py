@@ -49,8 +49,9 @@ SCOPES = ("runtime", "connection", "library", "category", "work", "field")
 # connections, write suspensions and provider recovery reach status. v4
 # (#2245): a stopped write is tried again (`write_retry`) and then waits on the
 # owner (`write_stopped`); `service_incompatibility` has no producer left. v5
-# (#2711): writes that have failed for 30 minutes are `write_failing`.
-OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v5"
+# (#2711): writes that have failed for 30 minutes are `write_failing`. v6
+# (#2597): an incident's code admits `multi_file_time_exceeded`.
+OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v6"
 # #2208, ADR-0114: the (kind, cause) pairs of work that nothing tries again
 # until the owner acts. The kind alone cannot say it: owner_action_required
 # also carries currentness conflicts, which are ordinary review. The owner's
@@ -76,6 +77,14 @@ NEEDS_OWNER: Final = frozenset(
         # A write tried every round, or a description whose formatting can't
         # be written, waits for Try again or a new choice (#2245).
         ("owner_action_required", "write_stopped"),
+        # A library check that fails the same way until the owner acts: the
+        # library would take the catalogue past its 10,000-book limit, so none
+        # of its new books is prepared, it is gone from Audiobookshelf, or an
+        # answer is over the response limit in Settings (#2688). A check that
+        # fails for another reason can succeed the next time it runs.
+        ("owner_action_required", "library_too_large"),
+        ("owner_action_required", "library_unavailable"),
+        ("owner_action_required", "response_too_large"),
         # The write worker's passes have failed for 30 minutes with an error
         # it does not expect, and none completed (#2711).
         ("owner_action_required", "write_failing"),
@@ -107,6 +116,7 @@ _TERMINAL_PREPARATION_CODES = frozenset(
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",

@@ -63,6 +63,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
 from mechanical_librarian.application.reviewer_contracts import (
+    CREDIT_REFUSALS,
     OpenRouterPublicFailure,
     ReviewerDispatch,
 )
@@ -2302,6 +2303,8 @@ class CoverConsiderationService:
         # identity reaches the owner, and any other or legacy value reads as none.
         failure = value["reviewer_failure"]
         failure_code = failure.get("code") if type(failure) is dict else None
+        if type(failure_code) is not str:
+            failure_code = None
         saved_policy_document = cast("str", value["policy_document"])
         return {
             "candidates": candidates,
@@ -2324,11 +2327,21 @@ class CoverConsiderationService:
             "reviewer_access_revision": value["reviewer_access_revision"],
             "reviewer_status": value["reviewer_status"],
             "reviewer_engine": value["reviewer_engine"],
+            # A question refused unsent while its service was paused is
+            # unavailable, and says why (#2279).
             "reviewer_failure_code": (
                 failure_code
                 if value["reviewer_engine"] in {"anthropic", "openai", "openrouter"}
-                and value["reviewer_status"] == "failed"
-                and failure_code in get_args(OpenRouterPublicFailure)
+                and (
+                    (
+                        value["reviewer_status"] == "failed"
+                        and failure_code in get_args(OpenRouterPublicFailure)
+                    )
+                    or (
+                        value["reviewer_status"] == "unavailable"
+                        and failure_code in CREDIT_REFUSALS
+                    )
+                )
                 else None
             ),
             "reviewer_model": value["reviewer_model"],

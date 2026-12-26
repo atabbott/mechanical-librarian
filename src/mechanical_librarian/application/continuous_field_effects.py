@@ -2018,6 +2018,9 @@ class ContinuousGuardedApplication:
             "capabilities": permission["capabilities"],
             "configured_libraries": permission["configured_libraries"],
             "lapsed_consents": permission["lapsed_consents"],
+            # Library's notice says prepared changes wait for Resume writes
+            # while paused, as Activity's card does (#2260).
+            "paused": self._repository.field_effect_paused(),
             "waiting": waiting,
         }
 

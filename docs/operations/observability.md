@@ -37,7 +37,7 @@ once. The word says nothing else
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v5`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v6`:
 readiness, aggregate counts, bounded stage timing and typed incidents. The
 counts cover every incident, including any past the 64 listed, and
 `summary.needs_owner` follows the same rule as `/health/owner`. An
@@ -52,10 +52,21 @@ is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
-retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
+retried, it is `write_stopped`, which needs you (#2245). A write closed for any other
+cause, such as one that could not be confirmed after a restart, is history and
+is not listed (#2608). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
+
+A library whose scan failed is listed with scope `library` and the failure's
+code as its cause: `library_too_large`, `library_unavailable` and
+`response_too_large` need you, because the scan fails the same way until you
+act, while `response_unreadable`, `catalogue_unavailable`, `persistence` and
+`unknown` are automatic recovery, since the next scan can succeed (#2688).
+Either clears when a scan of that library succeeds, and neither is listed
+while a new scan of it runs. Each failed library is scanned again by itself,
+less and less often, down to once a day, and Scan now scans it at once.
 
 ## Activity
 

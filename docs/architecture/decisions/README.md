@@ -49,7 +49,7 @@ status line that says who accepted it and when.
 | [0036](0036-qualified-decision-only-automatic-policy.md) | accepted | Qualify decision-only automatic policy defaults |
 | [0037](0037-origin-neutral-guarded-field-effects.md) | accepted; amended by 0085 | Use one guarded field-effect boundary for every origin |
 | [0038](0038-bounded-single-container-operations.md) | accepted; partly superseded by 0072 | Bound operational evidence inside the container |
-| [0039](0039-continuous-guarded-application.md) | accepted; amended by 0085 and 0108; #2184 amendment accepted 2026-12-14; amendment accepted 2026-12-24 | Apply guarded changes continuously without target CAS |
+| [0039](0039-continuous-guarded-application.md) | accepted; amended by 0085 and 0108; #2184 amendment accepted 2026-12-14; amendment accepted 2026-12-24; #2772 amendment accepted 2026-12-25 | Apply guarded changes continuously without target CAS |
 | [0040](0040-source-only-contributor-workbench.md) | accepted; partly superseded by 0050 | Separate the runtime launcher from the contributor workbench |
 | [0041](0041-contract-contained-reviewer-kernel.md) | accepted; partly superseded by 0045, 0050, 0062 and 0109 | Contract the contained-reviewer kernel |
 | [0042](0042-compose-authenticated-browser-operations.md) | accepted | Compose authenticated browser operations before transport |
@@ -76,7 +76,7 @@ status line that says who accepted it and when.
 | [0063](0063-isolated-audiobook-inspector.md) | accepted; multi-file exclusion superseded by 0066; amendment accepted 2026-12-24 | Read audiobook evidence through two isolated children |
 | [0064](0064-audiobook-provider-evidence-vocabularies.md) | accepted; amended by 0088; amendment accepted 2026-12-24 | Admit audiobook evidence vocabularies and corroboration rules |
 | [0065](0065-language-equivalence-classes.md) | accepted; amended for display names, automatic respelling, tag case and own names | Group language codes by base and script |
-| [0066](0066-multi-file-audiobook-composition.md) | accepted | Compose multi-file audiobooks into one evidence set |
+| [0066](0066-multi-file-audiobook-composition.md) | accepted; amendment accepted 2026-12-25 | Compose multi-file audiobooks into one evidence set |
 | [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24 | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted; amended by 0089; amendment accepted 2026-12-24 | Form audiobook review cases and caseless terminals |

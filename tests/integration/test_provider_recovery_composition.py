@@ -129,8 +129,11 @@ class _ReviewerAccess:
     def revision_is_current(self, _revision: int) -> bool:
         return True
 
-    def cover_observation_ready(self) -> int | None:
+    def cover_observation_ready(self) -> tuple[int, str] | None:
         return None
+
+    def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
+        return ()
 
 
 def _reviewer_access(

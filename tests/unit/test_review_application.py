@@ -1267,14 +1267,15 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         0,
         False,
+        waiting=2,
     )
     view = application.preparation()
     assert view.first_boot_complete is True
     assert view.first_boot_works == 7
     assert view.actionable is True
 
-    # #2013: books with no file in Audiobookshelf leave the scan `completed`
-    # so it keeps polling, and they still mark that the owner is needed.
+    # #2013: failed books leave the scan `completed` so it keeps polling.
+    # Those that wait for Scan now or Retry mark that the owner is needed.
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books", first_boot=True),
         "primary",
@@ -1287,8 +1288,27 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         0,
         False,
+        waiting=2,
     )
     assert application.preparation().actionable is True
+
+    # Failed books that are tried again by themselves do not: status and the
+    # owner word say nothing waits on the owner (ADR-0114).
+    for state in ("completed", "completed_with_failures"):
+        preparation.progress = PipelineProgress(
+            pipeline_scan_id("primary", "Books", first_boot=True),
+            "primary",
+            "Books",
+            state,
+            7,
+            7,
+            5,
+            2,
+            0,
+            0,
+            False,
+        )
+        assert application.preparation().actionable is False, state
 
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books"),
@@ -1365,6 +1385,67 @@ def test_preparation_view_says_when_a_connection_is_checked_again(
     # The owner's pause stops automatic checks, so no time is due.
     preparation.paused = True
     assert next_checks() == [None] * 4
+
+
+def test_preparation_view_names_each_paused_reviewer_service(
+    repository: FakeReviewRepository,
+) -> None:
+    """S9: the shell-wide preparation answer carries each paused service,
+    its reason and its next check, and nothing else of the service (#2279)."""
+    from pydantic import ValidationError
+
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+        ReviewerAccessRepositoryError,
+    )
+
+    pauses: tuple[dict[str, object], ...] = (
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
+        {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
+    )
+
+    class Access:
+        def attach_serialization(self, _serialized: object) -> None:
+            return None
+
+        def attach_changes(self, _changed: object) -> None:
+            return None
+
+        unreadable = False
+
+        def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
+            if self.unreadable:
+                raise ReviewerAccessRepositoryError("reviewer access is unavailable")
+            return pauses
+
+    access = Access()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        reviewer_access=cast("ReviewerAccessOperations", access),
+    )
+    data = application.preparation().to_data()
+    assert data["reviewer_pauses"] == list(pauses)
+    response = _PreparationResponse.model_validate(data)
+    assert response.model_dump()["reviewer_pauses"] == list(pauses)
+    with pytest.raises(ValidationError):
+        _PreparationResponse.model_validate(
+            {**data, "reviewer_pauses": [{**pauses[0], "reason": "rate_limited"}]}
+        )
+    # Reviewer access that cannot be read leaves the pauses out; the
+    # shell-wide answer still stands.
+    access.unreadable = True
+    assert application.preparation().to_data()["reviewer_pauses"] == []
 
 
 def test_preparation_view_says_when_a_library_is_scanned_again(
@@ -1754,8 +1835,11 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def attach_changes(self, _changed: object) -> None:
             return None
 
-        def cover_observation_ready(self) -> int | None:
-            return 7
+        def cover_observation_ready(self) -> tuple[int, str] | None:
+            return 7, "openrouter"
+
+        def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
+            return ()
 
     class Preparation:
         recovery_required = False
@@ -1765,7 +1849,9 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def attach_updates(self, announce: object) -> None:
             return None
 
-        def request_cover_comparison(self, reference: str, ready: int | None) -> int:
+        def request_cover_comparison(
+            self, reference: str, ready: tuple[int, str] | None
+        ) -> int:
             calls.append(("compare", reference, ready))
             if refuses:
                 raise ReviewPipelineError("preparation_restart_required")
@@ -1800,7 +1886,7 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
             application._reviewer_changed()
         assert calls == [
             ("refresh",),
-            ("compare", replay, 7),
+            ("compare", replay, (7, "openrouter")),
             ("scan", "primary", "ebooks"),
         ]
         assert {event.topic for event in subscription.take()} >= {

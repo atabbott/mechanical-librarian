@@ -108,8 +108,9 @@ Failure codes:
 | --- | --- |
 | `output_rejected` | The model answered outside the revised schema: a missing, extra or unknown value, or a wrong cover. |
 | `request_rejected` | The request could not be built from the copy. Copy the data again. |
-| `transport` | The service failed or refused the request for another reason. |
-| `invalid_key`, `quota_exhausted`, `rate_limited` | The service refused the key, the account has no credit, or too many requests were sent. |
+| `transport` | The service answered with a redirect, a server error or a reply that broke the protocol. |
+| `request_refused` | The service refused the request for a reason the app does not recognise. |
+| `invalid_key`, `quota_exhausted`, `spend_limit_reached`, `rate_limited` | The service refused the key, the account has no credit or reached a spending limit set on it, or too many requests were sent. |
 | `model_unavailable`, `model_text_only`, `data_policy_refused`, `image_limit_exceeded` | The model cannot take this request: it is gone, cannot read images, is not allowed by your privacy settings, or was sent too many images. |
 | `malformed_response`, `response_too_large`, `unreachable`, `timed_out` | The service's answer was unusable, too large, or did not arrive in time. |
 

@@ -247,13 +247,43 @@ the input snapshot and markup are never kept. Whole documents, images and raw
 XHTML never reach logs, API lists, reviewer packets, exports or support
 bundles.
 
+## Kindle files
+
+Only the header of an AZW3 or MOBI file is read, never its text, images or
+cover. The child process that reads an EPUB reads it
+([ADR-0011](../architecture/decisions/0011-isolated-epub-inspector.md),
+Amendment 1). Its claims have the `kindle_header` basis, which review shows
+as Kindle file metadata:
+
+- the title, from the long title (EXTH 503), otherwise the full name;
+- authors (100), publisher (101), publication date (106) and language
+  (524), each under the EPUB's grammar;
+- the description (103), kept as `oversized` past 512 characters;
+- the ISBN (104), recorded unlabelled: it opens no ISBN lane and is never
+  accepted on its own;
+- an ASIN (113 or 504) only in an ASIN's shape; no lane reads it.
+
+A value that holds a control character, a line break included, is dropped
+whole.
+
+The report's `local.kindle` section names the record each claim was read
+from. It also records whether the file declares encryption, its format
+generation (`mobi`, `kf8` or `joint`) and whether it declares a cover.
+
+Discovery searches by the item's title and authors, as for an EPUB. When the
+header's title or authors differ, it adds a second work lane with the
+header's own. That lane admits against what it asked, and is left out where
+it would take the plan past its query bound. Until the qualification for
+these works (#1482) has run, Automatic is withdrawn from every field, so each
+change is your choice.
+
 ## Not supported
 
 Mechanical Librarian does not use OCR on image-only pages, extract PDFs,
 analyse whole-book prose, run scripts, render layout or fetch linked
 resources. It does not remove DRM, repair or write back to an EPUB, or delete,
-convert or replace media. AZW3 and MOBI are planned ([scope](scope.md)), and
-each needs its own format, parser and security review.
+convert or replace media. Only the header of an AZW3 or MOBI file is read
+([Kindle files](#kindle-files)).
 
 The test EPUBs are synthetic and safe to distribute
 (`tests/support/epub_packages.py`).

@@ -945,6 +945,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                             "first_boot_works": None,
                             "presentation": None,
                             "provider_throttling": None,
+                            "reviewer_pauses": [],
                             "libraries": [],
                             "connections": [
                                 {

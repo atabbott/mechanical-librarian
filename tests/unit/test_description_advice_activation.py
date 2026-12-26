@@ -2833,6 +2833,8 @@ def test_automatic_history_values_survive_authored_selection_reversal_and_reopen
                 "timed_out",
                 "data_policy_refused",
                 "image_limit_exceeded",
+                "spend_limit_reached",
+                "request_refused",
             )
         ],
         ("access", "not_configured", "unavailable"),
@@ -3821,4 +3823,52 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
         tmp_path,
         pipeline_probe=pipeline_probe,
     )
+    repository.close()
+
+
+def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
+    tmp_path,
+):
+    """S7: the refusal pauses the description's service; its answer ending
+    the pause asks again, once and as a retry, each current case whose
+    description failed on that service, and a release that ends no pause
+    asks nothing (#2279)."""
+    from mechanical_librarian.application.reviewer_contracts import (
+        OpenRouterReviewerError,
+    )
+
+    def refuse(_response):
+        raise OpenRouterReviewerError("quota_exhausted")
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, output_transform=refuse
+    )
+    assert candidate is None
+    assert (
+        store.read(binding.review_case_id)["state"],
+        store.read(binding.review_case_id)["failure"],
+    ) == ("failed", "unavailable")
+    access = repository.reviewer_access_store()
+    [hold] = access.holds()
+    assert (hold.engine, hold.reason, hold.refusals) == (
+        "openrouter",
+        "quota_exhausted",
+        1,
+    )
+
+    def pending() -> list[tuple[str, int]]:
+        return repository._connection.execute(
+            "SELECT review_case_id,retry FROM description_preparation_pending"
+        ).fetchall()
+
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    assert access.release_hold("anthropic", 2, 20) is False
+    assert access.release_hold("openrouter", 1, 20) is False
+    assert pending() == []
+    assert access.release_hold("openrouter", 2, 20) is True
+    assert pending() == [(binding.review_case_id, 1)]
+    assert access.holds() == ()
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    assert access.release_hold("openrouter", 2, 30) is False
+    assert pending() == []
     repository.close()

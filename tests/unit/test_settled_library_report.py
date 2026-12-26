@@ -1261,7 +1261,12 @@ def _asked_again_by_its_pace(database: Path) -> bool:
             "SELECT " + _FAILED_ANSWER_DUE_SQL + " FROM current_cover_considerations "
             "pointer JOIN cover_considerations consideration "
             "ON consideration.consideration_id=pointer.consideration_id",
-            {"ready": 1, "now": 1_000_000_000},
+            {
+                "ready": 1,
+                "cover_engine": "openrouter",
+                "now": 1_000_000_000,
+                "check": None,
+            },
         ).fetchone()
     finally:
         connection.close()
@@ -1419,7 +1424,12 @@ def _cover_chosen_then_read_again(tmp_path: Path, *, fetching: bool) -> Path:
                 later.report_id,
                 later_case,
             ),
-            (json.loads(compared)["policy_reference"], service.replay_reference, None),
+            (
+                json.loads(compared)["policy_reference"],
+                service.replay_reference,
+                None,
+                None,
+            ),
             100,
         )
         assert stage[:2] == (

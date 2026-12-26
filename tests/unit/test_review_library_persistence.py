@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock, patch
 
 import pytest
@@ -56,6 +56,7 @@ from mechanical_librarian.application.review_web import (
     _TERMINAL_PREPARATION_GUIDANCE,
     BrowseReviewLibrary,
     InspectCurrentReviewCase,
+    LibraryLabels,
     RecordHumanDecision,
     _library_item,
     _provider_comparison_notices,
@@ -407,6 +408,106 @@ def test_fifty_mixed_packages_and_failures_share_one_bounded_browse_window() -> 
     assert len(set(rows)) == 50
 
 
+def _failed_row_recovery(directory: Path, library_labels: LibraryLabels | None) -> str:
+    """The next step the Library row of one failed "fiction" work gives."""
+    from mechanical_librarian.application.catalogue import CatalogueEntry
+
+    repository = open_repository(directory / "review.sqlite")
+    repository.request_review_scan("primary", "fiction", "lib-1", "f" * 64, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery,
+        1,
+        "a" * 64,
+        (
+            CatalogueEntry(
+                "primary",
+                "fiction",
+                "lib-1",
+                "item-1",
+                1,
+                "Synthetic title",
+                (),
+                True,
+                False,
+                "singular-supported",
+                "b" * 64,
+                "/synthetic.epub",
+                "epub",
+                "/media",
+            ),
+        ),
+        12,
+    )
+    extraction = repository.claim_review_pipeline_action(13)
+    assert extraction is not None
+    repository.advance_review_pipeline_action(extraction, None, 14)
+    provider = repository.claim_review_pipeline_action(15)
+    assert provider is not None
+    repository.fail_review_pipeline_action(
+        provider, "authentication", False, 16, "hardcover-main"
+    )
+    page = BrowseReviewLibrary(repository).library(
+        lens="preparation_failed",
+        search=None,
+        limit=10,
+        cursor=None,
+        library_labels=library_labels,
+    )
+    repository.close()
+    items = cast("list[dict[str, Any]]", page["items"])
+    assert [item["library"] for item in items] == ["fiction"]
+    return cast("str", items[0]["preparation"]["recovery"])
+
+
+def test_a_removed_librarys_failed_work_is_not_told_to_scan_that_library_again(
+    tmp_path: Path,
+) -> None:
+    """A removed library has no Scan now, and its failed works wait for no
+    scan (#2208), so its row says how to try it again instead (#2603)."""
+    # The owner removed "fiction": the settings now name only "history".
+    recovery = _failed_row_recovery(tmp_path, (("primary", "history", "History"),))
+    assert "scan this library again" not in recovery, recovery
+    assert recovery == (
+        "Its library is not in Settings → Libraries, so it is not tried again. "
+        "Add the library there to retry it."
+    )
+
+
+def test_every_library_removed_still_reads_the_failed_work_as_removed(
+    tmp_path: Path,
+) -> None:
+    """Settings that name no library at all are known and empty, so the row
+    is not told to scan its library again (#2603)."""
+    recovery = _failed_row_recovery(tmp_path, ())
+    assert recovery == (
+        "Its library is not in Settings → Libraries, so it is not tried again. "
+        "Add the library there to retry it."
+    )
+
+
+def test_a_caller_that_names_no_settings_keeps_the_scan_again_step(
+    tmp_path: Path,
+) -> None:
+    recovery = _failed_row_recovery(tmp_path, None)
+    assert recovery == (
+        "Check it in Settings → Metadata sources, then scan this library again."
+    )
+
+
+def test_a_configured_librarys_failed_work_is_still_told_to_scan_it_again(
+    tmp_path: Path,
+) -> None:
+    recovery = _failed_row_recovery(
+        tmp_path,
+        (("primary", "fiction", "Fiction"), ("primary", "history", "History")),
+    )
+    assert recovery == (
+        "Check it in Settings → Metadata sources, then scan this library again."
+    )
+
+
 def test_terminal_failed_work_is_library_only_and_safe() -> None:
     with tempfile.TemporaryDirectory() as directory:
         repository = open_repository(Path(directory) / "review.sqlite")
@@ -695,6 +796,11 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
             "Use fewer or smaller files, or shorten their tags, then scan this library again.",
         ),
         (
+            "multi_file_time_exceeded",
+            "Mechanical Librarian could not read this audiobook’s files within ten minutes.",
+            "Check the storage they are on and how busy the machine running Mechanical Librarian is, then scan this library again.",
+        ),
+        (
             "missing_required_input",
             "Something this work needs for preparation is missing.",
             "Check this work’s files in Audiobookshelf, then scan this library again.",
@@ -782,28 +888,25 @@ def test_a_composed_item_names_the_track_that_refused_it() -> None:
     assert summary["reason"] == preparation["reason"]
 
 
-def test_an_oversized_audiobook_names_no_track() -> None:
-    """The track an oversized audiobook stopped on is not why it stopped.
+@pytest.mark.parametrize(
+    "status", ("multi_file_budget_exceeded", "multi_file_time_exceeded")
+)
+def test_an_audiobook_stopped_as_a_whole_names_no_track(status: str) -> None:
+    """The track such an audiobook stopped on is not why it stopped.
 
-    The whole book is too large, so its recorded track root adds no sentence,
-    and the provider field still names no provider.
+    The whole book is too large or too slow to read, so its recorded track root
+    adds no sentence, and the provider field still names no provider.
     """
-    item = _library_item(
-        None, _terminal_document("multi_file_budget_exceeded", "track_3"), ()
-    )
+    item = _library_item(None, _terminal_document(status, "track_3"), ())
 
     preparation = item["preparation"]
     summary = item["summary"]
     assert isinstance(preparation, dict)
     assert isinstance(summary, dict)
-    assert preparation["reason"] == (
-        "This audiobook has more files, audio or tag text than Mechanical "
-        "Librarian reads as one work."
-    )
-    assert preparation["recovery"] == (
-        "Use fewer or smaller files, or shorten their tags, then scan this "
-        "library again."
-    )
+    assert (
+        preparation["reason"],
+        preparation["recovery"],
+    ) == _TERMINAL_PREPARATION_GUIDANCE[status]
     assert preparation["provider"] == "provider"
     assert summary["reason"] == preparation["reason"]
 

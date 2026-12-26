@@ -324,7 +324,14 @@ const consentState = builder(
   'Activity',
   'activity.consent-state',
   get('/api/v1/activity/consent-state'),
-  projection('backup_ready', 'capabilities', 'configured_libraries', 'lapsed_consents', 'waiting'),
+  projection(
+    'backup_ready',
+    'capabilities',
+    'configured_libraries',
+    'lapsed_consents',
+    'paused',
+    'waiting',
+  ),
 )
 // The readiness check carries the write plan in place of Activity's example (#1336).
 const permissionReadiness = builder(
@@ -1040,7 +1047,7 @@ const CROSS_FIELD: readonly (readonly [string, Case, string, unknown, string, st
     coverBase,
     '/reviewer_failure_code',
     'timed_out',
-    'mapCoverConsideration http.ts:3737: a reviewer failure code needs the failed status; cross-field',
+    'mapCoverConsideration http.ts:3737: a reviewer failure code needs the failed status, or the unavailable status for a credit refusal; cross-field',
     'reject:mutation_outcome_unknown:invariant@invalid_cover_reviewer_failure_code',
   ],
   [

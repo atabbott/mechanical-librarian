@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer)
 
 ## Context
 
@@ -58,6 +58,9 @@ the product sends nothing.
      for no more tries, a description whose formatting can't be written, or a
      cover whose write failed, waits for Try again in Activity or for the
      field to be chosen again (#2245);
+   - a library's scan failed because the libraries together pass 10,000
+     books, Audiobookshelf no longer has the library, or an answer was over
+     the Audiobookshelf response limit (#2688);
    - the write worker's passes have failed for 30 minutes with nothing written on an error the worker does not expect, never an Audiobookshelf outage or retry, in practice a database or disk Mechanical Librarian can't use: the worker still tries every few seconds and the first pass that completes, or that applies or settles a write even if it then fails, clears it, but a fault that has lasted that long is treated as the owner's to fix. A pass that applies or settles a write before it fails starts the 30 minutes over from that failure. The report is held in memory, so a restart clears it and the 30 minutes start again if the fault is still there (#2711);
    - the upgrade waiting page, whatever its reason.
 

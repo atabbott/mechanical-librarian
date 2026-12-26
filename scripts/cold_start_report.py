@@ -95,7 +95,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _CURRENT_REVIEW_FROM_SQL,
-    _EPUB_INAPPLICABLE_ATTENTION_SQL,
+    _EBOOK_INAPPLICABLE_ATTENTION_SQL,
     _NOT_MATCHED_REASON_SQL,
     _REVIEW_ATTENTION_SQL,
     _REVIEW_FIELD_ATTENTION_CLEAR_SQL,
@@ -191,7 +191,7 @@ _ATTENTION_FIELD_ROWS_SQL = (
     "json_extract(canonical_result.value,'$.destination')=result.destination AND "
     + _REVIEW_FIELD_ATTENTION_SQL
     # The product never shows these on an EPUB, so they are not attention.
-    + _EPUB_INAPPLICABLE_ATTENTION_SQL
+    + _EBOOK_INAPPLICABLE_ATTENTION_SQL
 )
 # The same field and work attention read on the persisted cover authority alone,
 # which needs no live policy or replay reference, so it is available for every
