@@ -3253,6 +3253,188 @@ def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
         assert compacted.call_count == 0
 
 
+def _facts_answer(connection: sqlite3.Connection) -> tuple[type, str] | None:
+    """What the field-fact comparison raises, by type and text."""
+    try:
+        schema._validate_review_field_facts(connection)
+    except Exception as error:
+        return type(error), str(error)
+    return None
+
+
+# Each edit of one case, whether the one-read comparison may answer for it, and
+# whether the store is refused. A case's results are its document's; its facts
+# are the stored rows. `{case}` is the first case.
+_CASE_DOCUMENT = "(SELECT document FROM review_cases WHERE review_case_id={case})"
+_NAMED_TWICE = (
+    "UPDATE review_cases SET document=json_set(document,'$.results[1]',"
+    "json_extract(document,'$.results[0]')) WHERE review_case_id={case}"
+)
+_SECOND_FACT = f"json_extract({_CASE_DOCUMENT},'$.results[1].destination')"
+_FACT_DAMAGE: dict[str, tuple[tuple[str, ...], bool, bool]] = {
+    "none": ((), True, False),
+    "missing": (
+        (
+            "DELETE FROM review_case_field_facts WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "extra": (
+        ("INSERT INTO review_case_field_facts VALUES({case},'another',0,0,0,NULL)",),
+        False,
+        True,
+    ),
+    "one missing and one extra": (
+        (
+            "UPDATE review_case_field_facts SET destination='another' "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "choice": (
+        (
+            "UPDATE review_case_field_facts SET unresolved_choice=1-unresolved_choice "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "attention": (
+        (
+            "UPDATE review_case_field_facts SET manual_bibliographic_attention="
+            "1-manual_bibliographic_attention WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "actions": (
+        (
+            "UPDATE review_case_field_facts SET has_owner_decision_actions="
+            "1-has_owner_decision_actions WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "rule": (
+        (
+            "UPDATE review_case_field_facts SET offer_rule='another' "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "a value of another type": (
+        (
+            "UPDATE review_case_field_facts SET "
+            "unresolved_choice=CAST(CAST(unresolved_choice AS TEXT) AS BLOB) "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "a key of another type": (
+        (
+            "UPDATE review_case_field_facts SET destination=CAST(destination AS BLOB) "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    # Column affinity would read the stored '7' as the document's 7.
+    "a number the stored text spells": (
+        (
+            "UPDATE review_case_field_facts SET destination='7' "
+            f"WHERE review_case_id={{case}} AND destination={_SECOND_FACT}",
+            "UPDATE review_cases SET document="
+            "json_set(document,'$.results[1].destination',7) "
+            "WHERE review_case_id={case}",
+        ),
+        False,
+        True,
+    ),
+    # As many rows on both sides, and each expected one found: only that the
+    # case names one destination twice says a stored row is unaccounted for.
+    "a destination named twice": ((_NAMED_TWICE,), False, True),
+    # The same two sides, which the full comparison passes.
+    "a destination named twice, its facts too": (
+        (
+            "DELETE FROM review_case_field_facts WHERE review_case_id={case} "
+            f"AND destination={_SECOND_FACT}",
+            _NAMED_TWICE,
+        ),
+        False,
+        False,
+    ),
+    "a document that is not JSON": (
+        ("UPDATE review_cases SET document='{{' WHERE review_case_id={case}",),
+        False,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("damage", tuple(_FACT_DAMAGE))
+def test_the_one_read_of_field_facts_only_ever_passes_what_the_full_one_would(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damage: str
+) -> None:
+    """What it does not pass is compared in full, both ways, which refuses or
+    not exactly as before (#2852)."""
+    statements, certain, refused = _FACT_DAMAGE[damage]
+    path = Path(shutil.copy(no_change_works[0], tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+    try:
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        for (trigger,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+        case = "(SELECT min(review_case_id) FROM review_cases)"
+        for statement in statements:
+            assert connection.execute(statement.format(case=case)).rowcount == 1
+        matches: list[bool] = []
+        match = schema._review_field_facts_match
+
+        def noted(*arguments: Any) -> bool:
+            matches.append(match(*arguments))
+            return matches[-1]
+
+        with patch.object(schema, "_review_field_facts_match", noted):
+            answer = _facts_answer(connection)
+        assert matches == [certain]
+        with patch.object(schema, "_review_field_facts_match", lambda *_: False):
+            assert answer == _facts_answer(connection)
+        assert (answer is not None) == refused
+        if damage == "a document that is not JSON":
+            assert answer == (sqlite3.OperationalError, "malformed JSON")
+        elif refused:
+            assert answer == (MetadataReportError, _REFUSED)
+    finally:
+        connection.close()
+
+
+def test_matching_field_facts_are_not_compared_in_full(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    connection = sqlite3.connect(no_change_works[0])
+    schema._register_casefold(connection)
+    try:
+        with patch.object(
+            schema, "_require_equal_facts", wraps=schema._require_equal_facts
+        ) as compared:
+            schema._validate_review_field_facts(connection)
+    finally:
+        connection.close()
+    stored = [actual for call in compared.call_args_list for _, actual in call.args[1]]
+    assert stored
+    assert not any("review_case_field_facts" in actual for actual in stored)
+
+
 @pytest.mark.parametrize(
     ("table", "cause", "text"),
     (

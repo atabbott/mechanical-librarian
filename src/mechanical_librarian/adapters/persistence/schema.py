@@ -4977,10 +4977,11 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         + " UNION SELECT proposal_set_id FROM current_review_case_lineages"
         " UNION SELECT rc.proposal_set_id" + staged_case + ") "
     )
+    if not _review_field_facts_match(connection, review_expected):
+        _require_equal_facts(connection, ((review_expected, review_actual),))
     _require_equal_facts(
         connection,
         (
-            (review_expected, review_actual),
             (shadow_expected, shadow_actual),
             _proposal_browse_fact_pair(" IN (SELECT id FROM participating_proposals)"),
         ),
@@ -4992,6 +4993,42 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         participating,
         materialized=True,
     )
+
+
+def _review_field_facts_match(connection: sqlite3.Connection, expected: str) -> bool:
+    """Whether the stored field facts of cases certainly are the `expected` rows.
+
+    It reads the cases once, where the comparison both ways reads them twice, and
+    holds neither side in temporary space (#2852). Each expected row is looked up
+    by the stored primary key and compared as stored. When every one is found, no
+    two name one key, and as many are stored as expected, the two sides are the
+    same rows. False, or an error, says only that it is not certain: the caller
+    then compares them in full, and that refuses or not as it always has.
+    """
+    key, *values = _REVIEW_CASE_FIELD_FACT_COLUMNS.split(",")[1:]
+    # A key column has text affinity, so an expected number or blob is ruled out
+    # first; the values are compared without the stored column's affinity.
+    try:
+        ((expected_rows, found, stored),) = connection.execute(
+            f"WITH expected({_REVIEW_CASE_FIELD_FACT_COLUMNS}) AS ({expected}) "
+            "SELECT count(*),count(fact.review_case_id),"
+            "(SELECT count(*) FROM review_case_field_facts) "
+            "FROM expected LEFT JOIN review_case_field_facts fact "
+            "ON fact.review_case_id=expected.review_case_id "
+            f"AND fact.{key}=expected.{key} AND typeof(expected.{key})='text'"
+            + "".join(f" AND +fact.{name} IS expected.{name}" for name in values)
+        )
+        return (
+            expected_rows == found == stored
+            and connection.execute(
+                "SELECT 1 FROM review_cases rc WHERE (SELECT "
+                "count(*)<>count(DISTINCT json_extract(result.value,'$.destination')) "
+                "FROM json_each(rc.document,'$.results') result) LIMIT 1"
+            ).fetchone()
+            is None
+        )
+    except sqlite3.Error:
+        return False
 
 
 def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
