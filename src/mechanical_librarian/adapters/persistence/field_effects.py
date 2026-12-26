@@ -2683,7 +2683,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         return len(rows)
 
     def _keep_sent_for_readback(
-        self, operation: FieldEffectOperation, state: str, changed_at: int
+        self,
+        operation: FieldEffectOperation,
+        state: str,
+        changed_at: int,
+        *,
+        withdraw_authority: bool = True,
     ) -> bool:
         """Keep a waiting plan whose request may have reached Audiobookshelf
         for read-back instead of closing it unread (#2566).
@@ -2696,7 +2701,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         authority after its keep: its case never authorizes it again, so its
         read alone decides it, a lost connection keeps that read waiting, it
         is never sent again, and no other plan writes the field before that
-        read settles. Whether it was kept.
+        read settles. Where only the permission ended, the decision stands and
+        keeps its authority, so a new permission can write a change that did
+        not land (#2812). Whether it was kept.
         """
         if (
             self._connection.execute(
@@ -2716,7 +2723,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             kept, "targeted_read", "pending", 0, changed_at
         )
         for member in (kept.plan, kept.plan.subtitle_plan()):
-            if member is not None:
+            if member is not None and withdraw_authority:
                 self._revoke_field_effect_authority_in_transaction(
                     member.authority.decision_id, changed_at, required=False
                 )
@@ -2770,15 +2777,25 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             (connection, library, consent_id, consent_id),
         ).fetchall()
         for document, state in rows:
-            operation = FieldEffectOperation.from_json(document).transition(
-                "superseded", at=changed_at, failure="consent_revoked"
-            )
-            self._update_field_effect(operation, state)
-            self._record_field_effect_event(
-                operation, "superseded", operation.updated_at
-            )
-            self._schedule_field_effect_cleanup(operation, changed_at)
+            self._close_plan_without_consent(document, state, changed_at)
         return len(rows)
+
+    def _close_plan_without_consent(
+        self, document: str, state: str, changed_at: int
+    ) -> None:
+        """Close a waiting plan whose consent ended, unless its request may have
+        reached Audiobookshelf: that one is read back first (#2812)."""
+        waiting = FieldEffectOperation.from_json(document)
+        if self._keep_sent_for_readback(
+            waiting, state, changed_at, withdraw_authority=False
+        ):
+            return
+        operation = waiting.transition(
+            "superseded", at=changed_at, failure="consent_revoked"
+        )
+        self._update_field_effect(operation, state)
+        self._record_field_effect_event(operation, "superseded", operation.updated_at)
+        self._schedule_field_effect_cleanup(operation, changed_at)
 
     def _supersede_retired_case_waiting_plans(
         self,
@@ -2891,14 +2908,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 (consent_id, consent_id),
             ).fetchall()
             for document, state in rows:
-                operation = FieldEffectOperation.from_json(document).transition(
-                    "superseded", at=changed_at, failure="consent_revoked"
-                )
-                self._update_field_effect(operation, state)
-                self._record_field_effect_event(
-                    operation, "superseded", operation.updated_at
-                )
-                self._schedule_field_effect_cleanup(operation, changed_at)
+                self._close_plan_without_consent(document, state, changed_at)
             waiting = self._supersede_waiting_consent_plans(
                 raw["consent"]["connection"],
                 raw["consent"]["library"],

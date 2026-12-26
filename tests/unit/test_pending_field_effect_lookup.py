@@ -1171,6 +1171,8 @@ def test_consent_revocation_supersedes_in_its_original_order(
         lambda operation, kind, at: events.append(operation),
     )
     monkeypatch.setattr(effects, "_schedule_field_effect_cleanup", lambda *_: None)
+    # None of these was sent, so none is kept for a read-back (#2812).
+    monkeypatch.setattr(effects, "_keep_sent_for_readback", lambda *_, **__: False)
     revoked: list[int] = []
     statement, waiting = (
         traced

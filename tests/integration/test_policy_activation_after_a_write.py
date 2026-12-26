@@ -603,3 +603,92 @@ def test_a_write_sent_before_the_change_that_did_not_land_is_not_sent_again(
         assert library.root._connection.execute(
             "SELECT state FROM field_effects WHERE plan_id=?", (plan_id,)
         ).fetchone() == ("verified",)
+
+
+def _offline_passes(write: _Unconfirmed) -> None:
+    for _ in range(3):
+        write.library.now[0] += 1
+        write.scheduler.wake()
+        try:
+            write.scheduler._run_until_idle()
+        except GuardedApplicationError:
+            pass
+
+
+@pytest.mark.parametrize("origin", ("owner", "automatic"))
+@pytest.mark.parametrize("found", ("landed", "not_landed", "other"))
+@pytest.mark.parametrize("regrant", ("never", "before_read", "after_read"))
+def test_a_write_sent_before_its_permission_was_removed_is_read_back(
+    library: _Library, tmp_path: Path, regrant: str, found: str, origin: str
+) -> None:
+    """Removing permission stops new writes at once, but a change already sent is
+    read before it is closed, so Activity says whether it landed (#2812). A new
+    permission writes one that did not land, under a new plan."""
+    destination = "title" if origin == "owner" else "authors"
+    decision_id = (
+        _owner_title(library) if origin == "owner" else _automatic_authors(library)
+    )
+    write = _Unconfirmed(library, tmp_path, decision_id, landed=found == "landed")
+    if found == "other":
+        write.target.drift(
+            _planned(library)[decision_id].plan,
+            "Another title" if origin == "owner" else ["Another Author"],
+        )
+
+    write.scheduler.revoke("primary", "ebooks")
+    if regrant == "before_read":
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), (destination,), library.now[0] + 1
+        )
+    _offline_passes(write)
+
+    def first() -> tuple[str, str | None]:
+        row = library.root._connection.execute(
+            "SELECT state,json_extract(document,'$.failure') FROM field_effects "
+            "WHERE plan_id=?",
+            (write.plan_id,),
+        ).fetchone()
+        return row[0], row[1]
+
+    assert first() == ("reconciling", "restart_readback")
+    assert write.sent == [write.plan_id]
+    write.reconnect()
+    if regrant == "after_read":
+        assert write.sent == [write.plan_id]
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), (destination,), library.now[0] + 1
+        )
+        write.reconnect()
+
+    assert (
+        first()
+        == {
+            "landed": ("verified", None),
+            "not_landed": ("stale", "consent"),
+            "other": ("stale", "third_value"),
+        }[found]
+    )
+    # The first plan is sent once. Another is sent only for a change that did
+    # not land, and only under the new permission.
+    again = write.sent[1:]
+    assert len(again) == (found == "not_landed" and regrant != "never")
+    assert write.plan_id not in again
+
+
+def test_a_write_never_sent_closes_with_its_permission(
+    library: _Library, tmp_path: Path
+) -> None:
+    decision_id = _owner_title(library)
+    scheduler, _, target = _applier(library, tmp_path)
+    library.now[0] = 13
+    scheduler.schedule()
+    target.seed(_planned(library)[decision_id].plan)
+    scheduler._capabilities[("primary", "ebooks")].category = "connection_unavailable"
+    scheduler._run_until_idle()
+    assert _planned(library)[decision_id].failure == "connection"
+
+    scheduler.revoke("primary", "ebooks")
+
+    operation = _planned(library)[decision_id]
+    assert (operation.state, operation.failure) == ("superseded", "consent_revoked")
+    assert "applying" not in _plan_events(library, operation.plan.plan_id)

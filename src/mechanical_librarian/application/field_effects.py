@@ -908,11 +908,23 @@ class GuardedFieldApplication:
             for member in (operation.plan, operation.plan.subtitle_plan())
             if member is not None
         )
+        # A write kept because its permission ended is read the same way, but
+        # its decision stands, so a change that did not land ends as one whose
+        # permission ended and is planned again under a new one (#2812).
+        without_consent = (
+            not withdrawn
+            and operation.failure == "restart_readback"
+            and not all(
+                self._consent.current(member.consent)
+                for member in (operation.plan, operation.plan.subtitle_plan())
+                if member is not None
+            )
+        )
         try:
             with self._timing.measure("reconciliation", "recovery"):
                 observed = self._target.read(operation.plan)
         except Exception as error:
-            if withdrawn:
+            if withdrawn or without_consent:
                 return self._withdrawn_read_failed(
                     operation, error, affected_review_case_ids
                 )
@@ -937,11 +949,14 @@ class GuardedFieldApplication:
                 self._cover_rescan(operation.plan.connection, operation.plan.library)
             return result
         if observed.matches(operation.plan, desired=False):
-            if withdrawn:
+            if withdrawn or without_consent:
                 # Not written: an owner answer stays unwritten and carried,
                 # and Automatic decides the field again from the next read.
                 result = self._repository.complete_field_effect_reconciliation(
-                    plan_id, "stale", "not_applied", self._clock()
+                    plan_id,
+                    "stale",
+                    "consent" if without_consent else "not_applied",
+                    self._clock(),
                 )
                 self._recover_cleanup(result)
                 return result
