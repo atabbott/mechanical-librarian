@@ -381,7 +381,8 @@ replaces "Peter Weiß" automatically. Nor does a form of a current name in
 full-width or half-width letters ("Ｐｅｔｅｒ"). A list withheld in either way
 still counts: when another list leaves out a current name that it has, or writes
 that name with other letters ("H. Finch" as "Harold Finch"), neither is chosen
-and you decide. A
+and you decide. You also decide when the chosen list does either while
+another offered list has every current name. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.

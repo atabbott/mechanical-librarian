@@ -182,6 +182,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # owner asked, so only the owner's is left out of the upgrade notice's
     # count (#2833).
     59: ("efc931a6c46dc54b3e5b3fee8cccb058d4b84ec6c0bd7b877b138aafd80e9399", 2833),
+    # A source that names every current person counts against a list that leaves
+    # one out (#2824; shadow decision policy v36).
+    60: ("23dd91a45142909fcbe60febf8f702b64cd9612c3c7bea9baf3013cd0e784a32", 2824),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
