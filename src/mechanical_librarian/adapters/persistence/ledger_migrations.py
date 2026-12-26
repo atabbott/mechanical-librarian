@@ -333,6 +333,25 @@ def _create_owner_library_edits(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+# --- Format 8 -> 9: the library a write permission was given for (#2418) ---
+# The table, frozen as format 9 creates it. It starts empty: a permission an
+# earlier build kept is bound to the library the process starts with.
+V9_FIELD_EFFECT_CONSENT_LIBRARIES_SQL = "CREATE TABLE field_effect_consent_libraries (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), library_id TEXT CHECK(library_id IS NULL OR (typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128)), bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
+
+
+def _create_field_effect_consent_libraries(connection: sqlite3.Connection) -> None:
+    """Create the empty consent library table; no row is written."""
+    connection.execute(V9_FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
+
+
+# --- Format 9 -> 10: scans run every 5 minutes by default (#2373) -----------
+# The owner settings document's schema names the polling interval's default,
+# 300 seconds where it was 900. A stored document names its interval
+# explicitly, so no row and no object changes: a saved 900 stays 900.
+def _settings_default_polls_sooner(_connection: sqlite3.Connection) -> None:
+    """Change nothing; format 10 only names a shorter default interval."""
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -367,6 +386,8 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     6: _V1_CONSENT_ENVELOPE,
     7: _V1_CONSENT_ENVELOPE,
     8: _V1_CONSENT_ENVELOPE,
+    9: _V1_CONSENT_ENVELOPE,
+    10: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -446,6 +467,12 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
             }
         ),
     ),
+    LedgerMigration(
+        8,
+        _create_field_effect_consent_libraries,
+        created=frozenset({("table", "field_effect_consent_libraries")}),
+    ),
+    LedgerMigration(9, _settings_default_polls_sooner),
 )
 
 

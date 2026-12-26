@@ -31,8 +31,9 @@ from tests.support.review_web_doubles import (
 from tests.unit.review_app_fixture import TEST_REACT_BUILD_IDENTITY
 
 _PATH = "/api/v1/restore-point"
-# Every seeded copy's file time, so its day is fixed.
-_TAKEN = 1_700_000_000
+# Every seeded copy's file time, so its day is fixed: far ahead of any real
+# status-change time, which would otherwise decide the day.
+_TAKEN = 4_000_000_000
 _DAY = _TAKEN + RESTORE_POINT_DAYS * 86_400
 
 Web = ReviewWebContext[FakeReviewRepository]

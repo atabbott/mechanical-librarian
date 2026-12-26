@@ -652,9 +652,15 @@ def compose_continuous_guarded_application(
     private_root: Path | None = None,
     provider_recovery: SQLiteProviderRecoveryStore | None = None,
     credentials: dict[str, str] | None = None,
+    *,
+    startup: bool = False,
 ) -> ContinuousGuardedApplication:
     """Activate one configured Audiobookshelf instance across its libraries."""
     _bind_description_authority(repository, configuration.review)
+    # Only the Settings the process starts with, never a Settings cutover's
+    # candidate, bind a write permission an earlier build kept (#2418).
+    adopted_at = int(time.time()) if startup else None
+    repository.bind_consent_library_ids(configuration.libraries, adopted_at)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )
@@ -749,6 +755,7 @@ def compose_field_effect_activity_projection(
 ) -> ContinuousGuardedApplication:
     """Compose the shared Activity projection without write-capable adapters."""
     _bind_description_authority(repository, configuration.review)
+    repository.bind_consent_library_ids(configuration.libraries)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )
@@ -2418,6 +2425,7 @@ def compose_store_runtime_generation(
                     if activation is None or authority_snapshot is None
                     else activation.defer_cutover
                 ),
+                startup=authority_snapshot is None,
             ),
             review,
         )
@@ -2445,6 +2453,7 @@ def _compose_review_generation(
     activation: _StoreRuntimeActivation | None,
     activity_documents: ActivityDocuments | None,
     defer_cutover: Callable[[Callable[[], None]], None] | None,
+    startup: bool,
 ) -> RuntimeGeneration:
     """One generation's pipeline, writes, readers and review application over
     an open repository, for the store and for the configuration file alike."""
@@ -2499,6 +2508,7 @@ def _compose_review_generation(
             private_root,
             provider_recovery,
             credentials=credentials,
+            startup=startup,
         )
         if configuration.libraries
         else None
@@ -3083,6 +3093,7 @@ def run_review_server(
                 activation=None,
                 activity_documents=documents,
                 defer_cutover=None,
+                startup=True,
             )
         except Exception:
             releases.close()

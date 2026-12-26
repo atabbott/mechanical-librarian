@@ -15088,7 +15088,9 @@ class _LibraryFailingReader:
     def __init__(self, error: Exception) -> None:
         self.error = error
 
-    def read_library(self, *_arguments: object) -> tuple[CatalogueEntry, ...]:
+    def read_library(
+        self, *_arguments: object, **_keywords: object
+    ) -> tuple[CatalogueEntry, ...]:
         raise self.error
 
 
