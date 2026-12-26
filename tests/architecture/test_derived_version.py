@@ -185,6 +185,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # Each manifest track states its declared disc, and its sequence is the
     # declared track number, not the play position (#1343; metadata-report-v95).
     60: ("1249b24ff67559e135dc2803066c60259d9d7f46e1d1dee3beecae02ad9f1407", 1343),
+    # A source that names every current person counts against a list that leaves
+    # one out (#2824; shadow decision policy v36).
+    61: ("22f592817bc9ed410069d1d22e6c668cb646cf355918dd0a2c131ef78be70d11", 2824),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
