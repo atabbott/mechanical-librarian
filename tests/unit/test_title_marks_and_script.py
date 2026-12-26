@@ -54,6 +54,10 @@ def _title_outcomes(
     (
         pytest.param("Die Räuber", "Die Rauber", id="german_marks"),
         pytest.param("Die Räuber", "Die Rauber: Ein Schauspiel", id="added_words"),
+        pytest.param("Voyage à Paris", "Voyage a Paris", id="one_letter"),
+        pytest.param(
+            "Voyage à Paris", "Voyage a Paris: Roman", id="one_letter_added_words"
+        ),
         pytest.param("Kırmızı", "Kirmizi", id="turkish_dotless_i"),
         pytest.param("ガラスの塔", "カラスの塔", id="japanese_voicing"),
         pytest.param("Чайка", "Chaika", id="russian_script"),
@@ -153,7 +157,16 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
         ("Die Räuber", "Räuber und Rauber", False),
         # A one-letter word alone is another language's word, not a lost mark.
         ("Voyage à Paris", "A Journey to Paris", False),
+        ("À", "A Journey to Paris", False),
         ("À la recherche", "A la recherche", True),
+        # Between the same words it is that word, whatever is added (#2809).
+        ("Voyage à Paris", "Voyage a Paris: Roman", True),
+        ("Voyage à Paris (epub)", "Le Voyage a Paris", True),
+        ("À la recherche", "A la recherche du temps perdu", True),
+        ("Aller à", "Aller a: Roman", True),
+        ("Voyage à Paris", "Voyage à Paris: Roman", False),
+        ("Voyage a Paris", "Voyage à Paris: Roman", False),
+        ("Voyage à Paris", "Voyage à Paris, ou Voyage a Paris", False),
         # A spelling mark inside the word neither splits it nor hides the loss.
         ("Die R\u00e4u\u00adber", "Die Rauber: Ein Schauspiel", True),
         ("Die R\u00e4u\u200dber", "Die Rauber", True),
