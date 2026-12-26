@@ -4,7 +4,14 @@ import type { CSSProperties, ReactNode } from 'react'
 import type { DuplicateGroup, DuplicateMember } from '../api/http'
 import { formatRunningTime } from '../dates'
 import { ListPager } from '../components/ListControls'
-import { byAuthors, count, DUPLICATES_PAGE_SIZE, formatLabel, tierLabel } from '../duplicates'
+import {
+  byAuthors,
+  count,
+  DUPLICATES_PAGE_SIZE,
+  foldersToMove,
+  formatLabel,
+  tierLabel,
+} from '../duplicates'
 
 // Library → Duplicates, the list beside one group's copies compared row by row
 // (#1342, the owner's layout C), in the Works frame with search and paging
@@ -45,7 +52,16 @@ const copy = {
     `${count(works, 'work', 'works')} selected${elsewhere ? `, ${String(elsewhere)} of them on other pages` : ''}.`,
   noMatch: 'No works match this search.',
   clearSearch: 'Clear search',
-  copyPaths: (n: number) => `Copy ${count(n, 'path', 'paths')}`,
+  copyPaths: (n: number) => (n ? `Copy ${count(n, 'path', 'paths')}` : 'Copy paths'),
+  // N13, pending the owner's approval (#2807).
+  leftOut: (n: number) =>
+    n === 1
+      ? '1 folder is not in the list, because moving it would also move a copy to keep. Look at the files in that folder yourself.'
+      : `${String(n)} folders are not in the list, because moving them would also move a copy to keep. Look at the files in those folders yourself.`,
+  noneToCopy: (n: number) =>
+    n === 1
+      ? 'No paths to copy, because moving the folder would also move a copy to keep. Look at the files in that folder yourself.'
+      : `No paths to copy, because moving any of the ${String(n)} folders would also move a copy to keep. Look at the files in those folders yourself.`,
   copied: (n: number) =>
     n === 1
       ? // N12, pending the owner's approval.
@@ -308,9 +324,12 @@ export function DuplicatesCompare(props: {
   const pageEligible = onPage.filter((g) => keepOf(g) !== null)
   const chosen = groups.filter(isPicked)
   const elsewhere = chosen.filter((g) => !onPage.includes(g)).length
-  const paths = chosen.flatMap((g) =>
-    g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path),
+  // Every copy to keep in the result is protected, selected or not.
+  const { paths, left } = foldersToMove(
+    chosen.flatMap((g) => g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path)),
+    groups.flatMap((g) => g.members.filter((m) => m.key === keepOf(g)).map((m) => m.path)),
   )
+  const cannotCopy = busy || !paths.length
   const text = paths.join('\n')
   const allPicked = eligible.length > 0 && chosen.length === eligible.length
   const pagePicked = pageEligible.length > 0 && pageEligible.every(isPicked)
@@ -392,9 +411,10 @@ export function DuplicatesCompare(props: {
               <button
                 type="button"
                 className="button-primary"
-                aria-disabled={busy || undefined}
+                aria-disabled={cannotCopy || undefined}
+                aria-describedby={left ? `${id}-left` : undefined}
                 onClick={
-                  busy
+                  cannotCopy
                     ? undefined
                     : () => void writeClipboard(text).then((ok) => setCopied({ text, ok }))
                 }
@@ -420,6 +440,9 @@ export function DuplicatesCompare(props: {
                 </button>
               )}
             </div>
+            <p className="dup-batch-left" id={`${id}-left`} aria-live="polite">
+              {left ? (paths.length ? copy.leftOut(left) : copy.noneToCopy(left)) : null}
+            </p>
           </div>
         ) : null}
         <p className="dup-batch-note" role="status" id={`${id}-copied`}>
