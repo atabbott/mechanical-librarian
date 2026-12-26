@@ -175,9 +175,30 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v60"
+POLICY_VERSION = "fixed-conservative-v61"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
+# The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
+# either case.
+_STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
+
+
+def malformed_identifier(target: TargetField) -> bool:
+    """Whether a current ISBN or ASIN is stored text that is not a valid one.
+
+    It is read as it is stored (#2429): the empty path's evidence offers a
+    valid one in its place, and nothing preserves it as if it were one.
+    """
+    if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
+        return False
+    if target.destination is TargetDestination.ISBN:
+        return isbn_family(target.value) is None
+    return (
+        target.destination is TargetDestination.ASIN
+        and _STORED_ASIN.fullmatch(target.value) is None
+    )
+
+
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
 MAX_BIBLIOGRAPHIC_COMBINATIONS = 256
 MAX_PROPOSAL_BYTES = 2_097_152
@@ -2126,6 +2147,7 @@ def _isbn_result(
             TargetFieldState.NULL,
             TargetFieldState.EMPTY,
         }
+        or malformed_identifier(target)
     ) and result.alternatives:
         result = _verified_manifestation_isbn_election(report, result)
     return result
@@ -6517,7 +6539,9 @@ def _evaluate(
         TargetDestination.TAGS,
         TargetDestination.DESCRIPTION,
     }
-    if target.state is TargetFieldState.VALUE:
+    # An identifier that is not a valid one is decided as an empty field is,
+    # its alternatives still replacing it (#2429).
+    if target.state is TargetFieldState.VALUE and not malformed_identifier(target):
         if subjective:
             return ProposalResult(
                 destination,
@@ -7872,16 +7896,13 @@ def file_stated_isbn_witness(
 def _placeholder_isbn_family(family: str) -> bool:
     """Whether an ISBN-13 family is a placeholder rather than a book's ISBN.
 
-    Every repeated-digit ISBN-10 passes its checksum, and so do the counting
-    sequence and an EAN outside the 978 and 979 book prefixes, so templates
-    and test files carry them in both the package and the copyright page.
+    Every repeated-digit ISBN-10 passes its checksum, and so does the counting
+    sequence, so templates and test files carry them in both the package and
+    the copyright page. Thirteen digits outside 978 and 979 are no ISBN at all
+    (#2452), so no family reaches here with another prefix.
     """
     body = family[3:12]
-    return (
-        family[:3] not in {"978", "979"}
-        or len(set(body)) == 1
-        or body in {"123456789", "012345678", "987654321"}
-    )
+    return len(set(body)) == 1 or body in {"123456789", "012345678", "987654321"}
 
 
 def _eligible_description(destination: TargetDestination, value: str) -> bool:
@@ -8788,6 +8809,7 @@ def _projection(value: object, maximum: int) -> str:
 
 __all__ = [
     "BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA",
+    "malformed_identifier",
     "admitted_source_records",
     "LEVEL_READ_DESTINATIONS",
     "LevelEvidence",

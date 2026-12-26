@@ -1117,6 +1117,7 @@ def file_stated_isbn_report(
     witness: bool | None = None,
     second_family: bool = False,
     populated: bool = False,
+    current: str | None = None,
     authors: tuple[str, ...] | None = ("Mick Herron",),
     record_creators: bool = True,
 ) -> MetadataReport:
@@ -1131,7 +1132,8 @@ def file_stated_isbn_report(
     moves the copyright page to the back of the book; ``print_label`` adds the
     same ISBN labelled ``paperback`` or ``ambiguous``; ``second_family`` adds
     another ISBN the package names as the ebook's; ``populated`` gives the
-    book an ISBN already; ``authors=None`` leaves the author list empty;
+    book an ISBN already; ``current`` gives it that stored text instead, such
+    as one that is not a valid ISBN (#2429); ``authors=None`` leaves the author list empty;
     ``record_creators=False`` drops the same-book record's creators, so it
     cannot be compared with the work.
     """
@@ -1209,9 +1211,11 @@ def file_stated_isbn_report(
             ),
             isbn=(
                 TargetField(
-                    TargetDestination.ISBN, TargetFieldState.VALUE, _OTHER_FAMILY_ISBN
+                    TargetDestination.ISBN,
+                    TargetFieldState.VALUE,
+                    _OTHER_FAMILY_ISBN if current is None else current,
                 )
-                if populated
+                if populated or current is not None
                 else TargetField(TargetDestination.ISBN, TargetFieldState.MISSING)
             ),
         ),

@@ -11342,7 +11342,8 @@
                   "missing",
                   "merged",
                   "source_disabled",
-                  "medium_changed"
+                  "medium_changed",
+                  "not_an_isbn"
                 ],
                 "type": "string"
               },
@@ -15428,6 +15429,11 @@
               }
             ],
             "title": "Current Cover Selection Id"
+          },
+          "current_not_valid": {
+            "default": false,
+            "title": "Current Not Valid",
+            "type": "boolean"
           },
           "decision_actions": {
             "anyOf": [

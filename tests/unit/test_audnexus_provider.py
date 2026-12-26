@@ -211,6 +211,29 @@ def test_typed_audio_fields_and_source_associations_survive_the_adapter() -> Non
     assert [claim.value for claim in _claims(candidate, ClaimKind.TAG)] == ["Adventure"]
 
 
+@pytest.mark.parametrize(
+    "isbn", ["1234567890128", "9780306406158", "978-0306406157"], ids=str
+)
+def test_an_isbn_that_is_not_one_drops_only_that_claim(isbn: str) -> None:
+    """An EAN-13, a bad check digit or a hyphenated ISBN keeps the record (#2452)."""
+    book = {
+        "asin": _ASIN,
+        "title": "Synthetic Journey",
+        "authors": [{"name": "Example Author"}],
+        "isbn": isbn,
+    }
+    _seen, handle = _recorder(book=_json(book))
+    observation = _provider(handle).observe(asin_plan()).observation
+    assert observation.status is ProviderStatus.CANDIDATES
+    (candidate,) = observation.candidates
+    assert [(None, FieldState.MALFORMED)] == [
+        (claim.value, claim.state) for claim in _claims(candidate, ClaimKind.ISBN)
+    ]
+    assert ["Synthetic Journey"] == [
+        claim.value for claim in _claims(candidate, ClaimKind.TITLE)
+    ]
+
+
 @pytest.mark.parametrize("taxonomy_type", [[], {}, "unknown"])
 def test_invalid_taxonomy_type_keeps_the_book_and_valid_siblings(
     taxonomy_type: object,

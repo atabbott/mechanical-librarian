@@ -3488,6 +3488,41 @@ def test_isbn_preview_projects_an_isbn_the_file_states(
     assert field.source_candidate_id is not None
 
 
+@pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    (("source", "file_stated_isbn"), ("page", "file_page_isbn")),
+)
+def test_isbn_preview_replaces_a_current_isbn_that_is_not_valid(
+    case: str, reason: str, option: str
+) -> None:
+    """An invalid ebook ISBN is never kept as if it were one (#2429)."""
+    field = _preview_field(
+        file_stated_isbn_report(case, current="12345"), "isbn_form", option
+    )
+
+    assert ("value", "12345", "projected", FILE_STATED_ISBN, reason) == (
+        field.target_state,
+        field.current_value,
+        field.outcome,
+        field.desired_value,
+        field.reason,
+    )
+
+
+def test_isbn_preview_abstains_over_an_invalid_isbn_without_evidence() -> None:
+    field = _preview_field(
+        file_stated_isbn_report("single", current="12345"),
+        "isbn_form",
+        "preserve_exact",
+    )
+
+    assert ("abstain", "manifestation_verification_required") == (
+        field.outcome,
+        field.reason,
+    )
+
+
 @pytest.mark.parametrize("case", ("source", "page"))
 def test_isbn_preview_keeps_a_current_isbn_beside_a_file_stated_one(
     case: str,

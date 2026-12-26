@@ -108,6 +108,24 @@ describe('a metadata choice card’s accessible description', () => {
     expect(chosen).toHaveAccessibleDescription('Your choice')
   })
 
+  it('shows and says a note beside a current value that is not valid (#2429)', () => {
+    render(
+      <MetadataChoice
+        {...card({
+          context: context({ alternativeId: null, selection: 'current' }),
+          current: true,
+          note: 'Not a valid ISBN',
+          radio: first.radio,
+          value: '12345',
+        })}
+      />,
+    )
+    const radio = screen.getByRole('radio', { name: 'Choose current value: 12345' })
+    expectIdsResolve(radio)
+    expect(radio).toHaveAccessibleDescription('Not a valid ISBN')
+    expect(radio).toHaveTextContent(/Not a valid ISBN/u)
+  })
+
   it('says Chosen automatically and Pinned, and Pinned alone on a card no decision chose', () => {
     render(
       <>

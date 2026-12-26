@@ -1115,6 +1115,11 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A current ISBN or ASIN that is not a
+  valid one now shows as it is stored, and a valid one a source states is
+  offered in its place. Automatic makes no such replacement until a sample is
+  checked, and says why. Thirteen digits that do not start 978 or 979 no longer
+  count as an ISBN, in Find this book too (#2429, #2452).
 - **Derived regeneration required.** A rights notice above an ISBN at the back
   of a book, such as "by any means, electronic, mechanical, photocopying",
   no longer names a format, so it no longer stops the file's ISBN being

@@ -274,11 +274,9 @@ def _isbn(value: str) -> str | None:
         return None
     try:
         # An ISBN-10's check character is X in either case (#2452).
-        family = owner_isbn(value.replace("-", "").upper())
+        return owner_isbn(value.replace("-", "").upper())
     except OwnerLinkError:
         return ""
-    # Thirteen digits with a valid check digit are an ISBN only under 978 or 979.
-    return family if family.startswith(("978", "979")) else ""
 
 
 def display_text(value: str) -> str:

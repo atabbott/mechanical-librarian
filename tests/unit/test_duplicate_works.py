@@ -209,7 +209,7 @@ def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
             id="same_isbn_spaced",
         ),
         pytest.param(
-            ({"asin": "b00abc"}, {"asin": "B00ABC"}),
+            ({"asin": "b00abc1234"}, {"asin": "B00ABC1234"}),
             DuplicateTier.SAME_EDITION,
             id="same_asin",
         ),
@@ -238,6 +238,22 @@ def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
             ({"isbn": "9780306406157"}, {"isbn": "9780441013593"}),
             DuplicateTier.SAME_WORK,
             id="two_isbns",
+        ),
+        # A current value that is not an ISBN or ASIN names no edition (#2429).
+        pytest.param(
+            ({"isbn": "12345"}, {"isbn": "12345"}),
+            DuplicateTier.SAME_WORK,
+            id="same_malformed_isbn",
+        ),
+        pytest.param(
+            ({"isbn": "1234567890128"}, {"isbn": "1234567890128"}),
+            DuplicateTier.SAME_WORK,
+            id="same_ean",
+        ),
+        pytest.param(
+            ({"asin": "B00-BAD"}, {"asin": "B00-BAD"}),
+            DuplicateTier.SAME_WORK,
+            id="same_malformed_asin",
         ),
     ),
 )

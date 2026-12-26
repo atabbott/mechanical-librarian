@@ -66,6 +66,12 @@ above:
   it is left to you.
   [Owner labels](../operations/owner-labels.md#file-stated-isbns) says how to
   check a sample of the fills.
+- Replacing a current ISBN that is
+  [not a valid one](automation-policy.md#identifiers) has its own record,
+  whichever rule chose the replacement. The record does not exist yet, so
+  Automatic writes no replacement. A field set to Automatic shows the current
+  ISBN with the note "Not a valid ISBN", offers the valid one and says why it
+  is left to you.
 
 No record grants an option or operation outside its own family and media. The
 two ebook records, the contributor-display record and the cover election

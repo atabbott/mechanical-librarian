@@ -25,7 +25,7 @@ and could increase downstream evidence authority.
 
 ## Decision
 
-`closed-title-creator-publication-work-identity-v7` is the only current
+`closed-title-creator-publication-work-identity-v8` is the only current
 comparison policy. It records a
 truthful deterministic method on every agreement link:
 
@@ -391,3 +391,15 @@ Audible lists radio plays and dramatised recordings as unabridged (#2787): they,
 and a "(Full Cast)" title, match as before. Any other value, such as
 `original_recording`, states no cut and is not kept. One source's statement
 never counts for another's record.
+
+## #2452 amendment (2026-12-25)
+
+- Status: accepted (accepted by the owner on 2026-12-25, #2452).
+- Now: "`closed-title-creator-publication-work-identity-v7` is the only
+  current comparison policy."
+- Becomes: "`closed-title-creator-publication-work-identity-v8` is the only
+  current comparison policy."
+
+A title's trailing explicit identifier is cleaned only when it is a valid
+ISBN, and thirteen digits are an ISBN only when they start 978 or 979 (#2452).
+No other step of the relation changes.

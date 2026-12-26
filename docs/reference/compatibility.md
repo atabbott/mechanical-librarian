@@ -126,10 +126,10 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v93` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v94` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v60` | The proposal policy |
-| `closed-title-creator-publication-work-identity-v7` | The work-identity comparison |
+| `fixed-conservative-v61` | The proposal policy |
+| `closed-title-creator-publication-work-identity-v8` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
 | `level-proposal-set-v2` | The proposal set a wider Book matching level derives beside the live one, with its lineage ([Book matching levels](../operations/metadata-report.md#book-matching-levels-for-other-fields)) |

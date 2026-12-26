@@ -2747,7 +2747,8 @@ def _remove_bracketed_identifier(match: re.Match[str]) -> str:
 
 
 def _valid_isbn(value: str) -> bool:
-    if re.fullmatch(r"\d{13}", value):
+    # Thirteen digits are an ISBN only under 978 or 979 (#2452).
+    if re.fullmatch(r"97[89]\d{10}", value):
         return (
             sum(
                 (1 if index % 2 == 0 else 3) * int(char)

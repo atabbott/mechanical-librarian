@@ -42,7 +42,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v60",
+        "fixed-conservative-v61",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -290,17 +290,17 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v93",
+        "metadata-report-v94",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
         "COMPARISON_VERSION",
-        "closed-title-creator-publication-work-identity-v7",
+        "closed-title-creator-publication-work-identity-v8",
     ),
     (
         "mechanical_librarian.domain.epub_opening",
         "EPUB_OPENING_EXTRACTOR_VERSION",
-        "epub-opening-v9",
+        "epub-opening-v10",
     ),
     (
         "mechanical_librarian.domain.epub_opening",

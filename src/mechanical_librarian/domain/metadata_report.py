@@ -149,8 +149,10 @@ if TYPE_CHECKING:
 # admitted (`script_spelling`), so a set v91 refused no longer replays (#2790).
 # v93: an Audible listing keeps whether it is abridged (`recording_cut`), which
 # refuses a set v92 admitted for a title labelled the other way (#2797).
-REPORT_SCHEMA = "metadata-report-v93"
-COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
+# v94: thirteen digits are an ISBN only under 978 or 979, and an owner link read
+# by ISBN to one that is not reads `not_an_isbn` (#2452).
+REPORT_SCHEMA = "metadata-report-v94"
+COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v8"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152
@@ -2186,10 +2188,7 @@ class ProviderClaim:
         if (
             self.kind is ClaimKind.ISBN
             and self.value is not None
-            and not (
-                _valid_isbn(self.value, "valid_isbn_10")
-                or _valid_isbn(self.value, "valid_isbn_13")
-            )
+            and not valid_isbn(self.value)
         ):
             raise ReportValueError("provider ISBN claim is invalid")
         if (
@@ -7239,6 +7238,10 @@ class MetadataReport:
             )
             or (outcome == "unavailable" and statuses <= answered)
             or (outcome == "source_disabled" and not statuses <= unasked)
+            # A link read by ISBN to thirteen digits that are no ISBN asks no
+            # source (`authorities` is empty), so it reads only this (#2452).
+            or (outcome == "not_an_isbn")
+            != (lookup.not_an_isbn and outcome != "medium_changed")
             or (outcome == "contradicted" and ProviderStatus.CANDIDATES in statuses)
         ):
             raise ReportValueError("owner link outcome does not replay")
@@ -10869,22 +10872,35 @@ def _sentinel_state(value: str) -> FieldState | None:
     return None
 
 
+def isbn13_check_digit_valid(value: str) -> bool:
+    """Whether thirteen ASCII digits carry a valid EAN-13 check digit.
+
+    Under any prefix: this alone is no ISBN, which also starts 978 or 979
+    (#2452). An owner link stored before that rule is read by it.
+    """
+    if not (len(value) == 13 and value.isascii() and value.isdigit()):
+        return False
+    expected = (
+        10
+        - sum(
+            (1 if index % 2 == 0 else 3) * int(character)
+            for index, character in enumerate(value[:12])
+        )
+        % 10
+    ) % 10
+    return int(value[-1]) == expected
+
+
+def valid_isbn(value: str) -> bool:
+    """Whether `value` is exactly an ISBN-10 or an ISBN-13, as stated."""
+    return _valid_isbn(value, "valid_isbn_10") or _valid_isbn(value, "valid_isbn_13")
+
+
 def _valid_isbn(value: str, checksum: str) -> bool:
-    if (
-        checksum == "valid_isbn_13"
-        and len(value) == 13
-        and value.isascii()
-        and value.isdigit()
-    ):
-        expected = (
-            10
-            - sum(
-                (1 if index % 2 == 0 else 3) * int(character)
-                for index, character in enumerate(value[:12])
-            )
-            % 10
-        ) % 10
-        return int(value[-1]) == expected
+    if checksum == "valid_isbn_13":
+        # Thirteen digits are an ISBN only under the 978 and 979 prefixes;
+        # any other is an EAN-13 product code (#2452).
+        return value.startswith(("978", "979")) and isbn13_check_digit_valid(value)
     if (
         checksum == "valid_isbn_10"
         and len(value) == 10
@@ -11010,12 +11026,14 @@ __all__ = [
     "derive_identifier_evidence",
     "field_evidence_providers",
     "provider_supplies_field_evidence",
+    "isbn13_check_digit_valid",
     "isbn_family",
     "normalize_date_value",
     "normalize_title",
     "publication_date_is_voting",
     "provider_lane_candidate_reference",
     "stable_reference",
+    "valid_isbn",
     "validate_observed_title",
     "WorkLanePayload",
     "surviving_discovery_titles",

@@ -133,6 +133,7 @@ from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
     case_series_names,
+    malformed_identifier,
     subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
@@ -2532,6 +2533,14 @@ class InspectCurrentReviewCase:
         current_cover_consideration = context.current_cover_consideration
         field = {
             "current": target_fields[destination],
+            # The current ISBN or ASIN is stored text that is not a valid one,
+            # so the page says so beside it (#2429).
+            "current_not_valid": destination in {"isbn", "asin"}
+            and malformed_identifier(
+                canonical_target_fields(report.target.fields)[
+                    TargetDestination(destination)
+                ]
+            ),
             "deterministic_disposition": result["outcome"],
             "destination": destination,
             "manual_required": proposal["manual_required"],
@@ -5938,7 +5947,11 @@ def owner_link_view(
             raise ReviewWebError("unavailable") from error
         link = {
             "creators": list(target.display_creators),
-            "identifier": _link_identifier(target),
+            # A whole book's link names the number it was read by only to say
+            # that it is not an ISBN (#2452).
+            "identifier": target.identity
+            if state.reason == "not_an_isbn"
+            else _link_identifier(target),
             "link_row_id": current.row_id,
             "paused": state.paused,
             "provider": target.provider,

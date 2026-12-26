@@ -84,3 +84,15 @@ does not read; a replacement always reads as a suggestion.
 `metadata-policy-preview-v1` keeps its name: one member, the library field a
 comparison is for, is added to each field comparison. Nothing is stored, and
 the response stays authenticated and private, no-store.
+
+## Amendment: invalid ISBN or ASIN (#2429, #2452)
+
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
+
+- Now: "Missing, null, and empty targets share the empty path; unusable target
+  states and ambiguous or insufficient evidence produce a typed abstention."
+- Becomes: "Missing, null, and empty targets share the empty path. A current
+  ISBN or ASIN that is not valid takes the empty path's evidence as a
+  replacement the owner may choose, and Automatic holds it until a
+  qualification record names it (#2429). Other unusable target states and
+  ambiguous or insufficient evidence produce a typed abstention."
