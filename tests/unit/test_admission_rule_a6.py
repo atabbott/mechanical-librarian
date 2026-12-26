@@ -303,6 +303,101 @@ def test_a_relaxation_refuses_a_degraded_candidate() -> None:
 
 
 @pytest.mark.parametrize(
+    ("destination", "current", "chosen", "rival", "outcome"),
+    [
+        (
+            "authors",
+            ["Zoë Hart", "Ann Lee"],
+            ["Ann Lee"],
+            ["Zoe Hart", "Ann Lee"],
+            "refused_rival",
+        ),
+        (
+            "authors",
+            ["Zoe Hart", "Ann Lee"],
+            ["Ann Lee"],
+            ["Ann Lee", "Zoe Hart"],
+            "refused_rival",
+        ),
+        ("authors", ["Zoe Hart", "Ann Lee"], ["Ann Lee"], ["Bo Park"], "admitted"),
+        (
+            "authors",
+            ["Ann Lee"],
+            ["Ann Lee", "Zoe Hart"],
+            ["Ann Lee"],
+            "admitted",
+        ),
+        ("title", "Café Nights", "Night Café", "Cafe Nights", "refused_rival"),
+        ("title", "Café Nights", "Café Nights", "Cafe Nights", "admitted"),
+        ("title", "Café Nights", "Night Café", "Nights", "admitted"),
+    ],
+    ids=[
+        "withheld-list-has-the-name",
+        "complete-list",
+        "no-list-has-the-name",
+        "nobody-left-out",
+        "withheld-title",
+        "title-kept-beside-a-withheld-one",
+        "no-withheld-title",
+    ],
+)
+def test_a_relaxation_refuses_what_main_refuses_for_another_candidate(
+    destination: str, current: object, chosen: object, rival: object, outcome: str
+) -> None:
+    # A list or title may be admitted alone and still be refused beside another
+    # candidate, though that candidate has too little support (#2844).
+    text = Sentinels()
+    kind = "text" if destination == "title" else "text_list"
+    support = {"local": 0, "correlations": 2 if destination == "title" else 1}
+    admitted = _work(
+        text, value={"kind": kind, "value": chosen}, eligible=False, **support
+    )
+    other = _work(
+        text,
+        value={"kind": kind, "value": rival},
+        local=0,
+        correlations=0,
+        eligible=False,
+    )
+    proposal = _proposal(
+        text, destination, [admitted, other], current={"kind": kind, "value": current}
+    )
+    assert a6.relax(proposal) == (
+        outcome,
+        admitted if outcome == "admitted" else None,
+    )
+
+
+def test_several_lists_are_ambiguous_before_they_are_refused_for_another() -> None:
+    text = Sentinels()
+    names = (["Ann Lee"], ["Bo Park"], ["Ann Lee", "Zoe Hart"])
+    short, other, complete = (
+        _work(
+            text,
+            value={"kind": "text_list", "value": value},
+            local=0,
+            correlations=correlations,
+            eligible=False,
+        )
+        for value, correlations in zip(names, (1, 1, 0), strict=True)
+    )
+    current = {"kind": "text_list", "value": ["Ann Lee", "Zoe Hart"]}
+    one = _proposal(text, "authors", [short, complete], current=current)
+    assert a6.relax(one) == ("refused_rival", None)
+    both = _proposal(text, "authors", [short, other, complete], current=current)
+    assert a6.relax(both) == ("refused_ambiguous", None)
+
+
+def test_the_refusal_cell_counts_in_its_headings_order() -> None:
+    order = ("none", "degraded", "rival", "ambiguous", "conflict")
+    tally = a6.RelaxationTally()
+    tally.outcomes.update(
+        {f"refused_{name}": count for count, name in enumerate(order, start=1)}
+    )
+    assert "1 / 2 / 3 / 4 / 5" in a6._relaxation_cells(a6._relaxation_entry(tally))
+
+
+@pytest.mark.parametrize(
     "reason",
     [
         "target_only_preservation",
@@ -755,7 +850,7 @@ def test_the_breakdown_markdown_reads_not_estimable_at_n_zero(tmp_path: Path) ->
     assert markdown.startswith("### Replay\n")
     assert "## Ranked gates" not in markdown
     assert (
-        "| authors_one_correlation | pooled | both | 0 | 0 | 0 / 0 / 0 / 0 | 0 | 0/0/0 "
+        "| authors_one_correlation | pooled | both | 0 | 0 | 0 / 0 / 0 / 0 / 0 | 0 | 0/0/0 "
         "| not estimable |"
     ) in markdown
     assert (
