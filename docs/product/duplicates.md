@@ -110,10 +110,10 @@ stop at 5,000 too.
 
 The running service remembers the last groups it showed for each Match level.
 When a later read finds the groups changed, an earlier group whose work now has
-one copy is listed as resolved, until the groups change again. A work is not
-listed as resolved while an item with a matching title is not compared because
-its folder can't be seen. After a restart nothing is listed as resolved until
-the groups next change.
+one copy is listed as resolved, until the groups change again or that copy is
+gone. A work is not listed as resolved while an item with a matching title is
+not compared because its folder can't be seen. After a restart nothing is listed
+as resolved until the groups next change.
 
 Each copy shows its path, the folder Audiobookshelf names for the item, so you
 can find it to move it.

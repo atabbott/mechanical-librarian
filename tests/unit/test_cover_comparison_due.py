@@ -833,6 +833,30 @@ def test_failures_from_before_the_check_fell_due_lengthen_no_unsent_wait() -> No
     )
 
 
+@pytest.mark.parametrize("unsent", [1, 5])
+def test_a_copy_since_the_check_fell_due_counts_no_unsent_check(unsent: int) -> None:
+    """A Book matching change that copies an earlier failure once the check
+    is due adds no unsent check, so the checks that then fail unsent wait as
+    if the copy were not there: an hour after the first, 16 after the fifth
+    (#2835).
+
+    Negative control: counting each comparison made since the check fell due
+    by its own time, the copy's attempt counts and each wait is the next
+    longer one."""
+    connection = _store()
+    for at in (2_000, 5_100):
+        _fail(connection, at, 7, code="timed_out", attempt="one")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    at = 5_100
+    for _check in range(unsent):
+        at += 100
+        latest = _fail(connection, at, 7, code="unavailable")
+    assert paused_service_next_check(connection, (7, "openrouter"), at) == (
+        latest,
+        at + (_HOUR << (unsent - 1)),
+    )
+
+
 def test_the_next_check_of_several_libraries_is_the_earliest_of_theirs() -> None:
     """Each library's poll asks its own check, so with one library's check
     failed unsent the next check is the other's, at once, and with both

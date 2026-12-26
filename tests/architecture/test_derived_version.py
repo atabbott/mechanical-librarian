@@ -174,6 +174,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # Automatic, so one admitted under Ask me before the upgrade is retired
     # (#2354).
     57: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2354),
+    # An accent on a one-letter word is not dropped where the source adds words
+    # around it, and a title is decided alone when its subtitle has nothing to
+    # split (#2809, #2810; shadow decision policy v35).
+    58: ("b651605c3d53fc4ec95463786bd58c44c0e4dced7bee27037e0b008e3ea6c951", 2809),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

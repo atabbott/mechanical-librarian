@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import tracemalloc
 import unicodedata
 from dataclasses import replace
 from typing import Any
@@ -508,6 +509,61 @@ def test_a_bucket_past_the_bound_joins_only_exact_classes() -> None:
     )
     assert _items(ANY, *copies) == [["y1", "y2"]]
     assert _items(ANY, *copies[-3:]) == [["y1", "y2", "y3"]]
+
+
+def _peak_bytes(count: int) -> int:
+    copies = [_copy(f"x{index:04d}", title="Untitled") for index in range(count)]
+    find_duplicates(copies, ANY)
+    tracemalloc.start()
+    try:
+        (group,) = find_duplicates(copies, ANY).groups
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(group.members) == count
+    return peak
+
+
+def test_memory_grows_with_the_copies_of_one_work_not_with_their_pairs() -> None:
+    """Twice the copies take about twice the memory; every pair of them
+    listed would take four times as much (#2811)."""
+    assert _peak_bytes(1_000) < 3 * _peak_bytes(500)
+
+
+@pytest.mark.parametrize("beyond", (0, 1))
+def test_a_crowded_title_gives_the_same_works_as_one_under_the_bound(
+    beyond: int,
+) -> None:
+    """Ebooks and audiobooks of one work, some also under a decorated title, a
+    copy without an author, and a companion pair of single copies (#2811)."""
+    ebooks = [
+        _copy(f"e{index:03d}", title="Dune" if index % 2 else "dune")
+        for index in range(PAIRWISE_BUCKET_LIMIT - 7 + beyond)
+    ]
+    audio = [_audio(f"r{index}") for index in range(2)]
+    single = [
+        _copy("se", authors=("Yan",)),
+        _audio("sr", authors=("Yan",)),
+    ]
+    nobody = _copy("n", authors=())
+    # In the crowded bucket, and in one of its own title with a third copy.
+    decorated = _copy("d", title="Dune (2001)")
+    other = _copy("o", title="Dune (2001)")
+    finding = find_duplicates(
+        (*ebooks, *audio, *single, nobody, decorated, other), EXACT
+    )
+    assert sorted(
+        (group.kind, [member.identity[2] for member in group.members])
+        for group in finding.groups
+    ) == [
+        (CopyKind.AUDIOBOOK, ["r0", "r1"]),
+        (CopyKind.EBOOK, ["d", "o"]),
+        (CopyKind.EBOOK, sorted(copy.identity[2] for copy in ebooks)),
+    ]
+    assert [(pair.ebook.authors, pair.audiobook.authors) for pair in finding.pairs] == [
+        (("Frank Herbert",), ("Frank Herbert",)),
+        (("Yan",), ("Yan",)),
+    ]
 
 
 def test_only_titles_sharing_a_bucket_are_candidates() -> None:

@@ -701,18 +701,23 @@ _PAUSED_ANSWERS_SQL = (
 # `:check`, is asked again (#2831): 1, 2, 4, 8 and 16 hours after one to five
 # such failures in a row, as any failed answer is, then a day after each, as
 # the pause itself waits, since only its check may end the pause. Only the
-# attempts since the check fell due at `:due` count. No row for an answer that
-# is no such check: one given at another access revision than
+# attempts since the check fell due at `:due` count, each by its first
+# comparison, so a later copy of an earlier one does not (#2835). No row for
+# an answer that is no such check: one given at another access revision than
 # `:ready`, refused for credit or at the daily limit, or whose attempt came
-# before the check fell due at `:due`. A check that was sent moved `:due` past
-# its answer (`claim_hold`).
+# before the check fell due. A check that was sent moved `:due` past its
+# answer (`claim_hold`).
 _UNSENT_CHECK_SQL = (
     "SELECT ("
     + _FAILED_ANSWER_RUN_SQL
     + "SELECT started+CASE WHEN unsent<=5 THEN 3600<<(unsent-1) ELSE 86400 END "
-    "FROM (SELECT min(CASE WHEN attempts=1 THEN occurred_at END) started,"
-    "count(DISTINCT CASE WHEN occurred_at>=:due THEN attempt END) unsent "
-    "FROM failed)) FROM cover_considerations consideration "
+    "FROM (SELECT min(CASE WHEN attempts=1 THEN failed.occurred_at END) started,"
+    "count(DISTINCT CASE WHEN "
+    + _ATTEMPT_AT_SQL.replace("consideration.", "tried.")
+    + ">=:due THEN attempt END) unsent "
+    "FROM failed JOIN cover_considerations tried "
+    "ON tried.consideration_id=failed.consideration_id)) "
+    "FROM cover_considerations consideration "
     "WHERE consideration.consideration_id=:check "
     "AND json_extract(consideration.document,'$.reviewer_access_revision') IS :ready "
     "AND NOT "
