@@ -259,6 +259,12 @@ brackets are GitHub issues.
 - After you replace or remove a key or change the password while a restore
   point is kept, Settings offers to delete the restore point, which was taken
   before the change (#2770).
+- An edit to a work's tags alone in Audiobookshelf is now noticed: the next
+  scan prepares the work again, as it does for an edit to genres, series or
+  other details. Before, the work's page kept the earlier tags until something
+  else about it changed. Every work is prepared again once, at the first scan
+  after this upgrade, because each work's change check now covers its tags.
+  It needs no clean rebuild, ledger migration or command (#2374).
 
 ## 0.39.0 — Owner trust (in progress)
 

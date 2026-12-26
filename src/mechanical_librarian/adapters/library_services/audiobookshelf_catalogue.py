@@ -530,13 +530,16 @@ def _source_fingerprint(
     """
     media = detail["media"]
     metadata = media["metadata"]
+    # Audiobookshelf states an item's tags at `media.tags`, beside its
+    # metadata, and preparation reads them there first too (#2374).
+    observed = {**metadata, "tags": media["tags"]} if "tags" in media else metadata
     reviewed_fields = {
         name: {
-            "present": name in metadata,
+            "present": name in observed,
             "value": (
-                _fingerprint_observed_title(metadata.get(name))
+                _fingerprint_observed_title(observed.get(name))
                 if name == "title"
-                else metadata.get(name)
+                else observed.get(name)
             ),
         }
         for name in (
