@@ -299,9 +299,6 @@ brackets are GitHub issues.
   only capitals, spacing, punctuation or symbols, such as "Winter's_Ledger" to
   "WINTER'S LEDGER". It decided no title without a split to make, although
   Preview showed the change. Other title changes are decided as before (#2810).
-  only capitals, spacing or punctuation, such as "Winter's_Ledger" to "WINTER'S
-  LEDGER". It decided no title without a split to make, although Preview showed
-  the change. Other title changes are decided as before (#2810).
 - When you removed a library's write permission while a change waited to be
   tried again, the change was closed unchecked, even if it had already been
   sent. The book is now read first, and Activity says whether the change was

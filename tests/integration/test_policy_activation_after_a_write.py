@@ -664,6 +664,8 @@ def test_a_write_sent_before_its_permission_was_removed_is_read_back(
         )
 
     write.scheduler.revoke("primary", "ebooks")
+    # The removal itself keeps the plan for its read, before any later pass.
+    assert _planned(library)[decision_id].state == "reconciling"
     if regrant == "before_read":
         library.root.grant_field_effect_consents(
             "primary", ("ebooks",), (destination,), library.now[0] + 1
