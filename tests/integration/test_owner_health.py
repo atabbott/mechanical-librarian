@@ -330,10 +330,10 @@ def test_writes_that_keep_failing_need_the_owner_until_a_pass_completes(
     failing = threading.Event()
     cleanups = effects.repository.pending_field_effect_cleanups
 
-    def fail(limit: int) -> tuple[str, ...]:
+    def fail(limit: int, now: int) -> tuple[str, ...]:
         if failing.is_set():
             raise RuntimeError("unexpected")
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     # The clock reading of each pass whose failure accounting has finished.
     counted: list[float] = []

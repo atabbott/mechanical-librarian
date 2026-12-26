@@ -223,7 +223,7 @@ persisted state and never assumes a write completed:
 | `planned`, `retryable` | Crosses every gate again before it can be claimed. |
 | `claimed` | Nothing was sent. Returns to `retryable` and needs a fresh claim. |
 | `applying`, ambiguous | Reads the target field back, then reconciles. |
-| `verified`, `stale`, `superseded`, `abandoned` | Stays terminal. Any pending cover cleanup is retried. |
+| `verified`, `stale`, `superseded`, `abandoned` | Stays terminal. Any pending cover cleanup that is due is tried again. |
 
 Reconciliation compares the read-back value:
 
@@ -233,7 +233,8 @@ Reconciliation compares the read-back value:
 - any other value: the effect is stale and the field is re-evaluated.
 
 Each recovery pass handles at most 100 read-back or re-evaluation actions, then
-at most 100 pending cover cleanups. An interrupted action stays restartable.
+at most 100 cover cleanups that are due. An interrupted action stays
+restartable.
 
 Never repeat an ambiguous write by hand. Another change to the same field
 during a write can be overwritten, because Audiobookshelf has no
@@ -245,7 +246,8 @@ The per-write rules are in
 
 Before replacing a cover, the runtime captures the current cover to a private,
 owner-only file so the write can be reconciled. The file is removed when that
-cover's work ends, with a failed removal retried on restart. It is not a backup
+cover's work ends. A removal that fails is tried again on the next passes and,
+after three failed tries, once a day until it succeeds. It is not a backup
 and not an undo. A failed or invalid capture blocks only that cover.
 
 ### Suspended destinations
@@ -293,8 +295,14 @@ filesystem) have no status of their own. Depending on what they stop, the
 `operations_unavailable`, preparation shows
 [Preparation stopped](observability.md#preparation-stopped), or a start shows
 the [waiting page](upgrades.md#the-waiting-page) or is refused. Fix
-the cause and restart. A cleanup that has failed three times shows in neither
-status nor `/health/owner`, and a restart does not try it again. One kind is
-tried again once a day: removing the kept original of an automatically
-replaced cover. Do not edit the database or recovery files to get past
+the cause and restart. A cleanup removes a cover recovery file or the kept
+original of an automatically replaced cover. The first three tries are on the
+next passes, seconds apart. After three failed tries it is tried again once a
+day, a day after each failed try, until it succeeds. A restart does not try it
+sooner. While it waits, signed-in status lists it as automatic recovery with
+cause `cleanup_retry` and a count of those waiting. `/health/owner` does not
+count it and Activity does not show it. A kept original that a held restore
+point names is not removed until that restore point is deleted or lapses, 30
+days after it was taken. If its removal has failed three times, it stays
+listed until then. Do not edit the database or recovery files to get past
 either.

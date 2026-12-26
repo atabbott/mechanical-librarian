@@ -1546,8 +1546,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_cleanup_pending(self, plan_id: str) -> bool:
         return self._field_effects.field_effect_cleanup_pending(plan_id)
 
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_cleanups(limit)
+    def pending_field_effect_cleanups(self, limit: int, now: int) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_cleanups(limit, now)
 
     def pending_field_effect_plan_ids(
         self,
