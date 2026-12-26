@@ -227,3 +227,23 @@ detail now feed it too, so it fills sooner.
 
 Results, refusals and their messages are unchanged. Schema, the derived
 digest, the ledger and every write gate are unchanged.
+
+## Amendment: one evaluation of a waiting decision serves both of its readers (#2829)
+
+- Status: accepted (accepted by the owner on 2026-12-26)
+
+The write worker evaluates each waiting automatic decision twice, once in its
+no-change transaction and again for its plan. For these two cases only, this
+replaces "every database check runs on each call" and takes "the case-read
+envelope itself" off the list of what is never reused.
+
+- When the first evaluation finds that a decision is not unchanged, it keeps
+  what it read for the plan's evaluation of the same decision. That is used
+  once, and only if nothing has been committed since by any connection and no
+  transaction is open. Otherwise the plan evaluates in full. An owner's cover
+  choice is always evaluated in full.
+- Within one evaluation the checked case is handed on as validated, not
+  written out as text and parsed again. Every row, digest, schema, pointer and
+  identity check still runs in each evaluation.
+
+Results, refusals and their messages are unchanged.
