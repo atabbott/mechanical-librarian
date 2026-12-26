@@ -604,9 +604,9 @@ def _effect_signal(
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
     cover among them, is read on its own and never reaches here. Any other
-    stop, such as a write that could not be confirmed after a restart
-    (`restart_readback`), is closed: nothing plans it again as it stands, so
-    status leaves it out rather than call it planned work (#2608).
+    stop, such as a write whose later read failed (`restart_readback`), is
+    closed: nothing plans it again as it stands, so status leaves it out
+    rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (

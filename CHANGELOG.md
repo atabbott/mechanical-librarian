@@ -315,6 +315,10 @@ brackets are GitHub issues.
   words the subtitle did not say. A title whose words would change is now
   yours to decide, unless the subtitle already says the words it would lose
   (#2838).
+- Activity said "The change could not be confirmed after a restart" for any
+  change it could not check later, also when the check followed a policy you
+  activated or a write permission you removed. It now says "The change could
+  not be confirmed, and a later check failed" (#2839).
 
 ## 0.39.0 — Owner trust (in progress)
 
