@@ -775,14 +775,14 @@ def _current_value(proposal: dict[str, object]) -> object:
     )
 
 
-def _incumbent_orders(incumbent: str) -> tuple[str, ...]:
-    """A current name as written and, when it is one person's `Family, Given`,
-    in display order with its own letters, so "Peter Weiss" strips the ß of
-    "Weiß, Peter" as it does of "Peter Weiß" (#2555)."""
-    if comma_inverted_name(incumbent) is None:
-        return (incumbent,)
-    family, given = incumbent.split(",", 1)
-    return (incumbent, f"{given.strip()} {family.strip()}")
+def _name_orders(name: str) -> tuple[str, ...]:
+    """A name as written and, when it is one person's `Family, Given`, in
+    display order with its own letters. So "Peter Weiss" strips the ß of
+    "Weiß, Peter" (#2555), and "Weiss, Peter" that of "Peter Weiß" (#2790)."""
+    if comma_inverted_name(name) is None:
+        return (name,)
+    family, given = name.split(",", 1)
+    return (name, f"{given.strip()} {family.strip()}")
 
 
 def _degraded_candidate_reason(
@@ -804,8 +804,9 @@ def _degraded_candidate_reason(
             type(member) is str
             and type(incumbent) is str
             and any(
-                mark_stripped_letters(spelling, member)
-                for spelling in _incumbent_orders(incumbent)
+                mark_stripped_letters(spelling, offered)
+                for spelling in _name_orders(incumbent)
+                for offered in _name_orders(member)
             )
             for member in value
             for incumbent in current

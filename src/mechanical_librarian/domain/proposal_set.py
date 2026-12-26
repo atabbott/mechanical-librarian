@@ -147,6 +147,7 @@ from mechanical_librarian.domain.provider_value_language import (
     established_work_languages,
     open_library_value_exclusion,
 )
+from mechanical_librarian.domain.script_spelling import standard_width
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
@@ -1765,7 +1766,8 @@ def mark_stripped_title(current: str, candidate: str) -> bool:
     also when the current title carries a label, number or article beside
     them, or the candidate adds words to them: "Die Rauber" for "Die Räuber
     (epub)" or "01 - Die Räuber", "Die Rauber (Roman)" for "Die Räuber"
-    (#2555). "Die Raeuber" drops it as well (#2790)."""
+    (#2555). "Die Raeuber" and "Ｄｉｅ Ｒａｕｂｅｒ" drop it as well (#2790)."""
+    current, candidate = standard_width(current), standard_width(candidate)
 
     def dropped(held: str, offered: str) -> bool:
         theirs = _letter_clusters(offered)

@@ -106,7 +106,8 @@ def _without_name_spaces(value: str) -> str:
     return joined if _LETTERS_OF_NAMES_WITHOUT_SPACES.fullmatch(joined) else value
 
 
-def _standard_width(value: str) -> str:
+def standard_width(value: str) -> str:
+    """Full-width and half-width characters as their usual forms."""
     return _WIDTH_FORMS.sub(
         lambda found: unicodedata.normalize("NFKC", found[0]), value
     )
@@ -141,7 +142,7 @@ def matched_spelling(value: str, *, name: bool) -> str:
     and a title's article wherever it stands. A library may well want either
     corrected, so neither is part of `kept_spelling`.
     """
-    form = kept_spelling(_standard_width(value), name=name)
+    form = kept_spelling(standard_width(value), name=name)
     return form if name else _article_first(form)
 
 
@@ -152,7 +153,7 @@ def library_spelling_stands(held: str, stated: str, *, name: bool) -> bool:
     where the library does not. One that puts either right does not count.
     """
     forms = {
-        kept_spelling(value, name=name) for value in (stated, _standard_width(stated))
+        kept_spelling(value, name=name) for value in (stated, standard_width(stated))
     }
     if not name:
         forms |= {_article_first(form) for form in forms}
@@ -165,7 +166,7 @@ def article_behind(title: str, boundary: re.Pattern[str]) -> bool:
     A subtitle or label may follow the article, as in "Turm, Der: Roman", so
     the title is also read as far as each `boundary` between its parts.
     """
-    plain = _plain(_standard_width(title))
+    plain = _plain(standard_width(title))
     ends = (*(found.start() for found in boundary.finditer(plain)), len(plain))
     return any(_article_first(plain[:end]) != plain[:end] for end in ends)
 
@@ -175,4 +176,5 @@ __all__ = [
     "kept_spelling",
     "library_spelling_stands",
     "matched_spelling",
+    "standard_width",
 ]

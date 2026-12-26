@@ -218,6 +218,8 @@ def test_the_library_keeps_its_own_spelling_of_each_author() -> None:
         ("Œuvres (epub)", "Oeuvres", True),
         ("Die Raeuber (epub)", "Die Räuber", False),
         ("Die Räuber (epub)", "Die Räuber", False),
+        ("Die Räuber", "Ｄｉｅ Ｒａｕｂｅｒ", True),
+        ("Ｄｉｅ Räuber", "Die Räuber", False),
     ),
 )
 def test_spelling_out_a_letter_drops_its_mark(
@@ -519,3 +521,19 @@ def test_a_source_that_spells_out_a_narrator_never_replaces_the_name() -> None:
         return decide(heard).fields["narrators"].writes
 
     assert not writes("Joerg Mueller")
+
+
+@pytest.mark.parametrize("last", ("Penhalloew", "Penhallow"))
+def test_a_family_first_listing_never_drops_a_mark_of_the_author(last: str) -> None:
+    """One source credits the name in order and another its family first."""
+    book = replace(
+        _book("Turm", "J R Penhallöw", "Turm", f"J. R. {last}"),
+        destinations=(("contributor_names", "automatic"),),
+    )
+    (record,) = book.sources[0].records
+    turned = replace(record, number=11, authors=(f"{last}, J. R.",))
+    audible = Connection("audible_catalog", "audible_catalog", (turned,))
+    for sources in ((audible, *book.sources), (audible,), book.sources):
+        authors = decide(replace(book, sources=sources)).fields["authors"]
+        assert not authors.writes
+        assert authors.reason == "candidate_strips_marks"
