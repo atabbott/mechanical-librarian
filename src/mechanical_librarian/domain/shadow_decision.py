@@ -296,6 +296,7 @@ _RULE_TABLE = {
         "credit_prefixed_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
+        "mark_stripping_contributor_withheld": "refuses_a_chosen_list_without_a_current_name_it_has",
         "mark_stripping_title_refused": True,
         "mark_or_script_withheld_title_abstains_for_the_field": True,
         "article_behind_title": "refused_and_abstains_for_the_field_unless_the_current_title_is",
@@ -878,9 +879,9 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
 
 
 def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> bool:
-    """Whether the chosen authors or narrators leave out a current person whom
-    a list withheld for its marks still names. How that list spells a name does
-    not say the person is gone (#2820)."""
+    """Whether the chosen authors or narrators lack a current name that a list
+    withheld for its marks still has. How that list spells a name does not say
+    the person is gone, or that another form of the name is right (#2820)."""
     chosen = _candidate_for_action(proposal, action)
     current = _current_value(proposal)
     if (

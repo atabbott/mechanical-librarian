@@ -126,10 +126,10 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v91` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
-| `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v58` | The proposal policy |
-| `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
+| `metadata-report-v92` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
+| `fixed-conservative-v60` | The proposal policy |
+| `closed-title-creator-publication-work-identity-v7` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
 | `level-proposal-set-v2` | The proposal set a wider Book matching level derives beside the live one, with its lineage ([Book matching levels](../operations/metadata-report.md#book-matching-levels-for-other-fields)) |
@@ -137,8 +137,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v32` |
-| `deterministic-shadow-decision-policy-v32` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v33` |
+| `deterministic-shadow-decision-policy-v33` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |

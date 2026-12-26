@@ -567,10 +567,16 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
             )
         ).fields[field]
 
-    without_second = decided((first, second), (first,))
-    assert not without_second.writes
-    assert without_second.reason == "candidate_strips_marks"
-    # Nobody is left out where only the capitals change, or where the refused
-    # list does not name the person either.
-    for held in ((first.upper(), second), (first, second, "Lucy Ng")):
+    # The other list leaves the second name out, or gives it other letters.
+    for stated in ((first,), (first, "Ada M. Marlöwe")):
+        withheld = decided((first, second), stated)
+        assert not withheld.writes
+        assert withheld.reason == "candidate_strips_marks"
+    # Only the capitals change, or the refused list does not have the current
+    # name that goes.
+    for held in (
+        (first.upper(), second),
+        (first, second, "Lucy Ng"),
+        (first, "A. Marlöwe"),
+    ):
         assert decided(held, (first, second)).disposition == "candidate"

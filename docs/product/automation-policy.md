@@ -375,9 +375,10 @@ On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
 accents is never automatic, and one that adds accents is a replacement. The
 letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
-replaces "Peter Weiß" automatically. A list withheld this way still says who
-the people are: a shorter list that leaves out a current person it names is not
-chosen, and you decide. A
+replaces "Peter Weiß" automatically. A list withheld this way still counts:
+when another list leaves out a current name that it has, or writes that name
+with other letters ("H. Finch" as "Harold Finch"), neither is chosen and you
+decide. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.

@@ -144,7 +144,7 @@ PINNED: dict[int, tuple[str, int]] = {
     47: ("57cfacbb4d2d887272b3a42825e2d8034a952e0772b6cdd9a3dd1fa79a1d75ca", 2797),
     # A name list refused for its marks still counts against one that leaves a
     # person out (#2820; deterministic-shadow-decision-policy-v33).
-    48: ("9cac7f3314132a9791ee39a54031e25a1399cd7df94414f7beb02da02a313213", 2820),
+    48: ("fd8c2445195196cb9e432d79a32736a80d105769995ea003bf284f9d6f20f9a0", 2820),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
