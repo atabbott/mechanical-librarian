@@ -249,6 +249,12 @@ _NO_SCHEME = re.compile(
 # Some link finders read a name after `www.`, and an email address's domain,
 # whatever its last label is (`www.nas1/admin`, `jane@example.ab1`).
 _WWW = re.compile(r"www\.[^.\-_]")
+# A sentence's full stop with no space before the next name, as in Japanese,
+# where nothing before it is a name already; a browser reads it as a dot inside
+# one.
+_STOP_WWW = re.compile(
+    r"(?<!\S)[^\s:/@.\uff0e]*(\w)[\u3002\uff61](?=www\.)", re.IGNORECASE
+)
 _MAILBOX = re.compile(
     r"(?<![a-z0-9.+_\-])[a-z0-9.+_\-]++@[a-z0-9_\-]++(?:\.[a-z0-9_\-]++)++"
 )
@@ -419,6 +425,14 @@ def _ended(match: re.Match[str]) -> str:
         if _LABEL.fullmatch(label) and _LABEL.fullmatch(last) and _top_level(last):
             return match.group()
     return match.group() + " "
+
+
+def _sentences_parted(text: str) -> str:
+    """A source with a space after the full stop of a sentence written without
+    spaces, where a `www.` name comes next."""
+    return _STOP_WWW.sub(
+        lambda stop: stop.group() + (" " if _unspaced(stop[1]) else ""), text
+    )
 
 
 def _parted(shown: str, *, as_source: bool) -> str:
@@ -636,16 +650,15 @@ def _mailboxes(
 
 
 def _www(run: str, *, as_source: bool) -> re.Match[str] | None:
-    """A run's name after `www.`. A source's starts the run or follows text
-    written without spaces, so neither `éwww.example.com` nor
+    """A run's name after `www.`. A source's starts the run or comes straight
+    after text written without spaces, so neither `éwww.example.com` nor
     `shop.www.example.com` holds `www.example.com`."""
     match = _WWW.search(run)
     if match is None or not as_source:
         return match
-    before = run[: match.start()].rstrip(".-_")
-    if before and not _unspaced(before[-1]):
-        return None
-    return match
+    before = _UNMARKED.sub("", run[: match.start()])
+    starts = not before.strip(".-_")
+    return match if starts or _unspaced(before[-1]) else None
 
 
 def _name_addresses(
@@ -814,7 +827,7 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
         for reading in {
             stated,
             _signs_parted(stated, by_letter_style=False),
-            *(() if as_source else _cut_readings(stated)),
+            *((_sentences_parted(stated),) if as_source else _cut_readings(stated)),
         }
         for decoded in (False, True)
     }
