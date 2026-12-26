@@ -201,7 +201,11 @@ PINNED: dict[int, tuple[str, int]] = {
     # failed preparation names an audiobook of too many files or an EPUB under
     # DRM (#1343).
     62: ("ad765b1198fe0d542ff462a7e38bbe487139e7f78cd98e641fcf82eb12edc025", 1343),
-    63: ("c9c1250dfea3caa421e931d8c62ce98673a9a38d2834fd0c22ccff474e0e68db", 1343),
+    # The title half of a split is held beside a stored subtitle that says
+    # something else (#2838; shadow decision policy v37).
+    63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
+    # Media health compares a recording with every edition (#1343).
+    64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

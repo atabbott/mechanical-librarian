@@ -1092,6 +1092,9 @@ _LONGER = AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION
         pytest.param("3601.000", ("4200.000",), None, id="short-minute-599s"),
         pytest.param("58244.000", ("52860.000",), _LONGER, id="long-minute-tenth"),
         pytest.param("58244.000", ("52920.000",), None, id="long-minute-under-tenth"),
+        # The tenth is of the minute's last second, 12,059.
+        pytest.param("13265.000", ("12000.000",), _LONGER, id="long-minute-end-tenth"),
+        pytest.param("13264.000", ("12000.000",), None, id="long-minute-end-under"),
         # Every edition has to be far, and on the same side.
         pytest.param("36000.000", ("72000.000", "50400.000"), _SHORTER, id="both"),
         pytest.param("36000.000", ("72000.000", "36060.000"), None, id="one-near"),
@@ -1133,6 +1136,12 @@ def test_a_recording_far_from_every_edition_is_stated_at_the_bound(
             "5 h 15 min of local audio, 5 h 3 min shorter than the edition",
             "10 h 18 min stated by the only edition compared",
             id="siblings-join-two-sources",
+        ),
+        pytest.param(
+            (((*_A, *_B), "37080.000"), (_B, "37080.000"), (_A, "37080.000")),
+            "5 h 15 min of local audio, 5 h 3 min shorter than the edition",
+            "10 h 18 min stated by the only edition compared",
+            id="siblings-stated-first",
         ),
         pytest.param(
             ((_A, "39600.000"), (_B, "37080.000"), (_C, None)),
@@ -1203,7 +1212,9 @@ def test_a_source_that_finds_the_edition_within_the_band_silences_it() -> None:
 
 def test_a_record_is_not_stated_of_an_edition_another_source_settled() -> None:
     """The record names one source's identity, the running time is another's."""
-    report = _stated_by("18900.000", (_A, None), (_A, "18960.000"), (_B, None))
+    report = _stated_by(
+        "18900.000", (_A, None), (_A, "18960.000"), (_B, None), (_B, None)
+    )
 
     def recorded(*candidates: str) -> list[AudioHealthObservation]:
         assert report.audio is not None
@@ -1230,6 +1241,8 @@ def test_a_record_is_not_stated_of_an_edition_another_source_settled() -> None:
     assert recorded("source-1-product") == []
     (value,) = recorded("source-1-product", "source-3-product")
     assert value.cited[-1] == "source-3-product"
+    # A second record of the same edition says nothing new.
+    assert len(recorded("source-3-product", "source-4-product")) == 1
 
 
 _DIVERGED = (
