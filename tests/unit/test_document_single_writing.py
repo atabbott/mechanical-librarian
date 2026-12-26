@@ -26,6 +26,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.domain import metadata_report as metadata_report_module
+from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.metadata_report import (
@@ -479,6 +480,23 @@ def test_an_outcome_set_refused_for_its_spelling_names_that_first(
     assert type(refused.value.__cause__) is (
         KeyError if spelling == "canonical" else ValueError
     )
+
+
+def test_an_outcome_set_too_deep_to_write_back_is_refused_like_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`json.loads` reads deeper nesting than can be written back, so checking a
+    refused text's spelling can fail itself. How deep that is depends on the
+    interpreter, so the failure is made here (#2829)."""
+
+    def too_deep(value: object) -> str:
+        raise RecursionError
+
+    monkeypatch.setattr(shadow_outcome, "_canonical", too_deep)
+    with pytest.raises(ShadowOutcomeError) as refused:
+        ShadowOutcomeSet.from_json('{"outcomes":[]}')
+    assert str(refused.value) == "shadow outcome document is invalid"
+    assert type(refused.value.__cause__) is RecursionError
 
 
 @pytest.mark.parametrize(

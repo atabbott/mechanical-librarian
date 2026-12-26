@@ -1662,8 +1662,11 @@ class ShadowOutcomeSet:
             # A text that is not its own canonical writing is refused for that
             # before any part of it is read, so that is the cause it names.
             cause: BaseException = error
-            if type(raw) is dict and serialized != _canonical(raw):
-                cause = ValueError()
+            try:
+                if type(raw) is dict and serialized != _canonical(raw):
+                    cause = ValueError()
+            except RecursionError as deep:
+                cause = deep
             raise ShadowOutcomeError("shadow outcome document is invalid") from cause
 
 
