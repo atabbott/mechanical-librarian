@@ -376,10 +376,10 @@ keeps the current spelling. Any other proposal that drops or moves a name's
 accents is never automatic, and one that adds accents is a replacement. The
 letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
 replaces "Peter Weiß" automatically. Nor does a form of a current name in
-full-width letters ("Ｐｅｔｅｒ"). A list withheld in either way still counts:
-when another list leaves out a current name that it has, or writes that name
-with other letters ("H. Finch" as "Harold Finch"), neither is chosen and you
-decide. A
+full-width or half-width letters ("Ｐｅｔｅｒ"). A list withheld in either way
+still counts: when another list leaves out a current name that it has, or writes
+that name with other letters ("H. Finch" as "Harold Finch"), neither is chosen
+and you decide. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.

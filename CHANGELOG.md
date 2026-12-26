@@ -2339,8 +2339,8 @@ brackets are GitHub issues.
   refused only for writing names without their accents. You decide instead
   (#2820).
 - **Derived regeneration required.** Automatic no longer writes an author or
-  narrator in full-width letters over the same name in ordinary ones, with or
-  without its accents (#2823).
+  narrator in full-width or half-width letters over the same name in ordinary
+  ones, with or without its accents (#2823).
 - **Derived regeneration required.** An audiobook whose title is labelled
   abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
   recording Audible lists as unabridged, and the reverse, so it no longer takes

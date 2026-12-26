@@ -570,14 +570,14 @@ def test_a_family_first_listing_never_drops_a_mark_of_the_author(last: str) -> N
 
 @pytest.mark.parametrize("field", ("authors", "narrators"))
 @pytest.mark.parametrize(
-    "refused",
+    ("refused", "reason"),
     (
-        ("Harold Finch Jr", "Ada Marlowe"),
-        ("Ｈａｒöｌｄ Ｆｉｎｃｈ Ｊｒ", "Ａｄａ Ｍａｒｌöｗｅ"),
+        (("Harold Finch Jr", "Ada Marlowe"), "candidate_strips_marks"),
+        (("Ｈａｒöｌｄ Ｆｉｎｃｈ Ｊｒ", "Ａｄａ Ｍａｒｌöｗｅ"), "no_eligible_action"),
     ),
 )
 def test_a_list_refused_for_its_marks_still_names_its_people(
-    field: str, refused: tuple[str, str]
+    field: str, refused: tuple[str, str], reason: str
 ) -> None:
     """Refusing one list never lets another remove a person it names (#2820)."""
     first, second = "Haröld Finch Jr.", "Ada Marlöwe"
@@ -611,7 +611,7 @@ def test_a_list_refused_for_its_marks_still_names_its_people(
     for stated in ((first,), (first, "Ada M. Marlöwe")):
         withheld = decided((first, second), stated)
         assert not withheld.writes
-        assert withheld.reason == "candidate_strips_marks"
+        assert withheld.reason == reason
     # Only the capitals change, or the refused list does not have the current
     # name that goes.
     for held in (

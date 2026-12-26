@@ -906,11 +906,13 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
     )
 
 
-def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> bool:
-    """Whether the chosen authors or narrators lack a current name that a list
-    withheld for its marks or width still has. How that list spells a name does
-    not say the person is gone, or that another form of the name is right
-    (#2820, #2823)."""
+def _name_rival_withheld(
+    proposal: dict[str, object], action: PolicyAction
+) -> str | None:
+    """Name why a list was withheld for its marks or width, if it still has a
+    current name that the chosen authors or narrators lack. How that list spells
+    a name does not say the person is gone, or that another form of the name is
+    right (#2820, #2823)."""
     chosen = _candidate_for_action(proposal, action)
     current = _current_value(proposal)
     if (
@@ -918,7 +920,7 @@ def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> b
         or chosen is None
         or type(current) is not list
     ):
-        return False
+        return None
 
     def names(candidate: dict[str, object], person: str) -> bool:
         return any(
@@ -927,11 +929,15 @@ def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> b
         )
 
     missing = [person for person in current if not names(chosen, person)]
-    return bool(missing) and any(
-        any(names(candidate, person) for person in missing)
-        for candidate in cast("list[dict[str, object]]", proposal["candidates"])
-        if _degraded_candidate_reason(proposal, candidate)
-        in {"candidate_strips_marks", "no_eligible_action"}
+    return min(
+        (
+            reason
+            for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+            if (reason := _degraded_candidate_reason(proposal, candidate))
+            in {"candidate_strips_marks", "no_eligible_action"}
+            and any(names(candidate, person) for person in missing)
+        ),
+        default=None,
     )
 
 
@@ -1540,9 +1546,10 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
                     ShadowDecision.create(action, "owner_link_unqualified", would_admit)
                 )
                 continue
-        if _name_rival_withheld(proposal, action):
+        withheld = _name_rival_withheld(proposal, action)
+        if withheld is not None:
             action = _manual_action(catalogue, proposal_id)
-            reason = "candidate_strips_marks"
+            reason = withheld
         decisions.append(ShadowDecision.create(action, reason))
     if tuple(value.proposal_id for value in decisions) != tuple(
         value["proposal_id"] for value in packet.proposals
