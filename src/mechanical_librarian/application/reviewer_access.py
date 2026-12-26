@@ -209,13 +209,13 @@ class ReviewerAccessRepository(Protocol):
     # at: one at any other revision is no pause.
     def holds(self) -> tuple[ReviewerHold, ...]: ...
 
-    def cover_check_waits(
+    def cover_check_at(
         self,
         revision: int,
         engine: ReviewerEngine,
         now: int,
         libraries: Collection[tuple[str, str]] | None,
-    ) -> bool: ...
+    ) -> int | None: ...
 
     def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
@@ -1585,23 +1585,23 @@ class ReviewerAccessOperations:
             "tuple[ReviewerHold, ...]", self._serialized(self._repository.holds)
         )
         covers = _cover_engine(document, keys)
-        checked = (
-            covers is not None
-            and any(hold.engine == covers for hold in holds)
-            and cast(
-                "bool",
+        check_at = (
+            cast(
+                "int | None",
                 self._serialized(
-                    lambda: self._repository.cover_check_waits(
+                    lambda: self._repository.cover_check_at(
                         document.revision, covers, int(self._clock()), libraries
                     )
                 ),
             )
+            if covers is not None and any(hold.engine == covers for hold in holds)
+            else None
         )
         # While the cover limit refused a question today no failed cover is
         # due, so the check goes out at the next UTC midnight at the
         # earliest (#2773).
         now = int(self._clock())
-        capped = checked and any(
+        capped = check_at is not None and any(
             value.task == "cover_observation"
             for value in cast(
                 "tuple[ReviewerDailyLimit, ...]",
@@ -1614,8 +1614,8 @@ class ReviewerAccessOperations:
                 "service": hold.engine,
                 "reason": hold.reason,
                 "next_check_at": (
-                    max(hold.next_check_at, earliest)
-                    if hold.engine == covers and checked
+                    max(check_at, earliest)
+                    if hold.engine == covers and check_at is not None
                     else None
                 ),
             }

@@ -398,7 +398,11 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   name the service. One question is let through 1, 2, 4, 8 and 16 hours after
   successive refusals, then once a day. While a cover comparison is waiting
   for that service, it is asked at that time by itself and both pages show the
-  time. With none waiting, no time is shown and the next question the service
+  time. If that question fails before it is sent, because the service could
+  not be reached or for an internal fault, the pause stays as it is and that
+  cover is tried again 1, 2, 4, 8 and 16 hours after each failed attempt in a
+  row, then once a day, and both pages show that time. With none waiting, no
+  time is shown and the next question the service
   is asked after that time is the one let through. Any answer ends the pause,
   and so does a reviewer settings save; Check again in Settings → Reviewer
   checks the saved key, and a passed check ends it too. Each comparison left

@@ -2089,6 +2089,57 @@ def _pauses(library: _Library) -> tuple[dict[str, object], ...]:
         repository.close()
 
 
+@pytest.mark.parametrize("fault", ["unreachable", "dispatch_fails"])
+def test_a_due_check_that_fails_before_it_is_sent_waits_for_its_own_pace(
+    library: _Library, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """#2831: while the cover service is paused and its check is due, a
+    cover question that fails before it is sent leaves the check untaken and
+    is asked again by its own pace, 1, 2, 4, 8 and 16 hours on and then once
+    a day, and the pages show that time. The other cover waits with it, so
+    each step prepares one cover. Once the fault ends, that check is sent,
+    ends the pause and both covers are answered.
+
+    Negative control: with the oldest failed answer the check whatever came
+    of it (main before #2831), one cover is prepared at every poll."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    [(_engine, _reason, _refusals, check_at)] = _held(library)
+    library.taken()
+    prepared = _count_prepared(monkeypatch)
+    setattr(library, fault, True)
+    library.now = check_at
+    library.read()
+    assert len(prepared) == 1
+    assert sorted(_compared(library)) == [2, 3]
+    for step, hours in enumerate((1, 2, 4, 8, 16, 24, 24), start=4):
+        prepared.clear()
+        assert [pause["next_check_at"] for pause in _pauses(library)] == [
+            library.now + hours * _HOUR
+        ]
+        library.read()
+        library.now += hours * _HOUR - 60
+        library.read()
+        assert prepared == [], hours
+        library.now += 60
+        library.read()
+        assert len(prepared) == 1, hours
+        assert sorted(_compared(library)) == [2, step]
+    assert [row[3] for row in _held(library)] == [check_at]
+    assert library.asked() == 0
+
+    setattr(library, fault, False)
+    library.refusal[0] = None
+    library.now += 24 * _HOUR
+    library.read()
+    assert library.asked() == 1
+    assert _held(library) == []
+    library.read()
+    assert library.asked() == 1
+    assert {row[3] for row in library.comparisons()} == {"completed"}
+
+
 def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
     library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2098,7 +2149,7 @@ def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
     owner is not told a retry is due that never comes.
 
     Negative control: with `paused_services` showing the cover service's
-    next check whatever `cover_check_waits` says, the kept library shows
+    next check whatever `cover_check_at` says, the kept library shows
     one."""
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     library.taken()
