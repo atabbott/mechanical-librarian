@@ -1612,6 +1612,7 @@ def test_an_audiobook_report_states_its_media_health_kinds_when_published(
                     "track_sequence_gap",
                 )
             ),
+            (short.report_id, "runtime_short_of_every_edition"),
             (short.report_id, "runtime_short_of_provider"),
         )
     )

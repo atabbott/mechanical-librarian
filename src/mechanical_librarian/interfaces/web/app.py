@@ -1870,6 +1870,8 @@ class _ReviewCounts(_ClosedModel):
 
 _MediaHealthKind: TypeAlias = Literal[
     "runtime_short_of_provider",
+    "runtime_short_of_every_edition",
+    "runtime_longer_than_every_edition",
     "chapter_structure_mismatch",
     "track_sequence_gap",
     "track_sequence_disorder",

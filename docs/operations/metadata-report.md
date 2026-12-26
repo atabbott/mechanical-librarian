@@ -168,6 +168,8 @@ a field or can become a proposal.
 | Observation | Expectation it checks |
 | --- | --- |
 | `runtime_short_of_provider` | a complete recording runs within 1 min 30 s of the edition's stated running time |
+| `runtime_short_of_every_edition` | it is not 10 min and 10% shorter than every edition |
+| `runtime_longer_than_every_edition` | nor that much longer |
 | `chapter_structure_mismatch` | the embedded chapter lengths match the edition's, allowing one skipped chapter at each end |
 | `track_sequence_gap` | the track numbers run without a gap |
 | `track_sequence_disorder` | the track numbers rise in file order |
@@ -186,14 +188,13 @@ is decoded
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
 ISO common encryption is invisible to the probe and goes unstated. A chapter
 mismatch is stated only where identity was settled by chapters. A shortfall is
-stated once per edition, and not if another provider compared that
-edition and found none. No observation refuses an item. Where the evidence
-needed is absent, nothing is stated and Library shows no Media health section:
-not an all-clear.
+stated once per edition, unless another provider found none. No observation
+refuses an item. Absent evidence shows no Media health section: not an
+all-clear.
 `track_sequence_gap` and `track_sequence_disorder` read the disc and track
-numbers Audiobookshelf parsed from tags and file names, not its play position,
-and compare them within each disc. A work's Media health omits both until a
-check on a real library passes.
+numbers Audiobookshelf parsed, not its play position, within each disc. A
+work's Media health omits them and the two every-edition kinds until a check on
+a real library passes.
 
 ## Provider discovery
 

@@ -88,10 +88,10 @@ from tests.support.hardcover_work_route import hardcover_work_report
 from tests.support.same_name_series import same_name_series_report
 
 # The running time `audio_local_claims` states, rounded as the corroboration
-# rules round it, and the running time a candidate has to state for the local
-# recording to be short of it by more than the tight band.
+# rules round it, and a running time the local recording is short of by more
+# than the tight band and by less than the tenth that makes an edition far.
 _LOCAL_SECONDS = 58_244
-_LONG_PROVIDER_SECONDS = "72000.000"
+_LONG_PROVIDER_SECONDS = "61200.000"
 _CORROBORATING_PROVIDER_SECONDS = "58200.000"
 _LOCAL_ASIN = "B0SYNE7P1K"
 # Every persisted observation kind that is about the files themselves. The one
@@ -258,7 +258,7 @@ def test_every_health_kind_projects_with_its_citation_and_bound() -> None:
     The count is asserted so widening the vocabulary is a deliberate edit here.
     """
     assert set(AUDIO_HEALTH_BOUNDS) == set(AudioHealthKind)
-    assert len(AudioHealthKind) == 13
+    assert len(AudioHealthKind) == 15
 
     projected = {
         kind: AudioHealthObservation(kind, ("cited evidence",), (1,)).to_data()
@@ -320,11 +320,11 @@ def test_a_short_recording_reads_short_of_its_provider_runtime() -> None:
     ]
     stated = health[0]
     assert stated.tracks == ()
-    # 58,244 s and 72,000 s, read in hours and minutes (#1286).
+    # 58,244 s and 61,200 s, read in hours and minutes (#1286).
     assert stated.observed == (
-        "16 h 11 min of local audio, 3 h 49 min shorter than the matched edition"
+        "16 h 11 min of local audio, 49 min shorter than the matched edition"
     )
-    assert stated.expected == "20 h stated by the matched edition"
+    assert stated.expected == "17 h stated by the matched edition"
     assert stated.cited[-1] == "audible-product-B0SYNE7P1K"
     assert stated.cited[:-1] and all(
         value.startswith("local_") for value in stated.cited[:-1]
@@ -674,9 +674,9 @@ def test_a_persisted_truncation_is_stated_once_with_runtime_precedence(
     if retain_runtime:
         assert durations == (_LONG_PROVIDER_SECONDS,)
         assert stated.observed == (
-            "16 h 11 min of local audio, 3 h 49 min shorter than the matched edition"
+            "16 h 11 min of local audio, 49 min shorter than the matched edition"
         )
-        assert stated.expected == "20 h stated by the matched edition"
+        assert stated.expected == "17 h stated by the matched edition"
     else:
         assert durations == ()
         assert stated.observed == "16 h 11 min of local audio"
@@ -717,7 +717,7 @@ def test_one_candidate_short_of_this_recording_is_stated_exactly_once() -> None:
         AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER
     ]
     # The derived statement is the one kept: it carries both running times.
-    assert health[0].expected == "20 h stated by the matched edition"
+    assert health[0].expected == "17 h stated by the matched edition"
 
 
 def test_a_persisted_truncation_without_a_candidate_states_nothing() -> None:
@@ -890,6 +890,16 @@ def test_runtime_reads_in_hours_and_minutes_and_states_the_difference() -> None:
             "The embedded chapter lengths match the edition’s, allowing one "
             "skipped chapter at each end.",
         ),
+        (
+            AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
+            "The recording is less than 10 min, or less than 10%, shorter than "
+            "at least one edition.",
+        ),
+        (
+            AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
+            "The recording is less than 10 min, or less than 10%, longer than "
+            "at least one edition.",
+        ),
         (AudioHealthKind.TRACK_SEQUENCE_GAP, "The track numbers run without a gap."),
         (
             AudioHealthKind.TRACK_SEQUENCE_DISORDER,
@@ -993,6 +1003,233 @@ def _persisted_short() -> MetadataReport:
         ),
         providers=(_demoted_search_lane(claims, retain_runtime=False),),
     )
+
+
+_EVERY = {
+    AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
+    AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
+}
+
+
+def _stated_by(
+    local: str | None, *stated: tuple[tuple[str, ...], str | None]
+) -> MetadataReport:
+    """A recording beside candidates, each its ASINs and its running time.
+
+    Each comes from a source of its own, which names it under an identity of
+    its own whatever ASINs it states, as Audible, Audnexus and AudioSilo do.
+    """
+    claims = audio_local_claims(local)
+    providers = []
+    for number, (asins, duration) in enumerate(stated, 1):
+        provider = f"source-{number}"
+        candidate = audiobook_candidate(
+            claims,
+            identity=f"{provider}-product",
+            asin=asins[0],
+            duration=duration or "1.000",
+            provider=provider,
+        )
+        kept = tuple(
+            claim
+            for claim in candidate.claims
+            if duration is not None or claim.kind is not ClaimKind.DURATION
+        )
+        siblings = tuple(
+            ProviderClaim.create(
+                provider=provider,
+                candidate=candidate.identity,
+                kind=ClaimKind.ASIN,
+                value=asin,
+                state=FieldState.VALID,
+                scope=ClaimScope.EDITION,
+                applicability="not_applicable",
+                raw_order=len(candidate.claims) + order,
+            )
+            for order, asin in enumerate(asins[1:])
+        )
+        providers.append(
+            recorded_dispatch(
+                manual_audiobook_observation(
+                    provider,
+                    "audible_catalog",
+                    replace(candidate, claims=(*kept, *siblings)),
+                )
+            )
+        )
+    return _report(claims, audio=_single_track(), providers=tuple(providers))
+
+
+def _every_edition(report: MetadataReport) -> list[AudioHealthObservation]:
+    """What both readers state about every edition, which has to be the same."""
+    derived = derive_audio_health(report)
+    assert _read_document(report) == derived
+    return [value for value in derived if value.kind in _EVERY]
+
+
+_A, _B, _C = ("B0EDITIONA",), ("B0EDITIONB",), ("B0EDITIONC",)
+_SHORTER = AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION
+_LONGER = AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION
+
+
+@pytest.mark.parametrize(
+    ("local", "stated", "kind"),
+    (
+        # Ten minutes decide a short recording, where a tenth is less.
+        pytest.param("3601.000", ("4201.000",), _SHORTER, id="short-600s"),
+        pytest.param("3602.000", ("4201.000",), None, id="short-599s"),
+        pytest.param("3601.000", ("3001.000",), _LONGER, id="long-600s"),
+        pytest.param("3600.000", ("3001.000",), None, id="long-599s"),
+        # A tenth of the edition decides a long one, past the ten minutes.
+        pytest.param("58244.000", ("64716.000",), _SHORTER, id="short-a-tenth"),
+        pytest.param("58244.000", ("64715.000",), None, id="short-under-a-tenth"),
+        pytest.param("58244.000", ("52949.000",), _LONGER, id="long-a-tenth"),
+        pytest.param("58244.000", ("52950.000",), None, id="long-under-a-tenth"),
+        # A whole minute runs up to 59 seconds past it, on the longer side only.
+        pytest.param("3659.000", ("3000.000",), _LONGER, id="long-minute-600s"),
+        pytest.param("3658.000", ("3000.000",), None, id="long-minute-599s"),
+        pytest.param("3600.000", ("4200.000",), _SHORTER, id="short-minute-600s"),
+        pytest.param("3601.000", ("4200.000",), None, id="short-minute-599s"),
+        pytest.param("58244.000", ("52860.000",), _LONGER, id="long-minute-tenth"),
+        pytest.param("58244.000", ("52920.000",), None, id="long-minute-under-tenth"),
+        # Every edition has to be far, and on the same side.
+        pytest.param("36000.000", ("72000.000", "50400.000"), _SHORTER, id="both"),
+        pytest.param("36000.000", ("72000.000", "36060.000"), None, id="one-near"),
+        pytest.param("36000.000", ("72000.000", "18000.000"), None, id="between"),
+        pytest.param("36000.000", ("18000.000", None), _LONGER, id="one-untimed"),
+        pytest.param("36000.000", (None,), None, id="none-timed"),
+        pytest.param("36000.000", (), None, id="no-edition"),
+        pytest.param(None, ("72000.000",), None, id="no-local-time"),
+    ),
+)
+def test_a_recording_far_from_every_edition_is_stated_at_the_bound(
+    local: str | None, stated: tuple[str | None, ...], kind: AudioHealthKind | None
+) -> None:
+    """Ten minutes and a tenth of the edition's running time, both (#1343)."""
+    report = _stated_by(local, *zip((_A, _B), stated, strict=False))
+
+    assert [value.kind for value in _every_edition(report)] == (
+        [] if kind is None else [kind]
+    )
+
+
+@pytest.mark.parametrize(
+    ("stated", "observed", "expected"),
+    (
+        pytest.param(
+            ((_A, "37080.000"),),
+            "5 h 15 min of local audio, 5 h 3 min shorter than the edition",
+            "10 h 18 min stated by the only edition compared",
+            id="one-edition",
+        ),
+        pytest.param(
+            ((_A, "37080.000"), (_A, "37140.000"), (_A, None)),
+            "5 h 15 min of local audio, 5 h 3 min shorter than the edition",
+            "10 h 18 min stated by the only edition compared",
+            id="one-edition-of-three-sources",
+        ),
+        pytest.param(
+            ((_A, "37080.000"), (_B, "37080.000"), ((*_B, *_A), "37080.000")),
+            "5 h 15 min of local audio, 5 h 3 min shorter than the edition",
+            "10 h 18 min stated by the only edition compared",
+            id="siblings-join-two-sources",
+        ),
+        pytest.param(
+            ((_A, "39600.000"), (_B, "37080.000"), (_C, None)),
+            "5 h 15 min of local audio, 5 h 3 min shorter than the shortest edition",
+            "10 h 18 min stated by the shortest of the 2 editions compared",
+            id="two-timed-editions",
+        ),
+        pytest.param(
+            ((_A, "7200.000"), (_B, "10800.000"), (_C, "3600.000")),
+            "5 h 15 min of local audio, 2 h 15 min longer than the longest edition",
+            "3 h stated by the longest of the 3 editions compared",
+            id="longer-than-three",
+        ),
+    ),
+)
+def test_a_far_recording_names_how_many_editions_it_was_compared_with(
+    stated: tuple[tuple[tuple[str, ...], str | None], ...],
+    observed: str,
+    expected: str,
+) -> None:
+    """An edition is counted once however many sources state it.
+
+    In the retained library every such recording had one edition, stated by up
+    to three sources, so counting candidates would claim editions there are not.
+    """
+    report = _stated_by("18900.000", *stated)
+
+    (value,) = _every_edition(report)
+    assert (value.observed, value.expected, value.tracks) == (observed, expected, ())
+    assert [name for name in value.cited if name.startswith("source-")] == [
+        f"source-{number}-product"
+        for number, (_, duration) in enumerate(stated, 1)
+        if duration is not None
+    ]
+    assert value.cited[0].startswith("local_")
+
+
+def test_an_edition_stating_two_running_times_is_not_compared() -> None:
+    assert _every_edition(_two_running_times()) == []
+    assert _every_edition(_cover_only_lane()) == []
+    assert _every_edition(_persisted_short()) == []
+
+
+def _short_of(report: MetadataReport) -> list[AudioHealthObservation]:
+    return [
+        value
+        for value in derive_audio_health(report)
+        if value.kind is AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER
+    ]
+
+
+def test_sources_naming_one_edition_state_a_shortfall_once() -> None:
+    """Each source names a product under its own identity; the ASIN joins them."""
+    one = _short_of(_stated_by("18900.000", (_A, "37140.000"), (_A, "37080.000")))
+    two = _short_of(_stated_by("18900.000", (_A, "37140.000"), (_B, "37080.000")))
+
+    (value,) = one
+    assert value.expected == "10 h 18 min stated by the matched edition"
+    assert value.cited[-2:] == ("source-1-product", "source-2-product")
+    assert len(two) == 2
+
+
+def test_a_source_that_finds_the_edition_within_the_band_silences_it() -> None:
+    assert (
+        _short_of(_stated_by("18900.000", (_A, "37140.000"), (_A, "18960.000"))) == []
+    )
+
+
+def test_a_record_is_not_stated_of_an_edition_another_source_settled() -> None:
+    """The record names one source's identity, the running time is another's."""
+    report = _stated_by("18900.000", (_A, None), (_A, "18960.000"), (_B, None))
+
+    def recorded(*candidates: str) -> list[AudioHealthObservation]:
+        assert report.audio is not None
+        return _short_of(
+            MetadataReport.create(
+                target=report.target,
+                file=report.file,
+                local_claims=report.local_claims,
+                local_reasons=report.local_reasons,
+                providers=report.providers,
+                audio=replace(
+                    report.audio,
+                    observations=tuple(
+                        AudioObservation(
+                            AudioObservationKind.RUNTIME_SHORT_OF_PROVIDER,
+                            candidate=candidate,
+                        )
+                        for candidate in candidates
+                    ),
+                ),
+            )
+        )
+
+    assert recorded("source-1-product") == []
+    (value,) = recorded("source-1-product", "source-3-product")
+    assert value.cited[-1] == "source-3-product"
 
 
 _DIVERGED = (

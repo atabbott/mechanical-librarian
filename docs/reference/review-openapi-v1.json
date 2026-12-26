@@ -4422,7 +4422,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 6656,
+            "maxItems": 7680,
             "title": "Media Health",
             "type": "array"
           },
@@ -8135,6 +8135,8 @@
           "kind": {
             "enum": [
               "runtime_short_of_provider",
+              "runtime_short_of_every_edition",
+              "runtime_longer_than_every_edition",
               "chapter_structure_mismatch",
               "track_sequence_gap",
               "track_sequence_disorder",
@@ -8276,7 +8278,7 @@
             "items": {
               "$ref": "#/components/schemas/_FileHealthCount"
             },
-            "maxItems": 22,
+            "maxItems": 24,
             "title": "Counts",
             "type": "array"
           },
@@ -8377,7 +8379,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 6656,
+            "maxItems": 7680,
             "title": "Media Health",
             "type": "array"
           },
@@ -10558,6 +10560,8 @@
           "kind": {
             "enum": [
               "runtime_short_of_provider",
+              "runtime_short_of_every_edition",
+              "runtime_longer_than_every_edition",
               "chapter_structure_mismatch",
               "track_sequence_gap",
               "track_sequence_disorder",
@@ -15131,7 +15135,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 6656,
+            "maxItems": 7680,
             "title": "Media Health",
             "type": "array"
           },
@@ -21790,6 +21794,8 @@
                 {
                   "enum": [
                     "runtime_short_of_provider",
+                    "runtime_short_of_every_edition",
+                    "runtime_longer_than_every_edition",
                     "chapter_structure_mismatch",
                     "track_sequence_gap",
                     "track_sequence_disorder",

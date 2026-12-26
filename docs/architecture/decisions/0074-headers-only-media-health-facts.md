@@ -163,3 +163,37 @@ required the marker or nothing, and the probe supplied the marker.
   one truncation per candidate, and that the derived lane wins.
 - `tests/unit/test_metadata_report_persistence.py` proves a `v39` producer's
   document is refused rather than read as current.
+
+## Amendment: running time against every edition (#1343)
+
+- Status: proposed
+
+Two kinds join the vocabulary of clause 2. Both compare the recording's one
+agreed local running time with the valid running times its report retains.
+
+- `runtime_short_of_every_edition`: every stated time is longer than the
+  recording by at least `RUNTIME_FAR_SECONDS` (600 s) and at least a tenth of
+  that time.
+- `runtime_longer_than_every_edition`: every stated time is shorter than the
+  recording by the same two measures.
+
+A time stated as a whole minute is read as the interval `[m, m + 59]` seconds
+([ADR-0064](0064-audiobook-provider-evidence-vocabularies.md), #1307), and both
+measures use the end nearest the recording. A candidate that states two
+running times, or none, is not compared. A comparison kept from preparation
+(clause 4) carries no number and is not compared either.
+
+Each source names a product under its own identity, so candidates that share an
+edition ASIN are one edition. The finding says how many editions it compared.
+Where sources disagree about an edition, every stated time must pass the
+measures, so one near time leaves the finding unstated.
+
+`runtime_short_of_provider` follows the same joining. It is stated once per
+edition, not once per source, and one source within the 90-second band leaves
+it unstated for that edition.
+
+Neither kind votes on identity, admission, a proposal or a write.
+`AWAITING_OWNER_QUALIFICATION` holds both out of a work's Media health, with the
+part-number kinds of
+[ADR-0066](0066-multi-file-audiobook-composition.md), until the owner-run
+qualification on a real library passes. File health lists them.

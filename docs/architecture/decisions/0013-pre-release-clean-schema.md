@@ -776,4 +776,6 @@ refused, and the container moves it aside as it starts. The reason stays out of
 the source fingerprint. `metadata_report_media_health` holds the kinds of
 media-health observation each report supports, derived as the report is
 inserted, and a failed preparation may name the file count or an encrypted EPUB
-as its cause. An upgrade regenerates both; no ledger table changes.
+as its cause. An upgrade regenerates both; no ledger table changes. The two
+every-edition kinds of [ADR-0074](0074-headers-only-media-health-facts.md) widen
+that table's `CHECK` and are regenerated the same way.

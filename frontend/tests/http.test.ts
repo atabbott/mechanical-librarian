@@ -3931,7 +3931,7 @@ describe('mapReportDetail', () => {
   })
 
   it('accepts every media-health kind and refuses one outside the vocabulary', async () => {
-    expect(MEDIA_HEALTH_KINDS).toHaveLength(13)
+    expect(MEDIA_HEALTH_KINDS).toHaveLength(15)
     for (const kind of MEDIA_HEALTH_KINDS) {
       const mapped = await readReport(
         detail({ media_health: [{ ...detail().media_health[0], kind }] }),

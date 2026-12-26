@@ -1890,17 +1890,7 @@
         "bound": "A complete recording runs within 1 min 30 s of the edition’s stated running time.",
         "cited": [
           "local_3ab99fa69a68df78b4bd4bbd6e134d35dcda086df3799bd56c8837dda83168e7",
-          "audible-product-B0SYNE7P1K"
-        ],
-        "expected": "16 h 10 min stated by the matched edition",
-        "kind": "runtime_short_of_provider",
-        "observed": "16 h 6 min of local audio, 4 min shorter than the matched edition",
-        "tracks": []
-      },
-      {
-        "bound": "A complete recording runs within 1 min 30 s of the edition’s stated running time.",
-        "cited": [
-          "local_3ab99fa69a68df78b4bd4bbd6e134d35dcda086df3799bd56c8837dda83168e7",
+          "audible-product-B0SYNE7P1K",
           "audnexus-book-B0SYNE7P1K"
         ],
         "expected": "16 h 10 min stated by the matched edition",
