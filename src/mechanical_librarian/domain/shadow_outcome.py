@@ -18,10 +18,7 @@ from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_CATEGORY,
     F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION,
 )
-from mechanical_librarian.domain.field_value_comparison import (
-    title_article_key,
-    title_identity_key,
-)
+from mechanical_librarian.domain.field_value_comparison import title_identity_key
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
@@ -1227,25 +1224,28 @@ def _decision_field_outcome(
 
 
 _SPLIT_LEAVES_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_preserve"
-_TITLE_WORD: Final = re.compile(r"[^\W_]+")
+_SPLIT_FILLS_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_fill"
 
 
-def _title_words(title: object) -> int:
-    """How many words a title has, without a leading article."""
+def _title_letters(title: object) -> str:
+    """A title's letters and digits in their comparison form."""
     if type(title) is not str:
-        return 0
-    return len(_TITLE_WORD.findall(title_article_key(title).replace("'", "")))
+        return ""
+    return "".join(
+        character for character in title_identity_key(title) if character.isalnum()
+    )
 
 
 def _title_may_be_split(
     title: ShadowFieldOutcome | None, current: object, proposal: ProposalSet
 ) -> bool:
-    """Whether the title elected has fewer words than the current one, so it may
-    be the title half of a split whose subtitle half is not written (#2810)."""
+    """Whether the elected title changes the current one's letters or digits, so
+    it may be the title half of a split and lose the subtitle (#2810). Only a
+    change of case, spacing or punctuation certainly loses nothing."""
     if title is None or title.candidate_id is None:
         return False
     return any(
-        _title_words(alternative.value.to_data()["value"]) < _title_words(current)
+        _title_letters(alternative.value.to_data()["value"]) != _title_letters(current)
         for result in proposal.results
         if result.destination.value == "title"
         for alternative in result.alternatives
@@ -1308,9 +1308,9 @@ def _rich_and_subtitle_outcomes(
         subtitle_destination, subtitle_option = rich_routes["subtitle"]
         if subtitle_option == _SPLIT_LEAVES_SUBTITLE and title_may_be_split:
             # The subtitle keeps its value because it is ignored or the split is
-            # not confirmed, not because there is nothing to split. The bare
-            # option holds the title back with it.
-            subtitle_option = options["subtitle"]
+            # not confirmed, not because there is nothing to split. The option
+            # names the fill the title needs, and so holds the title back.
+            subtitle_option = _SPLIT_FILLS_SUBTITLE
         fields.append(
             _rich_field_outcome(
                 rich["subtitle"],

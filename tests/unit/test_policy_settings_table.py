@@ -272,39 +272,75 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
     assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
 
 
-@pytest.mark.parametrize("subtitle", ("ask", "ignore"))
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("layout", ("preserve", "title_and_subtitle"))
 @pytest.mark.parametrize(
-    "source_subtitle",
+    "current,source_title,source_subtitle",
     (
-        pytest.param("A Tale of Courage", id="confirmed"),
-        pytest.param("A Voyage Beyond", id="another_subtitle"),
-        pytest.param(None, id="no_subtitle"),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            "A Tale of Courage",
+            id="confirmed",
+        ),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            "A Voyage Beyond",
+            id="another_subtitle",
+        ),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            None,
+            id="no_subtitle",
+        ),
+        pytest.param(
+            "旅の物語勇気の話", "旅の物語", "勇気の話", id="no_spaces_between_words"
+        ),
+        pytest.param(
+            "Synthetic Journey: Courage",
+            "Synthetic Journey Again",
+            "Courage",
+            id="as_many_words",
+        ),
+        pytest.param(
+            "Synthetic Journey: Courage",
+            "Synthetic Journey The Complete Saga",
+            "Courage",
+            id="more_words",
+        ),
     ),
 )
 def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
-    tmp_path: Path, source_subtitle: str | None, subtitle: str
+    tmp_path: Path,
+    current: str,
+    source_title: str,
+    source_subtitle: str | None,
+    layout: str,
+    subtitle: str,
 ) -> None:
     """Half a split is never decided, whatever Subtitle is set to (#2810)."""
-    report = synthetic_audiobook_bibliographic_report(source_subtitle=source_subtitle)
+    report = synthetic_audiobook_bibliographic_report(
+        title=current, source_title=source_title, source_subtitle=source_subtitle
+    )
     repository = open_repository(tmp_path / "state.sqlite3")
     case_id, _ = publish_audiobook_preview(
         repository,
         report,
         ("title_layout",),
-        selected_options={
-            "title_layout": "title_and_subtitle",
-            "subtitle": "corroborated_split",
-        },
+        selected_options={"title_layout": layout, "subtitle": "corroborated_split"},
         selected_destinations={"subtitle": subtitle},
     )
     outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
     title = next(field for field in outcome.outcomes if field.destination == "title")
-    decided = repository.get_review_case_decisions(case_id)
+    decided = {
+        decision.destination
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
     repository.close()
 
     assert title.disposition == "candidate"
-    assert not [
-        document
-        for document in decided
-        if AutomaticDecision.from_json(document).outcome == "candidate"
-    ]
+    assert decided in (set(), {"title", "subtitle"})
