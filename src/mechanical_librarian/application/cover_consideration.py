@@ -1504,11 +1504,14 @@ class CoverConsiderationService:
                 provider_fetching=self._provider_fetching(report),
             )
             return _ObservationRequest(replay_digest, None, ())
+        live_identity = (
+            None if self._reviewer_identity is None else self._reviewer_identity()
+        )
         reused = self._reused_evidence(
             review_case_id,
             packet.document,
             report,
-            None if self._reviewer_identity is None else self._reviewer_identity(),
+            live_identity,
             reuse_failure=not reask_failed,
         )
         if reused is not None:
@@ -1525,16 +1528,15 @@ class CoverConsiderationService:
         try:
             if self._reviewer_dispatch is not None:
                 binding = self._reviewer_dispatch()
-        except Exception as error:
-            failure = {
-                "attempts": [],
-                "code": str(getattr(error, "code", "unavailable")),
-            }
-            dynamic_identity = (
-                error.identity
-                if isinstance(error, ReviewerAccessApplicationError)
-                else None
-            )
+        except ReviewerAccessApplicationError as error:
+            failure = {"attempts": [], "code": error.code}
+            dynamic_identity = error.identity
+        except Exception:
+            # Any other fault names no reviewer, so it is recorded as an
+            # unavailable answer of the live one and is asked again at the
+            # failed-answer pace, not at every discovery (#2327).
+            failure = {"attempts": [], "code": "unavailable"}
+            dynamic_identity = live_identity
         else:
             dynamic_identity = (
                 None
