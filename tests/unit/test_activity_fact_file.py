@@ -17,6 +17,7 @@ import hashlib
 import inspect
 import math
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -722,3 +723,205 @@ def test_the_store_lock_is_never_held_while_another_lock_is_taken() -> None:
                 assert called != "project", called
                 if called.startswith("self."):
                     assert called.removeprefix("self.") not in locking, called
+
+
+# A new file is filled without a journal and without syncs until its first
+# start-up check ends (#2856). It cannot be rolled back: a crash or a failure
+# half way costs the file, never a wrong answer.
+_JOURNALED = ("delete", 2)
+_UNJOURNALED = ("off", 0)
+
+
+@pytest.fixture
+def filling(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[SQLiteMetadataReportRepository, ActivityFactStore]]:
+    """A generation that has taken two short steps into a new file."""
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 16)
+    monkeypatch.setattr(activity_facts, "_FILL_SYNC_SHARES", 3)
+    # Few enough that the check has pending candidates to group.
+    monkeypatch.setattr(activity_facts, "_PROJECT_CANDIDATES", 4)
+    reader, store = _generation(ledger.root, ledger.path, _facts_path(ledger.path))
+    try:
+        for _ in range(2):
+            reader._field_effect_activity._activity_fact_step()
+        assert store._check is not None and store._version == 2
+        yield reader, store
+    finally:
+        reader.close()
+        store.close()
+
+
+def _state(store: ActivityFactStore) -> tuple[tuple[object, object], int]:
+    """How the store writes its file, and whether the file says complete."""
+    db = store._db
+    assert db is not None
+    (journal,) = db.execute("PRAGMA journal_mode").fetchone()
+    (synchronous,) = db.execute("PRAGMA synchronous").fetchone()
+    (complete,) = db.execute("SELECT complete FROM header").fetchone()
+    return (journal, synchronous), complete
+
+
+def _raising(error: Exception) -> Callable[..., None]:
+    def write(*_: object) -> None:
+        raise error
+
+    return write
+
+
+def test_a_new_file_is_journaled_once_its_check_ends(
+    ledger: _Ledger,  # noqa: F811
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file reaches the disk before it says it is complete, with neither
+    the reader's snapshot nor the store lock held."""
+    reader, store = filling
+    assert _state(store) == (_UNJOURNALED, 0)
+    synced: list[tuple[bool, bool, int]] = []
+    sync = activity_facts.sync
+
+    def observed(path: Path) -> None:
+        connection = reader._field_effect_activity._connection
+        held = store._lock.locked()
+        synced.append((connection.in_transaction, held, _state(store)[1]))
+        sync(path)
+
+    ended: list[tuple[tuple[object, object], int]] = []
+    end_filling = activity_facts.end_filling
+
+    def ending(db: sqlite3.Connection) -> None:
+        end_filling(db)
+        ended.append(_state(store))
+
+    monkeypatch.setattr(activity_facts, "sync", observed)
+    monkeypatch.setattr(activity_facts, "end_filling", ending)
+    phases = set()
+    borrower = reader._field_effect_activity._activity_fact_borrower
+    while (head := store.status(borrower)) is not None and not head.checked:
+        assert store._check is not None
+        phases.add(store._check.phase)
+        journaled, complete = _state(store)
+        assert journaled == (_JOURNALED if complete else _UNJOURNALED)
+        reader._field_effect_activity._activity_fact_step()
+    assert phases == {"rows", "group", "complete", "final"}
+    # One sync for every three shares published, and the last before the mark.
+    assert len(synced) > 2 and set(synced) == {(False, False, 0)}
+    assert ended == [(_JOURNALED, 0)]
+    assert _state(store) == (_JOURNALED, 1) and not store._filling
+    reader.initialize_activity_facts()
+    _assert_served_exactly(ledger.root, ledger.path, reader, store)
+
+
+def test_a_file_left_part_filled_is_discarded_when_it_opens(
+    ledger: _Ledger,  # noqa: F811
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+) -> None:
+    left = _facts_path(ledger.path)
+    shutil.copy(filling[1]._path, left)
+    inode = left.stat().st_ino
+    keep = left.with_name(left.name + ".kept")
+    keep.hardlink_to(left)
+    reader, store = _generation(ledger.root, ledger.path, left)
+    try:
+        reader._field_effect_activity._activity_fact_step()
+        assert left.stat().st_ino != inode and store._version == 1
+        reader.initialize_activity_facts()
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_a_complete_file_keeps_its_journal_through_the_next_check(
+    ledger: _Ledger,  # noqa: F811
+) -> None:
+    facts = _facts_path(ledger.path)
+    _previous(ledger.root, ledger.path, facts)
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    try:
+        reader._field_effect_activity._activity_fact_step()
+        assert store._check is not None
+        assert _state(store) == (_JOURNALED, 1)
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_a_failed_write_to_a_part_filled_file_disables_the_store(
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader, store = filling
+    error = sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(activity_facts, "_write_witnesses", _raising(error))
+    reader._field_effect_activity._activity_fact_step()
+    assert store._disabled and not store._path.exists()
+
+
+def test_a_failed_sync_of_a_part_filled_file_disables_the_store(
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader, store = filling
+    monkeypatch.setattr(activity_facts, "sync", _raising(OSError("fsync")))
+    reader._field_effect_activity._activity_fact_step()
+    assert store._disabled and not store._path.exists()
+
+
+def test_running_out_of_memory_discards_a_part_filled_file(
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+) -> None:
+    """SQLite has then ended the transaction, but cannot undo what it wrote."""
+    _, store = filling
+
+    def write(db: sqlite3.Connection) -> None:
+        db.execute("DELETE FROM witnesses")
+        db.execute("COMMIT")
+        raise MemoryError
+
+    with pytest.raises(MemoryError):
+        store._publish(store._version, write)
+    assert store._rebuilt and not store._disabled and not store._path.exists()
+
+
+def test_an_error_half_way_into_a_part_filled_file_makes_it_again(
+    ledger: _Ledger,  # noqa: F811
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error that is not the file's own would only roll a journaled file
+    back; here the part already written cannot be taken out again."""
+    reader, store = filling
+    with monkeypatch.context() as patch:
+        patch.setattr(activity_facts, "_write_witnesses", _raising(RuntimeError("x")))
+        with pytest.raises(RuntimeError):
+            reader._field_effect_activity._activity_fact_step()
+    assert store._rebuilt and not store._disabled and not store._path.exists()
+    reader.initialize_activity_facts()
+    _assert_served_exactly(ledger.root, ledger.path, reader, store)
+
+
+def test_another_reader_of_a_part_filled_file_is_waited_for(
+    ledger: _Ledger,  # noqa: F811
+    filling: tuple[SQLiteMetadataReportRepository, ActivityFactStore],
+) -> None:
+    """Its lock is met before the first change, so nothing is left half
+    written, and the step is taken again once the reader is gone."""
+    reader, store = filling
+    assert store._db is not None
+    store._db.execute("PRAGMA busy_timeout=0")
+    other = sqlite3.connect(store._path, isolation_level=None)
+    try:
+        other.execute("BEGIN")
+        before = other.execute("SELECT * FROM witnesses").fetchall()
+        reader._field_effect_activity._activity_fact_step()
+        assert other.execute("SELECT * FROM witnesses").fetchall() == before
+        assert store._version == 2
+    finally:
+        other.close()
+    assert not store._disabled and not store._rebuilt
+    reader.initialize_activity_facts()
+    assert not store._rebuilt
+    _assert_served_exactly(ledger.root, ledger.path, reader, store)

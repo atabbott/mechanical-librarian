@@ -29,9 +29,12 @@ from threading import Lock
 from typing import Any, cast
 
 from mechanical_librarian.adapters.persistence.activity_fact_file import (
+    begin_filling,
     discard,
+    end_filling,
     ledger_binding,
     open_fact_file,
+    sync,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     CHANGE_NUMBER_TRIGGERS,
@@ -114,6 +117,8 @@ _CURRENTNESS = frozenset(
 _DOCUMENT_LIMIT = 12_582_912
 # What a damaged or foreign file can raise from a read of its values.
 _FILE_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, AttributeError)
+# How many shares of a new file's first check are written between two syncs.
+_FILL_SYNC_SHARES = 16
 _NO_GROUP = b"\x00"
 
 
@@ -1048,9 +1053,10 @@ class _Check:
 
     ``rows`` compares every source row with its stored digest in reads of at
     most ``_CHECK_ROWS`` rows, rewriting only differing witnesses and making
-    what they reach pending; ``group`` orders the pending candidates; ``final``
-    is one ordinary changed refresh in a single snapshot, with the marks this
-    check saw as its prior marks.
+    what they reach pending; ``group`` orders the pending candidates;
+    ``complete`` makes a file this process created safe against a crash
+    (#2856); ``final`` is one ordinary changed refresh in a single snapshot,
+    with the marks this check saw as its prior marks.
     """
 
     generation: int
@@ -1125,6 +1131,10 @@ class ActivityFactStore:
         self._rebuilt = False
         self._incarnation = object()
         self._version = 0
+        # Whether the file is one this process created and its first start-up
+        # check still fills, without a journal (#2856).
+        self._filling = False
+        self._unsynced = 0
         # The pending count, and the state of the file it was counted at.
         self._pending_count = 0
         self._pending_at: tuple[object, int, int] | None = None
@@ -1174,12 +1184,21 @@ class ActivityFactStore:
                     raise _Busy from error
                 self._fail(damaged=not writing)
                 raise _Unavailable from error
+            except MemoryError:
+                # SQLite ends the transaction itself, so `finally` sees none.
+                if self._filling and writing:
+                    self._fail(damaged=True)
+                raise
             finally:
                 if self._db is db and db.in_transaction:
-                    try:
-                        db.execute("ROLLBACK")
-                    except _FILE_ERRORS:
-                        self._fail()
+                    if self._filling and writing:
+                        # Without a journal the part written stays written.
+                        self._fail(damaged=True)
+                    else:
+                        try:
+                            db.execute("ROLLBACK")
+                        except _FILE_ERRORS:
+                            self._fail()
 
     def _fail(self, *, damaged: bool = False) -> None:
         """Roll back, close and discard the file, under the store lock.
@@ -1226,7 +1245,9 @@ class ActivityFactStore:
         with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost
-            db.execute("BEGIN IMMEDIATE")
+            # Without a journal nothing may stop a transaction half way, so
+            # another process's read is waited for before the first change.
+            db.execute("BEGIN EXCLUSIVE" if self._filling else "BEGIN IMMEDIATE")
             if (
                 db.execute(
                     "UPDATE header SET version=version+1 WHERE version=?", (version,)
@@ -1237,7 +1258,25 @@ class ActivityFactStore:
             result = write(db)
             db.execute("COMMIT")
             self._version = version + 1
-            return result
+        if self._filling:
+            self._unsynced += 1
+            if self._unsynced == _FILL_SYNC_SHARES:
+                self._sync()
+        return result
+
+    def _sync(self) -> None:
+        """Send a file being filled to the disk, holding no lock on it.
+
+        Taken every few shares, so no step has much of the file to wait for
+        (#2856). A failure is a failed write.
+        """
+        self._unsynced = 0
+        try:
+            sync(self._path)
+        except OSError as error:
+            with self._lock:
+                self._fail()
+            raise _Unavailable from error
 
     def _opened(self, connection: sqlite3.Connection) -> bool:
         with self._lock:
@@ -1252,14 +1291,19 @@ class ActivityFactStore:
                 self._disabled = True
                 return False
             try:
-                (version,) = db.execute("SELECT version FROM header").fetchone()
+                version, complete = db.execute(
+                    "SELECT version,complete FROM header"
+                ).fetchone()
                 if type(version) is not int:
                     raise sqlite3.DatabaseError("activity fact header is damaged")
+                if not complete:
+                    begin_filling(db)
             except _FILE_ERRORS:
                 self._db = db
                 self._fail(damaged=True)
                 return False
             self._db, self._version, self._incarnation = db, version, object()
+            self._filling, self._unsynced = not complete, 0
             return True
 
     def _is_checked(self, borrower: int) -> bool:
@@ -1426,6 +1470,8 @@ class ActivityFactStore:
                 self._check_rows(connection, check, version)
             elif check.phase == "group":
                 self._regroup(check, version)
+            elif check.phase == "complete":
+                self._complete(check, version)
             else:
                 return self._refresh(
                     connection, project, borrower, version, None, check
@@ -1566,7 +1612,7 @@ class ActivityFactStore:
         if check.index == len(_TABLES):
             with self._held() as db:
                 pending = self._pending(db)
-            check.phase = "group" if pending > _PROJECT_CANDIDATES else "final"
+            check.phase = "group" if pending > _PROJECT_CANDIDATES else "complete"
 
     @staticmethod
     def _next_table(check: _Check) -> None:
@@ -1668,9 +1714,29 @@ class ActivityFactStore:
 
         rows = self._publish(version, write)
         if len(rows) < _CHECK_ROWS:
-            check.phase = "final"
+            check.phase = "complete"
         else:
             check.grouped = rows[-1]
+
+    def _complete(self, check: _Check, version: int) -> None:
+        """Mark a filled file complete, journaled and synced from here on.
+
+        The file is sent to the disk first, with neither the borrower's read
+        nor the store lock held, so the transaction has little left to sync.
+        """
+        if self._filling:
+            _release_read()
+            self._sync()
+
+            def write(db: sqlite3.Connection) -> None:
+                db.execute("UPDATE header SET complete=1")
+
+            with self._held(writing=True) as db:
+                end_filling(db)
+            self._publish(version, write)
+            with self._lock:
+                self._filling = False
+        check.phase = "final"
 
     def _refresh(
         self,
