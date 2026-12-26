@@ -43,7 +43,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v35"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v36"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -300,6 +300,7 @@ _RULE_TABLE = {
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
         "mark_stripping_contributor_withheld": "refuses_a_chosen_list_without_a_current_name_it_has",
+        "contributor_list_with_every_current_name": "refuses_a_chosen_list_without_one",
         "full_width_contributor": "refused_as_a_current_name_without_full_width_letters",
         "mark_stripping_title_refused": True,
         "mark_or_script_withheld_title_abstains_for_the_field": True,
@@ -909,10 +910,14 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
 def _name_rival_withheld(
     proposal: dict[str, object], action: PolicyAction
 ) -> str | None:
-    """Name why a list was withheld for its marks or width, if it still has a
-    current name that the chosen authors or narrators lack. How that list spells
-    a name does not say the person is gone, or that another form of the name is
-    right (#2820, #2823)."""
+    """Name why the chosen authors or narrators may not lack a current name.
+
+    Either a list withheld for its marks or width still has that name: how it
+    spells a name does not say the person is gone, or that another form of the
+    name is right (#2820, #2823). Or another list has every current name, so the
+    sources disagree about who the people are (#2824). A current credit line is
+    not a name, so a plain cast still replaces it.
+    """
     chosen = _candidate_for_action(proposal, action)
     current = _current_value(proposal)
     if (
@@ -928,17 +933,26 @@ def _name_rival_withheld(
             for member in cast("list[str]", _packet_value(candidate["value"]))
         )
 
-    missing = [person for person in current if not names(chosen, person)]
-    return min(
+    people = [name for name in current if not contributor_credit_prefixed(name)]
+    missing = [person for person in people if not names(chosen, person)]
+    if not missing:
+        return None
+    candidates = cast("list[dict[str, object]]", proposal["candidates"])
+    withheld = min(
         (
             reason
-            for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+            for candidate in candidates
             if (reason := _degraded_candidate_reason(proposal, candidate))
             in {"candidate_strips_marks", "no_eligible_action"}
             and any(names(candidate, person) for person in missing)
         ),
         default=None,
     )
+    if withheld is None and any(
+        all(names(candidate, person) for person in people) for candidate in candidates
+    ):
+        return "no_eligible_action"
+    return withheld
 
 
 def _degraded_reason(proposal: dict[str, object]) -> str | None:
