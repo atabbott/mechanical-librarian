@@ -35,6 +35,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_outcomes import language_identity
 from mechanical_librarian.domain.metadata_report import (
@@ -64,6 +65,7 @@ from mechanical_librarian.domain.metadata_report import (
     manifestation_publication_contradicted,
     normalize_title,
     recording_variant_conflict,
+    title_key,
 )
 from mechanical_librarian.domain.work_identity import comparison_author
 
@@ -734,7 +736,7 @@ def _target_title_and_authors(
             normalize_title(comparison_author(value))
             for value in cast("tuple[str, ...]", authors_field.value)
         )
-        if all(normalized) and len({value.casefold() for value in normalized}) == len(
+        if all(normalized) and len({title_key(value) for value in normalized}) == len(
             normalized
         ):
             authors = normalized
@@ -981,7 +983,9 @@ def _people(
             and claim.value is not None
             and (role is None or claim.role == role)
         ):
-            names.setdefault(claim.value.casefold(), claim.value)
+            names.setdefault(
+                without_spelling_marks(claim.value).casefold(), claim.value
+            )
     return tuple(names.values())[:MAX_CARD_PEOPLE]
 
 
@@ -1038,7 +1042,7 @@ def _edition_withheld(
     if any(
         evidence.kind is ProviderEvidenceKind.PHYSICAL_FORMAT
         and evidence.scope is ClaimScope.EDITION
-        and normalize_title(evidence.value).casefold() in _AUDIO_EDITION_FORMATS
+        and title_key(evidence.value) in _AUDIO_EDITION_FORMATS
         for evidence in candidate.evidence
     ):
         return WithheldScopeReason.FORMAT_AUDIO

@@ -71,6 +71,13 @@ def test_hardcover_daily_reset_tracks_midnight_utc() -> None:
     )
 
 
+def test_a_daily_quota_met_a_second_before_the_reset_waits_that_second() -> None:
+    last = int(datetime(2026, 8, 27, 23, 59, 59, tzinfo=timezone.utc).timestamp())
+    assert ("quota_exhausted", 1) == provider_recovery_decision(
+        _limited("hardcover", FailureCategory.DAILY_QUOTA_EXHAUSTED), now=last
+    )
+
+
 def test_conflicting_or_unknown_specific_evidence_stays_ambiguous() -> None:
     assert ("rate_limited", None) == provider_recovery_decision(
         _limited(
@@ -170,6 +177,14 @@ def test_a_generic_rate_limit_takes_the_sources_retry_after() -> None:
         now=0,
         google_burst_remaining=hold(42),
         retry_after_remaining=hold(3_600),
+    )
+
+
+def test_the_last_second_a_source_asked_for_is_still_its_wait() -> None:
+    assert ("rate_limited", 1) == provider_recovery_decision(
+        _limited("inventaire", FailureCategory.QUOTA_RATE_LIMIT),
+        now=0,
+        retry_after_remaining={"rate_limited": 1}.get,
     )
 
 

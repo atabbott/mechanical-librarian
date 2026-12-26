@@ -40,7 +40,15 @@ chosen, and one of these settings:
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
-  `policy_ignored`, with no Attention row and no automatic decision.
+  `policy_ignored`, with no Attention row and no automatic decision. Your
+  accepted or typed choice there, not yet written, is still written while
+  Audiobookshelf holds the value you saw, except a chosen cover or a
+  description you wrote yourself. A title, subtitle or series choice waits
+  while another of the three, still offered, has an unwritten choice. The
+  title is decided as if Subtitle or Series were on Ask me.
+  When you set the field to Ask me or Automatic and activate the policy, a
+  finished work is prepared again from the evidence already kept, so the
+  field is then asked or decided.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 
@@ -106,7 +114,9 @@ Amendments 2 and 6).
 Each field's default option is marked (default) in
 [options and defaults by media](#options-and-defaults-by-media). Every field
 defaults to Automatic except `tags` and `asin` (Ask me) and `explicit` (Not
-supported). A library may override any field. Choosing an option with no
+supported). A library may override any field, only from a configuration
+file: the browser refuses a save that changes an override.
+Choosing an option with no
 automatic effect while the field is Automatic changes it to Ask me, and the
 Policy page says so.
 
@@ -154,7 +164,10 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; "preserve" records no change. Each
+"Fill" needs a field known to be empty; an audiobook description holding only
+a placeholder, or cut off with "…" where the new text completes it, counts as
+empty. "Preserve" records no
+change. Each
 operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
 
@@ -192,6 +205,11 @@ audiobook "none" never takes the ebook entry.
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
 | `explicit` | `adult_product` | none | explicit: fill, preserve, replace |
+
+The Policy page calls `contributor_names:preserve` "Ask me about narrators",
+`date_precision:year` "Ask me about audiobook dates" and `title_layout:preserve`
+"Ask me before splitting a title": on an audiobook each leaves that change to
+you.
 
 ## Evidence
 
@@ -292,14 +310,24 @@ is in the [ProposalSet](../operations/proposal-set.md#titles). Disagreement
 among file, package and Audiobookshelf titles cannot by itself veto stronger
 evidence. A title that differs only by a dropped leading `The`, `A` or `An` is
 the same title. The form with the article is kept or chosen, and the bare form
-is never offered. "The" and "A" still make different titles. Subtitle and
-series are decided in their own fields. Material conflicts over the work,
-authors or title go to you.
+is never offered. "The" and "A" still make different titles. Titles and author
+names that differ only by a straight or curly apostrophe are the same, and the
+library's form is kept. Other spelling stays as it is when alternatives are
+formed. Subtitle and series are decided in their own fields. Material conflicts
+over the work, authors or title go to you. A proposed title that drops accents
+or other marks from the current title is never automatic. Neither is one that
+uses none of the current title's writing systems, such as "Chaika" or "The
+Seagull" for "Чайка". A title with no letters, such as "1984", is unaffected,
+and a title that only adds accents is a replacement. A title withheld for
+either reason still counts as a proposal, so a different replacement title
+beside it is not chosen either and you are asked to decide. Keeping the
+current title is unaffected: when sources support it, it is kept automatically,
+even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
 - `isbn_creator_supported`: an ISBN linked to the work plus a complete ordered
-  creator match. Straight and curly apostrophes compare equal.
+  creator match. It never shortens "Stone Saga, Book 2" to its series' name.
 - `provider_consensus_noise`: exactly one local title with one reversible noise
   pattern, the identical clean title from at least two independent sources,
   and no dissent. A colon subtitle is chosen only when its suffix is kept as
@@ -345,7 +373,9 @@ from that record.
 
 On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
-accents is never automatic, and one that adds accents is a replacement. A
+accents is never automatic, and one that adds accents is a replacement. The
+letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
+replaces "Peter Weiß" automatically. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.
@@ -384,7 +414,8 @@ An empty subtitle from one source, which nothing in the file confirms, does
 not ask, even when it repeats the title or restates the series.
 
 A confirmed title and subtitle split needs `title_layout` and `subtitle` both
-Automatic, each with a current decision and write permission. One request
+Automatic, each with a current decision and write permission. Other
+subtitles follow `subtitle` alone. One request
 writes the pair, and both read-backs must match. A partial or uncertain result
 is read back and settled like any interrupted write.
 
@@ -423,7 +454,9 @@ separate option and refuses conflicting series numbers.
 Ebook dates follow the
 [publication date rule](../operations/proposal-set.md): local evidence plus two
 independent sources that agree with it at the selected precision. Year, month
-and day precision survive both date options, the write and later reads.
+and day precision survive both date options, the write and later reads. A
+library date that already agrees with the sources and is more exact, such as
+1997-10-11 beside 1997, is kept.
 
 For audiobooks, publication means original work publication. Recording release,
 copyright and edition dates do not vote. Year-only has no automatic effect.
@@ -438,7 +471,7 @@ Language names and codes are grouped before a choice is made, on both media
 language is written as one display name, such as "English" or "Chinese
 (Simplified)", whatever spelling the evidence used. A current value already
 spelled that way stays unchanged. A current value of the same language spelled
-another way, such as `en`, `EN`, `eng` or `en-GB`, is respelled
+another way, such as `en`, `en-GB` or "Deutsch", is respelled
 automatically, as a fill is, and never asks you. Codes are read in any letter
 case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
 which still asks: dropping the region is a replacement the audiobook
@@ -500,7 +533,7 @@ and is never offered an ASIN replacement. Automatic keeps a valid identifier,
 except that with Prefer ISBN-13 it replaces a valid audiobook ISBN only when
 Audnexus states one ISBN for the identified recording, with an ISBN-13 form.
 
-One checksum-valid content ISBN establishes an edition only when an independent
+One valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
 media agree. Several content ISBNs, other-work claims, sources repeating one
 upstream record, and edition, format, narrator, abridgement, dramatisation,
@@ -546,7 +579,9 @@ Only covers confirmed for the same edition or book take part. The rules drop
 the wrong shape for the medium (square art for an ebook; book-shaped art for an
 audiobook when square art at least 300 pixels on its short side exists), keep
 the sharpest copy of the same art, and drop covers under 300 pixels on the
-short side. What is left ranks same edition first, then pixel area, width,
+short side. They also drop a cover from an edition labelled in a language the
+library does not hold and, for an omnibus, the cover of one of its volumes.
+What is left ranks same edition first, then pixel area, width,
 height, source order and a stable reference. Sizes are read as the image
 displays. The reviewer's notes can explain a cover but never put one forward,
 rank it or approve it.
@@ -687,7 +722,9 @@ Attention holds only what you can improve:
 - contradictions policy cannot resolve
 - a high-impact change that destroys nothing but is outside what Automatic may
   do
-- a field whose value changed in Audiobookshelf
+- a field other than the cover whose value changed in Audiobookshelf after
+  Mechanical Librarian wrote or kept it, when a choice remains
+- a pinned field whose value changed, with or without another value to choose
 - a field set to Ask me, when a real choice remains (not every choice of tags,
   ASIN, publisher or date)
 - a field with a value to choose where Automatic chose nothing, except the

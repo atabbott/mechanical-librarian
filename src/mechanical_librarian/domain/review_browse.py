@@ -126,6 +126,12 @@ _PROPOSAL_AT_LATER_EPOCH = closed_document(
 
 
 def _valid_proposal(value: object) -> bool:
+    # An ignored subtitle or series's Ask me result, kept for the title
+    # decision alone, is named only when there is one (#2722).
+    if type(value) is dict and "policy_withheld" in value:
+        if type(value["policy_withheld"]) is not list or not value["policy_withheld"]:
+            return False
+        value = {key: item for key, item in value.items() if key != "policy_withheld"}
     return _PROPOSAL_AT_EPOCH_0(value) or _PROPOSAL_AT_LATER_EPOCH(value)
 
 

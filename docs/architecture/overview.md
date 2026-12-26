@@ -108,7 +108,8 @@ Background work runs as threads in the same process:
   finishing preparation, makes it read that case's decisions alone; a
   restart such as a policy or consent change makes it read them all again,
   and it reads them all unprompted at most every ten minutes, only when the
-  database has changed.
+  database has changed and, while no write permission is given, only when
+  something a waiting decision depends on has.
 - **Activity projection.** A projector keeps the Activity facts file
   current.
 

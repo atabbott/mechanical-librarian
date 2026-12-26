@@ -3,22 +3,23 @@
 
 The check knows nothing about any owner's setup. It tags an image this host
 already holds under the release name, assembles the bundle for that digest,
-checks and unpacks it in an empty folder, and follows `INSTALL.md` there,
-running its commands as written: the checksum, a media mount, the owner-only
-bootstrap, `docker compose up -d` and the claim token. A throwaway
+checks and unpacks it in an empty folder, and follows `INSTALL.md` there. It
+edits only the bundle's `compose.yaml`, as the notes say, to add one media
+folder, and runs the notes' commands as written: the checksum,
+`docker compose up -d` and the claim token. A throwaway
 Audiobookshelf at the oldest supported version, pinned by digest, serves one
 generated EPUB. Setup is completed through the same JSON endpoints the setup
 pages call, with no metadata source and no reviewer, so nothing is sent to a
 source or an AI service. It then checks that the book was prepared and nothing
 was written to Audiobookshelf, that health answers, that the container runs
 with the hardening Compose gives it, and that the image carries the licences
-the bundle ships, and that the port override the notes give replaces the
-supplied binding. Everything it creates, except the pulled Audiobookshelf
-image, is removed afterwards unless `--keep`, also when stopped by SIGTERM.
+the bundle ships, and that the `ports` line the notes give for another machine
+leaves that one binding. Everything it creates, except the pulled
+Audiobookshelf image, is removed afterwards unless `--keep`, also when stopped
+by SIGTERM.
 
-Run it as root (installing makes the bootstrap owned by UID 65532), with
-`127.0.0.1:8080` free, on a Docker host that uses the containerd image store,
-where an image's ID is its digest.
+Run it as a user who can run `docker`, with `127.0.0.1:8080` free, on a Docker
+host that uses the containerd image store, where an image's ID is its digest.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ import hashlib
 import http.cookiejar
 import io
 import json
-import os
 import re
 import shlex
 import shutil
@@ -83,17 +83,18 @@ RELEASE_MANIFEST_SIBLINGS: Final = (
 # INSTALL.md to them.
 INSTALL_COMMANDS: Final = (
     "sha256sum --ignore-missing -c SHA256SUMS",
-    "sudo chown 65532:65532 review-bootstrap.json",
-    "sudo chmod 600 review-bootstrap.json",
     "docker compose up -d",
     "docker compose exec mechanical-librarian cat /data/private/setup-claim-token",
 )
-MEDIA_MOUNT: Final = {
-    "name": "books",
-    "container_path": "/media/books",
-    "service_path": "/books",
-    "read_only": True,
-}
+# The media folder as this check mounts it: where Mechanical Librarian reads
+# it, and the path the throwaway Audiobookshelf reports for it.
+MEDIA_MOUNT: Final = {"container_path": "/media/books", "service_path": "/books"}
+# The two commented example lines of the bundle's `compose.yaml` that
+# INSTALL.md tells an owner to copy for each media folder, as stripped lines.
+MOUNT_EXAMPLE: Final = "# ML_MOUNT_BOOKS: /library/books:/media/books"
+VOLUME_EXAMPLE: Final = "# - /path/to/books:/media/books:ro"
+# The supplied port binding, which the notes' `ports` line replaces.
+SUPPLIED_BINDING: Final = '- "127.0.0.1:8080:8443"'
 BOOK_TITLE: Final = "A Fresh Install"
 BOOK_AUTHOR: Final = "Example Author"
 # Fields of the Audiobookshelf item a write could change. Scan bookkeeping
@@ -241,13 +242,10 @@ def verify_download(archive: Path, project: str) -> None:
 def install_command(command: str, project: str) -> list[str]:
     """One command of INSTALL.md as this check runs it.
 
-    The check already runs as root, so `sudo` is dropped, and Compose gets a
-    project of its own so nothing on the host shares its containers or volumes.
-    `exec` gets `-T` because no terminal is attached.
+    Compose gets a project of its own so nothing on the host shares its
+    containers or volumes. `exec` gets `-T` because no terminal is attached.
     """
     words = shlex.split(command)
-    if words[0] == "sudo":
-        words = words[1:]
     if words[:2] == ["docker", "compose"]:
         words[2:2] = ["--project-name", project]
         if words[4] == "exec":
@@ -310,28 +308,53 @@ def epub(title: str, author: str) -> bytes:
 
 
 def write_media(media: Path) -> None:
+    """The one book, readable by the container's UID 65532 whatever the umask."""
     folder = media / BOOK_AUTHOR / BOOK_TITLE
     folder.mkdir(parents=True)
-    (folder / "book.epub").write_bytes(epub(BOOK_TITLE, BOOK_AUTHOR))
+    book = folder / "book.epub"
+    book.write_bytes(epub(BOOK_TITLE, BOOK_AUTHOR))
+    book.chmod(0o644)
+    for directory in (media, media / BOOK_AUTHOR, folder):
+        directory.chmod(0o755)
 
 
-def add_media_mount(bootstrap: Path) -> None:
-    """Install step 1: list the media folder in the bootstrap's `mounts`."""
-    document = json.loads(bootstrap.read_text(encoding="utf-8"))
-    document["mounts"] = [MEDIA_MOUNT]
-    bootstrap.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+def replace_line(text: str, stripped: str, replacement: str, step: str) -> str:
+    """Swap the one line of `text` that reads `stripped`, keeping its indent."""
+    lines = text.splitlines(keepends=True)
+    found = [index for index, line in enumerate(lines) if line.strip() == stripped]
+    if len(found) != 1:
+        raise CheckError(step)
+    line = lines[found[0]]
+    indent = line[: len(line) - len(line.lstrip())]
+    lines[found[0]] = f"{indent}{replacement}\n"
+    return "".join(lines)
+
+
+def add_media_folder(compose: Path, media: Path) -> None:
+    """Install step 2: give `compose.yaml` the media folder's two lines.
+
+    An owner copies the two commented examples; the check replaces them with
+    its own folder, and stops if the file no longer carries either example.
+    """
+    text = compose.read_text(encoding="utf-8")
+    mapping_line = (
+        f"ML_MOUNT_BOOKS: {MEDIA_MOUNT['service_path']}:{MEDIA_MOUNT['container_path']}"
+    )
+    volume_line = f"- {media}:{MEDIA_MOUNT['container_path']}:ro"
+    for example, line in ((MOUNT_EXAMPLE, mapping_line), (VOLUME_EXAMPLE, volume_line)):
+        text = replace_line(text, example, line, "media_examples_missing")
+    compose.write_text(text, encoding="utf-8")
 
 
 def override(media: Path) -> dict[str, object]:
-    """Install step 1's `compose.override.yaml`, plus the throwaway server.
+    """The check's own `compose.override.yaml`: the throwaway Audiobookshelf.
 
-    Compose reads JSON as YAML, so the file needs no YAML writer.
+    It is the check's harness, not an install step, and gives Mechanical
+    Librarian nothing. Compose reads JSON as YAML, so the file needs no YAML
+    writer.
     """
     return {
         "services": {
-            SERVICE: {
-                "volumes": [f"{media}:{MEDIA_MOUNT['container_path']}:ro"],
-            },
             "audiobookshelf": {
                 "image": AUDIOBOOKSHELF_IMAGE,
                 "ports": ["127.0.0.1::80"],
@@ -729,22 +752,26 @@ def check_licences(compose: list[str], install: Path, report: Report) -> None:
     )
 
 
-def check_port_override(install: Path, project: str, report: Report) -> None:
-    """Merge the notes' own port override and require it to replace the binding."""
+def check_port_edit(install: Path, project: str, report: Report) -> None:
+    """Make the notes' own `ports` edit and require it to be the only binding."""
     notes = (install / "INSTALL.md").read_text(encoding="utf-8")
-    snippets = [
-        block
+    bindings_given = [
+        line.strip()
         for block in re.findall(r"```yaml\n(.*?)```", notes, flags=re.DOTALL)
-        if "!override" in block
+        if "ports:" in block
+        for line in block.splitlines()
+        if line.strip().startswith('- "')
     ]
-    if len(snippets) != 1:
-        raise CheckError("port_override_missing")
-    lines = snippets[0].splitlines()
-    indent = min(len(line) - len(line.lstrip()) for line in lines if line.strip())
-    override_file = install.parent / "port-override.yaml"
-    override_file.write_text(
-        "\n".join(line[indent:] for line in lines).rstrip() + "\n", encoding="utf-8"
+    if len(bindings_given) != 1:
+        raise CheckError("port_edit_missing")
+    edited = replace_line(
+        (install / "compose.yaml").read_text(encoding="utf-8"),
+        SUPPLIED_BINDING,
+        bindings_given[0],
+        "port_edit_missing",
     )
+    edited_file = install.parent / "port-edit.yaml"
+    edited_file.write_text(edited, encoding="utf-8")
     merged = json.loads(
         run(
             "docker",
@@ -752,20 +779,18 @@ def check_port_override(install: Path, project: str, report: Report) -> None:
             "--project-name",
             project,
             "-f",
-            "compose.yaml",
-            "-f",
-            str(override_file),
+            str(edited_file),
             "config",
             "--format",
             "json",
             cwd=install,
-            step="port_override_invalid",
+            step="port_edit_invalid",
         )
     )
     ports = merged["services"][SERVICE].get("ports") or []
     bindings = [(port.get("host_ip"), port.get("published")) for port in ports]
     report.record(
-        "port_override_replaces_binding",
+        "port_edit_leaves_one_binding",
         bindings == [("192.0.2.10", "8080")],
         str(bindings),
     )
@@ -775,8 +800,6 @@ def check_port_override(install: Path, project: str, report: Report) -> None:
 
 
 def preflight(report: Report) -> None:
-    if os.geteuid() != 0:
-        raise CheckError("root_required")
     engine = run(
         "docker",
         "version",
@@ -819,7 +842,7 @@ def image_notices(image: str, target: Path, project: str) -> Path:
 def install_and_check(
     image: str, version: str, work: Path, report: Report, keep: bool
 ) -> None:
-    checksum, chown, chmod, start, claim = INSTALL_COMMANDS
+    checksum, start, claim = INSTALL_COMMANDS
     project = f"ml-fresh-install-{uuid.uuid4().hex[:8]}"
     report.facts["compose_project"] = project
     compose = ["docker", "compose", "--project-name", project]
@@ -846,19 +869,14 @@ def install_and_check(
         verify_download(bundle.archive, project)
         install = unpack(bundle.archive, work / "install")
         report.record("bundle_checked_and_unpacked", True, install.name)
-        check_port_override(install, project, report)
+        check_port_edit(install, project, report)
         media = work / "media"
         write_media(media)
-        add_media_mount(install / "review-bootstrap.json")
+        add_media_folder(install / "compose.yaml", media)
+        # The throwaway Audiobookshelf is the check's own, not an install step.
         (install / "compose.override.yaml").write_text(
             json.dumps(override(media), indent=2) + "\n", encoding="utf-8"
         )
-        for command in (chown, chmod):
-            run(
-                *install_command(command, project),
-                cwd=install,
-                step="bootstrap_not_owner_only",
-            )
         run(
             *install_command(start, project),
             cwd=install,

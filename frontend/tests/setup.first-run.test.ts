@@ -7,6 +7,11 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import settingsVocabulary from '../../src/mechanical_librarian/interfaces/web/settings_vocabulary.json'
 
+// OpenAI's key mark, split so that no fixture reads as a real key.
+const openAiMark = 'T3Blbk' + 'FJ'
+const openAiProjectKey = `sk-proj-${openAiMark}synthetic`
+const openAiUserKey = `sk-${openAiMark}synthetic`
+
 const source = readFileSync(
   resolve(process.cwd(), '../src/mechanical_librarian/interfaces/web/setup_frontend.py'),
   'utf8',
@@ -1857,6 +1862,61 @@ describe('shipped first-run setup script', () => {
     await waitFor(() => expect(providerMutations).toBe(1))
   })
 
+  it.each([
+    [
+      ['missing', 'missing'],
+      'Mechanical Librarian cannot see the folders for Books and History. In compose.yaml, add each as a read-only volume with an ML_MOUNT_ variable, then run this command and check again.',
+    ],
+    [
+      ['missing', 'missing', 'missing'],
+      'Mechanical Librarian cannot see the folders for Books, History and Essays. In compose.yaml, add each as a read-only volume with an ML_MOUNT_ variable, then run this command and check again.',
+    ],
+    [['ambiguous', 'unavailable'], null],
+  ] as const)(
+    'says the remedy for folders that are not mounted once: %j',
+    async (states, sentence) => {
+      const names = ['Books', 'History', 'Essays'].slice(0, states.length)
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          response(
+            setupState('mounts', {
+              completed_steps: ['claim', 'connect', 'libraries'],
+              libraries: names.map((name) => ({
+                library_id: `${name.toLowerCase()}-id`,
+                media_kind: 'book',
+                name: name.toLowerCase(),
+                display_name: name,
+              })),
+              mounts: names.map((name, index) => ({
+                library: name.toLowerCase(),
+                state: states[index],
+              })),
+            }),
+          ),
+        ),
+      )
+      runSetup()
+
+      await screen.findByRole('heading', { name: 'Find library folders' })
+      await waitFor(() =>
+        expect(document.querySelectorAll('.mount-line')).toHaveLength(states.length),
+      )
+      const shared = [...document.querySelectorAll<HTMLElement>('p.mount-remedy')]
+      if (sentence === null) {
+        expect(shared).toHaveLength(0)
+        expect(document.querySelectorAll('#setup-main a')).toHaveLength(0)
+        return
+      }
+      expect(shared).toHaveLength(1)
+      expect(shared[0]?.textContent).toBe(
+        `${sentence}docker compose up -dMedia mounts in the deployment guide`,
+      )
+      expect(document.querySelectorAll('.mount-line .mount-remedy')).toHaveLength(0)
+      expect(document.querySelectorAll('#setup-main a')).toHaveLength(1)
+    },
+  )
+
   it('explains every mount comparison state without exposing raw enums', async () => {
     vi.stubGlobal(
       'fetch',
@@ -1903,21 +1963,42 @@ describe('shipped first-run setup script', () => {
       if (found.length !== 3) throw new Error('folder lines missing')
       return found
     })
-    // Each line leads with the library and one short state, then what to do.
+    // Each line leads with the library and one short state. A remedy that is
+    // the library's own follows on its line; a folder that is not mounted
+    // has none there.
     expect(lines.map((line) => line.querySelector('span')?.textContent)).toEqual([
       'History: Not found',
       'Essays: Not found',
       'Archive: Not found',
     ])
     expect(lines.map((line) => line.querySelector('.mount-remedy')?.textContent)).toEqual([
-      'Mechanical Librarian can’t see this library’s folder. Add it to the container as a read-only volume, then check again.',
+      undefined,
       'More than one read-only volume matches this library’s folders. Keep one, then check again.',
       'Audiobookshelf reported no folder for this library. Enter its folder, then check again.',
     ])
-    // Only the folder that is not mounted links the deployment guide.
-    const [notMounted] = lines
-    if (!notMounted) throw new Error('folder line missing')
-    const guide = within(notMounted).getByRole('link', {
+    // The folders that are not mounted share one remedy and one guide link,
+    // after the folder fields and before the button.
+    const shared = [...document.querySelectorAll<HTMLElement>('p.mount-remedy')]
+    expect(shared).toHaveLength(1)
+    const [remedy] = shared
+    if (!remedy) throw new Error('shared remedy missing')
+    expect(remedy.textContent).toBe(
+      'Mechanical Librarian cannot see the folder for History. In compose.yaml, add it as a read-only volume with an ML_MOUNT_ variable, then run this command and check again.docker compose up -dMedia mounts in the deployment guide',
+    )
+    expect(remedy.previousElementSibling).toContainElement(
+      screen.getByLabelText('Archive folder in Audiobookshelf'),
+    )
+    expect(remedy.nextElementSibling).toBe(screen.getByRole('button', { name: 'Check again' }))
+    expect(remedy.querySelector('code.command')?.textContent).toBe('docker compose up -d')
+    // The variable's name may wrap after an underscore and nowhere else.
+    const variable = remedy.querySelector('code.variable')
+    expect(variable?.textContent).toBe('ML_MOUNT_')
+    expect(
+      [...(variable?.childNodes ?? [])].map((node) =>
+        node.nodeName === 'WBR' ? 'WBR' : node.textContent,
+      ),
+    ).toEqual(['ML_', 'WBR', 'MOUNT_', 'WBR'])
+    const guide = within(remedy).getByRole('link', {
       name: 'Media mounts in the deployment guide',
     })
     expect(guide).toHaveAttribute(
@@ -1925,7 +2006,8 @@ describe('shipped first-run setup script', () => {
       'https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts',
     )
     expect(guide).toHaveAttribute('rel', 'noreferrer')
-    expect(document.querySelectorAll('.mount-line a')).toHaveLength(1)
+    expect(document.querySelectorAll('#setup-main a')).toHaveLength(1)
+    expect(document.querySelectorAll('.mount-line a')).toHaveLength(0)
     for (const raw of [/matched/u, /missing/u, /ambiguous/u, /unavailable/u, /No mapping/u])
       expect(screen.queryByText(raw)).toBeNull()
   })
@@ -2717,7 +2799,7 @@ it('names the service a pasted key is for, with OpenRouter’s data use under it
   expect(caveat).not.toBeVisible()
   for (const [value, words, routed] of [
     ['sk-ant-synthetic', 'Anthropic key. All four tasks will use Claude Sonnet.', false],
-    ['sk-proj-synthetic', 'OpenAI key. All four tasks will use GPT Luna.', false],
+    [openAiProjectKey, 'OpenAI key. All four tasks will use GPT Luna.', false],
     [
       'sk-or-synthetic',
       'OpenRouter key. Every task will use GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',
@@ -2725,6 +2807,12 @@ it('names the service a pasted key is for, with OpenRouter’s data use under it
     ],
     [
       'synthetic',
+      'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',
+      false,
+    ],
+    // Another service's sk- key is not taken for OpenAI's.
+    [
+      'sk-synthetic',
       'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',
       false,
     ],
@@ -2769,7 +2857,7 @@ it.each([
     'Anthropic key saved. All four tasks use Claude Sonnet.',
   ],
   [
-    'sk-synthetic',
+    openAiUserKey,
     () => labAccess(lunaEverywhere),
     reviewerAccess,
     'OpenAI key saved. All four tasks use GPT Luna.',
@@ -2918,7 +3006,7 @@ it('opens the key box from Replace key and closes it with Keep current key (#214
   expect(keyBox()).toHaveValue('')
 
   // A new key checked from the open box is saved and Continue is next again.
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(screen.getByRole('button', { name: 'Check key' }))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
   expect(
@@ -2931,7 +3019,7 @@ it('opens the key box from Replace key and closes it with Keep current key (#214
     fetch.mock.calls
       .filter(([request]) => requestUrl(request) === '/api/setup/reviewer/key')
       .map(([, init]) => jsonBody(init?.body)),
-  ).toEqual([{ expected_revision: 3, api_key: 'sk-proj-synthetic' }])
+  ).toEqual([{ expected_revision: 3, api_key: openAiProjectKey }])
 })
 
 it('keeps a refused replacement key in its box until Keep current key (#2142)', async () => {
@@ -3046,7 +3134,7 @@ it('checks the key on Enter without sending the form (#2142)', async () => {
   vi.stubGlobal('fetch', fetch)
   runSetup()
   await openReplace()
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   const form = keyBox().closest('form')
   if (!form) throw new Error('no form')
   // The form's own submission is cancelled; Enter runs Check key.
@@ -3077,7 +3165,7 @@ it('holds Keep current key while a replacement key is checked (#2142)', async ()
   )
   runSetup()
   const check = await openReplace()
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(check)
   const keep = screen.getByRole('button', { name: 'Keep current key' })
   expect(keep).toHaveAttribute('aria-disabled', 'true')
@@ -3136,7 +3224,7 @@ it('shows the key a lost check saved, not the one it replaced (#2142)', async ()
   vi.stubGlobal('fetch', droppedCheckFetch(true, { up: true }))
   runSetup()
   const check = await openReplace()
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(check)
   // The answer was lost, but the key was saved: the step says so.
   await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
@@ -3151,7 +3239,7 @@ it('keeps the saved key after a lost check that saved nothing (#2142)', async ()
   vi.stubGlobal('fetch', fetch)
   runSetup()
   const check = await openReplace()
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(check)
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent(
@@ -3174,7 +3262,7 @@ it('learns what a lost check saved before Keep current key or Continue go on (#2
   vi.stubGlobal('fetch', fetch)
   runSetup()
   const check = await openReplace()
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(check)
   const lost = await screen.findByRole('alert')
   expect(lost).toHaveTextContent('No answer came back.')
@@ -3246,7 +3334,7 @@ it('says the step changed when a rotated token finds a key saved elsewhere (#214
     }),
   )
   runSetup()
-  const pressed = await typeKey('sk-proj-synthetic')
+  const pressed = await typeKey(openAiProjectKey)
   fireEvent.click(pressed)
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent(
@@ -3284,14 +3372,14 @@ it('checks a new key with the current settings after the key went away elsewhere
       ),
     ).toHaveLength(2),
   )
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(screen.getByRole('button', { name: 'Check key' }))
   await waitFor(() =>
     expect(
       fetch.mock.calls
         .filter(([request]) => requestUrl(request) === '/api/setup/reviewer/key')
         .map(([, init]) => jsonBody(init?.body)),
-    ).toEqual([{ expected_revision: 4, api_key: 'sk-proj-synthetic' }]),
+    ).toEqual([{ expected_revision: 4, api_key: openAiProjectKey }]),
   )
 })
 
@@ -3309,7 +3397,7 @@ it('keeps the open key box and its key when the form token rotated on a replacem
   vi.stubGlobal('fetch', fetch)
   runSetup()
   const pressed = await openReplace()
-  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.input(keyBox(), { target: { value: openAiProjectKey } })
   fireEvent.click(pressed)
 
   const alert = await screen.findByRole('alert')
@@ -3322,7 +3410,7 @@ it('keeps the open key box and its key when the form token rotated on a replacem
     screen.getByRole('button', { name: 'Keep current key' }),
   )
   expect(keyBox()).toBeVisible()
-  expect(keyBox()).toHaveValue('sk-proj-synthetic')
+  expect(keyBox()).toHaveValue(openAiProjectKey)
   expect(save).toHaveClass('primary')
   await waitFor(() => expect(save).toHaveFocus())
 })
@@ -3708,7 +3796,7 @@ it.each([
   ],
   [
     'model_unavailable',
-    'sk-synthetic',
+    openAiUserKey,
     422,
     'button',
     'This key cannot use GPT Luna. Skip for now, then choose another model in Settings.',
@@ -3734,7 +3822,7 @@ it.each([
     'button',
     'Anthropic credits are used up. Add credits, then try again.',
   ],
-  ['rate_limited', 'sk-synthetic', 502, 'button', 'OpenAI is rate limited. Wait, then try again.'],
+  ['rate_limited', openAiUserKey, 502, 'button', 'OpenAI is rate limited. Wait, then try again.'],
   [
     'malformed_response',
     'sk-or-synthetic',
@@ -3751,7 +3839,7 @@ it.each([
   ],
   [
     'response_too_large',
-    'sk-synthetic',
+    openAiUserKey,
     502,
     'button',
     'OpenAI returned an answer too large to read. Retry later.',

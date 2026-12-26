@@ -968,12 +968,27 @@ def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
     ).fetchall()
 
 
+# Before #2729 a subtitle asked while either of its controls was Ask me and
+# neither was Automatic; it now follows Subtitle alone.
+_SUBTITLE_ASK_STEP = (
+    "(result.destination='subtitle' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask')",
+    "(result.destination='subtitle' AND "
+    "(json_extract(policy_resolution.document,'$.destinations.title_layout')='ask' OR "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask') AND "
+    "json_extract(policy_resolution.document,'$.destinations.title_layout')<>'automatic' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')",
+)
+assert _SUBTITLE_ASK_STEP[0] in review_sql._POLICY_ASK_ATTENTION_SQL
+
+
 def pre_2038_record_attention_sql(sql: str) -> str:
     """Attention SQL as producers before #2038 wrote it over manual holds."""
     for now, then in (
         *_RECORD_ATTENTION_STEPS,
         _DESCRIPTION_GUARD_STEP,
         *_OFFER_RULE_GUARD_STEPS,
+        _SUBTITLE_ASK_STEP,
     ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql
@@ -1231,17 +1246,25 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155), a field's hold steps (#2188) or the changes
-    noticed in Audiobookshelf (#2367) either."""
+    request count (#2155), a field's hold steps (#2188), the changes
+    noticed in Audiobookshelf (#2367), the library a write permission was
+    given for (#2418) or Activity's change numbers and the triggers that
+    stamp them (#2108) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
     ).fetchone()
     connection.executescript(
-        "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
+        "".join(
+            f"DROP {kind.upper()} {name};"
+            for kind, name, _ in reversed(persistence_schema._CHANGE_NUMBER_OBJECTS)
+            if kind != "index"
+        )
+        + "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
         "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
+        "DROP TABLE field_effect_consent_libraries;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(

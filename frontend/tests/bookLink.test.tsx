@@ -9,6 +9,7 @@ import type { OwnerLinkCurrent, OwnerLinkView, ReviewHttp } from '../src/api/htt
 import { ApiError } from '../src/api/http'
 import {
   linkLine,
+  linkTone,
   pillText,
   rowLinkPhrase,
   scopeLine,
@@ -131,6 +132,17 @@ describe('the pill and the link view', () => {
     expect(stateLine(linked({ state: 'waiting', retry_at: at }), 'ebook', now)).toMatch(
       /^Hardcover did not answer\. Next automatic retry .+\.$/u,
     )
+  })
+
+  it.each([
+    ['linked', 'accent'],
+    ['preparing', 'accent'],
+    ['preparation_failed', 'notice'],
+    ['waiting', 'notice'],
+    ['contradicted', 'notice'],
+    ['needs_replacing', 'notice'],
+  ] as const)('shows a %s link in the %s tone', (state, tone) => {
+    expect(linkTone(state)).toBe(tone)
   })
 
   it('opens the link view from the pill, with its lines, Change and Withdraw', async () => {
@@ -452,6 +464,13 @@ describe('a link from an identifiers file (#1478)', () => {
   ] as const)('reads %o as its pill and line', (link, pill, line) => {
     expect(pillText(link.state, link.provider)).toBe(pill)
     expect(stateLine(link, 'ebook', now)).toBe(line)
+  })
+
+  it('names the next automatic retry of its sources while waiting', () => {
+    const at = Math.floor(now.getTime() / 1000) + 3 * 3600
+    expect(stateLine(fileLink({ state: 'waiting', retry_at: at }), 'ebook', now)).toMatch(
+      /^Its sources did not answer\. Next automatic retry .+\.$/u,
+    )
   })
 
   it('names the identifier in the link view and its withdrawal question', async () => {

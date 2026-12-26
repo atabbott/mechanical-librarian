@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    claim_text,
     stated_description,
     trimmed_text,
 )
@@ -67,6 +68,7 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -846,7 +848,9 @@ class InventaireMetadataProvider(SchemaRejections):
             payload = self._request(
                 INVENTAIRE_SEARCH_URL,
                 {
-                    "search": " ".join((query.title or "", *query.authors)),
+                    "search": without_spelling_marks(
+                        " ".join((query.title or "", *query.authors))
+                    ),
                     "types": "works",
                     "limit": str(OWNER_SEARCH_REQUEST_LIMIT),
                     "lang": "en",
@@ -1244,13 +1248,13 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(
-            trimmed_text(value), "provider evidence value", maximum
-        )
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             text = normalize_date_value(text)[0]
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -1373,6 +1377,7 @@ def _edition_candidate(
     if work is not None and _entity_uri(work) != work_uri:
         raise ValueError("provider work relation is inconsistent")
     claims: list[ProviderClaim] = []
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for value in sorted(
         {
             normalized
@@ -1478,16 +1483,14 @@ def _work_candidate(
 def _normalized_isbn(value: str) -> str | None:
     """The stated ISBN, compact; ``None`` for a valid EAN-13 outside 978/979.
 
-    That product code is no ISBN (#2452) and costs only itself. A wrong check
-    digit still fails the edition as malformed.
+    That product code is no ISBN (#2452) and costs only itself. Another
+    invalid ISBN is kept, as a malformed claim (#2734).
     """
     compact = "".join(
         character for character in value if character.isdigit() or character in "Xx"
     ).upper()
-    if isbn_family(compact) is None:
-        if isbn13_check_digit_valid(compact):
-            return None
-        raise ValueError("provider ISBN is malformed")
+    if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+        return None
     return compact
 
 

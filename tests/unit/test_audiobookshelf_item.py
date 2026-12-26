@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from typing import cast
 from unittest.mock import patch
 
@@ -37,6 +38,7 @@ from mechanical_librarian.application.metadata_report import (
 )
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
+    MAX_TRACK_SEQUENCE,
     AudioInspectionOutcome,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -265,6 +267,127 @@ def test_raw_cover_rejects_nonidentity_content_encoding() -> None:
     ):
         with pytest.raises(CoverReadError):
             reader.read_cover(cover)
+
+
+_PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def _read_raw_cover(
+    response: httpx.Response,
+    *,
+    deadline: float | None = None,
+    details: list[httpx.Request] | None = None,
+) -> tuple[bytes | None, httpx.Request, dict[str, object]]:
+    """Read item-1's cover, answered as `response`.
+
+    Also returns the last raw request and the options its client was built with.
+    """
+    client_type = httpx.Client
+    raw: list[httpx.Request] = []
+    options: dict[str, object] = {}
+
+    def answer_detail(request: httpx.Request) -> httpx.Response:
+        if details is not None:
+            details.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "item-1",
+                "libraryId": "library-id",
+                "isInvalid": False,
+                "isMissing": False,
+                "mediaType": "book",
+                "coverPath": "/covers/item-1",
+                "media": {"metadata": {"title": "Current title"}},
+            },
+        )
+
+    def answer_cover(request: httpx.Request) -> httpx.Response:
+        raw.append(request)
+        return response
+
+    def raw_client(**kwargs: object) -> httpx.Client:
+        options.update(kwargs)
+        return client_type(
+            transport=httpx.MockTransport(answer_cover),
+            headers=cast(dict[str, str], kwargs["headers"]),
+        )
+
+    reader = AudiobookshelfItemReader(
+        client_factory=lambda: client_type(
+            transport=httpx.MockTransport(answer_detail)
+        ),
+        endpoint="https://example.invalid",
+        library_id="library-id",
+        service_path="/library",
+        maximum_bytes=65_536,
+        timeout_seconds=60,
+    )
+    cover = TargetCover(
+        hashlib.sha256(b"/covers/item-1").hexdigest(),
+        "/api/items/item-1/cover?raw=1",
+        "item-1",
+    )
+    with patch(
+        "mechanical_librarian.adapters.library_services.audiobookshelf_item.httpx.Client",
+        side_effect=raw_client,
+    ):
+        value = reader.read_cover(cover, deadline=deadline)
+    return value, raw[-1], options
+
+
+def test_the_raw_cover_is_asked_for_directly_uncompressed_and_unsigned() -> None:
+    _, request, options = _read_raw_cover(
+        httpx.Response(200, headers={"content-type": "image/png"}, content=_PNG)
+    )
+    assert request.method == "GET"
+    assert request.headers["accept-encoding"] == "identity"
+    assert "authorization" not in request.headers
+    # Neither a proxy named in the environment nor a redirect moves it elsewhere.
+    assert not options.get("trust_env", True)
+    assert not options.get("follow_redirects")
+
+
+def test_a_cover_type_is_read_without_its_parameters() -> None:
+    value, _, _ = _read_raw_cover(
+        httpx.Response(
+            200,
+            headers={"content-type": "image/png; charset=binary; version=1"},
+            content=_PNG,
+        )
+    )
+    assert value == _PNG
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "state"),
+    (
+        pytest.param({}, _PNG, "unsupported_format", id="no_type"),
+        pytest.param(
+            {"content-type": "image/png"},
+            _PNG.ljust(8 * 1024 * 1024 + 1, b"x"),
+            "oversized",
+            id="past_eight_mebibytes",
+        ),
+    ),
+)
+def test_a_cover_that_cannot_be_used_is_a_named_state(
+    headers: dict[str, str], body: bytes, state: str
+) -> None:
+    with pytest.raises(CoverReadError) as raised:
+        _read_raw_cover(httpx.Response(200, headers=headers, content=body))
+    assert raised.value.state == state
+
+
+def test_every_item_read_around_a_cover_keeps_to_the_cover_deadline() -> None:
+    details: list[httpx.Request] = []
+    _read_raw_cover(
+        httpx.Response(200, headers={"content-type": "image/png"}, content=_PNG),
+        deadline=time.monotonic() + 30,
+        details=details,
+    )
+    assert len(details) == 2
+    assert max(request.extensions["timeout"]["read"] for request in details) <= 30
 
 
 def test_raw_cover_authority_preserves_nondefault_port() -> None:
@@ -587,6 +710,33 @@ def test_partial_publication_date_target_preserves_exact_source_precision() -> N
 
 
 @pytest.mark.parametrize(
+    ("stored", "state", "value"),
+    (
+        pytest.param(2024, TargetFieldState.VALUE, "2024", id="number"),
+        pytest.param("2024", TargetFieldState.VALUE, "2024", id="text"),
+        pytest.param("20x4", TargetFieldState.MALFORMED, None, id="not_a_number"),
+        pytest.param(
+            "\u0662\u0660\u0662\u0664",
+            TargetFieldState.MALFORMED,
+            None,
+            id="other_digits",
+        ),
+    ),
+)
+def test_a_stored_year_is_read_only_as_four_plain_digits(
+    stored: object, state: TargetFieldState, value: str | None
+) -> None:
+    year = next(
+        field
+        for field in target_snapshot(
+            {"title": "Current title", "publishedYear": stored}
+        ).fields
+        if field.destination is TargetDestination.PUBLISHED_YEAR
+    )
+    assert (year.state, year.value) == (state, value)
+
+
+@pytest.mark.parametrize(
     "destination",
     (
         TargetDestination.ISBN,
@@ -739,6 +889,21 @@ def _collection_safety_cases() -> tuple[tuple[object, ...], ...]:
             TargetFieldState.OVERSIZED,
             "title_oversized",
         ),
+        (
+            {"title": "t" * MAX_SCALAR_CHARACTERS},
+            TargetDestination.TITLE,
+            TargetFieldState.VALUE,
+            "title_widest",
+        ),
+        (
+            {
+                "title": "Current title",
+                "series": [{"name": "Series", "sequence": ["1"]}],
+            },
+            TargetDestination.SERIES,
+            TargetFieldState.MALFORMED,
+            "series_sequence_malformed",
+        ),
     ]
     return tuple(cases)
 
@@ -801,10 +966,79 @@ def test_safe_noncanonical_title_is_preserved_exactly() -> None:
     assert reader.read("item-1").title == title
 
 
+_ITEM_ANSWER = (
+    b'{"id":"item-1","libraryId":"library-id","isInvalid":false,"isMissing":false,'
+    b'"mediaType":"book","media":{"metadata":{"title":"Read"}}}'
+)
+
+
+def _answering_reader(
+    response: httpx.Response, requests: list[httpx.Request]
+) -> AudiobookshelfItemReader:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    return AudiobookshelfItemReader(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        endpoint="https://example.invalid",
+        library_id="library-id",
+        service_path="/library",
+        maximum_bytes=65_536,
+    )
+
+
+def test_an_item_is_asked_for_expanded_and_read_from_a_typed_answer() -> None:
+    """The expanded item is the one form that states every file's own record."""
+    requests: list[httpx.Request] = []
+    identifier = "item 1".ljust(512, "x")
+    reader = _answering_reader(
+        httpx.Response(
+            200,
+            headers={"content-type": "application/json; charset=utf-8"},
+            content=_ITEM_ANSWER.replace(b"item-1", identifier.encode()),
+        ),
+        requests,
+    )
+    assert reader.read(identifier).title == "Read"
+    (request,) = requests
+    assert request.url.raw_path == (
+        f"/api/items/{identifier.replace(' ', '%20')}?expanded=1".encode()
+    )
+    assert request.headers["accept-encoding"] == "identity"
+
+
+def test_an_item_answer_of_no_stated_type_is_refused() -> None:
+    reader = _answering_reader(httpx.Response(200, content=_ITEM_ANSWER), [])
+    with pytest.raises(MetadataReportError):
+        reader.read("item-1")
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    (
+        pytest.param("", id="empty"),
+        pytest.param("a" * 513, id="too_long"),
+        pytest.param(" item-1", id="untrimmed"),
+    ),
+)
+def test_an_unusable_item_id_is_refused_before_any_request(identifier: str) -> None:
+    requests: list[httpx.Request] = []
+    reader = _answering_reader(httpx.Response(404), requests)
+    with pytest.raises(MetadataReportError):
+        reader.read(identifier)
+    assert requests == []
+
+
 @pytest.mark.parametrize(
     ("payload", "maximum"),
-    ((b'{"id":"item-1","id":"item-1"}', 65_536), (b"x" * 1025, 1024)),
-    ids=("duplicate_key", "oversized_body"),
+    (
+        (b'{"id":"item-1","id":"item-1"}', 65_536),
+        (b"x" * 1025, 1024),
+        (_ITEM_ANSWER.replace(b'"title":"Read"', b'"title":"A","title":"B"'), 65_536),
+        (_ITEM_ANSWER.replace(b"Read", b"\xff"), 65_536),
+    ),
+    ids=("duplicate_key", "oversized_body", "two_titles", "not_utf8"),
 )
 def test_duplicate_and_oversized_target_responses_fail_closed(
     payload: bytes, maximum: int
@@ -1080,6 +1314,40 @@ def _audiobook_snapshot(
     ).read("item-1")
 
 
+@pytest.mark.parametrize(
+    "root",
+    (
+        pytest.param({"libraryId": "another-library"}, id="another_library"),
+        pytest.param({"isInvalid": True}, id="invalid"),
+        pytest.param({"isMissing": True}, id="missing"),
+    ),
+)
+def test_an_item_of_another_library_or_without_its_files_is_refused(
+    root: dict[str, object],
+) -> None:
+    with pytest.raises(MetadataReportError):
+        _audiobook_snapshot({"audioFiles": [_audio_file("book.m4b")]}, root)
+
+
+def test_an_item_whose_metadata_is_no_mapping_keeps_its_files() -> None:
+    snapshot = _audiobook_snapshot(
+        {"metadata": "Title", "audioFiles": [_audio_file("book.m4b")]}
+    )
+    assert [value.relative_path for value in snapshot.files] == ["book.m4b"]
+    assert {
+        field.state
+        for field in snapshot.fields
+        if field.destination is not TargetDestination.COVER
+    } == {TargetFieldState.MALFORMED}
+
+
+def test_an_ebook_item_holds_at_most_128_files() -> None:
+    ebooks = [_epub_record(f"{index}.epub", f"inode-{index}") for index in range(129)]
+    assert len(_audiobook_snapshot({"ebookFiles": ebooks[1:]}).files) == 128
+    with pytest.raises(MetadataReportError):
+        _audiobook_snapshot({"ebookFiles": ebooks})
+
+
 def test_an_item_with_only_audio_files_reads_as_an_audiobook() -> None:
     snapshot = _audiobook_snapshot({"audioFiles": [_audio_file("book.m4b")]})
 
@@ -1143,6 +1411,23 @@ def test_included_audio_beside_an_epub_is_an_audiobook_with_a_companion() -> Non
         "epub",
         "book.epub",
     )
+
+
+def test_files_within_an_items_folder_are_located_from_the_library() -> None:
+    """Audiobookshelf states each file's `relPath` within the item's folder."""
+    folder = "Ada/Recorded title"
+    audio, epub = _audio_file("book.m4b"), _epub_record()
+    for record in (audio, epub):
+        metadata = cast(dict[str, object], record["metadata"])
+        metadata["path"] = f"/library/{folder}/{metadata['relPath']}"
+    snapshot = _audiobook_snapshot(
+        {"ebookFile": epub, "audioFiles": [audio]},
+        {"path": f"/library/{folder}", "relPath": folder, "isFile": False},
+    )
+
+    assert [value.relative_path for value in snapshot.files] == [f"{folder}/book.m4b"]
+    assert snapshot.companion is not None
+    assert snapshot.companion.relative_path == f"{folder}/book.epub"
 
 
 def test_an_ebook_beside_only_excluded_audio_stays_an_ebook() -> None:
@@ -1276,6 +1561,24 @@ def test_the_declared_index_is_read_and_an_excluded_file_is_not_in_the_order() -
         ("part-2.m4b", 3),
         ("part-3.m4b", None),
     ]
+
+
+@pytest.mark.parametrize(
+    ("index", "sequence"),
+    (
+        pytest.param(0, 0, id="first"),
+        pytest.param(MAX_TRACK_SEQUENCE, MAX_TRACK_SEQUENCE, id="last"),
+        pytest.param(MAX_TRACK_SEQUENCE + 1, None, id="past_the_last"),
+        pytest.param(-1, None, id="negative"),
+    ),
+)
+def test_only_a_plausible_declared_index_is_read(
+    index: int, sequence: int | None
+) -> None:
+    snapshot = _audiobook_snapshot(
+        {"audioFiles": [{**_audio_file("book.m4b"), "index": index}]}
+    )
+    assert [value.sequence for value in snapshot.files] == [sequence]
 
 
 @pytest.mark.parametrize("location", ("root", "media", "metadata"))
@@ -1565,6 +1868,22 @@ def test_without_library_files_every_ebook_and_audio_record_is_read() -> None:
 
 
 @pytest.mark.parametrize(
+    "names",
+    (
+        pytest.param(("Volume XIX.m4b",), id="capital_letters"),
+        pytest.param(("a" * 251 + ".m4b",), id="longest_name"),
+        pytest.param(("book.m4b",) * 1_152, id="longest_list"),
+    ),
+)
+def test_every_plain_file_name_is_kept(names: tuple[str, ...]) -> None:
+    snapshot = _audiobook_snapshot(
+        {"audioFiles": [_audio_file("book.m4b")]},
+        {"libraryFiles": [_library_file(name) for name in names]},
+    )
+    assert snapshot.own_file_names == names
+
+
+@pytest.mark.parametrize(
     "library_files",
     (
         "book.m4b",
@@ -1572,8 +1891,18 @@ def test_without_library_files_every_ebook_and_audio_record_is_read() -> None:
         [_library_file("CD1/book.m4b")],
         [_library_file(" book.m4b")],
         [_library_file("book.m4b")] * 1_153,
+        [_library_file("")],
+        [_library_file("a" * 252 + ".m4b")],
     ),
-    ids=("not_a_list", "no_filename", "path_not_name", "untrimmed", "past_bound"),
+    ids=(
+        "not_a_list",
+        "no_filename",
+        "path_not_name",
+        "untrimmed",
+        "past_bound",
+        "empty_name",
+        "name_too_long",
+    ),
 )
 def test_a_malformed_file_list_is_unknown_and_fails_closed(
     library_files: object,

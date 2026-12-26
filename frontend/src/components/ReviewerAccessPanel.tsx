@@ -18,6 +18,7 @@ import {
   labsKey,
   reviewerMutationFailure,
   reviewerServiceNames,
+  reviewerTasks,
   useReviewerAccess,
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
@@ -26,12 +27,6 @@ import { useEffect, useRef, useState } from 'react'
 
 const services: readonly ReviewerService[] = ['anthropic', 'openai', 'openrouter']
 const labs: readonly LabEngine[] = ['anthropic', 'openai']
-const tasks: readonly ReviewerTask[] = [
-  'cover_observation',
-  'description_rewrite',
-  'cover_taste_build',
-  'cover_taste_judge',
-]
 const familyLists = {
   anthropic: 'Claude Haiku, Sonnet and Opus',
   openai: 'GPT Luna, Terra and Sol',
@@ -65,7 +60,7 @@ const tasksOn = (
   labView: ReviewerLabAccessView,
   service: ReviewerService,
 ) =>
-  tasks.filter((task) =>
+  reviewerTasks.filter((task) =>
     service === 'openrouter'
       ? openRouterMapping(view, task) !== null
       : labView.mappings[task]?.engine === service,
@@ -595,7 +590,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
         <h3 id="reviewer-tasks-heading" className="settings-reviewer-heading">
           Tasks
         </h3>
-        {tasks.map((task) => (
+        {reviewerTasks.map((task) => (
           <TaskRow
             key={task}
             access={access}

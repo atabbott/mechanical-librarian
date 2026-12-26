@@ -30,8 +30,8 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValue,
     ProposalValueError,
     ProposalValueKind,
-    _ignored_policy_targets,
     evaluate_report,
+    ignored_policy_targets,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -53,21 +53,21 @@ from tests.support.proposal_evidence import (
             id="title_layout_ignores",
         ),
         pytest.param(
-            {"title_layout": "ask", "subtitle": "ignore"}, False, id="subtitle_ignores"
+            {"title_layout": "ask", "subtitle": "ignore"}, True, id="subtitle_ignores"
         ),
         pytest.param(
             {"title_layout": "ignore", "subtitle": "ignore"}, True, id="both_ignore"
         ),
     ),
 )
-def test_shared_title_subtitle_destination_requires_every_owner_to_ignore(
+def test_a_subtitle_is_ignored_exactly_when_subtitle_is_on_ignore(
     overrides: dict[str, str], ignored: bool
 ) -> None:
     from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 
     destinations = {**dict(MetadataPolicyProfile.builtin().destinations), **overrides}
     assert ignored == (
-        TargetDestination.SUBTITLE in _ignored_policy_targets(destinations)
+        TargetDestination.SUBTITLE in ignored_policy_targets(destinations)
     )
 
 
@@ -79,7 +79,7 @@ def test_an_unknown_destination_option_is_refused() -> None:
         "subtitle": "never",
     }
     with pytest.raises(ProposalValueError):
-        _ignored_policy_targets(destinations)
+        ignored_policy_targets(destinations)
 
 
 def test_exact_sixteen_results_are_deterministic_and_round_trip() -> None:

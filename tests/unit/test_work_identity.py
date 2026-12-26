@@ -295,6 +295,7 @@ def test_closed_rule_table_has_one_independent_row_per_family() -> None:
     } == {
         WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         WorkTitleTransformationFamily.INITIALS_FOLD,
         WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION,
     }
@@ -843,6 +844,7 @@ def test_constituent_families_stay_query_only_in_the_rule_table() -> None:
     assert admitting == {
         WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         WorkTitleTransformationFamily.FILENAME_AUTHOR_TITLE_PREFIX,
         WorkTitleTransformationFamily.FILENAME_UNDERSCORES,
         WorkTitleTransformationFamily.LATIN_COMBINING_MARKS,
@@ -1885,6 +1887,9 @@ def test_band_title_production_refusals(
         ("Example Saga Book 2 - Plain Work", "Plain Work", {}, False),
         ("Plain Work (Translated)", "Plain Work", {"series": ()}, False),
         ("Plain Work (Abridged)", "Plain Work", {"series": ()}, False),
+        # A format label in another language is no series name (#2784).
+        ("Plain Work (Hoorspel)", "Plain Work", {"series": ()}, False),
+        ("Plain Work (Ungekürzt)", "Plain Work", {"series": ()}, False),
         ("Plain Work (Volume 2)", "Plain Work", {"series": ()}, False),
         ("Plain Work (Volume II)", "Plain Work", {"series": ()}, False),
         ("Plain Work (Part Two)", "Plain Work", {"series": ()}, False),
@@ -1956,6 +1961,8 @@ def test_band_title_production_refusals(
         "order_inverted_prefix",
         "translated",
         "abridged",
+        "radio_play_in_dutch",
+        "unabridged_in_german",
         "volume_number",
         "volume_roman",
         "part_word",

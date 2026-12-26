@@ -120,6 +120,7 @@ from mechanical_librarian.domain.human_decision import (
     chosen_value_fingerprint,
     description_unrestorable,
     pinned_field_fingerprint,
+    policy_ignored_proposal,
     target_value,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkAction, OwnerLinkScope
@@ -1147,7 +1148,20 @@ class SQLiteDecisionRepository(ConnectionScoped):
         follows, _nothing_to_write = self._recorded_follows(decision)
         decision = replace(decision, follows=follows)
         previous, authored, automatic = self._replacement_authorities(decision, case)
-        self._insert_owner_decision(decision, case, offer)
+        # A choice carried onto a field now on Ignore keeps the question it
+        # was given against, so a later case that offers the field again
+        # compares that offer (#2721).
+        ignored = any(
+            proposal.get("destination") == decision.destination
+            and policy_ignored_proposal(proposal)
+            for proposal in offer
+        )
+        self._insert_owner_decision(
+            decision,
+            case,
+            offer,
+            (expected.offer_part, expected.target_part) if ignored else None,
+        )
         self._close_replaced_authorities(
             decision, previous, authored, automatic, pin=None
         )

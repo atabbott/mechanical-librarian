@@ -18,7 +18,16 @@ A move goes through `.<store>-<time>.partial/`, so a start interrupted during
 one finishes it before any store is checked or opened. Each start first syncs
 the set-aside folder, each folder in it and each store's directory, so no
 store opens while an earlier move may still be undone by a crash. Copies set
-aside 30 or more days earlier, by the time in their name, are deleted.
+aside 30 or more days earlier are deleted, counting from the later of the
+time in their name and when their folder arrived on this volume, its
+status-change time, so a clock that was behind at the move never deletes a
+copy early. After a clock step forward the start, before it deletes any,
+and the server renew that time (`restamp_set_aside`), so each copy counts 30
+days from the step.
+
+Each start also removes what a stopped creation of the application database
+left (`database_creation.py`), so first boot finds the volume as empty as it
+was.
 """
 
 from __future__ import annotations
@@ -48,6 +57,9 @@ from mechanical_librarian.adapters.persistence import (
 from mechanical_librarian.adapters.persistence.binding import (
     _journal_applied_copy,
     _validate_delete_mode_header,
+)
+from mechanical_librarian.adapters.persistence.database_creation import (
+    clear_unfinished_databases,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _check_constraint_violation,
@@ -172,11 +184,16 @@ def set_aside_stores(
     clock: Callable[[], float] = time.time,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    clock_stepped: Callable[[], bool] = lambda: False,
 ) -> Waiting | None:
     """Move each store of another schema aside; None to go on to the server.
 
     Taking the volume's lock is retried once a second for `grace_seconds`,
-    as the upgrade does; `in_use` after that, with nothing moved. A failed
+    as the upgrade does; `in_use` after that, with nothing moved. Once the
+    lock is held, when `clock_stepped` says the clock stepped forward (False
+    when it fails), each copy set aside earlier is renewed to count its 30
+    days from now before old copies are deleted, and none is deleted when
+    that renewal fails. A failed
     move is `set_aside_unfinished` while a partial folder holds a moved file
     or an earlier move could not be synced, so no store opens beside a
     half-moved one; `no_space` on a full volume; and otherwise None, the
@@ -194,7 +211,17 @@ def set_aside_stores(
                 if monotonic() >= deadline:
                     raise
                 sleep(1)
-        _set_aside(data, clock())
+        stepped = False
+        with contextlib.suppress(Exception):
+            stepped = clock_stepped()
+        renewed = True
+        if stepped:
+            try:
+                restamp_set_aside(volume)
+            except OSError:
+                # Kept at this start; the server's first check tries again.
+                renewed = False
+        _set_aside(data, clock(), delete_old=renewed)
     except BlockingIOError:
         reason = Waiting.IN_USE
     except _Unconfirmed:
@@ -243,7 +270,7 @@ def _private(information: os.stat_result) -> bool:
     )
 
 
-def _set_aside(data: Path, now: float) -> None:
+def _set_aside(data: Path, now: float, *, delete_old: bool = True) -> None:
     folder = data / SET_ASIDE
     try:
         information: os.stat_result | None = folder.lstat()
@@ -257,12 +284,13 @@ def _set_aside(data: Path, now: float) -> None:
         check = data / entry
         if _CHECK.fullmatch(entry) and _private(check.lstat()):
             shutil.rmtree(check)
+    clear_unfinished_databases(data / "application.sqlite3")
     if information is not None:
         if not _private(information):
             # Not the folder this makes: nothing moves, and first boot and
             # each store's open refuse as before.
             return
-        _tidy(data, folder, now)
+        _tidy(data, folder, now, delete_old=delete_old)
     created = information is None
     stamp = time.strftime(_STAMP, time.gmtime(now))
     moved = False
@@ -309,9 +337,11 @@ def _confirm(data: Path, folder: Path) -> None:
             _logged(directory, match[1])
 
 
-def _tidy(data: Path, folder: Path, now: float) -> None:
-    """Remove a leftover private copy, finish interrupted moves, then delete
-    copies set aside 30 or more days ago. A name it does not make is kept."""
+def _tidy(data: Path, folder: Path, now: float, *, delete_old: bool) -> None:
+    """Remove a leftover private copy, finish interrupted moves, then, with
+    `delete_old`, delete copies set aside 30 or more days ago, by the time in
+    their name or their folder's status-change time, whichever is later. A
+    name it does not make is kept."""
     descriptor = os.open(folder, _DIRECTORY)
     try:
         for entry in sorted(os.listdir(descriptor)):
@@ -326,15 +356,74 @@ def _tidy(data: Path, folder: Path, now: float) -> None:
             elif match := _PARTIAL.fullmatch(entry):
                 path = next(path for name, path, *_ in _STORES if name == match[1])
                 _finish(data / path, folder, match[1], match[2])
-            elif (match := _FOLDER.fullmatch(entry)) and now - _taken(
-                match[2]
-            ) >= _KEPT_SECONDS:
+            elif (
+                delete_old
+                and (match := _FOLDER.fullmatch(entry))
+                and now - max(_taken(match[2]), information.st_ctime) >= _KEPT_SECONDS
+            ):
                 try:
                     shutil.rmtree(entry, dir_fd=descriptor)
                 except OSError:
-                    # Kept, and tried again at the next start.
+                    # Kept. What is left counts its 30 days again from the
+                    # failed delete, which changed its folder.
                     continue
                 emit_store_set_aside("set_aside_deleted", match[1])
+    finally:
+        os.close(descriptor)
+
+
+def restamp_set_aside(
+    parent_descriptor: int, *, clock: Callable[[], float] = time.time
+) -> None:
+    """Renew the status-change time of each copy's folder in the set-aside
+    folder under the opened volume, so it counts 30 days from now: the
+    start and the server call this after the clock stepped forward. Each
+    folder is set to the mode it has, so nothing else changes. A folder whose
+    status-change time is already now or later, as after the clock stepped back, is left as
+    it is, so a renewal never shortens its wait. Only the private folders
+    this module makes, the only ones a start deletes, are touched; an absent
+    set-aside folder, or one this module does not make, is left as it is.
+    Any other failure raises once every other folder is renewed, so the
+    caller deletes nothing."""
+    now = clock()
+    try:
+        information = os.stat(
+            SET_ASIDE, dir_fd=parent_descriptor, follow_symlinks=False
+        )
+    except FileNotFoundError:
+        return
+    if not _private(information):
+        return
+    folder = os.open(SET_ASIDE, _DIRECTORY, dir_fd=parent_descriptor)
+    try:
+        if not _private(os.fstat(folder)):
+            return
+        failure: OSError | None = None
+        for entry in os.listdir(folder):
+            if _FOLDER.fullmatch(entry):
+                try:
+                    _restamp(folder, entry, now)
+                except OSError as error:
+                    failure = error
+        if failure is not None:
+            raise failure
+    finally:
+        os.close(folder)
+
+
+def _restamp(folder: int, entry: str, now: float) -> None:
+    try:
+        information = os.stat(entry, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if not _private(information):
+        # Not a copy this module makes, so no start deletes it.
+        return
+    descriptor = os.open(entry, _DIRECTORY, dir_fd=folder)
+    try:
+        information = os.fstat(descriptor)
+        if _private(information) and information.st_ctime < now:
+            os.fchmod(descriptor, stat.S_IMODE(information.st_mode))
     finally:
         os.close(descriptor)
 
@@ -650,4 +739,4 @@ def _logged(moved: Path, name: str) -> None:
             os.close(descriptor)
 
 
-__all__ = ["SET_ASIDE", "set_aside_stores"]
+__all__ = ["SET_ASIDE", "restamp_set_aside", "set_aside_stores"]

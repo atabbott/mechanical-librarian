@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+import ssl
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, TypeGuard, cast
 from urllib.parse import quote
 
@@ -67,14 +69,33 @@ class _ItemNotFound(TargetConnectionError):
 _UNTITLED = UNTITLED_CATALOGUE_TITLE
 
 
+def transport_error_chain(error: BaseException) -> tuple[BaseException, ...]:
+    """The error and everything under it, outermost first.
+
+    `httpcore` re-raises without `from`, so the underlying socket or
+    certificate error is the implicit context rather than the declared cause
+    (#1008, #2716).
+    """
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and all(current is not seen for seen in chain):
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return tuple(chain)
+
+
 def target_connection_code(error: BaseException) -> str:
-    """Classify only the closed, owner-actionable target transport outcome."""
-    if isinstance(error, httpx.TransportError):
-        current: BaseException | None = error
-        while current is not None:
-            if "SSL" in type(current).__name__.upper():
-                return "tls"
-            current = current.__cause__
+    """Classify only the closed, owner-actionable target transport outcome.
+
+    A connection dropped during the handshake also raises a TLS error, but it
+    is a dropped connection, which passes by itself (ADR-0055, #2186).
+    """
+    if isinstance(error, httpx.TransportError) and any(
+        isinstance(link, ssl.SSLError)
+        and not isinstance(link, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+        for link in transport_error_chain(error)
+    ):
+        return "tls"
     return "unavailable"
 
 
@@ -93,7 +114,13 @@ class AudiobookshelfCatalogueReader:
         self._timeout_seconds = timeout_seconds
 
     def read_library(
-        self, connection: str, library: LibraryConfiguration, remaining: int
+        self,
+        connection: str,
+        library: LibraryConfiguration,
+        remaining: int,
+        *,
+        reusable: Mapping[str, CatalogueEntry] | None = None,
+        read_at: int | None = None,
     ) -> tuple[CatalogueEntry, ...]:
         if type(remaining) is not int or not 0 <= remaining <= 10_000:
             raise CatalogueLibraryError("library_too_large")
@@ -157,10 +184,25 @@ class AudiobookshelfCatalogueReader:
                 if len({row["id"] for row in summaries}) != len(summaries):
                     raise CatalogueLibraryError("response_unreadable")
                 mount = None if library.mount is None else self._mounts[library.mount]
-                return tuple(
-                    self._read_item(client, connection, library, mount, summary)
-                    for summary in summaries
-                )
+                entries: list[CatalogueEntry] = []
+                for summary in summaries:
+                    # The whole row, so any value Audiobookshelf changes in
+                    # it reads the item again: a library-wide rename changes
+                    # the row but not `updatedAt` (#2373). A lone surrogate,
+                    # half of an emoji, is hashed as it is, so one damaged
+                    # row leaves the library read (#2582).
+                    digest = hashlib.sha256(
+                        canonical_json(summary).encode("utf-8", "surrogatepass")
+                    ).hexdigest()
+                    previous = (reusable or {}).get(summary["id"])
+                    if previous is not None and previous.listing_digest == digest:
+                        entries.append(previous)
+                        continue
+                    entry = self._read_item(client, connection, library, mount, summary)
+                    entries.append(
+                        replace(entry, listing_digest=digest, read_at=read_at)
+                    )
+                return tuple(entries)
         except CatalogueError:
             raise
         except httpx.TransportError as error:

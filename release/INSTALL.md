@@ -36,82 +36,77 @@ the wrong `SHA256SUMS` or renamed the bundle.
 
 ## Install
 
-Run every command below in this folder.
+`compose.yaml` is the only file you edit. Run every command below in this
+folder.
 
-1. Add each media folder in two places. First as a read-only mount in a new
-   file, `compose.override.yaml`, beside `compose.yaml`:
+1. Set the address. `ML_ORIGIN` in `compose.yaml` is the exact address your
+   browser uses to open Mechanical Librarian. As supplied it is
+   `http://localhost:8080`, which works for a browser on the Docker host. To
+   open it from another machine, change the `ports` line and `ML_ORIGIN`
+   together. For a host at `192.0.2.10` (replace with your address):
 
    ```yaml
-   services:
-     mechanical-librarian:
-       volumes:
-         - /srv/media/books:/media/books:ro
+   ports:
+     - "192.0.2.10:8080:8443"
+   environment:
+     ML_ORIGIN: http://192.0.2.10:8080
    ```
 
-   Then in the `mounts` list of `review-bootstrap.json`, which starts empty.
-   `service_path` is the folder as Audiobookshelf reports it.
-   `container_path` is where the mount above puts it:
+   That address is plain HTTP, which sends your password unencrypted. Use it
+   only on a network you control. For HTTPS, see
+   [Network access](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#network-access).
 
-   ```json
-   "mounts": [
-     {
-       "name": "books",
-       "container_path": "/media/books",
-       "service_path": "/library/books",
-       "read_only": true
-     }
-   ]
+2. Add each media folder in two places in `compose.yaml`. Each place has a
+   commented example line to copy.
+
+   Under `volumes`, a read-only line: the folder on the Docker host, a colon,
+   its path in the container, then `:ro`.
+
+   ```yaml
+   volumes:
+     - mechanical-librarian-data:/data
+     - /srv/media/books:/media/books:ro
    ```
 
-   Setup checks each library's folders against this list.
+   Under `environment`, an `ML_MOUNT_` line: the path Audiobookshelf reports
+   for the folder, a colon, then the same path in the container.
+
+   ```yaml
+   environment:
+     ML_ORIGIN: http://localhost:8080
+     ML_MOUNT_BOOKS: /library/books:/media/books
+   ```
+
+   When Audiobookshelf runs in Docker, the path it reports is the one inside
+   its own container, not the folder's path on the host. Give each folder its
+   own name after `ML_MOUNT_`, starting with a letter, in capital letters,
+   digits and underscores, such as `ML_MOUNT_AUDIOBOOKS`. Setup checks each
+   library's folders against these lines.
    [Media mounts](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#media-mounts)
    has the rules.
 
-2. As supplied, the service answers only at `http://localhost:8080` on the
-   Docker host. Two settings decide that address: the port binding
-   `127.0.0.1:8080:8443` in `compose.yaml`, and `canonical_origin` in
-   `review-bootstrap.json`. To reach the service from another machine or over
-   HTTPS, change both now. Set `canonical_origin` in `review-bootstrap.json`,
-   and replace the port binding in `compose.override.yaml`, under the same
-   service as the mounts from step 1. For a host at `192.0.2.10` (replace with
-   your address):
-
-   ```yaml
-   services:
-     mechanical-librarian:
-       ports: !override
-         - "192.0.2.10:8080:8443"
-   ```
-
-   `!override` needs Docker Compose 2.24.4 or later. Without it, Compose adds
-   the entry as a second binding and keeps the supplied one.
-   [Network access](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#network-access)
-   gives the values for each case.
-
-3. Make `review-bootstrap.json` owner-only for the container user, UID 65532.
-   Finish steps 1 and 2 first: after this, editing the file needs `sudo`.
-
-   ```text
-   sudo chown 65532:65532 review-bootstrap.json
-   sudo chmod 600 review-bootstrap.json
-   ```
-
-4. Start it:
+3. Start it:
 
    ```text
    docker compose up -d
    ```
 
-5. Print the setup claim token:
+   If the container does not start, `docker compose logs mechanical-librarian`
+   names the setting it could not use.
+
+4. Print the setup claim token:
 
    ```text
    docker compose exec mechanical-librarian cat /data/private/setup-claim-token
    ```
 
-6. Open `http://localhost:8080`, or the origin you set in step 2. Setup asks
+5. Open `http://localhost:8080`, or the address you set in step 1. Setup asks
    for the token first.
    [First-run setup](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#first-run-setup)
    lists its steps.
+
+After you change `compose.yaml` later, run `docker compose up -d` again to
+apply the change. `docker compose restart` keeps the old values.
 
 Mechanical Librarian writes nothing to Audiobookshelf until you allow writes
 for a library in Activity.

@@ -81,6 +81,13 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
 from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
+from mechanical_librarian.infrastructure.settings_authority import (
+    INVALID_VARIABLE,
+    MISSING_ORIGIN,
+    ORIGIN_VARIABLE,
+    REVIEW_BOOTSTRAP_PATH,
+    VARIABLE_PREFIX,
+)
 from mechanical_librarian.interfaces.web.upgrade_waiting import ResetPending, Waiting
 from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import rewrite
@@ -376,11 +383,14 @@ def test_the_start_matrix(
         {*before, "application.sqlite3"}
         | ({"regeneration-backup"} if updated or regenerated else set())
     )
-    # An update and a regeneration log; a start that needs neither does not.
+    # An update and a regeneration log, after the line admission logs
+    # before its check (#2574); a start that needs neither does not.
+    checking = {"event": "derived_regeneration", "outcome": "checking"}
     assert events == (
-        [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
+        [checking, {"event": "derived_index_update", "outcome": "updated", "tables": 1}]
         if updated
         else [
+            checking,
             {"event": "derived_regeneration", "outcome": "started"},
             {"event": "derived_regeneration", "outcome": "regenerated"},
         ]
@@ -507,7 +517,9 @@ def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
             "select_first_boot_mode",
         ]
         calls.set_aside_stores.assert_called_once_with(
-            root, grace_seconds=container.STOP_GRACE_SECONDS
+            root,
+            grace_seconds=container.STOP_GRACE_SECONDS,
+            clock_stepped=container.process_clock_stepped,
         )
         calls.reset_mock()
         calls.upgrade_on_start.return_value = Waiting.NEWER_BUILD
@@ -633,6 +645,42 @@ def test_container_start_without_readable_setup_settings_prints_one_line(
     ):
         container.main([])
     assert raised.value.code == container.SETUP_SETTINGS_UNREADABLE
+    assert raised.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        (None, MISSING_ORIGIN.format(variable=ORIGIN_VARIABLE)),
+        ("ftp://secret.test", INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE)),
+    ],
+    ids=["unset", "unusable"],
+)
+def test_container_start_on_refused_setup_variables_prints_their_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    origin: str | None,
+    expected: str,
+) -> None:
+    """With no bootstrap file, the refusal of the compose.yaml variables is
+    the container's one line: the variable to correct, never its value
+    (#2370 after #2379)."""
+    assert not os.path.lexists(REVIEW_BOOTSTRAP_PATH)
+    for name in list(os.environ):
+        if name.startswith(VARIABLE_PREFIX):
+            monkeypatch.delenv(name)
+    if origin is not None:
+        monkeypatch.setenv(ORIGIN_VARIABLE, origin)
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == expected
+    assert "secret" not in str(raised.value.code)
     assert raised.value.__suppress_context__
 
 
@@ -898,6 +946,10 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert not (root / "config" / "seccomp").exists()
     assert compose.count("127.0.0.1:8080:8443") == 1
     assert compose.count("mechanical-librarian-data:/data") == 1
+    # A compose-only install: the bootstrap is variables, not a mounted file.
+    assert compose.count("ML_ORIGIN: http://localhost:8080") == 1
+    assert "review-bootstrap.json" not in compose
+    assert "/run/secrets" not in compose
     assert "stop_grace_period: 610s" in compose
     # A start waits as long for another holder of /data to stop (#2163).
     assert container.STOP_GRACE_SECONDS == 610
@@ -976,6 +1028,7 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
         ("owner_action_required", "write_stopped"),
+        ("owner_action_required", "write_failing"),
     }
     for kind, cause in NEEDS_OWNER:
         assert needs_owner([_incident(kind, cause)]), (kind, cause)
@@ -1389,6 +1442,33 @@ def test_owner_word_counts_runtime_and_provider_stops_and_needs_a_first_value() 
     failed.start()
     assert failed.ready()
     assert failed.owner_word() == "needs_owner"
+
+
+def test_writes_that_keep_failing_need_the_owner_in_the_word_and_status() -> None:
+    """The write worker's runtime incident reaches both, with no read (#2711)."""
+    failing = [True]
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        runtime_incidents=lambda: (
+            (operations.WRITES_FAILING_INCIDENT,) if failing[0] else ()
+        ),
+        owner_stops=lambda: {"signals": []},
+    )
+    service.start()
+    assert service.owner_word() == "needs_owner"
+    status = service.status()
+    assert [
+        (value["kind"], value["cause"], value["scope"])
+        for value in cast("list[dict[str, object]]", status["incidents"])
+    ] == [("owner_action_required", "write_failing", "runtime")]
+    assert cast("dict[str, object]", status["summary"])["needs_owner"] is True
+    failing[0] = False
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+    assert (
+        cast("dict[str, object]", service.status()["summary"])["needs_owner"] is False
+    )
 
 
 def test_owner_refresh_runs_in_the_background_and_stops_on_drain(
@@ -2018,14 +2098,17 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
     assert pending.words == ("the test shelf and its labels",)
     events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     waiting = {"event": "upgrade_waiting", "reason": "reset"}
+    checking = {"event": "derived_regeneration", "outcome": "checking"}
     if not confirmed:
         serve.assert_not_called()
         assert database.read_bytes() == digest
-        assert events == [waiting]
+        assert events == [checking, waiting]
         return
     assert serve.call_args.kwargs == {"first_boot_mode": FirstBootMode.NORMAL}
     assert events == [
+        checking,
         waiting,
+        checking,
         {"event": "derived_regeneration", "outcome": "started"},
         {"event": "derived_regeneration", "outcome": "regenerated"},
     ]

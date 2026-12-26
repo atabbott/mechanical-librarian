@@ -2930,14 +2930,18 @@ def test_retained_component_ask_agrees_across_detail_library_and_attention(
     repository.close()
 
 
+# Subtitle on Ignore leaves the subtitle unoffered whatever Title and subtitle
+# is (#2722), and with Subtitle on Ask me the split the title holds is not
+# made automatically, so the subtitle asks even with Title and subtitle on
+# Automatic (#2729: a split needs both on Automatic).
 @pytest.mark.parametrize(
     ("title_layout", "subtitle", "expected"),
     (
         ("ask", "ask", True),
         ("ignore", "ask", True),
-        ("ask", "ignore", True),
+        ("ask", "ignore", False),
         ("ask", "automatic", False),
-        ("automatic", "ask", False),
+        ("automatic", "ask", True),
         ("unsupported", "unsupported", False),
         ("ignore", "ignore", False),
     ),
@@ -3129,10 +3133,9 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
             )
         assert all(isinstance(reason, str) and reason for reason in reasons.values())
         if mode == "human":
-            assert (
-                reasons["title"]
-                == "No value was chosen for you, and no more specific reason is known."
-            )
+            # Not settled with its other details, so the title keeps its own
+            # words and opens with no line (#2326).
+            assert "title" not in reasons
     repository.close()
 
 

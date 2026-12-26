@@ -19,7 +19,7 @@ from collections.abc import Sequence
 import pytest
 
 from mechanical_librarian.adapters.persistence import (
-    metadata_reports,
+    database_creation,
     regeneration,
     schema,
 )
@@ -58,7 +58,7 @@ def another_index_set(
             [*(entry for entry in expected() if entry[1] not in drop), *added]
         )
 
-    for module in (schema, metadata_reports):
+    for module in (schema, database_creation):
         monkeypatch.setattr(module, "_create_schema", created)
     for module in (schema, regeneration):
         monkeypatch.setattr(module, "_expected_schema_objects", objects)

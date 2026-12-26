@@ -28,6 +28,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -229,6 +230,7 @@ class FakeReviewRepository:
         self.policy_transition: PolicyTransition | None = None
         self.shadow_mode = "review"
         self.shadow_outcomes: tuple[tuple[str, int], ...] = ()
+        self.shadow_outcomes_decided = False
         self.case_ready_at = 990
         # The two trailing attention columns the real adapter selects, keyed by
         # destination so a work's rows carry different values: the shadow
@@ -383,6 +385,9 @@ class FakeReviewRepository:
             lambda parent: lapse_restore_point(parent, now, lambda: None), False
         )
 
+    def restamp_kept_copies(self) -> None:
+        self._restore_point(restamp_restore_point, None)
+
     def regeneration_notice_store(self) -> RegenerationNoticeStore:
         return self
 
@@ -469,7 +474,10 @@ class FakeReviewRepository:
         return self.case_ready_at
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
         return PolicyPreviewCapture(
             MetadataPolicyProfile.from_data(json.loads(self.active_metadata_policy())),
@@ -565,6 +573,12 @@ class FakeReviewRepository:
 
     def list_shadow_outcomes(self, limit):
         return self.shadow_outcomes[:limit]
+
+    def list_shadow_sample(self, limit):
+        return tuple(
+            (document, evaluated_at, self.shadow_outcomes_decided)
+            for document, evaluated_at in self.shadow_outcomes[:limit]
+        )
 
     def begin_login(
         self,
@@ -1513,12 +1527,22 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 {
                     "connection": "primary",
                     "library": "fiction",
-                    "prepared": {"automatic": 1, "human": 1, "total": 2},
+                    "prepared": {
+                        "automatic": 1,
+                        "human": 1,
+                        "total": 2,
+                        "stale_manifest": 0,
+                    },
                 },
                 {
                     "connection": "primary",
                     "library": "history",
-                    "prepared": {"automatic": 1, "human": 0, "total": 1},
+                    "prepared": {
+                        "automatic": 1,
+                        "human": 0,
+                        "total": 1,
+                        "stale_manifest": 0,
+                    },
                 },
             ],
             "consented_libraries": [
@@ -1562,11 +1586,17 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "example": None,
             "lapsed_consents": [],
             "last_failure": None,
+            "writes_failing": False,
             "paused": self.paused,
             "ledger": projected["ledger"],
             "current_waiting": None,
             "owner_action_required": projected["owner_action_required"],
-            "prepared": {"automatic": 1, "human": 1, "total": 2},
+            "prepared": {
+                "automatic": 1,
+                "human": 1,
+                "total": 2,
+                "stale_manifest": 0,
+            },
             "schema_version": CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
             "suspensions": [],
             "waiting": {

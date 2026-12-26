@@ -81,8 +81,20 @@ ENTRY_POINTS = {
     # which holds the rebuild's decisions in application: four imports, the
     # server start named as its own function and one call with two lambdas
     # (straight-line wiring; two import lines are shared with #2379).
-    "container.py": 163,
-    "container_health.py": 110,
+    # 166 since #2370 prints a refused compose.yaml variable's own line: one
+    # import and one except clause (straight-line wiring).
+    # 168 since #2769 samples the clock before the upgrade, so a clock step
+    # during it is seen by the restore point's first check: one import and
+    # one call (straight-line wiring).
+    # 175 since #2769 renews set-aside copies after a clock step before the
+    # start deletes old ones: the watcher's import wrapped over four lines and
+    # the set-aside call over five, for one more name and one parameter
+    # (straight-line wiring).
+    "container.py": 175,
+    # 115 since the probe reads the store-mode bootstrap from the container's
+    # variables when no file is mounted: two imports, the resolver's import
+    # wrapped over four lines, and one parameter (straight-line wiring).
+    "container_health.py": 115,
 }
 CEILING = {
     "__init__.py": 8,
@@ -183,8 +195,10 @@ CEILING = {
     # store read-only: one helper, one keyword (straight-line wiring). Then
     # -15 since #2588 removed _store_first_preparation: the store answers itself.
     # Then +1 since #2652 passes the pacers' hold reader to a recovery retry:
-    # one keyword (straight-line wiring).
-    "composition.py": 3293,
+    # one keyword (straight-line wiring). Then +9 since #2418 binds each
+    # library's Audiobookshelf ID for the consent check and marks the
+    # Settings a process starts with: one call and a keyword per generation.
+    "composition.py": 3302,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -227,7 +241,9 @@ RESIDUAL: dict[str, int | None] = {
     _C + "_StoreRuntimeActivation": 125,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
-    _C + "compose_continuous_guarded_application": 97,
+    # 103 since #2418 binds the configured library IDs for the consent check,
+    # with a keyword for the starting Settings: wiring, no decision added.
+    _C + "compose_continuous_guarded_application": 103,
     # Report composer shared by the CLI, run_batch and the review pipeline;
     # builds the target reader, artifact store and provider adapters per call.
     # 187 since #1064 binds each provider factory to the response store.
@@ -289,14 +305,17 @@ RESIDUAL: dict[str, int | None] = {
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
     # mode: what stays opens the store and reads its settings. 93 since
-    # #2588 asks the store itself whether this is the first preparation.
-    _C + "compose_store_runtime_generation": 93,
+    # #2588 asks the store itself whether this is the first preparation. 94
+    # since #2418 says whether it composes the starting Settings: one keyword.
+    _C + "compose_store_runtime_generation": 94,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
     # 2026-12-24). 230 since #2108 names the Activity facts file when no
-    # activation holds one, and that generation owns it: one keyword.
-    _C + "_compose_review_generation": 235,
+    # activation holds one, and that generation owns it: one keyword. 237
+    # since #2418 passes whether it composes the starting Settings on to the
+    # guarded application: one parameter and one keyword.
+    _C + "_compose_review_generation": 237,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's

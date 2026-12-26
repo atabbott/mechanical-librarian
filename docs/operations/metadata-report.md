@@ -201,8 +201,8 @@ fuzzy search. Lanes converging on one provider work count as one source.
 
 ### Ebook lanes
 
-Each distinct checksum-valid ISBN family becomes one lane; ISBN-10 and ISBN-13
-forms share it, and print and invalid ISBNs are never sent as ebook inputs. A
+Each distinct valid ISBN family becomes one lane; ISBN-10 and ISBN-13
+forms share it, and print and invalid ISBNs are never ebook inputs. A
 target with one complete title and author set adds one work lane. More than
 eight ISBN families is `query_limit_exceeded` and sends nothing.
 
@@ -220,8 +220,7 @@ Audiobooks go to the Audible catalog, Audnexus, AudioSilo, Hardcover, iTunes
 Search and Open Library, never to Google Books or Inventaire
 ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
 iTunes Search is asked only for a cover, while its `cover_enabled` is on. Its
-answer never matches an audiobook and its failure never limits one, so an
-audiobook only iTunes found stays Not matched.
+answer, or failure, never matches or limits an audiobook.
 Discovery has two phases:
 
 1. **The item's own plan.** One lane per ASIN in the tags, associated sidecars
@@ -272,7 +271,7 @@ asserted lane ends `no_match`. It gives recording authority only.
 An owner-linked work is read through the link first, on its `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
 a work link by its key, an edition link as its ISBN and a recording link as
 its ASIN. Edition links are re-checked against the stated format and
-recording links against the variant, the narrators and a stated runtime, in
+recording links against the variant, narrators and a stated runtime, in
 the loose band where ADR-0104 allows it, else the tight; a record that
 fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
 `missing`, `not_an_isbn`, `source_disabled` or `medium_changed`.
@@ -281,8 +280,8 @@ An admitted link's record supplies the anchor: its work title and creators.
 The other sources get one anchored work lane instead of the local title and
 author lanes, and every title and creator comparison reads the anchor, so a
 record matching only local values is not admitted. While the link
-stands with no anchor read, no work lane runs and nothing is admitted on the
-local values, and any standing audiobook link replaces the carried ASIN.
+stands with no anchor read, no work lane runs and nothing is admitted on local
+values, and any standing audiobook link replaces the carried ASIN.
 Provider recovery retries a failed link lane alone and first. Evidence only
 the link or its anchor admitted decides nothing automatically.
 
@@ -317,6 +316,7 @@ never from its families alone:
 | Production | Families | Admission |
 | --- | --- | --- |
 | `local_audiobook_unabridged` | local title ends in ` (Unabridged)`, alone | audiobook only; the rest matches exactly |
+| `provider_audiobook_unabridged` | an iTunes listing's title, likewise | the same |
 | `provider_associated_series_suffix` | either title ends in `: <series>, Book <number>`, alone | the product's own single series states it; the rest matches exactly |
 | `latin_combining_marks` | combining marks on Latin letters, alone | title and ordered authors equal without those marks |
 | `author_prefix_then_underscores` | first-author filename prefix, then underscores | the ordered authors match exactly |
@@ -373,8 +373,8 @@ where the exact band found nothing.
   state what the rung stripped. An ebook's `band_parenthesized_series_name`
   needs no runtime, and a product that states no series may admit it unless the
   bracket names a volume, part or collection or ends in a bare number. A local
-  title with a variant or format term (abridged, dramatised, full cast and
-  similar) never admits.
+  title with a variant or format term (abridged, "Hörspiel", full cast
+  and similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
   product, and the reverse.
 - **Listed translator:** an Audible or Audnexus author suffixed `translator`,
@@ -450,7 +450,7 @@ and rate-limit holds are in
 | Hardcover | 27 attempts; three relationship levels; a work lane asks for 11 books, keeps at most 5 after folding, sends at most 4 title and 16 author spellings and no body over 16 KiB; on an audiobook, 2 books and 2 pages of 100 audio editions per book; on an ebook ISBN or work lane, only when the library lists languages, 2 books and 2 pages of 100 editions per book for covers |
 | Inventaire | 3-row search, 2 candidates; 3 attempts per request, 27 per observation; at most 2 MiB |
 | Open Library | 1 transport retry per request, 4 per observation; 49 attempts |
-| iTunes Search | work lanes; requests 6 rows, keeps 5 candidates; more is `candidate_limit_exceeded` |
+| iTunes Search | requests 6 rows, keeps 5; more is `candidate_limit_exceeded`; audiobooks keep 5 matches |
 
 - **Hardcover.** An HTTP 200 with a GraphQL `errors` envelope is `unavailable`
   (`provider_declared_error`). `Genre` maps to genre; `Mood` and
@@ -513,21 +513,22 @@ fetch time of the held answer that served it, or now when it goes live.
   work's first publication (`work_first_publication`, work scope), last among
   the book's claims and offered only while no recording is admitted
   ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
-- An ebook's provider date counts for this edition only when a checksum-valid
-  local and provider ISBN family match exactly. An audiobook's can count
+- An ebook's provider date counts for this edition only when a valid local
+  and provider ISBN family match exactly. An audiobook's can count
   through its admitted recording, with no ISBN. Other dates stay visible as
   incompatible.
 - Title and creator links record one comparison method: exact; normalized
-  (NFC, case, whitespace); typographic punctuation (non-breaking spaces, curly
-  quotes, en and em dashes); or single-author `Family, Given` inversion. Links
-  never strip diacritics.
-- A provider title or subtitle with a control or format character (such as
-  U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
-  Blank space around a value is dropped, any inside a line reads as one space,
-  and accents join their letters (NFC). Other safe Unicode is kept exactly.
+  (NFC, case, whitespace, spelling marks); typographic punctuation
+  (non-breaking spaces, curly quotes, en and em dashes); or single-author
+  `Family, Given` inversion. Links never strip diacritics.
+- A provider title or subtitle of spelling marks alone, or with another
+  control or format character, is a value-free `malformed` claim. Blank space
+  around a value is dropped, inner runs read as one space, and accents join
+  their letters (NFC). A source's plain-text description keeps its line breaks.
+  Other safe Unicode is kept.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
-  never create agreement.
+  never agree.
 
 ### Covers
 
@@ -540,8 +541,8 @@ cover is compared for an admitted recording. With no admitted recording, a
 portrait or square cover, at most twice as tall as wide, bound to the witnessed
 work is offered as an owner choice when the current cover is empty, or was read
 and is under 300 pixels on its shorter edge; every other cover stays evidence.
-The cover packet, and so the gallery and the owner's decision, then holds only
-the current cover and those offered covers. While no recording is admitted no
+The cover packet, which the gallery shows, then holds only the current cover
+and those offered covers. While no recording is admitted no
 cover is ranked, recommended or `selectable`, whatever its identity, so none is
 automatic: cover admission and its validation refuse such an audiobook.
 Choosing an unverified offered cover confirms the match. The review API marks
@@ -631,15 +632,17 @@ and its report; one whose proposals differ is prepared again.
 Providers are compared
 [query by query](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-a-failed-search-is-compared-source-by-source-2357).
 If one that answered in the kept report fails by
-[provider recovery](provider-recovery.md)'s count or answers unreadably, the
-search keeps that report and case and retries within the week.
+[provider recovery](provider-recovery.md)'s count or answers unreadably,
+[any reading](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
+keeps that report and case, retrying within the week.
 A search that now identifies nothing does not take a case away. If the
 owner changed the book link while a search was queued, the book is prepared
 afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly
 ([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
-A changed file or book link, a requested refresh, a library-settings reset or
-any other fresh start prepares the book again and resets its next time. Each
+A changed file or book link always prepares the book again, resetting its next
+time; a requested refresh, library-settings reset or other fresh start waits
+until that provider answers. Each
 search's report is kept as history.
 
 For an evidence-only item, a work match or an unavailable provider does not

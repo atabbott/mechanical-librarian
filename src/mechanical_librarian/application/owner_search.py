@@ -34,6 +34,7 @@ from mechanical_librarian.application.failure_diagnostics import (
     owner_search_event,
 )
 from mechanical_librarian.application.session_memory import SessionMemory
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.human_decision import owner_text
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -198,13 +199,25 @@ class OwnerSearchSubject:
                 }
                 for source in self.sources
             ],
+            # The form is owner text, which takes no invisible character, so
+            # it starts from the plain spelling a provider is asked for
+            # (ADR-0018 spelling marks amendment).
             "prefill": {
-                "title": work.title,
-                "authors": list(work.authors[:MAX_OWNER_SEARCH_AUTHORS]),
+                "title": _plain_spelling(work.title),
+                "authors": [
+                    _plain_spelling(name)
+                    for name in work.authors[:MAX_OWNER_SEARCH_AUTHORS]
+                ],
                 "isbn": work.isbn,
                 "asin": work.asin,
             },
         }
+
+
+def _plain_spelling(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return " ".join(without_spelling_marks(value).split())
 
 
 @dataclass(frozen=True, slots=True)

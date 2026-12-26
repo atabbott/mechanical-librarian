@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { policyRepresentationGuidance } from '../src/policyFields'
-import { policyCell, policyImpactTotals } from '../src/policyImpact'
+import { policyCell, policyImpactTotals, policyPreviewRows } from '../src/policyImpact'
 
 // One side of a compared field, as the preview answers it.
 const field = (
@@ -610,5 +610,109 @@ describe("the server's refusal sentence", () => {
     expect(policyCell(field({ outcome: 'no_op', reason, refusal: reworded }), 'automatic')).toEqual(
       { effect: 'none', value: 'No change', note },
     )
+  })
+})
+
+describe('a compared field as one row of three values (#1524)', () => {
+  type Compared = Parameters<
+    typeof policyPreviewRows
+  >[0][number]['comparisons'][number]['fields'][number]
+  // One audiobook's compared field: both sides hold the field's current value.
+  const row = (
+    name: string,
+    current: unknown,
+    active: Partial<Compared['active']>,
+    draft: Partial<Compared['draft']>,
+  ) => {
+    const side = (values: Partial<Compared['draft']>): Compared['draft'] => ({
+      ...field({ field: name, current_value: current }),
+      narrowed_for_target: false,
+      option: 'fill_empty',
+      qualified_value: null,
+      target_state: 'value',
+      ...values,
+    })
+    const [first] = policyPreviewRows([
+      {
+        affected_categories: [name],
+        cases: [
+          {
+            fields: [side(draft)],
+            proposal_set_id: 'proposal-1',
+            report_id: 'report-1',
+            resolved_policy_id: 'policy-1',
+            work_label: 'The Glass Orchard',
+          },
+        ],
+        cases_total: 1,
+        cases_truncated: false,
+        comparisons: [
+          {
+            media_kind: 'audiobook',
+            fields: [
+              {
+                active: side(active),
+                active_destination: 'automatic',
+                changed: true,
+                destination: name,
+                draft: side(draft),
+                draft_destination: 'automatic',
+              },
+            ],
+          },
+        ],
+        current_unapplied_count: 1,
+        library: 'Audio',
+        resolved_policy_id: 'policy-1',
+      },
+    ])
+    return {
+      values: first?.values.map(({ label, value, note }) => [label, value, note]),
+      why: first?.why,
+    }
+  }
+  const kept = { outcome: 'no_op', reason: 'unchanged' }
+
+  it('reads the explicit flag as Yes or No', () => {
+    expect(
+      row('explicit', false, kept, { desired_value: true, reason: 'adult_product' }).values,
+    ).toEqual([
+      ['Current', 'No', undefined],
+      ['Active policy', 'No change', undefined],
+      ['Draft', 'Yes', undefined],
+    ])
+  })
+
+  it.each([
+    ['a language by its name', 'language_rendering', 'fr', 'French (fr)'],
+    ['a title as it is, though it is also a language tag', 'title_layout', 'It', 'It'],
+  ])('reads the current value of %s', (_name, name, current, words) => {
+    expect(row(name, current, kept, { desired_value: 'Another' }).values?.[0]).toEqual([
+      'Current',
+      words,
+      undefined,
+    ])
+  })
+
+  it('says a sentence both policies share once, about the whole row', () => {
+    const refusal = 'The sources do not agree on one value.'
+    const held = { outcome: 'abstain', reason: 'no_candidate', refusal }
+    expect(row('genres', ['Mystery'], held, held)).toEqual({
+      values: [
+        ['Current', 'Mystery', undefined],
+        ['Active policy', 'No change', undefined],
+        ['Draft', 'No change', undefined],
+      ],
+      why: refusal,
+    })
+    // A sentence about one policy stays under that policy's value.
+    expect(row('genres', ['Mystery'], kept, held)).toEqual({
+      values: [
+        ['Current', 'Mystery', undefined],
+        ['Active policy', 'No change', undefined],
+        ['Draft', 'No change', refusal],
+      ],
+      why: undefined,
+    })
   })
 })

@@ -25,12 +25,14 @@ from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderObservationInterrupted,
+    ProviderResult,
     qualify_provider_observation,
 )
 from mechanical_librarian.application.provider_recovery_policy import (
     provider_recovery_decision,
 )
 from mechanical_librarian.domain.epub_inspection import DatePrecision
+from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     ClaimKind,
@@ -39,6 +41,7 @@ from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     LocalClaim,
     MetadataReport,
+    ProviderCandidate,
     ProviderEvidence,
     ProviderEvidenceKind,
     ProviderObservation,
@@ -1480,6 +1483,52 @@ def test_declared_quota_and_http_errors_are_typed() -> None:
 
 
 @pytest.mark.parametrize(
+    ("status_code", "reasons", "stated", "held"),
+    (
+        (429, (), "3600", 3_600),
+        (403, ("quotaExceeded",), "3600", 3_600),
+        (429, (), "172800", 86_400),
+        (429, (), "soon", None),
+        (429, (), None, None),
+        # The daily and burst limits keep their own waits, whatever is stated.
+        (403, ("dailyLimitExceeded",), "3600", None),
+        (403, ("rateLimitExceeded",), "3600", None),
+    ),
+)
+def test_a_generic_rate_limits_named_wait_is_kept_for_recovery(
+    status_code: int, reasons: tuple[str, ...], stated: str | None, held: int | None
+) -> None:
+    """A rate limit that says when to come back is waited out by recovery, up
+    to a day, as every other source's is (#2442)."""
+    headers = {"content-type": "application/json"}
+    if stated is not None:
+        headers["retry-after"] = stated
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    provider = GoogleBooksMetadataProvider(
+        "google_books",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    status_code,
+                    headers=headers,
+                    json={
+                        "error": {"errors": [{"reason": value} for value in reasons]}
+                    },
+                )
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_787_875_200.0,
+        sleep=lambda _: pytest.fail("a rate limit must leave the lane"),
+    )
+    result = provider.observe(_lookup())
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    assert pacer.retry_after_remaining("rate_limited") == held
+
+
+@pytest.mark.parametrize(
     ("status_code", "reasons", "category", "delay"),
     (
         (403, ("dailyLimitExceeded",), "quota_exhausted", None),
@@ -2293,7 +2342,9 @@ def test_a_stated_ean_13_outside_978_979_is_skipped_not_fatal() -> None:
     ]
 
 
-def test_a_stated_isbn_with_a_wrong_check_digit_still_fails_the_response() -> None:
+def test_a_stated_isbn_with_a_wrong_check_digit_is_a_malformed_claim() -> None:
+    # Unlike an EAN-13, it is kept as a malformed claim and costs only itself
+    # (#2734).
     observation = _observe_identifiers(
         [
             {"type": "ISBN_13", "identifier": "9780306406157"},
@@ -2301,5 +2352,268 @@ def test_a_stated_isbn_with_a_wrong_check_digit_still_fails_the_response() -> No
         ]
     )
 
-    assert ProviderStatus.MALFORMED == observation.status
+    assert ProviderStatus.CANDIDATES == observation.status
+    (candidate,) = observation.candidates
+    assert [
+        ("9780306406157", FieldState.VALID),
+        (None, FieldState.MALFORMED),
+    ] == [
+        (claim.value, claim.state)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+    ]
+
+
+def _answered(
+    answer: dict[str, object],
+    status_code: int = 200,
+    *,
+    plan: MetadataDiscoveryPlan | None = None,
+    requests: list[httpx.Request] | None = None,
+    now: float = 1_787_875_200.0,
+) -> ProviderResult:
+    """Observe one plan, its ISBN lane first, with every request answered alike."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
+        return httpx.Response(status_code, json=answer)
+
+    return GoogleBooksMetadataProvider(
+        "google_books",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        65_536,
+        clock=lambda: 0.0,
+        wall_clock=lambda: now,
+        sleep=lambda _: None,
+        jitter=lambda: 0.0,
+    ).observe(_identifier_first_plan() if plan is None else plan)
+
+
+def _stating(**members: object) -> dict[str, object]:
+    """One answer holding the synthetic volume with these members restated."""
+    stated = _volume()
+    info = stated["volumeInfo"]
+    assert isinstance(info, dict)
+    info.update(members)
+    return {"totalItems": 1, "items": [stated]}
+
+
+def _without(member: str) -> dict[str, object]:
+    stated = _volume()
+    info = stated["volumeInfo"]
+    assert isinstance(info, dict)
+    del info[member]
+    return {"totalItems": 1, "items": [stated]}
+
+
+def _only_candidate(result: ProviderResult) -> ProviderCandidate:
+    (candidate,) = result.observation.candidates
+    return candidate
+
+
+def _lane_status(
+    observation: ProviderObservation, kind: ProviderQueryKind
+) -> ProviderStatus:
+    (lane,) = (lane for lane in observation.lanes if lane.kind is kind)
+    return lane.status
+
+
+def _rejections(result: ProviderResult) -> int:
+    """How many optional members this observation dropped and counted."""
+    return sum(
+        value.count
+        for value in result.observation.diagnostics
+        if value.category is FailureCategory.SCHEMA_CONSTRUCTION
+    )
+
+
+@pytest.mark.parametrize(
+    ("member", "stated", "kind", "expected", "rejected"),
+    (
+        ("pageCount", 321, ProviderEvidenceKind.PAGE_COUNT, ("321",), 0),
+        ("pageCount", 100_000, ProviderEvidenceKind.PAGE_COUNT, ("100000",), 0),
+        ("pageCount", 100_001, ProviderEvidenceKind.PAGE_COUNT, (), 1),
+        ("printType", "MAGAZINE", ProviderEvidenceKind.PHYSICAL_FORMAT, (), 0),
+        ("printType", "ALL", ProviderEvidenceKind.PHYSICAL_FORMAT, (), 0),
+        ("printType", "SCROLL", ProviderEvidenceKind.PHYSICAL_FORMAT, (), 1),
+        (
+            "categories",
+            ["Synthetic fiction", 7],
+            ProviderEvidenceKind.SUBJECT,
+            ("Synthetic fiction",),
+            1,
+        ),
+    ),
+    ids=(
+        "pages",
+        "most_pages",
+        "too_many_pages",
+        "magazine",
+        "all_print_types",
+        "unknown_print_type",
+        "unreadable_category",
+    ),
+)
+def test_optional_volume_evidence_is_kept_or_counted_once(
+    member: str,
+    stated: object,
+    kind: ProviderEvidenceKind,
+    expected: tuple[str, ...],
+    rejected: int,
+) -> None:
+    result = _answered(_stating(**{member: stated}))
+
+    assert expected == tuple(
+        value.value for value in _only_candidate(result).evidence if value.kind is kind
+    )
+    assert rejected == _rejections(result)
+
+
+def test_a_volume_with_no_categories_is_not_a_rejection() -> None:
+    result = _answered(_without("categories"))
+
+    assert ProviderEvidenceKind.SUBJECT not in {
+        value.kind for value in _only_candidate(result).evidence
+    }
+    assert 0 == _rejections(result)
+
+
+def test_a_volume_with_no_authors_states_an_absent_author() -> None:
+    candidate = _only_candidate(_answered(_without("authors")))
+
+    assert [("author", None, FieldState.ABSENT)] == [
+        (claim.role, claim.value, claim.state)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR
+    ]
+
+
+def test_a_description_that_is_not_text_is_malformed_rather_than_absent() -> None:
+    candidate = _only_candidate(_answered(_stating(description=7)))
+
+    assert [FieldState.MALFORMED] == [
+        claim.state for claim in candidate.claims if claim.kind is ClaimKind.DESCRIPTION
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    (
+        _stating(
+            industryIdentifiers=[{"type": "ISBN_13", "identifier": "9780306406157"}] * 9
+        ),
+        {"totalItems": 1, "items": [{**_volume(), "unexpected": "member"}]},
+    ),
+    ids=("too_many_identifiers", "unexpected_member"),
+)
+def test_a_volume_of_the_wrong_shape_fails_the_whole_answer(
+    answer: dict[str, object],
+) -> None:
+    observation = _answered(answer).observation
+
+    assert ProviderStatus.MALFORMED is _lane_status(observation, ProviderQueryKind.ISBN)
     assert () == observation.candidates
+
+
+def test_an_isbn_answer_without_that_isbn_is_no_match() -> None:
+    other = [{"type": "ISBN_13", "identifier": "9780140328721"}]
+    observation = _answered(_stating(industryIdentifiers=other)).observation
+
+    assert ProviderStatus.NO_MATCH is _lane_status(observation, ProviderQueryKind.ISBN)
+
+
+def test_an_isbn_answer_keeps_five_volumes() -> None:
+    volumes = [_volume(f"volume_{index}") for index in range(5)]
+    observation = _answered({"totalItems": 5, "items": volumes}).observation
+
+    assert [f"google-books-volume-volume_{index}" for index in range(5)] == [
+        candidate.identity for candidate in observation.candidates
+    ]
+
+
+def test_a_malformed_work_answer_ends_the_lane_as_malformed() -> None:
+    requests: list[httpx.Request] = []
+    observation = _answered(
+        {"totalItems": 1, "items": [{"id": "bad"}]},
+        plan=series_titled_ebook_plan(),
+        requests=requests,
+    ).observation
+
+    assert ProviderStatus.MALFORMED is _lane_status(observation, ProviderQueryKind.WORK)
+    assert 1 == len(requests)
+
+
+def test_a_work_answer_counts_the_members_it_drops() -> None:
+    result = _answered(_stating(unexpected="member"), plan=series_titled_ebook_plan())
+
+    assert 1 == _rejections(result)
+
+
+def test_every_request_asks_for_whole_book_records_unencoded() -> None:
+    requests: list[httpx.Request] = []
+    _answered({"totalItems": 0}, requests=requests)
+
+    assert requests
+    assert {("books", "full", "0", "identity")} == {
+        (
+            request.url.params.get("printType"),
+            request.url.params.get("projection"),
+            request.url.params.get("startIndex"),
+            request.headers.get("accept-encoding"),
+        )
+        for request in requests
+    }
+
+
+def test_a_reasonless_error_beside_a_burst_reason_does_not_hide_it() -> None:
+    result = _answered(
+        {
+            "error": {
+                "errors": [
+                    {"domain": "usageLimits"},
+                    "not an error",
+                    {"reason": "rateLimitExceeded"},
+                ]
+            }
+        },
+        403,
+    )
+
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    assert result.evidence.attempt_records is not None
+    assert {"burst_throttled"} == {
+        record.category for record in result.evidence.attempt_records
+    }
+
+
+@pytest.mark.parametrize(
+    ("status_code", "reason", "category"),
+    (
+        (403, "keyInvalid", "http_403"),
+        (403, "forbidden", "http_403"),
+        (500, "backendError", "http_500"),
+    ),
+    ids=("invalid_key", "forbidden", "server_failure"),
+)
+def test_a_failed_request_is_recorded_under_its_http_status(
+    status_code: int, reason: str, category: str
+) -> None:
+    result = _answered({"error": {"errors": [{"reason": reason}]}}, status_code)
+
+    assert result.evidence.attempt_records is not None
+    assert {category} == {record.category for record in result.evidence.attempt_records}
+
+
+def test_a_spent_daily_quota_waits_until_the_next_pacific_midnight() -> None:
+    # 23:00 on 30 June 2026 in Pacific daylight time.
+    result = _answered(
+        {"error": {"errors": [{"reason": "dailyLimitExceeded"}]}},
+        403,
+        now=1_782_885_600.0,
+    )
+
+    assert result.evidence.attempt_records is not None
+    assert {3_600.0} == {
+        record.delay_seconds for record in result.evidence.attempt_records
+    }

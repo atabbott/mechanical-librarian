@@ -18,6 +18,7 @@ from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_
 from mechanical_librarian.application.configuration import (
     ConfigurationFileInvalid,
     ReviewBootstrapUnavailable,
+    StartupVariablesRefused,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
@@ -29,6 +30,10 @@ from mechanical_librarian.application.regenerate_derived import (
     start_rebuilding_refused,
     upgrade_on_start,
     wait_for_upgrade,
+)
+from mechanical_librarian.application.restore_point_lapse import (
+    process_clock_stepped,
+    sample_process_clock,
 )
 from mechanical_librarian.bootstrap.composition import (
     run_review_server,
@@ -92,6 +97,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(str(refusal)) from None
     except ConfigurationFileInvalid:
         raise SystemExit(CONFIGURATION_UNREADABLE) from None
+    except StartupVariablesRefused as refusal:
+        # Already the owner's one line: the variable to correct, no value.
+        raise SystemExit(str(refusal)) from None
     except ReviewBootstrapUnavailable:
         raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
     except VolumeUnrecognised:
@@ -112,6 +120,7 @@ def _data_volume() -> None:
 
 def _serve() -> None:
     signal.signal(signal.SIGTERM, _exit_on_container_stop)
+    sample_process_clock()
     _data_volume()
     store = SQLiteRegenerationStore(DATABASE, lambda: int(time.time()))
     # A reset's page hands back the owner's confirmation for one more attempt.
@@ -123,7 +132,11 @@ def _serve() -> None:
                 grace_seconds=STOP_GRACE_SECONDS,
                 confirmation=confirmation,
             )
-            or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
+            or set_aside_stores(
+                DATA,
+                grace_seconds=STOP_GRACE_SECONDS,
+                clock_stepped=process_clock_stepped,
+            )
         ),
         lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
     ):

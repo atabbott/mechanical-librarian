@@ -27,6 +27,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
 )
 from mechanical_librarian.domain.metadata_report import (
+    MAX_SCALAR_CHARACTERS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -51,6 +52,7 @@ from mechanical_librarian.domain.work_identity import (
     work_query_ladder,
 )
 from tests.support.hardcover_evidence import (
+    books_envelope,
     hardcover_envelope,
     isbn_claim,
     isbn_lookup,
@@ -965,6 +967,26 @@ def test_nullable_and_malformed_contribution_authors_are_field_local(
     }
 
 
+def test_an_unreadable_contributor_does_not_hide_the_ones_after_it() -> None:
+    observation = observe_contributions(
+        [
+            {"id": 1, "contribution": "Author", "author": None},
+            {
+                "id": 2,
+                "contribution": "Author",
+                "author": {"id": 2, "name": "Ada Example"},
+            },
+        ],
+        work_lookup("Synthetic title"),
+    )
+    (candidate,) = observation.candidates
+    assert [(FieldState.MALFORMED, None), (FieldState.VALID, "Ada Example")] == [
+        (claim.state, claim.value)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR
+    ]
+
+
 def test_malformed_author_identity_is_omitted_without_losing_valid_name_claims() -> (
     None
 ):
@@ -1177,6 +1199,122 @@ def test_series_positions_and_code3_are_retained_at_projection_bounds() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("stated", "shown"),
+    (
+        ("5e1", "50"),
+        (f"-{'1' * (MAX_SCALAR_CHARACTERS - 1)}", f"-{'1' * 511}"),
+        (f"-{'1' * MAX_SCALAR_CHARACTERS}", None),
+        (f"0.{'1' * (MAX_SCALAR_CHARACTERS - 1)}", None),
+        # A trailing zero is not shown, so it takes no room.
+        (f"0.{'0' * (MAX_SCALAR_CHARACTERS - 3)}10", f"0.{'0' * 509}1"),
+    ),
+    ids=(
+        "exponent",
+        "longest_negative",
+        "negative_too_long",
+        "fraction_too_long",
+        "longest_fraction_and_a_trailing_zero",
+    ),
+)
+def test_a_numeric_series_position_is_bounded_by_the_text_it_shows(
+    stated: str, shown: str | None
+) -> None:
+    """A number with no room to be shown spoils its own field, not the book."""
+    payload = json.dumps(
+        hardcover_envelope(
+            [{"id": 1, "book_id": 1, "isbn_13": "9780306406157"}],
+            [
+                {
+                    "id": 1,
+                    "title": "Current title",
+                    "book_series": [
+                        {"id": 1, "position": "@", "series": {"id": 1, "name": "S"}}
+                    ],
+                }
+            ],
+        )
+    ).replace('"@"', stated)
+    (candidate,) = hardcover_metadata._parse_candidates(
+        payload.encode(), "catalogue", ()
+    )
+    (claim,) = (
+        claim for claim in candidate.claims if claim.kind is ClaimKind.SERIES_SEQUENCE
+    )
+    assert (
+        FieldState.MALFORMED if shown is None else FieldState.VALID,
+        shown,
+    ) == (claim.state, claim.value)
+
+
+@pytest.mark.parametrize(
+    ("isbns", "applicability"),
+    (
+        ({}, "unknown"),
+        ({"isbn_10": "0140328726", "isbn_13": "9780306406157"}, "unknown"),
+        ({"isbn_10": "0306406152", "isbn_13": "9780306406157"}, "ebook"),
+    ),
+    ids=("no_isbn", "one_isbn_the_book_does_not_state", "both_the_books_own"),
+)
+def test_an_editions_asin_and_subtitle_are_the_ebooks_only_by_its_isbns(
+    isbns: dict[str, object], applicability: str
+) -> None:
+    """The title and date describe the edition whatever its ISBNs say."""
+    (candidate,) = hardcover_metadata._parse_candidates(
+        json.dumps(
+            hardcover_envelope(
+                [
+                    {
+                        "id": 1,
+                        "book_id": 1,
+                        "asin": "B000TEST01",
+                        "title": "Current title",
+                        "subtitle": "A subtitle",
+                        **isbns,
+                    }
+                ],
+                [{"id": 1, "title": "Current title"}],
+            )
+        ).encode(),
+        "catalogue",
+        (isbn_claim(),),
+    )
+    assert {
+        ClaimKind.ASIN: applicability,
+        ClaimKind.SUBTITLE: applicability,
+        ClaimKind.TITLE: "not_applicable",
+    } == {
+        claim.kind: claim.applicability
+        for claim in candidate.claims
+        if claim.scope is ClaimScope.EDITION
+        and claim.kind in {ClaimKind.ASIN, ClaimKind.SUBTITLE, ClaimKind.TITLE}
+    }
+
+
+def test_an_edition_row_that_states_no_image_keeps_its_claims() -> None:
+    payload = hardcover_envelope(
+        [{"id": 1, "book_id": 1, "isbn_13": "9780306406157"}],
+        [{"id": 1, "title": "Current title"}],
+    )
+    del payload["data"]["editions"][0]["image"]
+    observation = (
+        HardcoverMetadataProvider(
+            "catalogue",
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(200, json=payload)
+                )
+            ),
+            65_536,
+        )
+        .observe(isbn_lookup((isbn_claim(),)))
+        .observation
+    )
+    assert ProviderStatus.CANDIDATES is observation.status
+    (candidate,) = observation.candidates
+    assert "9780306406157" in {claim.value for claim in candidate.claims}
+
+
 def test_hardcover_multiple_series_keep_exact_correlated_sequence_slots() -> None:
     payload = hardcover_envelope(
         [
@@ -1373,6 +1511,14 @@ def test_hardcover_optional_projection_diagnostics_only_count_unknown_additive_k
     assert 1 == diagnostic(
         b'{"data":{"editions":[],"books":[{"id":1,"new_optional_value":true}],"tags":[]} }'
     )
+
+
+def test_only_a_books_search_expects_a_merge_pointer_and_compilation_flag() -> None:
+    payload = json.dumps(
+        books_envelope([{"id": 1, "title": "T", "canonical_id": 2}])
+    ).encode()
+    count = hardcover_metadata._optional_projection_rejections
+    assert (0, 2) == (count(payload, books_query=True), count(payload))
 
 
 def test_hardcover_actual_parser_diagnostics_count_source_rejections_once() -> None:
@@ -1632,6 +1778,13 @@ def test_hardcover_actual_parser_diagnostics_count_source_rejections_once() -> N
             False,
         ),
         ("unknown additive work key", base_rows, base_books, True),
+        ("work title", base_rows, [{**base_books[0], "title": 7}], False),
+        (
+            "language object",
+            [{**base_rows[0], "language": "English"}],
+            base_books,
+            False,
+        ),
     )
     for name, rows, books, additive in cases:
         observation = observe(

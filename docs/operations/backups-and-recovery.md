@@ -24,10 +24,10 @@ database rows, pointers or artifact files to force a store open.
 | Activity-facts file | `/data/private/activity-facts.sqlite` | Needs no backup. A restored copy is checked like any other, or discarded and written again from the application database while Activity answers as before. Holds what Activity shows of your books, so keep it as private as the rest. |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
-| Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken or reached the volume, whichever is later: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
+| Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old, counted from when it was moved or reached the volume, whichever is later. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
-| Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
+| Deploy-side files | outside `/data` | Store mode: your `compose.yaml` with its variables, or `review-bootstrap.json`, and the TLS files they name. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
 Where each store's schema and recovery rules are defined is in
 [SQLite topology](../architecture/sqlite-topology.md).
@@ -127,7 +127,8 @@ reports from the library but loses history and, in store mode, settings.
 
 ### Session database refused
 
-The session database opens only when absent or at its exact current schema.
+The session database opens only when absent, left empty by an interrupted
+start, or at its exact current schema.
 A container start moves a healthy file of another schema to
 `/data/set-aside/` and creates a fresh one. Anything else stops startup
 without changing the file. To recover:

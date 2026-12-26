@@ -21,8 +21,8 @@ upgrade.
    [Backups and recovery](backups-and-recovery.md). The application database
    and `/data/artifacts` are a pair; keep them together.
 5. Keep your deploy-side material: in file mode, `/data/config.json` and every
-   secret and TLS file it references; in store mode, the
-   `review-bootstrap.json` document and its TLS material.
+   secret and TLS file it references; in store mode, your `compose.yaml` with
+   its variables, or the `review-bootstrap.json` file, and its TLS material.
 
 ## Upgrading
 
@@ -31,10 +31,16 @@ build and start it with `docker compose up --build -d`, as in
 [Deployment](deployment.md); `docker compose up -d` alone starts the image
 you already built. When the database needs a regeneration, a ledger
 migration or an index update, the container does it before the server
-starts. Nothing answers at the address until it finishes. A regeneration logs
-a `derived_regeneration` line when it starts and when it is done, and an
-index update one `derived_index_update` line
-([Observability](observability.md)). A regeneration reads every library
+starts. Nothing answers at the address until it finishes. The container
+first logs a `derived_regeneration` line with `outcome` `checking`, then
+checks the whole database, which can take minutes on a large library and is
+where a start uses the most memory. After that a regeneration logs a
+`derived_regeneration` line when it starts and when it is done, and an index
+update one `derived_index_update` line ([Observability](observability.md)).
+If the container keeps restarting and `docker logs` shows only the
+`checking` line, it is most likely running out of memory: check the
+container's memory limit, which the supplied `compose.yaml` sets to 2 GiB.
+A regeneration reads every library
 again.
 
 A **Derived regeneration required** entry changes only what preparation
@@ -303,9 +309,12 @@ was taken, when the server starts or while it runs. Settings shows the day,
 under Access and diagnostics. Once you are satisfied with the new build, you
 can delete it sooner there: Delete restore point is there only while one is
 kept, and asks once more. Either delete removes the copies, their lists and
-their folder and changes nothing else. A copy counts from the later of the
-time its list records and its file time, so copying the folder with a tool
-that resets file times only moves the day later. A delete that is
+their folder and changes nothing else. A copy counts from the latest of the
+time its list records, its file time and when it reached the volume, so
+copying or restoring the folder only moves the day later. If the container's
+clock jumps forward by more than a minute after the container started, each
+copy counts from then, so a copy taken while the clock was behind is still kept
+30 days. A delete that is
 interrupted leaves the newest copy whole, which Settings offers again, or
 nothing. Unused cover files are then removed as usual: released cover
 originals within seconds while writes run, and other unused files in
@@ -325,8 +334,11 @@ Preparation reads every configured library from the start, reusing stored
 provider and reviewer answers, and a preparation pause you set stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
 asks again when the choices or the value in Audiobookshelf changed. A cover
-you chose that is not yet written is kept when the work's new covers include
-the same picture, and asked again otherwise. For a
+you chose that is not yet written is asked again unless the work's new covers
+include the same picture and Audiobookshelf still has the cover you chose it
+over. It is also asked again where the picture's match is contradicted, or is
+not confirmed and you did not accept that when choosing, or where a write of
+it stopped for you. For a
 description you chose from the adviser, the choices are the descriptions its
 sources offer and your cleanup choices. One chosen before 0.40.0 is
 asked again. Activity keeps your rows, every write and every "no change
@@ -396,8 +408,8 @@ the application database, so a clean rebuild repeats first-run setup.
 3. Start the container. Read the new setup claim token from
    `docker compose logs mechanical-librarian`.
 4. Complete the setup steps in
-   [First-run setup](deployment.md#first-run-setup). Your
-   `review-bootstrap.json` is reused as it is.
+   [First-run setup](deployment.md#first-run-setup). The variables in your
+   `compose.yaml`, or your `review-bootstrap.json`, are reused as they are.
 5. Grant consent in Activity before anything is written.
 
 ### Keeping earlier answers
@@ -454,7 +466,10 @@ the container moves the old file into `/data/set-aside/` when it starts and
 creates a fresh one. A `store_set_aside` log line names the store. The next
 scan fills the catalogue, pending provider retries are lost, every browser
 signs in again, and kept answers and covers are asked for or downloaded again.
-Each folder is deleted at a later start once 30 days old. Until then a
+Each folder is deleted at a later start once 30 days old, counted from the
+later of the time in its name and when it reached the volume, and from a
+clock jump forward the container saw since it started, as for the restore
+point. Until then a
 cover-download copy holds up to 8 GiB of covers, and the fresh store grows
 beside it; delete its folder to free the space sooner.
 A provider-response, reviewer-answer or cover-download database with a
@@ -466,8 +481,9 @@ it. One of another schema at any mode but `0600` is never moved and reads as
 | Refused | What to do |
 | --- | --- |
 | Session database (`/data/private/review-sessions.sqlite`) | Follow [Session database refused](backups-and-recovery.md#session-database-refused). |
-| Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
+| Incomplete first-run setup state, or an application database an earlier build left half made when its first start was stopped | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
+| Startup variable | The log names the variable. Correct or remove it in `compose.yaml`, then run `docker compose up -d`. The rules are in [startup variables](../reference/configuration.md#startup-variables). |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
@@ -488,6 +504,18 @@ it, unless that folder is there.
   in [Upgrading](#upgrading).
 - **Open pages must be reloaded.** A page from an older bundle is refused on
   every unsafe request.
+- **An install that mounts `review-bootstrap.json` moves its values or keeps
+  the file.** The supplied `compose.yaml` sets `ML_ORIGIN` and does not mount
+  the file. Either write the file's values as
+  [variables](../reference/configuration.md#startup-variables) in
+  `compose.yaml`, giving each mount the name it has in the file, or keep the
+  file with [the override](deployment.md#the-bootstrap-file). A mount name
+  with a hyphen keeps the file. With neither done, the container does not
+  start while a library uses a mount no variable names. Your saved settings
+  stay as they were, each library's mount name included, and it starts once
+  the variables are there. The upgrade runs before this check, so the
+  database may already be updated: to go back to the earlier build instead,
+  follow [The restore point](#the-restore-point).
 
 ## The waiting page
 

@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.application.configuration import (
     CONFIG_SCHEMA,
     ApplicationConfiguration,
+    ConfigurationError,
     LibraryConfiguration,
     ProviderConnectionConfiguration,
 )
@@ -43,6 +44,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.infrastructure.settings_authority import (
+    MOUNT_VARIABLE_PREFIX,
+    ORIGIN_VARIABLE,
+    review_bootstrap_from_environment,
+)
 from tests.support.cold_start_stores import (
     STORE_SECRETS as _STORE_SECRETS,
 )
@@ -64,6 +70,9 @@ from tests.support.cold_start_stores import (
 from tests.support.cold_start_stores import (
     write_bootstrap as _write_bootstrap,
 )
+from tests.support.cold_start_stores import (
+    write_environment as _write_environment,
+)
 from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
 from tests.support.proposal_evidence import (
     bibliographic_report as _bibliographic_report,
@@ -81,6 +90,7 @@ def _empty_snapshot() -> dict[str, object]:
         "stored_attention_fields": [],
         "stored_attention_works": [],
         "automatic_decisions": [],
+        "earlier_automatic_decisions": [],
         "current_cover_pointer_libraries": [],
         "provider_lanes": [],
         "unmatched_works": [],
@@ -830,11 +840,106 @@ def test_mount_census_is_unavailable_when_a_directory_cannot_be_read(
     assert cold_start._count_mount_files(tmp_path) is None
 
 
-def test_main_reads_saved_settings_and_bootstrap_mounts(tmp_path: Path) -> None:
+def test_the_environment_file_states_the_bootstrap_copy(tmp_path: Path) -> None:
+    assert cold_start.environment_bootstrap(
+        _write_environment(tmp_path / "environment.txt")
+    ) == cold_start._review_bootstrap(_write_bootstrap(tmp_path / "bootstrap.json"))
+
+
+def test_the_environment_file_is_read_line_by_line(tmp_path: Path) -> None:
+    """A byte-order mark, empty lines, an "=" or a form feed in a value and a
+    repeated name outside the prefix are all read as docker inspect meant."""
+    path = tmp_path / "environment.txt"
+    path.write_bytes(
+        "\ufeff".encode()
+        + "\n".join(
+            [
+                f"{ORIGIN_VARIABLE}=http://localhost:8080",
+                "",
+                "PATH=/usr/bin",
+                "PATH=/bin",
+                "",
+                f"{MOUNT_VARIABLE_PREFIX}X=/srv/a=b:/media/x",
+                f"{MOUNT_VARIABLE_PREFIX}Y=/srv/c\x0cd:/media/y",
+                "",
+                "",
+            ]
+        ).encode()
+    )
+    bootstrap = cold_start.environment_bootstrap(path)
+    assert bootstrap.canonical_origin == "http://localhost:8080"
+    assert [
+        (mount.name, mount.service_path, mount.container_path)
+        for mount in bootstrap.mounts
+    ] == [("x", "/srv/a=b", "/media/x"), ("y", "/srv/c\x0cd", "/media/y")]
+
+
+@pytest.mark.parametrize(
+    ("line", "number"),
+    [
+        ("secret continuation", 3),
+        ("  ", 3),
+        (f" {ORIGIN_VARIABLE}=http://secret.test", 3),
+        ("=secret", 3),
+        ("1SECRET=x", 3),
+        ("SECRET-NAME=x", 3),
+        ("SECRET", 3),
+    ],
+)
+def test_a_line_that_is_not_name_equals_value_is_refused_by_number(
+    tmp_path: Path, line: str, number: int
+) -> None:
+    path = _write_environment(
+        tmp_path / "environment.txt", f"{ORIGIN_VARIABLE}=http://localhost:8080", line
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        cold_start.environment_bootstrap(path)
+    assert str(refusal.value) == cold_start.MALFORMED_ENVIRONMENT_LINE.format(
+        number=number
+    )
+    assert "secret" not in str(refusal.value).lower()
+
+
+def test_a_prefixed_name_given_twice_is_refused(tmp_path: Path) -> None:
+    name = f"{MOUNT_VARIABLE_PREFIX}BOOKS"
+    path = _write_environment(
+        tmp_path / "environment.txt",
+        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        f"{name}=/secret/a:/media/books",
+        f"{name}=/secret/b:/media/books",
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        cold_start.environment_bootstrap(path)
+    assert str(refusal.value) == cold_start.REPEATED_ENVIRONMENT_VARIABLE.format(
+        variable=name
+    )
+    assert "secret" not in str(refusal.value)
+
+
+def test_a_development_name_given_twice_is_passed_over(tmp_path: Path) -> None:
+    path = _write_environment(
+        tmp_path / "environment.txt",
+        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        "ML_REACT_ASSET_DIR=/tmp/a",
+        "ML_REACT_ASSET_DIR=/tmp/b",
+    )
+    assert cold_start.environment_bootstrap(path) == (
+        review_bootstrap_from_environment({ORIGIN_VARIABLE: "http://localhost:8080"})
+    )
+
+
+@pytest.mark.parametrize("source", ["--bootstrap", "--environment"])
+def test_main_reads_saved_settings_and_bootstrap_mounts(
+    tmp_path: Path, source: str
+) -> None:
     database = tmp_path / "application.sqlite3"
     _seed_store_with_one_work(database)
     before = database.read_bytes()
-    bootstrap = _write_bootstrap(tmp_path / "review-bootstrap.json")
+    bootstrap = (
+        _write_bootstrap(tmp_path / "review-bootstrap.json")
+        if source == "--bootstrap"
+        else _write_environment(tmp_path / "environment.txt")
+    )
     bootstrap_before = bootstrap.read_bytes()
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
@@ -853,7 +958,7 @@ def test_main_reads_saved_settings_and_bootstrap_mounts(tmp_path: Path) -> None:
     output = io.StringIO()
     code = cold_start.main(
         [
-            "--bootstrap",
+            source,
             str(bootstrap),
             "--database",
             str(database),
@@ -960,13 +1065,15 @@ def test_store_configuration_accepts_a_library_without_a_mount(
     (
         (
             "C1",
-            "Give --config or --bootstrap, not both. An install with config.json "
-            "reads its settings from that file alone.",
+            "Give only one of --config, --environment and --bootstrap. An install "
+            "with config.json reads its settings from that file alone.",
         ),
         (
             "C2",
-            "Give --config a copy of config.json or, if settings are saved in "
-            "the app, --bootstrap a copy of review-bootstrap.json.",
+            "Give --config a copy of config.json. If settings are saved in the "
+            "app, give --environment a file of the container's variables "
+            "instead, or --bootstrap a copy of review-bootstrap.json if the "
+            "install mounts one.",
         ),
         (
             "C3",
@@ -994,14 +1101,50 @@ def test_store_configuration_accepts_a_library_without_a_mount(
         ),
         (
             "C9",
-            "A library uses a media mount that the --bootstrap file does not "
-            "list. Give it the review-bootstrap.json this install starts with.",
+            "A library uses a media mount that the --environment or --bootstrap "
+            "file does not list. Give it the settings this install starts with.",
         ),
         (
             "C10",
             "This checkout cannot combine the settings saved in the --database "
-            "copy with the --bootstrap file. Copy both from an install built from "
-            "this checkout.",
+            "copy with the --environment or --bootstrap file. Copy both from an "
+            "install built from this checkout.",
+        ),
+        (
+            "C11",
+            "No file at the --environment path. Save the container's variables "
+            "there with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C12",
+            "The --environment file has a setting this checkout refuses. "
+            f"Mechanical Librarian cannot use the value of {ORIGIN_VARIABLE}, "
+            "so check it against docs/reference/configuration.md.",
+        ),
+        (
+            "C13",
+            "This checkout cannot read the --environment file. Save the "
+            "container's variables there with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C14",
+            "Give only one of --config, --environment and --bootstrap. An install "
+            "with config.json reads its settings from that file alone.",
+        ),
+        (
+            "C15",
+            "The --environment file has a setting this checkout refuses. "
+            "Line 3 of the --environment file is not in the form NAME=VALUE, so "
+            "save the file again with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C16",
+            "The --environment file has a setting this checkout refuses. "
+            f"{ORIGIN_VARIABLE} appears more than once in the --environment "
+            "file, so keep only the line with the value the container uses.",
         ),
     ),
 )

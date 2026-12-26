@@ -52,6 +52,8 @@ export const usePreparationChange = (
     return () => {
       cancelled = true
       if (timer !== null) window.clearTimeout(timer)
+      // Left while it plays, it has played: reopening does not repeat it.
+      setAnimatedPresentationVersion(null)
     }
   }, [preparationSelected, presentationVersion])
   return animatedPresentationVersion === presentationVersion

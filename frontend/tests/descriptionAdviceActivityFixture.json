@@ -112,6 +112,7 @@
       "prepared": {
         "automatic": 0,
         "human": 0,
+        "stale_manifest": 0,
         "total": 0
       }
     }
@@ -206,11 +207,11 @@
       "category": "automatic",
       "change": "Kept Existing description.",
       "change_detail": "Kept Description as Existing description.",
-      "change_id": "automatic_decision_dc7a562d3cccf9982301c64fdb1542f0e18c4eddd059e5b1779e6de25654bf88",
-      "check_group": "report_051f7606f48f9e37db280f71b508410909683adfe56966753e6bff5f72257d60",
+      "change_id": "automatic_decision_a571d1d68edcd4821e1d932dadd0cecef3e38b1f4492eb7f223f99a85482c4b6",
+      "check_group": "report_e199286720d220c20cd267a810330ff221b1ffe39dea3037d6348177caf39ccb",
       "destination": "description",
       "diagnostic": null,
-      "event_id": "automatic_decision_dc7a562d3cccf9982301c64fdb1542f0e18c4eddd059e5b1779e6de25654bf88",
+      "event_id": "automatic_decision_a571d1d68edcd4821e1d932dadd0cecef3e38b1f4492eb7f223f99a85482c4b6",
       "event_type": "metadata",
       "evidence": [
         {
@@ -394,10 +395,11 @@
   "prepared": {
     "automatic": 0,
     "human": 0,
+    "stale_manifest": 0,
     "total": 0
   },
   "provider_recovery": [],
-  "schema_version": "continuous-field-activity-v7",
+  "schema_version": "continuous-field-activity-v8",
   "suspensions": [],
   "waiting": {
     "applying": 0,
@@ -405,5 +407,6 @@
     "held_for_recovery": 0,
     "retrying": 0,
     "scheduled": 0
-  }
+  },
+  "writes_failing": false
 }

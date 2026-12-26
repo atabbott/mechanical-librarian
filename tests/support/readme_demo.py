@@ -850,7 +850,7 @@ def demo_service(root: Path, port: int, assets: Path | None) -> Iterator[None]:
         stack.enter_context(
             patch.object(
                 composition,
-                "load_review_bootstrap",
+                "resolve_review_bootstrap",
                 functools.partial(_fixed_bootstrap, bootstrap),
             )
         )
@@ -873,7 +873,9 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
         )
 
 
-def _fixed_bootstrap(bootstrap: ReviewBootstrap, _path: Path) -> ReviewBootstrap:
+def _fixed_bootstrap(
+    bootstrap: ReviewBootstrap, _environment: Mapping[str, str]
+) -> ReviewBootstrap:
     return bootstrap
 
 

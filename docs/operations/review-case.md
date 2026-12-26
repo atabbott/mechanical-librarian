@@ -142,8 +142,10 @@ where the active policy and safety posture qualify them
 decision, plan, write or deletion.
 
 - **When it runs.** On first start, then
-  `review.library_polling_interval_seconds` (default 900) after each scan
-  that completes. A library whose scan ends with failures, because its
+  `review.library_polling_interval_seconds` (default 300) after each scan
+  that completes. A scan reads a work's details again only when the work is
+  new or its row in Audiobookshelf's list changed, and reads every work at
+  least once a day. A library whose scan ends with failures, because its
   discovery failed or its works were still changing after three
   rediscoveries, is scanned again by itself 1 hour later, then 2, 4, 8 and
   16 hours apart, then every 24 hours, never sooner than the polling
@@ -294,12 +296,15 @@ Policy drafts start from the active policy. Validate, create, read and preview
 are deterministic, versioned operations, and the owner may activate only the
 exact previewed draft ([automation policy](../product/automation-policy.md)).
 The preview compares active and draft projections for up to 20 sampled cases;
-its counts cover all current work. Preview grants no consent or effect
-authority.
+its counts cover all the work an activation would prepare again. Preview
+grants no consent or effect authority.
 
 Activation is one transaction: it stores the resolved per-library policy,
 retires every current unapplied old-policy case, fixes the transition total and
-switches the active generation. Successors return through ordinary preparation
+switches the active generation. A finished work, which has no case, joins the
+transition when the new policy stops ignoring a field its proposals left alone,
+since the change may give it something to decide; any other finished work is
+left as it is. Successors return through ordinary preparation
 from retained evidence, with no decision transfer or write. The exception is a
 work whose report predates a write the product verified: that report no longer
 says what Audiobookshelf holds, so the work is read again, after a discovery
@@ -380,9 +385,12 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
 - A cover the owner chose and has not had written is checked against its
-  case's new comparison: it stays chosen where the same picture is offered,
-  and is asked again otherwise. A larger copy or Put back is asked again
-  even then, as the check cannot match its picture.
+  case's new comparison. It is asked again unless the same picture is offered
+  and Audiobookshelf still has the cover it was chosen over. It is also asked
+  again where the picture's match is contradicted, or is not confirmed and the
+  owner did not accept that when choosing, or where a write of it stopped for
+  the owner. A larger copy or Put back is asked again even where both hold,
+  as the check cannot match its picture.
   A reading with no cover comparison, such as a work kept unchanged after a
   recent write (ADR-0105), checks nothing: the choice is kept, Covers does
   not show it as chosen, nobody is asked, and the next reading that offers

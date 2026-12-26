@@ -60,6 +60,7 @@ from mechanical_librarian.application.operation_admission import (
     WorkClass,
 )
 from mechanical_librarian.application.operations import (
+    WRITES_FAILING_INCIDENT,
     OperationalStatus,
     StageTimer,
     SupportExporter,
@@ -240,6 +241,10 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
 
     def lapse_restore_point(self, now: int) -> bool: ...
 
+    # After the clock stepped forward, the restore point's copies and the
+    # set-aside copies count their 30 days from now (#2769).
+    def restamp_kept_copies(self) -> None: ...
+
     def record_library_visit(
         self, listing: ListingPositions | None, now: int
     ) -> bool: ...
@@ -307,6 +312,8 @@ class CaseDetailView:
     check_given_up: bool = False
     # No preparation has read the work's current book link state (#2219).
     link_pending: dict[str, object] | None = None
+    # Why the sources admitted the recording: runtime and title (#1300).
+    recording_match_basis: dict[str, object] | None = None
 
     @classmethod
     def from_data(cls, value: dict[str, object]) -> "CaseDetailView":
@@ -340,6 +347,7 @@ class CaseDetailView:
             value.get("checking") is True,
             value.get("check_given_up") is True,
             cast("dict[str, object] | None", value.get("link_pending")),
+            cast("dict[str, object] | None", value.get("recording_match_basis")),
         )
 
     def to_data(self) -> dict[str, object]:
@@ -359,6 +367,7 @@ class CaseDetailView:
             "checking": self.checking,
             "check_given_up": self.check_given_up,
             "link_pending": self.link_pending,
+            "recording_match_basis": self.recording_match_basis,
         }
 
 
@@ -1571,6 +1580,11 @@ class ReviewApplication:
         ):
             # A check still under way uses the state owner, so it stays open.
             failures.append(ReviewApplicationError("unavailable"))
+        if self._operations is not None and not self._operations.join(
+            max(0.0, deadline - time.monotonic())
+        ):
+            # So does a refresh of the owner word under way (#2619).
+            failures.append(ReviewApplicationError("unavailable"))
         if failures:
             first, *later = failures
             for failure in later:
@@ -2250,7 +2264,14 @@ class ReviewApplication:
 
         with self._accepted_read():
             if self._activity_projection is not None:
-                return project(self._activity_projection)
+                # The projection runs no passes; the worker knows (#2711).
+                return {
+                    **project(self._activity_projection),
+                    "writes_failing": isinstance(
+                        self._field_application, ContinuousGuardedApplication
+                    )
+                    and self._field_application.writes_failing,
+                }
             return project(self._continuous_application())
 
     def activity_permission_readiness(self) -> dict[str, object]:
@@ -2342,8 +2363,12 @@ class ReviewApplication:
     def _shows_hold(self, review_case_id: str, destination: str) -> bool:
         try:
             fields = self._cases.run(review_case_id)["fields"]
-        except ReviewWebError:
-            # A case that cannot be read shows nothing, so it releases nothing.
+        except ReviewWebError as error:
+            # A store that cannot be read is that failure, not a refused
+            # resume (#2579). A case that is gone shows nothing, so it
+            # releases nothing.
+            if error.code == "unavailable":
+                raise
             return False
         return any(
             isinstance(field, dict)
@@ -3013,7 +3038,13 @@ def compose_review_application(
             timings=operational_timings,
             support=operational_support,
             runtime_incidents=lambda: (
-                () if preparation is None else preparation.recovery_incidents
+                (() if preparation is None else preparation.recovery_incidents)
+                + (
+                    (WRITES_FAILING_INCIDENT,)
+                    if isinstance(field_application, ContinuousGuardedApplication)
+                    and field_application.writes_failing
+                    else ()
+                )
             ),
             provider_incidents=lambda: (
                 ()
@@ -3094,9 +3125,11 @@ def compose_review_application(
             clock=clock,
         ),
         restore_point_lapse=RestorePointLapse(
-            lapse=lambda: serialized(lambda: state_owner.lapse_restore_point(clock())),
+            lapse=lambda: state_owner.lapse_restore_point(clock()),
             deletes_at=lambda: serialized(state_owner.restore_point_deletes_at),
+            restamp=state_owner.restamp_kept_copies,
             clock=clock,
+            serialized=serialized,
         )
         if restore_point_lapse
         else None,

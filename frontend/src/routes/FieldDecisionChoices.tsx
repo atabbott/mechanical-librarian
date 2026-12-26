@@ -9,6 +9,7 @@ import {
 import { descriptionAdviceStatus } from '../descriptionAdviceStatus'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useId, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
@@ -311,7 +312,7 @@ export function MetadataChoice({
   plainText = false,
   label,
   longDescription,
-  note = null,
+  note,
   onChoose,
   pin,
   pinned = false,
@@ -340,8 +341,9 @@ export function MetadataChoice({
   plainText?: boolean
   label: string
   longDescription: boolean
-  // A line beside the value, such as that it is not a valid ISBN (#2429).
-  note?: string | null
+  // A line beside the value: what choosing it also does (#1300), or that a
+  // current ISBN or ASIN is not valid (#2429).
+  note?: ReactNode
   onChoose: () => void
   // The pin at the card's foot, where the field offers one (#1346).
   pin?: PinControl | undefined
@@ -400,16 +402,16 @@ export function MetadataChoice({
   const describedIds = {
     eyebrow: `${valueId}-eyebrow`,
     badge: `${valueId}-badge`,
-    note: `${valueId}-note`,
     rationale: `${valueId}-rationale`,
+    note: `${valueId}-note`,
     recommendation: `${valueId}-recommendation`,
   }
   const describedBy =
     [
       eyebrow ? describedIds.eyebrow : null,
       badge ? describedIds.badge : null,
-      note ? describedIds.note : null,
       rationale ? describedIds.rationale : null,
+      note ? describedIds.note : null,
       recommendation ? describedIds.recommendation : null,
     ]
       .filter((id) => id !== null)
@@ -486,8 +488,8 @@ export function MetadataChoice({
             <bdi>{value}</bdi>
           )}
         </strong>
-        {note ? <span id={describedIds.note}>{note}</span> : null}
         {rationale ? <span id={describedIds.rationale}>{rationale}</span> : null}
+        {note ? <span id={describedIds.note}>{note}</span> : null}
         {recommendation ? (
           <span id={describedIds.recommendation} className="choice-recommendation">
             {recommendation}

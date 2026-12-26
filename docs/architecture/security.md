@@ -154,8 +154,10 @@ limits. The reset runs only while the ledger still matches the digest.
   proxy, not by Uvicorn.
 - Every unsafe request body is bounded before routing, at 2 KiB unless its
   route needs more (`413 body_too_large`).
-- Every unsafe request needs the session, the CSRF token and an
-  `x-ml-build-identity` header matching the installed build.
+- Every unsafe `/api/v1` request except sign-in needs the session, the CSRF
+  token and an `x-ml-build-identity` header matching the installed build.
+  Setup's unsafe requests after its own sign-in need the session and the CSRF
+  token.
 - The build identity, a non-secret version gate, is sent only as a response
   header to session-authenticated `/api/v1` requests, never in asset
   recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
@@ -232,7 +234,8 @@ and 4 KiB for a withdrawal. A work that could not finish, or whose library
 has no searchable source, is refused before any request.
 
 A search is refused, before any request, unless its title and authors pass
-the owner-entered text rule, its ISBN has a valid checksum and its ASIN
+the owner-entered text rule, its ISBN is an ISBN-10 with a valid checksum or
+an ISBN-13 with a valid checksum under the 978 or 979 prefix, and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. The search sends one request in the source's existing shape,
 and is refused while the source defers or its pacer is busy
@@ -387,7 +390,13 @@ an XML or container parser.
 
 **Text.** Every value entering a report passes the shared projection grammar:
 forbidden code points, private paths and credentials are refused, never
-repaired. Comparison never strips diacritics or uses fuzzy distance.
+repaired. Comparison never strips diacritics or uses fuzzy distance. Projection
+text admits [ADR-0018](decisions/0018-closed-title-creator-comparison.md)'s
+eight spelling marks; titles and names keep them as spelled, fold them in every
+comparison and search, and are shown isolated. Paths, descriptions and audio
+track file names refuse its direction marks, owner-typed text and provider
+identities refuse every format character, and overrides, embeddings and
+isolates are refused everywhere.
 ADR-0096's creator predicates fold dotted initials ("R.F." and "R. F."
 agree), only in a name whose dotted tokens are letters and that keeps a token
 of two or more letters. Letter count and order count, no NFKC,

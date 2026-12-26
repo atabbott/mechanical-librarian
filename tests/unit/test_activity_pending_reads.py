@@ -177,13 +177,11 @@ def test_reader_equals_recomputation_across_pending_changes(
     step()
     _effect(writer, "terminal", pending[2], "{}", "superseded")
     step()
-    # A decision the plan lists, other than those the steps above touched and
-    # the one the no-change below names; which one comes first follows digests
-    # the versions enter (#2429).
+    # A decision the plan lists, other than those the other steps touch.
     listed = next(
         entry[4]
         for entry in cast("tuple[tuple[str, ...], ...]", answers[-1]["plan"])
-        if entry[4] not in pending[:4]
+        if entry[4] not in pending[:6]
     )
     _effect(writer, "listed", listed, json.dumps({"plan": {}}))
     step()
@@ -735,7 +733,8 @@ def test_no_kept_read_reads_the_visit_or_a_clock(
     # None of these reads a clock or state the application holds in memory.
     pure = {
         *("coalesce", "count", "glob", "length", "max", "row_number", "sum"),
-        *("json_array_length", "json_each", "json_extract", "json_type"),
+        *("json_array", "json_array_length", "json_each", "json_extract"),
+        "json_type",
         "json_valid",
     }
 

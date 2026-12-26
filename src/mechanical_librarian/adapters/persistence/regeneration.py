@@ -83,6 +83,10 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
 from mechanical_librarian.adapters.persistence.retained_covers import (
     retained_covers_in_use,
 )
+from mechanical_librarian.adapters.persistence.review_sql import (
+    _STOPPED_FOR_OWNER_SQL,
+    _STOPPED_WRITE_COMPANION_CURRENT_SQL,
+)
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
     ReviewerAccessStoreError,
@@ -457,10 +461,14 @@ class SQLiteRegenerationStore:
         repository.close()
         return False
 
-    def admit(self, *, refused: bool = False) -> SQLiteRegenerationSession:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> SQLiteRegenerationSession:
         """With `refused`, the server's open refused this build's database:
         admission checks it as for a run that regenerates, and the run's
-        audit row says it was the start's own rebuild (#2462)."""
+        audit row says it was the start's own rebuild (#2462). `checking` is
+        called once admission knows a run is needed, before the reserve and
+        the dry run, its long and memory-hungry part (#2574)."""
         path = self._database
         if not os.path.lexists(path):
             raise RegenerationRefusal(Refusal.NO_DATABASE)
@@ -499,7 +507,9 @@ class SQLiteRegenerationStore:
         connection: sqlite3.Connection | None = None
         try:
             with _named_failures(binding.parent_descriptor, binding.descriptor):
-                connection, held = self._admitted(binding, refused=refused)
+                connection, held = self._admitted(
+                    binding, refused=refused, checking=checking
+                )
             # Admission is never lent to a dependent: no schema attestation.
             session = SQLiteRegenerationSession(
                 connection,
@@ -519,7 +529,10 @@ class SQLiteRegenerationStore:
 
     @staticmethod
     def _admitted(
-        binding: _LinuxDatabaseBinding, *, refused: bool
+        binding: _LinuxDatabaseBinding,
+        *,
+        refused: bool,
+        checking: Callable[[], None],
     ) -> tuple[sqlite3.Connection, _HeldCopy | None]:
         """Validation points 2 and 3 over the bound database; the connection
         they admit, ready for the run, and the held restore point the
@@ -535,7 +548,7 @@ class SQLiteRegenerationStore:
             for pragma in (
                 "PRAGMA foreign_keys=ON",
                 "PRAGMA journal_mode=DELETE",
-                "PRAGMA synchronous=FULL",
+                "PRAGMA synchronous=EXTRA",
                 "PRAGMA busy_timeout=5000",
             ):
                 connection.execute(pragma)
@@ -544,6 +557,7 @@ class SQLiteRegenerationStore:
             # writes nothing, so it needs neither the reserve nor the copy.
             # One the open refused is regenerated, so it needs both.
             if refused or not _up_to_date(connection):
+                checking()
                 # The scratch copy is the run's first write: the free-space
                 # refusal comes before it, never a full volume met while copying.
                 free, needed = _space(binding.parent_descriptor, binding.descriptor)
@@ -820,15 +834,23 @@ def _record_sql(owners: str) -> str:
 
 
 # Plans stopped for the owner that still count in Activity: their authority
-# is current. The regeneration revokes it, so they leave the count.
+# is current. The regeneration revokes it, so they leave the count. These are
+# the stops Activity's owner-action count reads: a currentness failure, or a
+# write stopped for the owner (#2245, #2617), without its current-case and
+# configured-library tests, so the count is an upper limit as the report says.
 _STOPPED_SQL = (
-    "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination "
-    "FROM field_effects plan JOIN field_effect_authorities authority "
-    "ON authority.decision_id=plan.decision_id AND authority.current=1 "
-    "WHERE plan.state='stale' AND json_extract(plan.document,'$.failure') IN ("
+    "SELECT effect.connection_name,effect.library_name,effect.work_id,"
+    "effect.destination "
+    "FROM field_effects effect JOIN field_effect_authorities authority "
+    "ON authority.decision_id=effect.decision_id AND authority.current=1 "
+    "WHERE effect.state='stale' AND (json_extract(effect.document,'$.failure') IN ("
     + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
-    + ") ORDER BY plan.connection_name,plan.library_name,plan.work_id,"
-    "plan.destination"
+    + ") OR ("
+    + _STOPPED_FOR_OWNER_SQL
+    + " AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + ")) ORDER BY effect.connection_name,effect.library_name,effect.work_id,"
+    "effect.destination"
 )
 
 

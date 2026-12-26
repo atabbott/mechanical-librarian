@@ -2196,7 +2196,7 @@ describe('ReviewApiClient', () => {
         {
           connection: 'primary',
           library: 'Fiction',
-          prepared: { automatic: 1, human: 2, total: 3 },
+          prepared: { automatic: 1, human: 2, total: 3, stale_manifest: 0 },
         },
       ],
       counts: { verified: 1 },
@@ -2219,7 +2219,7 @@ describe('ReviewApiClient', () => {
         range_days: 30,
         total: 1,
       },
-      prepared: { automatic: 1, human: 2, total: 3 },
+      prepared: { automatic: 1, human: 2, total: 3, stale_manifest: 0 },
       suspensions: [suspension],
     })
     const activity = await readActivity(payload)
@@ -4819,7 +4819,7 @@ describe('deferred Activity permission contract', () => {
         backup_ready,
         capabilities: [],
         configured_libraries: [],
-        prepared: { automatic: 0, human: 1, total: 1 },
+        prepared: { automatic: 0, human: 1, total: 1, stale_manifest: 0 },
         plan: {
           total: 1,
           groups: [
@@ -8615,11 +8615,9 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
       'a suggested switch',
       closeLinkSwitchCapture,
       'replace',
-      // The packet's order follows digests that the versions enter, restated
-      // under metadata-report-v90 (#2429).
       ['excluded', 'excluded', 'recommended'],
     ],
-    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
+    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['acceptable', 'excluded', 'excluded']],
   ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
       csrf: new PageCsrfTokenStore(undefined),
@@ -8629,7 +8627,14 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     expect(cover?.automaticDecision).toBeNull()
     expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
     expect(cover?.coverConsideration?.stage?.outcome).toBe(outcome)
-    expect(cover?.coverConsideration?.candidates.map(({ state }) => state)).toEqual(states)
+    // Candidates are listed by an id that moves with the report version, so
+    // the states are compared as a set and the order against the wire's own.
+    const candidates = cover?.coverConsideration?.candidates ?? []
+    expect(candidates.map(({ state }) => state).sort()).toEqual(states)
+    const wireCover = wire.body.fields.find((field) => field.destination === 'cover')
+    expect(candidates.map(({ artifactId }) => artifactId)).toEqual(
+      wireCover?.cover_consideration?.candidates.map(({ artifact_id }) => artifact_id),
+    )
     expect(
       cover?.coverConsideration?.candidates.filter(({ manualEligible }) => manualEligible),
     ).toHaveLength(2)
@@ -8691,5 +8696,81 @@ describe('retryFieldEffect', () => {
       .retryFieldEffect(plan)
       .catch((error: unknown) => error)
     expect(lost).toBeInstanceOf(AmbiguousMutationError)
+  })
+})
+
+describe('why a case’s recording was accepted (#1300)', () => {
+  const match = {
+    provider: 'catalogue',
+    candidate: 'audible-product-B0SYNE7P1K',
+    source: 'Audible',
+    file_seconds: 58244,
+    provider_seconds: 58200,
+    band_seconds: 90,
+    whole_minutes: false,
+    title_match: 'band_parenthesized_series_name',
+    series_name: 'Example Saga',
+    series_numbered: false,
+    series_kept: false,
+  }
+  const recording = async (over: Record<string, unknown>) => {
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    return {
+      ...payload,
+      target: { ...payload.target, media_kind: 'm4b' },
+      audiobook_review_scope: 'recording',
+      recording_match_basis: match,
+      ...over,
+    }
+  }
+
+  it('maps the basis to its view', async () => {
+    const detail = await readCase(await recording({}))
+    expect(detail.recordingMatchBasis).toEqual({
+      provider: 'catalogue',
+      candidate: 'audible-product-B0SYNE7P1K',
+      source: 'Audible',
+      fileSeconds: 58244,
+      providerSeconds: 58200,
+      bandSeconds: 90,
+      wholeMinutes: false,
+      titleMatch: 'band_parenthesized_series_name',
+      seriesName: 'Example Saga',
+      seriesNumbered: false,
+      seriesKept: false,
+    })
+  })
+
+  it('refuses a basis that does not say whether the number went too', async () => {
+    const unsaid = Object.fromEntries(
+      Object.entries(match).filter(([key]) => key !== 'series_numbered'),
+    )
+    await expect(
+      readCase(await recording({ recording_match_basis: unsaid })),
+    ).rejects.toMatchObject(refused('required@/recording_match_basis/series_numbered'))
+  })
+
+  it('refuses it off a recording scope or beside the chapter basis', async () => {
+    const inconsistent = new ApiError(502, 'inconsistent_audiobook_review_scope')
+    await expect(readCase(await recording({ audiobook_review_scope: 'work' }))).rejects.toThrow(
+      inconsistent,
+    )
+    await expect(
+      readCase(
+        await recording({
+          recording_identity_basis: {
+            basis: 'chapter_runtime_and_structure',
+            provider: 'catalogue',
+            candidate: 'audible-product-B0SYNE7P1K',
+          },
+        }),
+      ),
+    ).rejects.toThrow(inconsistent)
+  })
+
+  it('refuses a title rule outside the closed set', async () => {
+    await expect(
+      readCase(await recording({ recording_match_basis: { ...match, title_match: 'exact' } })),
+    ).rejects.toMatchObject(refused('enum@/recording_match_basis/title_match'))
   })
 })

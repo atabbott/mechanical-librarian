@@ -120,8 +120,27 @@ class Shots:
             reduced_motion="reduce",
         )
         context.set_default_timeout(ACTION_MILLISECONDS)
-        context.on("weberror", lambda error: self.errors.append(error.error))
+        context.on("weberror", lambda error: self._refuse(error.error))
         return context
+
+    def _refuse(self, error: PlaywrightError) -> None:
+        if not self._is_cancelled_read(error.message):
+            self.errors.append(error)
+
+    def _is_cancelled_read(self, message: str) -> bool:
+        """Whether WebKit names a read of the service that a navigation cancelled.
+
+        It reports one as an uncaught error with these words. They cannot mean a
+        cross-origin refusal here, because the address is the page's own origin.
+        """
+
+        if self.browser.browser_type.name != "webkit":
+            return False
+        host = re.escape(self.origin.partition("://")[2])
+        return (
+            re.fullmatch(rf"/{host}/\S+ due to access control checks\.", message)
+            is not None
+        )
 
     def open(self, page: Page, path: str) -> None:
         page.goto(self.origin + path)
@@ -213,7 +232,8 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.get_by_role("button", name="Verify and continue").click()
     page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Continue").click()
-    page.locator("input[name=open-enabled]").wait_for()
+    # The step ticks the suited sources a moment after it is drawn.
+    page.locator("input[name=open-enabled]:checked").wait_for()
     for name in UNUSED_SOURCES:
         page.locator(f"input[name={name}-enabled]").uncheck()
     email = page.get_by_role("textbox", name="Open Library contact email")

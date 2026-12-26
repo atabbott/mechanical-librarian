@@ -115,6 +115,14 @@ class ReviewBootstrapUnavailable(ConfigurationError):
     """
 
 
+class StartupVariablesRefused(ReviewBootstrapUnavailable):
+    """The container's setup variables were refused (#2370).
+
+    Its message names the variable to correct and never its value, so the
+    container prints it as its one line.
+    """
+
+
 class ConfigurationFileRequired(ConfigurationError):
     """A by-hand command that reads only a configuration file found none
     at its ``--config`` path (#2386)."""
@@ -146,7 +154,7 @@ class ReviewWebConfiguration:
     trusted_proxy_ips: tuple[str, ...] = ()
     tls_certificate_file: str | None = None
     tls_private_key_file: str | None = None
-    library_polling_interval_seconds: int = 900
+    library_polling_interval_seconds: int = 300
     graceful_shutdown_seconds: int = 30
     diagnostic_timings_enabled: bool = False
     cover_avoid_promotional_text: bool = False
@@ -570,6 +578,7 @@ __all__ = [
     "ConfigurationFileInvalid",
     "ConfigurationFileRequired",
     "ReviewBootstrapUnavailable",
+    "StartupVariablesRefused",
     "AUDIOBOOK_DISPATCH_ADAPTERS",
     "AUDIOBOOK_PROVIDER_ADAPTERS",
     "EBOOK_DISPATCH_ADAPTERS",

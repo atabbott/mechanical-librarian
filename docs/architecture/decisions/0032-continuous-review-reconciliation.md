@@ -88,3 +88,41 @@ This has been so since #840 (2026-08-23). The record changes because issue
 #826 found that ordering by the time of the last stage held back the first
 finished works until most of a library had been read. No owner decision was
 found on record before 2026-12-24.
+
+## Amendment: a scan reads only the items whose list row changed (#2373)
+
+Status: accepted (accepted by the owner on 2026-12-24) (#2373)
+
+Each scan read Audiobookshelf's item list and then every item's detail again,
+1 + floor(N/100) + 1 + N requests whether or not anything changed, since the
+list ends only at a page that isn't full (#2621): 1,012 requests for 1,000
+books. The detail is what the catalogue entry, and so the source
+fingerprint, is built from.
+
+Measured on Audiobookshelf 2.39.0 and 3.0.1 with the same results, an item's
+`updatedAt` alone does not show every change the entry reads. Renaming or
+deleting a tag or genre across the library, renaming or merging authors,
+renaming a series, renaming or removing a narrator, and reordering or
+excluding tracks all leave it as it was. Every measured change the entry reads
+does change some key of the item's row in the minified list the scan already
+reads, except reordering tracks, which changes only the detail.
+
+A scan therefore keeps the previous entry, and reads no detail, for an item
+whose whole list row is unchanged, by a digest of the row as returned, and
+whose entry was read less than 24 hours ago and since the scan stages' first
+scan. Every other item is read as before: a new item, a changed row, an
+entry read before a start, an upgrade or a settings save, one read 24 hours
+ago or more or at a time later than now, an item that changed while it was
+read, and an item whose preparation found its files changed since its entry
+was read. The record of those items is kept in memory only, because every
+entry is read after a start anyway. A configuration change already makes the catalogue stale, so its
+next scan reads everything. The 24-hour read is the safety net for changes the
+row does not show, track order among them, and for any Audiobookshelf version
+that behaves differently. Scan now follows the same rule; a restart reads
+everything.
+
+The catalogue keeps each entry's row digest and read time, outside the source
+fingerprint and outside an entry's equality, so the move to `catalogue-v6`
+prepares no work again and needs no clean rebuild
+([ADR-0013](0013-pre-release-clean-schema.md)). An unchanged library of 1,000
+books costs 12 requests a scan instead of 1,012.

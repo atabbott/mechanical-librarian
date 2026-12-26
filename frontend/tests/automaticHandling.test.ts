@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import type { ReactNode } from 'react'
 import { expect, it, vi } from 'vitest'
@@ -100,4 +100,73 @@ it('keeps each request busy on its own work until it is answered (#2527)', async
   await waitFor(() => expect(result.current.automaticRequesting).toBe(false))
   rerender({ id: 'second' })
   expect(result.current.automaticRequesting).toBe(true)
+})
+
+// One held field on each of two works; `answer` settles every request.
+const heldField = (answer: () => Promise<void>) => {
+  const title = detail.fields[0]
+  if (!title) throw new Error('decision fixture requires one field')
+  const field = { ...title, manualHold: true }
+  const http: ReviewHttp = { ...createHttp(), returnToAutomatic: vi.fn(answer) }
+  const queryClient = new QueryClient()
+  context.value = { http, queryClient }
+  for (const id of ['first', 'second'])
+    queryClient.setQueryData(detailQuery(http, id).queryKey, { ...detail, id })
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children)
+  const { rerender, result } = renderHook(({ id }) => useAutomaticHandling(field, id), {
+    initialProps: { id: 'first' },
+    wrapper,
+  })
+  const request = async (caseId: string) => {
+    act(() => result.current.setAutomaticPanel(result.current.selectedAutomaticKey))
+    act(() =>
+      result.current.returnAutomatic.mutate({
+        caseId,
+        destination: field.destination,
+        key: result.current.selectedAutomaticKey ?? '',
+      }),
+    )
+    await waitFor(() => expect(result.current.automaticShown).not.toBeNull())
+  }
+  return { field, http, queryClient, request, rerender, result, wrapper }
+}
+
+it('forgets a refused request when its panel closes, and keeps the other works’ answers', async () => {
+  const answers = [undefined, new ApiError(409, 'stale')]
+  const { queryClient, request, rerender, result } = heldField(async () => {
+    const error = answers.shift()
+    if (error) throw error
+  })
+  await request('first')
+  expect(result.current.automaticShown).toBe('success')
+  rerender({ id: 'second' })
+  await request('second')
+  expect(result.current.automaticShown).toBe('error')
+  // A refusal changed nothing, so the case is not read again.
+  expect(queryClient.getQueryState(['review-case', 'second'])?.isInvalidated).toBe(false)
+  act(() => result.current.closeAutomaticPanel())
+  expect(result.current.automaticShown).toBeNull()
+  rerender({ id: 'first' })
+  expect(result.current.automaticShown).toBe('success')
+})
+
+it('reports failed checks only where a new check ended with failures', () => {
+  const { field, result, wrapper } = heldField(async () => undefined)
+  expect(result.current.automaticReturnFailed).toBe(false)
+  const failed = renderHook(
+    () => useAutomaticHandling({ ...field, manualReturnFailed: true }, 'first'),
+    { wrapper },
+  )
+  expect(failed.result.current.automaticReturnFailed).toBe(true)
+})
+
+it('leaves focus where it is when a held field first shows', () => {
+  const { field, wrapper } = heldField(async () => undefined)
+  const Offer = () => {
+    const { automaticTrigger } = useAutomaticHandling(field, 'first')
+    return createElement('button', { ref: automaticTrigger, type: 'button' }, 'Resume')
+  }
+  render(createElement(Offer), { wrapper })
+  expect(screen.getByRole('button', { name: 'Resume' })).not.toHaveFocus()
 })

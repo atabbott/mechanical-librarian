@@ -32,6 +32,8 @@ import {
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
 import { destinationLabel } from '../labels'
+import { seriesSetAsideLine, titleDropsSeries } from '../recordingMatch'
+import type { SeriesSetAside } from '../recordingMatch'
 import type { useReviewDecisionController } from '../reviewDecisionController'
 import { AutomaticHandlingPanel, ResumeFailedLine } from './AutomaticHandling'
 import { MetadataChoice, RecordedFieldObservations } from './FieldDecisionChoices'
@@ -63,6 +65,18 @@ type Choose = (
   authoredDescription?: DecisionCommand['authoredDescription'],
 ) => string
 
+// The Title card's line, with the series name isolated as on Evidence (#1300).
+function SeriesSetAsideNote({ value }: { value: SeriesSetAside }) {
+  const [before, after] = seriesSetAsideLine(value)
+  return (
+    <>
+      {before}
+      <bdi>{value.name}</bdi>
+      {after}
+    </>
+  )
+}
+
 // Reads the case again after a choice whose reload did not come back; the
 // page offers the same control where it shows no canvas.
 export function ReloadCase({
@@ -84,6 +98,7 @@ export function FieldDecisionCanvas({
   mode,
   reviewCaseId: selectedReviewCaseId,
   mediaKind,
+  seriesSetAside = null,
   controller,
   inspectingCompletion,
   backToCompletion,
@@ -102,6 +117,8 @@ export function FieldDecisionCanvas({
   mode: ReturnType<typeof fieldDecisionMode>
   reviewCaseId: string
   mediaKind: MediaKind
+  /** The series name a title choice removes when no Series choice keeps it (#1300). */
+  seriesSetAside?: SeriesSetAside | null
   controller: ReturnType<typeof useReviewDecisionController>
   /** The work is complete and the owner opened this field from its summary. */
   inspectingCompletion: boolean
@@ -318,6 +335,13 @@ export function FieldDecisionCanvas({
             expanded: expandedChoices.has(key),
             label: '',
             longDescription: isLongDescription(selected.destination, shown),
+            note:
+              selected.destination === 'title' &&
+              seriesSetAside !== null &&
+              typeof value.value === 'string' &&
+              titleDropsSeries(value.value, seriesSetAside.name) ? (
+                <SeriesSetAsideNote value={seriesSetAside} />
+              ) : undefined,
             onChoose: written ? () => undefined : () => choose(selected, 'accept', value),
             pin: pinControl(cardPin(selected, card), value),
             pinned: cardPinned(selected, card),

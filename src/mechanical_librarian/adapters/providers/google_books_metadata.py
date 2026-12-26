@@ -22,6 +22,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     hold_spent_quota,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -37,6 +38,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
     trimmed_text,
@@ -77,7 +79,7 @@ from mechanical_librarian.domain.metadata_report import (
     finalize_candidate_comparisons,
     isbn13_check_digit_valid,
     isbn_family,
-    normalize_title,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -628,7 +630,12 @@ def _owner_search_record(
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
     """Read Google's own status and reason vocabulary off one response."""
-    return _provider_error(facts.status_code, facts.payload, now=facts.now)
+    return _provider_error(
+        facts.status_code,
+        facts.payload,
+        now=facts.now,
+        retry_after=facts.headers.get("retry-after"),
+    )
 
 
 def _candidates(
@@ -721,12 +728,10 @@ def _candidate(
         compact = "".join(
             value for value in identifier_value if value.isdigit() or value in "Xx"
         ).upper()
-        if isbn_family(compact) is None:
-            # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip that
-            # value alone. A wrong check digit still fails as malformed.
-            if isbn13_check_digit_valid(compact):
-                continue
-            raise ValueError("provider ISBN is malformed")
+        # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip that value
+        # alone. Another invalid ISBN is kept as a malformed claim (#2734).
+        if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+            continue
         isbns.append(compact)
     returned_families = {
         value for isbn in isbns if (value := isbn_family(isbn)) is not None
@@ -771,6 +776,7 @@ def _candidate(
             )
         )
 
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for isbn in sorted(set(isbns)):
         add(
             ClaimKind.ISBN,
@@ -921,7 +927,7 @@ def _string_list(value: object, maximum: int) -> tuple[str, ...]:
     if type(value) is not list or len(value) > maximum:
         raise ValueError("provider string list is malformed")
     values = tuple(_text(item) for item in value)
-    normalized = tuple(normalize_title(item).casefold() for item in values)
+    normalized = tuple(title_key(item) for item in values)
     if len(set(normalized)) != len(normalized):
         raise ValueError("provider string list is duplicated")
     return values
@@ -962,9 +968,11 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -981,7 +989,11 @@ def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
     )
 
 
-def _provider_error(status_code: int, payload: bytes, *, now: float) -> ProviderFailure:
+def _provider_error(
+    status_code: int, payload: bytes, *, now: float, retry_after: str | None
+) -> ProviderFailure:
+    """Name one refusal. Only a rate limit that is neither the daily nor the
+    burst limit takes the response's own wait; those two have fixed ones."""
     if status_code == 401:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_401")
     reasons = _error_reasons(payload)
@@ -1014,7 +1026,11 @@ def _provider_error(status_code: int, payload: bytes, *, now: float) -> Provider
         "userRateLimitExceeded",
         "quotaExceeded",
     }:
-        return ProviderFailure(ProviderStatus.RATE_LIMITED, category="http_429")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED,
+            category="http_429",
+            retry_after=retry_after_seconds(retry_after, now=now),
+        )
     if reasons & {"keyInvalid", "ipRefererBlocked"}:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_403")
     if status_code == 403:

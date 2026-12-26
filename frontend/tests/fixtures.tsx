@@ -203,7 +203,7 @@ export const activity = (
 ): ActivityView => {
   const { events = [], ...rest } = value
   return {
-    schema_version: 'continuous-field-activity-v7',
+    schema_version: 'continuous-field-activity-v8',
     backup_ready: null,
     owner_action_required: 0,
     paused: false,
@@ -215,6 +215,7 @@ export const activity = (
     example: null,
     lapsed_consents: [],
     last_failure: null,
+    writes_failing: false,
     current_waiting: null,
     waiting: {
       applying: 0,
@@ -232,7 +233,7 @@ export const activity = (
       range_days: 30,
       total: events.length,
     },
-    prepared: { automatic: 0, human: 0, total: 0 },
+    prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
     provider_recovery: [],
     suspensions: [],
     ...rest,
@@ -581,6 +582,7 @@ export const createHttp = (): ReviewHttp => ({
     authority: 'none',
     items: [],
     next_cursor: null,
+    none_decided: true,
   })),
   getPolicyTransition: vi.fn(async () => null),
   policyCommand: async <T,>() => ({}) as T,
