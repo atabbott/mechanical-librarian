@@ -757,6 +757,35 @@ def test_a_commit_whose_record_waits_for_a_lock_still_succeeds(
     assert not binding.full_check_holds()
 
 
+@pytest.mark.parametrize(
+    "statement", ["UPDATE field_effects SET updated_at=7 WHERE 0", None]
+)
+def test_a_save_that_writes_nothing_takes_no_other_bytes_as_its_own(
+    writes: Writes, monkeypatch: pytest.MonkeyPatch, statement: str | None
+) -> None:
+    """Another program damages the file while a commit that changes no row, or
+    a commit with no transaction, runs. Neither moves the change counter."""
+    assert writes.ready()
+    connection, binding = writes.repository._connection, writes.binding
+    counter = binding.committed_state()[0]
+    if statement is not None:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(statement)
+    read_before = type(connection)._before_commit
+
+    def then_damaged(self):
+        followed = read_before(self)
+        damage(writes.path)
+        return followed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(connection), "_before_commit", then_damaged)
+        connection.commit()
+    assert binding.committed_state()[0] == counter
+    assert not binding.full_check_holds()
+    assert_stopped(writes)
+
+
 @pytest.mark.parametrize("name", ["alias", "database"])
 def test_a_renamed_file_is_checked_as_before(writes: Writes, name: str) -> None:
     assert writes.ready()

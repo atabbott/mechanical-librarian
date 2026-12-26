@@ -441,8 +441,11 @@ program makes through SQLite is always seen. Bytes that another program writes
 into the file in any other way can show by their new time stamp alone. They are
 not seen when:
 
-- it writes them while the server is saving: their new time stamp is taken as
-  the save's;
+- it writes them while the server is saving something that changes the
+  database: their new time stamp is taken as the save's;
+- it writes them straight after a save, within the same step of a file clock
+  that moves in steps of milliseconds (Linux before 6.13): they get the same
+  time stamp;
 - it writes them through a memory map onto a page already marked changed: they
   get no new time stamp; or
 - it puts the old time stamp back.
@@ -450,4 +453,4 @@ not seen when:
 Until the next full check, writes can then go out on a damaged database. That
 check finds the damage, at most 15 minutes later: no write goes out on a check
 that is 15 minutes old. The owner was told of the first case on 2026-12-25,
-after choosing. The choice stands unless the owner says otherwise.
+after choosing, and was asked on 2026-12-26 to accept this wording.

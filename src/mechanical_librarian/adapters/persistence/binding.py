@@ -232,10 +232,12 @@ class _LinuxDatabaseBinding:
         # passed at, moved on over this process's own commits, and when that
         # check started (#2654). No other SQLite commit moves it on. An edit in
         # place that another program makes outside SQLite can show by its new
-        # time stamp alone. So one made during our commit (its stamp is taken
-        # as the commit's), one made through a memory map onto an already dirty
-        # page (it gets none) and one whose stamp is put back are not seen
-        # until the next full check, at most 15 minutes later. None whenever no
+        # time stamp alone. So one made during a commit of ours that moves the
+        # change counter (its stamp is taken as the commit's), one made within
+        # the same step of a coarse file clock as that commit (same stamp), one
+        # made through a memory map onto an already dirty page (it gets none)
+        # and one whose stamp is put back are not seen until the next full
+        # check, at most 15 minutes later. None whenever no
         # check answers, and the next write then checks in full. `_checking` is
         # the check that started last and has not finished: only that one may
         # be kept.
@@ -493,10 +495,12 @@ class _LinuxDatabaseBinding:
         other connection has committed since that state was read. It is asked
         after the new state is read, so another program's commit is never
         taken as part of this one. Bytes written into the file outside SQLite
-        since `before` are. The check keeps its own start time.
+        since `before` are, when the commit moved the change counter. A commit
+        that left the counter alone wrote nothing, so no difference is its own.
+        The check keeps its own start time.
         """
         after = self.committed_state()
-        if after is None or after == before or not alone():
+        if after is None or after[0] == before[0] or not alone():
             return
         root = self._root
         with root._check_lock:
