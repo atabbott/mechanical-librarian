@@ -10,14 +10,16 @@ from typing import Any, Callable
 
 import httpx
 
+from mechanical_librarian._version import SOURCE_USER_AGENT
 from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -30,7 +32,11 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    claim_text,
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
@@ -62,6 +68,7 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -81,6 +88,7 @@ from mechanical_librarian.domain.metadata_report import (
     WorkIdentityContradiction,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
     normalize_date_value,
     provider_candidate_work_identity_contradiction,
@@ -105,9 +113,6 @@ from mechanical_librarian.domain.work_identity import (
 INVENTAIRE_ORIGIN = "https://inventaire.io"
 INVENTAIRE_ENTITIES_URL = INVENTAIRE_ORIGIN + "/api/entities/by-uris"
 INVENTAIRE_SEARCH_URL = INVENTAIRE_ORIGIN + "/api/search"
-INVENTAIRE_USER_AGENT = (
-    "MechanicalLibrarian/0.19.0 (+https://github.com/atabbott/mechanical-librarian)"
-)
 
 _ENTITY_URI = re.compile(r"^(?:inv|wd):[A-Za-z0-9_-]{1,96}$")
 _IMAGE_PATH = re.compile(r"^/img/entities/[0-9a-f]{40}$")
@@ -843,7 +848,9 @@ class InventaireMetadataProvider(SchemaRejections):
             payload = self._request(
                 INVENTAIRE_SEARCH_URL,
                 {
-                    "search": " ".join((query.title or "", *query.authors)),
+                    "search": without_spelling_marks(
+                        " ".join((query.title or "", *query.authors))
+                    ),
                     "types": "works",
                     "limit": str(OWNER_SEARCH_REQUEST_LIMIT),
                     "lang": "en",
@@ -1034,13 +1041,16 @@ class InventaireMetadataProvider(SchemaRejections):
 
 def _classify_response(facts: ProviderResponseFacts) -> ProviderFailure | None:
     if facts.status_code == 429:
-        retry_after = bounded_retry_after(
+        retry_after = retry_after_seconds(
             facts.headers.get("retry-after"), now=facts.now
         )
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category="http_429",
-            retryable=retry_after is not None,
+            retryable=(
+                retry_after is not None
+                and retry_after <= IN_REQUEST_RETRY_AFTER_SECONDS
+            ),
             retry_after=retry_after,
         )
     if facts.status_code in {500, 502, 503, 504}:
@@ -1098,7 +1108,7 @@ def _optional_entity_label(
             continue
         try:
             valid[key] = validate_projection_text(
-                value, "provider entity label", MAX_SCALAR_CHARACTERS
+                trimmed_text(value), "provider entity label", MAX_SCALAR_CHARACTERS
             )
         except (EvidenceValueError, ValueError):
             reject(1)
@@ -1134,7 +1144,7 @@ def _claim_strings(entity: dict[str, Any], key: str) -> tuple[str, ...]:
             raise ValueError("provider claim value is malformed")
         values.append(
             validate_projection_text(
-                member, "provider claim value", MAX_SCALAR_CHARACTERS
+                trimmed_text(member), "provider claim value", MAX_SCALAR_CHARACTERS
             )
         )
     return tuple(values)
@@ -1238,11 +1248,13 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(value, "provider evidence value", maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             text = normalize_date_value(text)[0]
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -1284,7 +1296,9 @@ def _add_values(
         return
     for value in values:
         text = _label_or_literal(value, labels)
-        if text is None and role != "author":
+        # An author or a series whose name did not resolve still counts, so a
+        # work by two authors or in two series never reads as having one.
+        if text is None and role != "author" and kind is not ClaimKind.SERIES:
             continue
         claims.append(
             _claim(
@@ -1305,6 +1319,46 @@ def _add_values(
         )
 
 
+def _add_series(
+    claims: list[ProviderClaim],
+    provider: str,
+    identity: str,
+    work: dict[str, Any],
+    local_claims: tuple[LocalClaim, ...],
+    labels: dict[str, str],
+) -> None:
+    """Add a work's series and, only where it has one, its number.
+
+    Inventaire states the number for the work, not for each series, so beside
+    several series it belongs to none of them and is left out: a claim after
+    the names, even an absent one, would read as the last one's (#2530).
+    """
+    _add_values(
+        claims,
+        provider,
+        identity,
+        work,
+        "wdt:P179",
+        ClaimKind.SERIES,
+        ClaimScope.WORK,
+        local_claims,
+        labels,
+    )
+    if len(_claim_strings(work, "wdt:P179")) > 1:
+        return
+    _add_values(
+        claims,
+        provider,
+        identity,
+        work,
+        "wdt:P1545",
+        ClaimKind.SERIES_SEQUENCE,
+        ClaimScope.WORK,
+        local_claims,
+        labels,
+    )
+
+
 def _edition_candidate(
     provider: str,
     edition: dict[str, Any],
@@ -1323,13 +1377,15 @@ def _edition_candidate(
     if work is not None and _entity_uri(work) != work_uri:
         raise ValueError("provider work relation is inconsistent")
     claims: list[ProviderClaim] = []
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for value in sorted(
         {
-            _normalized_isbn(value)
+            normalized
             for value in (
                 *_claim_strings(edition, "wdt:P212"),
                 *_claim_strings(edition, "wdt:P957"),
             )
+            if (normalized := _normalized_isbn(value)) is not None
         }
     ):
         claims.append(
@@ -1363,21 +1419,7 @@ def _edition_candidate(
             labels,
         )
     if work is not None:
-        for key, kind in (
-            ("wdt:P179", ClaimKind.SERIES),
-            ("wdt:P1545", ClaimKind.SERIES_SEQUENCE),
-        ):
-            _add_values(
-                claims,
-                provider,
-                identity,
-                work,
-                key,
-                kind,
-                ClaimScope.WORK,
-                local_claims,
-                labels,
-            )
+        _add_series(claims, provider, identity, work, local_claims, labels)
     evidence = (
         ()
         if work_uri is None
@@ -1420,34 +1462,35 @@ def _work_candidate(
             len(claims),
         )
     )
-    for key, kind in (
-        ("wdt:P50", ClaimKind.CREATOR),
-        ("wdt:P179", ClaimKind.SERIES),
-        ("wdt:P1545", ClaimKind.SERIES_SEQUENCE),
-    ):
-        _add_values(
-            claims,
-            provider,
-            identity,
-            work,
-            key,
-            kind,
-            ClaimScope.WORK,
-            local_claims,
-            labels,
-            role="author" if key == "wdt:P50" else None,
-        )
+    _add_values(
+        claims,
+        provider,
+        identity,
+        work,
+        "wdt:P50",
+        ClaimKind.CREATOR,
+        ClaimScope.WORK,
+        local_claims,
+        labels,
+        role="author",
+    )
+    _add_series(claims, provider, identity, work, local_claims, labels)
     return finalize_candidate_comparisons(
         ProviderCandidate(identity, identity, tuple(claims)), local_claims, provider
     )
 
 
-def _normalized_isbn(value: str) -> str:
+def _normalized_isbn(value: str) -> str | None:
+    """The stated ISBN, compact; ``None`` for a valid EAN-13 outside 978/979.
+
+    That product code is no ISBN (#2452) and costs only itself. Another
+    invalid ISBN is kept, as a malformed claim (#2734).
+    """
     compact = "".join(
         character for character in value if character.isdigit() or character in "Xx"
     ).upper()
-    if isbn_family(compact) is None:
-        raise ValueError("provider ISBN is malformed")
+    if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+        return None
     return compact
 
 
@@ -1485,7 +1528,7 @@ def _cover_descriptor(
         ),
         wait,
         CoverRedirects.NONE,
-        INVENTAIRE_USER_AGENT,
+        SOURCE_USER_AGENT,
         CoverSourceState.ABSENT if value is None else None,
     )
 
@@ -1511,7 +1554,7 @@ def _work_cover_descriptor(
         CoverProvenance(provider, CoverDesignation.WORK, identity),
         wait,
         CoverRedirects.NONE,
-        INVENTAIRE_USER_AGENT,
+        SOURCE_USER_AGENT,
     )
 
 
@@ -1545,7 +1588,7 @@ def _owner_cover(entity: dict[str, Any]) -> OwnerSearchCover | None:
         return None
     if path is None:
         return None
-    return OwnerSearchCover(INVENTAIRE_ORIGIN + path, user_agent=INVENTAIRE_USER_AGENT)
+    return OwnerSearchCover(INVENTAIRE_ORIGIN + path, user_agent=SOURCE_USER_AGENT)
 
 
 def _overflow_candidate(index: int) -> ProviderCandidate:
@@ -1557,7 +1600,6 @@ __all__ = [
     "INVENTAIRE_ENTITIES_URL",
     "INVENTAIRE_ORIGIN",
     "INVENTAIRE_SEARCH_URL",
-    "INVENTAIRE_USER_AGENT",
     "InventaireMetadataProvider",
     "InventairePacer",
 ]

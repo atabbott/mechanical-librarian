@@ -52,6 +52,7 @@ from mechanical_librarian.domain.metadata_report import (
     lane_dispatch_outcome,
     report_content_address,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES
 from mechanical_librarian.domain.proposal_set import (
     POLICY_VERSION,
 )
@@ -298,9 +299,11 @@ def retained_report_as_current(document: str) -> MetadataReport:
     report's `owner_link`: null here, since a v49 item had no owner link
     (#1477). v83 added each description's `formatted` copy: null here, since
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
-    empty here, since a v49 report carried no matched record (#1353). v89
-    added each manifest track's `disc`: null here, since a v49 producer read
-    no disc number (#1343).
+    empty here, since a v49 report carried no matched record (#1353). v90
+    added a Kindle file's header section and its field source: null and
+    absent here, since a v49 report is an EPUB's (#751). v95 added each
+    manifest track's `disc`: null here, since a v49 producer read no disc
+    number (#1343).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -313,6 +316,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
     data["owner_link"] = None
     data["carried_records"] = []
     data["local"]["cover_recovery"] = None
+    data["local"]["kindle"] = None
     for cover in data["covers"]:
         cover["final_host"] = (
             CoverFinalHost.COVERS_OPEN_LIBRARY.value
@@ -374,15 +378,47 @@ def retained_report_as_current(document: str) -> MetadataReport:
                     "state": "absent" if result["kind"] == "asin" else "unsupported",
                 }
             )
+            result["sources"].append({"source": "kindle_header", "state": "absent"})
     data.pop("report_id")
     data["report_id"] = report_content_address(data)
     return MetadataReport.from_json(canonical_json(data))
 
 
+# Every producer before #2252 derived no offer rule.
+_OFFER_RULE_FACT_STEPS = (
+    (",has_owner_decision_actions,offer_rule) ", ",has_owner_decision_actions) "),
+    (
+        ","
+        + persistence_schema._offer_rule_sql(
+            "NEW.document",
+            "json_extract(" + persistence_schema._LIVE_ALTERNATIVES_SQL + ")",
+        ),
+        "",
+    ),
+)
+PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
+    persistence_schema._REVIEW_CASE_FIELD_FACTS_INSERT_SQL
+)
+for _now, _then in _OFFER_RULE_FACT_STEPS:
+    assert PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.count(_now) == 1, _now
+    PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
+        PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(_now, _then)
+    )
+assert "offer_rule" not in PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL
+PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL = (
+    persistence_schema._REVIEW_CASE_FIELD_FACTS_SQL.replace(
+        "offer_rule TEXT CHECK(offer_rule IS NULL OR offer_rule IN ("
+        + ",".join(f"'{rule}'" for rule in OFFER_RULES)
+        + ")), ",
+        "",
+    )
+)
+assert "offer_rule" not in PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL
+
 # Every producer before #1310 queued a choice its policy settles and a
 # single-source choice, so its review-case field-fact trigger lacks both clauses.
 PRE_1310_REVIEW_CASE_FIELD_FACTS_INSERT_SQL = (
-    persistence_schema._REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(
+    PRE_2252_REVIEW_CASE_FIELD_FACTS_INSERT_SQL.replace(
         "AND NOT "
         + persistence_schema._policy_settles_choice_sql("NEW.proposal_set_id")
         + " ",
@@ -421,9 +457,16 @@ assert (
 )
 
 
+# Every producer before #2597 gave an audiobook read too slowly the reason of
+# one too large.
+WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "'multi_file_time_exceeded',", ""
+).replace(",'multi_file_time_exceeded'", "")
+assert WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.count("multi_file_time_exceeded") == 0
+
 # Every producer before #2289 kept no owner's request to ask a failed cover
 # answer again.
-WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.replace(
     "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
 )
 assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0
@@ -822,7 +865,34 @@ _RECORD_ANSWER_STEPS = (
         "",
     ),
 )
+# Nor did an offer rule keep a field's choice, its abstention or a subtitle's
+# combination review from asking (#2252).
+_OFFER_RULE_ATTENTION_STEPS = (
+    (
+        "(result.unresolved_choice=1 AND "
+        + review_sql._NO_OFFER_RULE_SQL
+        + " AND NOT ",
+        "(result.unresolved_choice=1 AND NOT ",
+    ),
+    (
+        review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL,
+        "result.manual_bibliographic_attention=1",
+    ),
+    (
+        review_sql._SHADOW_ABSTENTION_SQL,
+        review_sql._SHADOW_ABSTENTION_SQL.removeprefix(
+            "(" + review_sql._NO_OFFER_RULE_SQL + " AND "
+        )[:-1],
+    ),
+)
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a value changed in Audiobookshelf ask its field (ADR-0085,
+    # Amendment 7).
+    (
+        " OR " + review_sql.library_edit_item_hold_sql("c", "result.destination"),
+        "",
+    ),
+    *_OFFER_RULE_ATTENTION_STEPS,
     # Nor did a cover the cover check asked again keep the case's own choice
     # from settling it (#2289).
     (
@@ -873,9 +943,73 @@ _DESCRIPTION_GUARD_STEP = (
 )
 
 
+# Nor did a field fact's offer rule refresh Attention, for it had none, or
+# the outcome set that says why Automatic abstained (#2252).
+_OFFER_RULE_GUARD_STEPS = (
+    (",offer_rule ON review_case_field_facts", " ON review_case_field_facts"),
+    (" OR OLD.offer_rule IS NOT NEW.offer_rule COLLATE BINARY", ""),
+    (",outcome_set_id ON shadow_outcome_field_facts", " ON shadow_outcome_field_facts"),
+    (" OR OLD.outcome_set_id IS NOT NEW.outcome_set_id COLLATE BINARY", ""),
+)
+
+
+def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
+    """Field facts without their offer rule again, and every trigger that
+    derived or watched it as it read before (#2252)."""
+    kept = []
+    for name, sql in connection.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name"
+    ).fetchall():
+        then = sql
+        for now, before in (
+            *_OFFER_RULE_FACT_STEPS,
+            *_OFFER_RULE_ATTENTION_STEPS,
+            *_OFFER_RULE_GUARD_STEPS,
+        ):
+            then = then.replace(now, before)
+        if then != sql:
+            kept.append((name, then))
+    for name, _ in kept:
+        connection.execute("DROP TRIGGER " + name)
+    connection.execute("ALTER TABLE review_case_field_facts DROP COLUMN offer_rule")
+    for _, sql in kept:
+        connection.execute(sql)
+    assert connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='review_case_field_facts'"
+    ).fetchone() == (PRE_2252_REVIEW_CASE_FIELD_FACTS_SQL,)
+    assert not connection.execute(
+        "SELECT name FROM sqlite_schema WHERE instr(sql,'offer_rule')>0 "
+        "OR instr(sql,'OLD.outcome_set_id')>0"
+    ).fetchall()
+
+
+# Before #2729 a subtitle asked while either of its controls was Ask me and
+# neither was Automatic; it now follows Subtitle alone.
+_SUBTITLE_ASK_STEP = (
+    "(result.destination='subtitle' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask')",
+    "(result.destination='subtitle' AND "
+    "(json_extract(policy_resolution.document,'$.destinations.title_layout')='ask' OR "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask') AND "
+    "json_extract(policy_resolution.document,'$.destinations.title_layout')<>'automatic' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')",
+)
+assert _SUBTITLE_ASK_STEP[0] in review_sql._POLICY_ASK_ATTENTION_SQL
+# Before #751 an AZW3 or MOBI was never prepared, so only an EPUB left
+# narrators and explicit out.
+_EBOOK_FORMAT_STEP = ("facts.format IN ('epub','azw3','mobi')", "facts.format='epub'")
+assert _EBOOK_FORMAT_STEP[0] in review_sql._ATTENTION_FACT_SOURCE_SQL
+
+
 def pre_2038_record_attention_sql(sql: str) -> str:
     """Attention SQL as producers before #2038 wrote it over manual holds."""
-    for now, then in (*_RECORD_ATTENTION_STEPS, _DESCRIPTION_GUARD_STEP):
+    for now, then in (
+        *_RECORD_ATTENTION_STEPS,
+        _DESCRIPTION_GUARD_STEP,
+        *_OFFER_RULE_GUARD_STEPS,
+        _SUBTITLE_ASK_STEP,
+        _EBOOK_FORMAT_STEP,
+    ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql
     return sql
@@ -890,9 +1024,9 @@ assert all(
     >= 1
     for now, _ in _RECORD_ATTENTION_STEPS
 )
-assert any(
-    _DESCRIPTION_GUARD_STEP[0] in sql
-    for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS
+assert all(
+    any(step[0] in sql for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS)
+    for step in (_DESCRIPTION_GUARD_STEP, *_OFFER_RULE_GUARD_STEPS)
 )
 _PRE_2038_ATTENTION_CLEAR_SQL = pre_2038_record_attention_sql(
     review_sql._REVIEW_FIELD_ATTENTION_CLEAR_SQL
@@ -903,6 +1037,7 @@ _RECORD_ATTENTION_OBJECTS = (
     "owner_field_answers_",
     "owner_field_events_",
     "carry_outcomes_",
+    "owner_library_edits_",
 )
 
 
@@ -1131,15 +1266,25 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155) or a field's hold steps (#2188) either."""
+    request count (#2155), a field's hold steps (#2188), the changes
+    noticed in Audiobookshelf (#2367), the library a write permission was
+    given for (#2418) or Activity's change numbers and the triggers that
+    stamp them (#2108) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
     ).fetchone()
     connection.executescript(
-        "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
+        "".join(
+            f"DROP {kind.upper()} {name};"
+            for kind, name, _ in reversed(persistence_schema._CHANGE_NUMBER_OBJECTS)
+            if kind != "index"
+        )
+        + "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
+        "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
+        "DROP TABLE field_effect_consent_libraries;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
@@ -1256,7 +1401,7 @@ _KEPT_COVER_SQL = " AND NOT " + review_sql._VERIFIED_CURRENT_COVER_SQL
 # Nor did they split a cover the measured rules hold or suggest (#1363): a
 # manually ready comparison asked unless its current cover was kept.
 MEASURED_COVER_ATTENTION_SQL = PRE_1346_REVIEW_FIELD_ATTENTION_REASON_SQL.partition(
-    "OR " + review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL
+    "OR result.manual_bibliographic_attention=1"
 )[0]
 MANUAL_READY_COVER_ATTENTION_SQL = (
     "result.has_owner_decision_actions=1 AND (result.unresolved_choice=1 "
@@ -1381,16 +1526,25 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_value_flag_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1522's name forms.
+    .replace(
+        "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+        "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+        + persistence_schema._report_name_form_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """The open-time fact comparison those producers' stores answer."""
-    (derived, stored), *unchanged = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    """The open-time fact comparison those producers' stores answer: none of
+    them had #1522's name forms, the last pair."""
+    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     return (
         (
             _without_match_state(derived, "mr.document")

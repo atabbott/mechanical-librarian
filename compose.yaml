@@ -13,17 +13,27 @@ services:
     security_opt:
       - no-new-privileges:true
     # Loopback-only by default: reaching the review surface from another host
-    # is an explicit owner choice, made by overriding this line as described in
+    # is an explicit owner choice, made by changing this line as described in
     # docs/operations/deployment.md, not something the supported file does for
     # you.
     ports:
       - "127.0.0.1:8080:8443"
+    # The settings Mechanical Librarian reads when it starts. Every variable
+    # is listed in docs/reference/configuration.md. After a change, run
+    # `docker compose up -d`; a plain restart keeps the old values.
+    environment:
+      # The exact address your browser uses to open Mechanical Librarian.
+      ML_ORIGIN: http://localhost:8080
+      # One line for each media folder: the path Audiobookshelf reports for
+      # it, a colon, then its path in this container. The folder also needs
+      # its read-only line under volumes below.
+      # ML_MOUNT_BOOKS: /library/books:/media/books
     healthcheck:
       test:
         ["CMD", "/opt/mechanical-librarian/bin/mechanical-librarian-container-health"]
       interval: 30s
       timeout: 10s
-      start_period: 60s
+      start_period: 600s
       start_interval: 5s
       retries: 3
     # Measured, not assumed. A seeded container of this image, driven through 25
@@ -33,14 +43,18 @@ services:
     # above adds one deployed pid.
     #
     # The serving process is only part of the budget: `review_pipeline.py` runs
-    # two preparation lanes, and each may hold one evidence child, which
-    # `epub_child.py` and `cover_child.py` cap at 256MiB of address space
-    # apiece. So the worst case the code itself admits is 167.8 + 2 x 256 =
-    # 680MiB. Reviewers run as HTTPS requests from the serving process and add
+    # two preparation lanes, and each may hold one evidence child. `probe_shim.py`
+    # caps ffprobe at 512MiB of address space, `epub_child.py` caps its child at
+    # 384MiB and `cover_child.py` at 256MiB. So the worst case the code itself
+    # admits, two ffprobe children at once, is 167.8 + 2 x 512 = 1191.8MiB.
+    # Reviewers run as HTTPS requests from the serving process and add
     # no process of their own. The connection that serves requests may also
     # hold a 64MiB SQLite page cache, and a sort on it as much again before it
     # spills to /tmp; after a Settings change each generation still draining
-    # requests holds its own.
+    # requests holds its own. Every Covers list read of a large library also
+    # builds its list of works in /tmp, which counts here too: 3MiB at 10,000
+    # works with no cover writes, 7MiB with one for each, and 61MiB of the 64
+    # that /tmp has at 50,000 works with one for each.
     # That measurement predates them. The 2GiB limit predates all of it and
     # stays until it is measured again; it leaves wide room above these bounds.
     # `memswap_limit` matches `mem_limit` so the cap is a real ceiling rather
@@ -56,8 +70,7 @@ services:
     pids_limit: 128
     volumes:
       - mechanical-librarian-data:/data
-      # Prepare this owner-only deployment document before the first start.
-      - ./review-bootstrap.json:/run/secrets/review-bootstrap.json:ro
+      # - /path/to/books:/media/books:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=65532,gid=65532
     # Uvicorn may use the configured 300s maximum to drain HTTP work before

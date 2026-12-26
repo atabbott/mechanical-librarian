@@ -9,7 +9,8 @@ documentation ranges.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,6 +61,15 @@ class _Throttle:
         password: str,
         forwarded: str | list[str] | None = None,
     ) -> int:
+        return self.answer(peer, password, forwarded)[0]
+
+    def answer(
+        self,
+        peer: str,
+        password: str,
+        forwarded: str | list[str] | None = None,
+    ) -> tuple[int, str | None]:
+        """The status and, when refused, the error code it names."""
         client = self.clients.get(peer)
         if client is None:
             client = TestClient(self.app, base_url=_ORIGIN, client=(peer, 50_000))
@@ -70,9 +80,11 @@ class _Throttle:
                 [forwarded] if isinstance(forwarded, str) else forwarded or []
             )
         ]
-        return client.post(
+        answer = client.post(
             "/api/v1/session/login", headers=headers, json={"password": password}
-        ).status_code
+        )
+        code = None if answer.is_success else str(answer.json()["error"]["code"])
+        return answer.status_code, code
 
     def fail(self, peer: str, times: int, forwarded: str | None = None) -> None:
         for _ in range(times):
@@ -155,6 +167,19 @@ def test_the_global_ceiling_needs_twenty_clients_and_then_holds(
 
     assert throttle.login("192.0.2.120", _PASSWORD) == 429
     assert throttle.login("2001:db8:120::1", _PASSWORD) == 429
+
+
+def test_the_global_ceiling_is_not_said_to_be_this_devices_attempts(
+    throttle: _Throttle,
+) -> None:
+    """A device under its own limit refused by the ceiling over every device
+    is told so, not that its own attempts were too many (#2616)."""
+    for host in range(100, 120):
+        throttle.fail(f"192.0.2.{host}", 5)
+
+    assert throttle.answer("192.0.2.120", _PASSWORD) == (429, "throttled_all")
+    # A device that spent its own five is told it did, beside the ceiling.
+    assert throttle.answer("192.0.2.100", _PASSWORD) == (429, "throttled")
 
 
 def test_an_untrusted_peers_forwarded_for_is_ignored(throttle: _Throttle) -> None:
@@ -266,6 +291,14 @@ def test_throttled_sign_in_copy_states_the_shipped_window() -> None:
     )
     assert f"429: '{copy}'" in LOGIN_JS
     assert f"throttled:'{copy}'" in SETUP_JS
+    # Refused by the limit over every device, a device under its own (#2616).
+    overall = (
+        f"Too many sign-in attempts in the last {minutes} minutes. Wait {minutes} "
+        "minutes, then try again."
+    )
+    assert f"'{overall}'" in LOGIN_JS
+    assert "code === 'throttled_all' ? overallRefusal" in LOGIN_JS
+    assert f"throttled_all:'{overall}'" in SETUP_JS
 
 
 _FONTS = {
@@ -313,3 +346,54 @@ def test_sign_in_paints_the_saved_theme_first_and_uses_the_workspace_inter(
         font = client.get(f"/assets/review-app/{next(iter(_FONTS))}")
         assert font.status_code == 200
         assert font.headers["content-type"] == "font/woff2"
+
+
+def _relative_luminance(colour: Sequence[float]) -> float:
+    def linear(channel: float) -> float:
+        value = channel / 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(channel) for channel in colour)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(one: Sequence[float], other: Sequence[float]) -> float:
+    lighter, darker = sorted(
+        (_relative_luminance(one), _relative_luminance(other)), reverse=True
+    )
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_sign_in_text_boxes_are_edged_with_the_field_line() -> None:
+    """A text box's edge holds 3:1 on the box and on the sheet around it, in
+    both themes (#2353, DESIGN.md Field Line, WCAG 1.4.11). The strong line alone is
+    a divider and falls short."""
+    rules = {
+        selector.strip(): body
+        for selector, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", LOGIN_CSS)
+    }
+    edge = re.search(r"border:1px solid ([^;]+);", rules["input"])
+    assert edge is not None
+    mix = re.fullmatch(
+        r"color-mix\(in srgb,var\((--[\w-]+)\) (\d+)%,var\((--[\w-]+)\)\)", edge[1]
+    )
+    assert mix is not None, edge[1]
+    assert (mix[1], mix[2], mix[3]) == ("--line-strong", "64", "--ink")
+    for selector in (":root", ':root[data-theme="dark"]', ":root:not([data-theme])"):
+        tokens = {
+            name: tuple(
+                int(digits * (6 // len(value)), 16)
+                for digits in re.findall("." * (len(value) // 3), value)
+            )
+            for name, value in re.findall(
+                r"(--[\w-]+):#([\da-f]{6}|[\da-f]{3})(?![\da-f])", rules[selector]
+            )
+        }
+        share = int(mix[2]) / 100
+        line = tuple(
+            a * share + b * (1 - share)
+            for a, b in zip(tokens[mix[1]], tokens[mix[3]], strict=True)
+        )
+        for ground in ("--field", "--surface"):
+            assert _contrast(line, tokens[ground]) >= 3, (selector, ground)
+            assert _contrast(tokens["--line-strong"], tokens[ground]) < 3

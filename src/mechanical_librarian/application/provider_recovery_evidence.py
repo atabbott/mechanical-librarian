@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Callable, Protocol
 
 from mechanical_librarian.application.configuration import recovery_adapters
@@ -154,7 +155,10 @@ class ProviderFailureObserver(Protocol):
 
 
 class TargetConnectionHeld(CurrentnessError):
-    """Private runner signal: retain provider recovery unchanged for a target hold."""
+    """Private runner signal: retain provider recovery unchanged for a target hold.
+
+    Also raised when preparation stops claiming before a staged successor ran.
+    """
 
 
 class ProviderRecoveryAttemptFailure(Exception):
@@ -290,8 +294,13 @@ def record_provider_recovery_observations(
     generation: int,
     now: int,
     google_burst_remaining: Callable[[], int | None] | None = None,
+    retry_after_remaining: Callable[[str, str], int | None] | None = None,
 ) -> None:
     """Persist only terminal F22 provider classifications; never retry them.
+
+    `retry_after_remaining` reads, by adapter and kind, how long a source last
+    asked to be left alone, so a generic rate limit or an unavailable source
+    waits that long instead of the default backoff.
 
     A retry successor carries its siblings' observations forward, and a report
     prepared before its media kind's dispatch set can hold one, so a report can
@@ -302,12 +311,19 @@ def record_provider_recovery_observations(
     """
     dispatched = recovery_adapters(audio=report.audio is not None)
     for observation in report.providers:
+        adapter = adapters.get(observation.provider)
         decision = provider_recovery_decision(
-            observation, now=now, google_burst_remaining=google_burst_remaining
+            observation,
+            now=now,
+            google_burst_remaining=google_burst_remaining,
+            retry_after_remaining=(
+                None
+                if retry_after_remaining is None or adapter is None
+                else partial(retry_after_remaining, adapter)
+            ),
         )
         if decision is not None:
             failure, retry_after = decision
-            adapter = adapters.get(observation.provider)
             if adapter is None:
                 raise ReviewPipelineError("configuration")
             if adapter not in dispatched:

@@ -1009,6 +1009,45 @@ def test_malformed_aggregate_with_clean_lane_leaves_predecessor_current(
     assert retry.report.report_id == retry.repository.package[1]
 
 
+def test_a_retry_the_quota_hold_stopped_waits_for_the_daily_reset(
+    retry: _Retry,
+) -> None:
+    """Recovery that wakes inside the hold sends nothing and spends nothing."""
+    observation = replace(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.RATE_LIMITED),),
+            authority="open_library",
+        ),
+        request_accounting=ProviderRequestAccounting(
+            logical_requests=1, undispatched_incomplete=1
+        ),
+    )
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding(
+                "catalogue", True, lambda: _Provider(observation), "open_library"
+            ),
+            "open_library",
+            2,
+            quota_remaining=lambda: 89_999,
+        )
+    )
+    with pytest.raises(ProviderRetrySharedFailure) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert (raised.value.failure, raised.value.retry_after) == (
+        "quota_exhausted",
+        89_999,
+    )
+    assert retry.report.report_id == retry.repository.current_id
+
+
 @pytest.mark.parametrize(
     ("status", "failure"),
     (
@@ -1088,6 +1127,49 @@ def test_validated_final_retry_after_is_carried_by_shared_failure(
         raised.value.failure,
         raised.value.retry_after,
     )
+
+
+@pytest.mark.parametrize(
+    "status,category,expected",
+    (
+        (ProviderStatus.UNAVAILABLE, "http_503", ("transient", 86_400)),
+        (ProviderStatus.UNAVAILABLE, "http_429", ("transient", None)),
+        (ProviderStatus.INCOMPLETE, "http_503", ("transient", None)),
+        (ProviderStatus.RATE_LIMITED, "http_503", ("rate_limited", None)),
+    ),
+    ids=("503_transient", "429_not_transient", "503_not_incomplete", "503_not_429"),
+)
+def test_final_delay_rides_only_on_the_shared_failure_of_its_kind(
+    retry: _Retry,
+    status: ProviderStatus,
+    category: str,
+    expected: tuple[str, int | None],
+) -> None:
+    record = ProviderAttemptRecord("catalogue", 1, category, 86_400.0, 0.1, "terminal")
+    provider = _Provider(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, status),),
+            authority="open_library",
+        ),
+        (record,),
+    )
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        )
+    )
+    with pytest.raises(ProviderRetrySharedFailure) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert expected == (raised.value.failure, raised.value.retry_after)
 
 
 def test_retry_observation_uses_the_same_exact_burst_rule_as_initial_report(
@@ -2696,6 +2778,131 @@ def test_actual_successor_runner_retains_one_accounted_settlement(
     store.close()
 
 
+@pytest.mark.parametrize("held", ("draining", "discovering", "paused"))
+def test_held_successor_holds_the_member_for_a_later_attempt(
+    retry: _Retry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+) -> None:
+    """A successor that cannot run yet is held, never failed (#2301).
+
+    Claims stop before it runs, the scan it joined is still discovered, or
+    its target connection is paused (#2336).
+    """
+    from mechanical_librarian.adapters.persistence.provider_recovery import (
+        SQLiteProviderRecoveryStore,
+    )
+    from mechanical_librarian.application.provider_recovery_activation import (
+        ProviderRecoveryActivation,
+    )
+    from mechanical_librarian.application.provider_recovery_runner import (
+        ScopedProviderRecoveryRunner,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPipelineDraining,
+        ReviewSuccessorAwaitingDiscovery,
+        ReviewSuccessorAwaitingTarget,
+    )
+
+    observation = replace(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.NO_MATCH),),
+            authority="open_library",
+        ),
+        request_accounting=ProviderRequestAccounting(1, 1),
+    )
+    provider = _Provider(observation)
+    evidence: list[RecoveryAttemptEvidence] = []
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        ),
+        operational_evidence=evidence.append,
+    )
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    store.observe_failure(
+        connection="catalogue",
+        adapter="open_library",
+        scope="ebooks",
+        generation=2,
+        failure="transient",
+        now=0,
+        retry_after=1,
+    )
+    job = ProviderRecoveryJob(
+        "catalogue",
+        "open_library",
+        "ebooks",
+        2,
+        "member",
+        "primary",
+        "ebooks",
+        "item",
+        "file",
+        retry.report.report_id,
+        None,
+        retry.report.report_id,
+        None,
+        None,
+        "report_only",
+        json.dumps([retry.failed.identity]),
+    )
+    store.enqueue_jobs((job,), enqueued_at=0)
+
+    class HeldPipeline:
+        def run_recovery_successor(self, *_args: object) -> bool:
+            if held == "draining":
+                raise ReviewPipelineDraining()
+            if held == "paused":
+                raise ReviewSuccessorAwaitingTarget()
+            raise ReviewSuccessorAwaitingDiscovery()
+
+    activation = ProviderRecoveryActivation(
+        configuration=cast(Any, None),
+        repository_factory=lambda: cast(Any, retry.repository),
+        observers=cast(Any, None),
+        provider_resolver=cast(Any, None),
+        pipeline=lambda: cast(Any, HeldPipeline()),
+        enqueue=cast(Any, None),
+        clock=lambda: 1,
+    )
+    monkeypatch.setattr(activation, "_admit", lambda _: (True, None))
+
+    def generate(_pipeline, _health, _job, _heartbeat, capture):
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+        capture(evidence[-1])
+        return retry.repository.current_id
+
+    monkeypatch.setattr(activation, "_generate_successor", generate)
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=2,
+        retry=activation.retry_member,
+        classify_failure=_classify_provider_recovery_failure,
+    )
+
+    assert runner.run_one(now=1, token="owner").state == "target_held"
+    assert store._connection.execute(
+        "SELECT state,attempt FROM provider_recovery_jobs"
+    ).fetchall() == [("queued", 0)]
+    assert store._connection.execute(
+        "SELECT COUNT(*) FROM provider_recovery_events WHERE job_attempt IS NOT NULL"
+    ).fetchone() == (0,)
+    (health,) = store.snapshot()
+    assert (health.state, health.attempt) == ("waiting", 1)
+    store.close()
+
+
 def test_real_publication_failure_retains_accounting_without_success_or_new_report(
     retry: _Retry, tmp_path: Path
 ) -> None:
@@ -2759,6 +2966,92 @@ def test_real_publication_failure_retains_accounting_without_success_or_new_repo
         == retry.report.report_id
     )
     repository.close()
+
+
+@pytest.mark.parametrize("moved", ("look", "package", "report"))
+def test_a_source_that_moves_during_the_publish_ends_the_retry_stale(
+    retry: _Retry, tmp_path: Path, moved: str
+) -> None:
+    """The store's own refusals of a moved source are stale answers (#2316).
+
+    The store's look finds the source moved, or another lane prepares the
+    work again between that look and the transaction that checks it again.
+    """
+    path = tmp_path / "reports.sqlite"
+    owner = open_repository(path)
+    owner.publish(retry.report, lambda: True)
+    rival = MetadataReport.create(
+        target=retry.report.target,
+        file=retry.report.file,
+        local_claims=retry.report.local_claims[:1],
+        local_reasons=retry.report.local_reasons,
+        providers=(),
+    )
+
+    def prepare_again() -> None:
+        owner.publish(
+            rival,
+            lambda: True,
+            retry.report.report_id,
+            # A publication that stages later work leaves the package alone.
+            None if moved == "package" else lambda *_args: None,
+        )
+
+    def opened() -> ReportRepository:
+        repository = open_repository(path, create=False, authority=owner.authority)
+        publish = repository.publish
+
+        def raced(
+            report: MetadataReport,
+            currentness: Callable[[], bool],
+            *rest: Any,
+            **kw: Any,
+        ) -> str:
+            def look() -> bool:
+                assert currentness()
+                if moved == "look":
+                    return False
+                prepare_again()
+                return True
+
+            return publish(report, look, *rest, **kw)
+
+        repository.publish = raced  # type: ignore[method-assign]
+        return cast(ReportRepository, repository)
+
+    provider = _Provider(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.NO_MATCH),),
+            authority="open_library",
+        )
+    )
+    service = GenerateProviderRetrySuccessor(
+        target=_Target(retry.snapshot),
+        inspector=_Inspector(),
+        repository_factory=opened,
+        provider_resolver=lambda *_args: ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        ),
+        mount=MediaMountConfiguration("books", "/container", "/service", True),
+        limits=ReportLimits(),
+        after_publication=lambda *_args: None,
+    )
+    with pytest.raises(CurrentnessError) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert _classify_provider_recovery_failure(raised.value) == ("stale", None)
+    assert len(provider.plans) == 1
+    current = owner.current("primary", "ebooks", "item", retry.report.file.identity)
+    assert current == (retry.report if moved == "look" else rival).to_json()
+    owner.close()
 
 
 def _alternative_lanes() -> tuple[

@@ -19,8 +19,10 @@ leave them.
 
 ## Method
 
-- Each gate has one row. The origin column names the introducing pull
-  request, issue and any ADR. The corpus column quotes the precision it
+- Each gate listed has one row. Some gates have none, such as those behind
+  `field_policy_conflict`, `work_publication_cannot_replace` and
+  `description_quality_floor_not_met`. The origin column names the introducing
+  pull request, issue and any ADR. The corpus column quotes the precision it
   recorded, or "not recorded".
 - A count is a ceiling: loosening that gate alone unblocks at most that many
   fields. A ceiling is stale when a later election on main decides some of
@@ -36,9 +38,10 @@ leave them.
   the evaluator's "more than one value group is an unresolved choice" (#351).
   On a cover, `competing_evidence` comes from cover election's multi-candidate
   branch, which C1 governs, so T1 leaves covers out. The other rows'
-  destinations match their gates. In W7's name, a band-agreeing product is
-  one whose running time is within 90 seconds of the file's. W9 is the series
-  identity match. The series reasons `series_conflicting_membership`, and
+  destinations match their gates. In W7's name, a band-agreeing product is one
+  whose running time is within 90 seconds of the file's, or up to 149 seconds
+  shorter where the source states whole minutes. W9 is the series identity
+  match. The series reasons `series_conflicting_membership`, and
   `series_membership_incomplete` when no value was proposed, only repeat that
   the proposal set left the series unresolved. T1, A3 or A2 counts those
   fields, whichever refused them, and no series row counts them again.
@@ -284,14 +287,12 @@ The origin ADRs are
 ## Reading the ledger
 
 - No follow-on is filed. T1
-  ([#1744](https://github.com/atabbott/mechanical-librarian/issues/1744),
-  1,332 actionable fields), A6
+  ([#1744](https://github.com/atabbott/mechanical-librarian/issues/1744)), A6
   ([#1745](https://github.com/atabbott/mechanical-librarian/issues/1745),
   ADR-0092), A2
-  ([#1747](https://github.com/atabbott/mechanical-librarian/issues/1747),
-  135) and A3
-  ([#1746](https://github.com/atabbott/mechanical-librarian/issues/1746),
-  333, ADR-0097) were measured and kept.
+  ([#1747](https://github.com/atabbott/mechanical-librarian/issues/1747)) and
+  A3 ([#1746](https://github.com/atabbott/mechanical-librarian/issues/1746),
+  ADR-0097) were measured and kept. #1746, #1747 and #1748 stay open.
 - W9 was re-scoped under
   [#1748](https://github.com/atabbott/mechanical-librarian/issues/1748) to the
   series identity match, and kept. Its earlier count was series fields the
@@ -304,18 +305,15 @@ The origin ADRs are
   4 of 4 where the controls decide.
 - Identity precision alone does not justify loosening. Where the controls can
   decide, the lowest-identifier pick often misses the one right-work
-  alternative. T1 agrees in 247 of 480 fields (0.515, lower limit 0.470), A6a
-  in 17 of 23 (0.739, 0.535; unranked) and A3 in 12 of 20 (0.600, 0.387).
-  Each A2 field has one alternative, and 96 of its 135 were already decided
-  automatically. By destination (`--breakdown T1`), no T1 lower limit reaches
-  0.46. Most of T1's ebook fields (759 of 1,141) and all of A6a's (80) are
-  stale: a later election decides them.
-- `kept` rows stay as they are. `kept (#1744)`, `kept (ADR-0092)`,
-  `kept (#1747)`, `kept (ADR-0097)` and `kept (#1748)` were decided after
-  measurement (#1744 to #1748). A row an issue already covers links it. W1, W5
-  and the cover-identity part of C1 link #1355, and I3 links #1356 (closed
-  after measurement). C4's EPUB `invalid_declaration` part links #1357
-  (closed) and C2's work-search records link #1380. Re-running the script with
+  alternative. Each A2 field has one alternative, and 96 of its 135 were
+  already decided automatically. By destination (`--breakdown T1`), no T1 lower
+  limit reaches 0.46. Most of T1's ebook fields (759 of 1,141) and all of A6a's
+  (80) are stale: a later election decides them.
+- `kept` rows stay as they are. Those that name an issue or ADR were decided
+  after measurement. A row an issue already covers links it. W1, W5 and the
+  cover-identity part of C1 link #1355 (closed), and I3 links #1356 (closed
+  after measurement). C4's EPUB `invalid_declaration` part links #1357 (closed)
+  and C2's work-search records link #1380 (closed). Re-running the script with
   `--follow-on ID=ISSUE` gives a filed follow-on's row its issue number.
 - Some rows block many fields, but almost none of them kept an alternative,
   so loosening them as stated unblocks almost nothing. They are A1 (2,066
@@ -363,5 +361,6 @@ checkpoint a copy first. Without `--format markdown` the script prints the
 snapshots together replay in about four seconds.
 
 Add `--work-identity-levels` to print, instead, each Book matching level's
-counts, from current reports replayed under this checkout. A report older than
-the previous report schema is counted as not replayed.
+counts, from current reports replayed under this checkout. A report in any
+schema except the current one and `metadata-report-v80` is counted as not
+replayed.

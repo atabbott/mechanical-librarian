@@ -13,6 +13,7 @@ import type {
 } from '../src/api/http'
 import { formatDate } from '../src/dates'
 import { decisionQuestion } from '../src/fieldDecision'
+import { detailQuery } from '../src/router'
 import { coalesceMilliseconds } from '../src/liveInvalidation'
 import {
   createHttp,
@@ -206,7 +207,7 @@ describe('owner-entered values', () => {
     release?.()
     await waitFor(() =>
       expect(within(panel).getByRole('alert')).toHaveTextContent(
-        'This value can’t be recorded. Use plain text of up to 512 characters, with no links or file paths.',
+        'This value cannot be recorded. Use plain text of up to 512 characters, with no links or file paths.',
       ),
     )
     expect(within(panel).getByRole('button', { name: 'Record this value' })).toHaveFocus()
@@ -214,6 +215,58 @@ describe('owner-entered values', () => {
     await user.keyboard('{Escape}')
     expect(within(panel).getByRole('alert')).toHaveTextContent('')
     expect(within(panel).getByRole('status')).toHaveTextContent('')
+  })
+
+  it.each([
+    {
+      command: 'an entered value',
+      press: 'Record this value',
+      refusal: new ApiError(422, 'owner_value_invalid'),
+      said: /This value cannot be recorded/u,
+    },
+    {
+      command: 'a pin',
+      press: 'Pin this value',
+      refusal: new ApiError(503, 'persistence'),
+      said: /The pin was not recorded/u,
+    },
+  ])('still says $command was refused after one on another work (#2527)', async (row) => {
+    const user = userEvent.setup()
+    const field: Field = { ...contextTitle, pinControl: { pin: 'available', unpin: false } }
+    const http = {
+      ...owner(
+        () => [field],
+        () => Promise.reject(row.refusal),
+      ),
+      getCaseDetail: vi.fn(async (id: string) => ({ ...detail, id, fields: [field] })),
+    }
+    const { queryClient, router } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+    )
+    await queryClient.query(detailQuery(http, 'case-2'))
+    const press = async () => {
+      if (row.press === 'Record this value') {
+        await user.click(await screen.findByRole('button', { name: 'Enter a value' }))
+        await user.type(
+          screen.getByRole('textbox', { name: 'Your value for Title' }),
+          'The Silent Orchard',
+        )
+      }
+      await user.click(await screen.findByRole('button', { name: row.press }))
+      expect(await screen.findByText(row.said)).toBeVisible()
+    }
+    const openWork = (preview: string) =>
+      act(() =>
+        router.navigate({ to: '/library', search: { lens: 'all', preview, field: 'title' } }),
+      )
+    await press()
+    await openWork('case-2')
+    await waitFor(() => expect(screen.queryByText(row.said)).toBeNull())
+    await press()
+    await openWork('case-1')
+    expect(await screen.findByText(row.said)).toBeVisible()
+    expect(http.recordDecision.mock.calls.map(([caseId]) => caseId)).toEqual(['case-1', 'case-2'])
   })
 
   it('V3 fills the input from a suggestion without recording', async () => {
@@ -314,7 +367,7 @@ describe('owner-entered values', () => {
     expect(within(busy).queryByRole('button', { name: 'Change' })).toBeNull()
     expect(
       within(busy).getByText(
-        'This decision is being written to your library. You can change it once the write finishes.',
+        'This choice is being written to your library. You can change it once the write finishes.',
       ),
     ).toBeVisible()
   })
@@ -341,7 +394,7 @@ describe('owner-entered values', () => {
     // Back in Needs you, as an Ask me field is once its answer is withdrawn.
     fields = [{ ...contextTitle, needsAttention: true }]
     await user.click(within(panel).getByRole('button', { name: 'Withdraw' }))
-    const outcome = await screen.findByText('Withdrawn. This field needs a decision again.')
+    const outcome = await screen.findByText('Withdrawn. This field needs your choice again.')
     await waitFor(() => expect(outcome).toHaveFocus())
   })
 
@@ -461,7 +514,7 @@ describe('owner-entered values', () => {
   )
 
   it.each([
-    ['written', 'This decision has been written to your library, so it can’t be withdrawn.'],
+    ['written', 'This choice has been written to your library, so it cannot be withdrawn.'],
   ] as const)('V6 states why %s withdraw is not offered', async (state, copy) => {
     const http = owner(() => [{ ...enteredTitle, ownerControl: control({ withdraw: state }) }])
     const panel = await open(http)
@@ -615,7 +668,7 @@ describe('owner review fixes', () => {
     expect(document.querySelector('.library-workspace [aria-pressed="true"]')).toBeNull()
     expect(document.querySelector('[role="radio"][aria-checked="true"]')).toBeNull()
     // Nothing is marked, so the header does not say something is.
-    expect(screen.getByText(/Your earlier decision still holds this field\./u)).toBeVisible()
+    expect(screen.getByText(/Your earlier choice still holds this field\./u)).toBeVisible()
     expect(screen.queryByText(/The recorded outcome is marked below/u)).toBeNull()
     const resolved = screen.getByText('Automatic', { selector: 'dt' })
     expect(resolved.nextElementSibling).toHaveTextContent('0')
@@ -647,7 +700,7 @@ describe('owner review fixes', () => {
     await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
     const moved = await screen.findByRole('region', { name: 'Your value for Title' })
     expect(
-      await within(moved).findByText('Not recorded: the work changed. Review it again.'),
+      await within(moved).findByText('Not recorded. The work changed. Review it again.'),
     ).toBeVisible()
     await waitFor(() => expect(heading()).toHaveFocus())
     expect(router.state.location.search.field).toBe('title')
@@ -986,7 +1039,7 @@ describe('owner review fixes', () => {
     const panel = await open(http)
     expect(
       within(panel).getByText(
-        'This decision is being written to your library. You can change it once the write finishes.',
+        'This choice is being written to your library. You can change it once the write finishes.',
       ),
     ).toBeVisible()
   })
@@ -1474,7 +1527,7 @@ describe('a pin on each value', () => {
     expect(card(PROPOSED)).toHaveTextContent('Your choice')
     expect(card(PROPOSED)).not.toHaveTextContent('Pinned')
     expect(screen.getByRole('radio', { name: PROPOSED })).toBeChecked()
-    expect(screen.queryByRole('button', { name: 'Try the same decision again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
     const pin = within(card(PROPOSED)).getByRole('button', { name: 'Pin this value' })
     expect(pin).not.toHaveClass('is-on')
     expect(pin).toHaveFocus()
@@ -1494,9 +1547,9 @@ describe('a pin on each value', () => {
     )
     const foot = await show(http)
     await user.click(within(card(PROPOSED)).getByRole('button', { name: 'Pin this value' }))
-    const retry = await screen.findByRole('button', { name: 'Try the same decision again' })
+    const retry = await screen.findByRole('button', { name: 'Try the same choice again' })
     expect(within(foot).getByRole('alert')).toHaveTextContent(
-      'Your choice could not be confirmed. Choose Try the same decision again to send it once more.',
+      'Your choice could not be confirmed. Choose Try the same choice again to send it once more.',
     )
     // The pin's own line says what failed, so its retry stays after it.
     expect(foot.compareDocumentPosition(retry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -1605,7 +1658,7 @@ describe('a pin on each value', () => {
     const moved = await screen.findByRole('region', { name: 'Pin on Title' })
     await waitFor(() =>
       expect(within(moved).getByRole('status')).toHaveTextContent(
-        'Not recorded: the work changed. Review it again.',
+        'Not recorded. The work changed. Review it again.',
       ),
     )
     expect(within(moved).getByRole('status')).not.toHaveClass('sr-only')
@@ -1642,7 +1695,7 @@ describe('a pin on each value', () => {
     const { http } = pins(offered, undefined, () => reloads)
     await show(http)
     await user.click(within(card(PROPOSED)).getByRole('button', { name: 'Pin this value' }))
-    const reload = await screen.findByRole('button', { name: 'Reload current case' })
+    const reload = await screen.findByRole('button', { name: 'Reload this work' })
     expect(outcomes(http)).toEqual(['accept'])
     reloads = true
     await user.click(reload)
@@ -1853,7 +1906,7 @@ describe('a pin in the No change panel', () => {
     expect(heading()).toHaveTextContent(TITLE_QUESTION)
     expect(panel()).toHaveAttribute('open')
     expect(row()).not.toHaveTextContent('Pinned')
-    expect(screen.queryByRole('button', { name: 'Try the same decision again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try the same choice again' })).toBeNull()
     const pin = within(row()).getByRole('button', { name: 'Pin this value' })
     expect(pin).toHaveFocus()
     expect(pin).not.toHaveAttribute('aria-disabled')
@@ -1891,7 +1944,7 @@ describe('a pin in the No change panel', () => {
     expect(router.state.location.search.lens).toBe('all')
     await waitFor(() =>
       expect(within(row()).getByRole('status')).toHaveTextContent(
-        'Not recorded: the work changed. Review it again.',
+        'Not recorded. The work changed. Review it again.',
       ),
     )
     expect(panel()).toHaveAttribute('open')
@@ -1899,7 +1952,7 @@ describe('a pin in the No change panel', () => {
     const pin = () => within(row()).getByRole('button', { name: 'Pin this value' })
     await waitFor(() => expect(pin()).toHaveFocus())
     expect(pin()).toHaveAccessibleDescription(
-      'Publisher Example House Not recorded: the work changed. Review it again.',
+      'Publisher Example House Not recorded. The work changed. Review it again.',
     )
     expect(heading()).not.toHaveFocus()
     expect(row()).not.toHaveTextContent('Pinned')
@@ -1926,19 +1979,19 @@ describe('a pin in the No change panel', () => {
       confirmation: { status: 'unavailable' },
     }))
     renderRoute('/library?lens=all&preview=case-1', made.http)
-    await screen.findByText('This work has no fields requiring a decision.')
-    expect(screen.queryByRole('button', { name: 'Reload current case' })).toBeNull()
+    await screen.findByText('Nothing to decide for this work.')
+    expect(screen.queryByRole('button', { name: 'Reload this work' })).toBeNull()
     await user.click(summary())
     await user.click(within(row()).getByRole('button', { name: 'Pin this value' }))
     await waitFor(() =>
       expect(within(row()).getByRole('alert')).toHaveTextContent(
-        'Choose Reload current case before choosing again.',
+        'Choose Reload this work before choosing again.',
       ),
     )
     expect(within(row()).getByRole('button')).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByText('This work has no fields requiring a decision.')).toBeVisible()
+    expect(screen.getByText('Nothing to decide for this work.')).toBeVisible()
     // No canvas is on screen, so the page offers its Reload.
-    await user.click(screen.getByRole('button', { name: 'Reload current case' }))
+    await user.click(screen.getByRole('button', { name: 'Reload this work' }))
     await waitFor(() =>
       expect(within(row()).getByRole('button', { name: 'Unpin' })).not.toHaveAttribute(
         'aria-disabled',
@@ -1970,11 +2023,11 @@ describe('a pin in the No change panel', () => {
     await user.click(within(row()).getByRole('button', { name: 'Pin this value' }))
     await waitFor(() =>
       expect(within(row()).getByRole('alert')).toHaveTextContent(
-        'Choose Reload current case before choosing again.',
+        'Choose Reload this work before choosing again.',
       ),
     )
     expect(document.querySelector('.decision-canvas')).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'Reload current case' }))
+    await user.click(screen.getByRole('button', { name: 'Reload this work' }))
     await waitFor(() =>
       expect(within(row()).getByRole('button', { name: 'Unpin' })).not.toHaveAttribute(
         'aria-disabled',
@@ -2104,10 +2157,10 @@ describe('the written choice', () => {
       const http = owner(() => [{ ...written(true, false), noChangeRequired }])
       renderRoute('/library?lens=all&preview=case-1&field=title', http)
       const chosen = await screen.findByRole('radio', { name: PROPOSED })
-      const box = screen.getByRole('complementary', { name: 'Writing to the library' })
+      const box = screen.getByRole('complementary', { name: 'Writing to your library' })
       if (noChangeRequired) {
         expect(box).toHaveTextContent(
-          /^Writing to the libraryNo change neededActivity lists it\.$/u,
+          /^Writing to your libraryNo change neededActivity lists it\.$/u,
         )
         await user.click(chosen)
         chosen.focus()
@@ -2136,7 +2189,7 @@ describe('an earlier answer asked again', () => {
   const asked: Field = {
     ...base,
     classificationCause: 'asked_again',
-    classificationReason: 'This field needs your review.',
+    classificationReason: 'This field needs your choice.',
     askedAgain,
   }
 
@@ -2144,7 +2197,7 @@ describe('an earlier answer asked again', () => {
     const http = owner(() => [asked])
     renderRoute('/library?lens=all&preview=case-1&field=title', http)
     expect(await screen.findByText(sentence)).toBeVisible()
-    expect(screen.queryByText('This field needs your review.')).toBeNull()
+    expect(screen.queryByText('This field needs your choice.')).toBeNull()
   })
 
   it('says why on the Attention row, and the server reason without one', async () => {
@@ -2155,7 +2208,7 @@ describe('an earlier answer asked again', () => {
       authors: [],
       library: 'Books',
       mediaKind: 'epub' as const,
-      classificationReason: 'This field needs your review.',
+      classificationReason: 'This field needs your choice.',
       notices: [],
       provenance: [],
       workAttentionCount: 2,
@@ -2176,7 +2229,7 @@ describe('an earlier answer asked again', () => {
       await within(rail).findByRole('button', { name: `Title · ${sentence}, A Book` }),
     ).toBeVisible()
     expect(
-      within(rail).getByRole('button', { name: 'Authors · This field needs your review., A Book' }),
+      within(rail).getByRole('button', { name: 'Authors · This field needs your choice., A Book' }),
     ).toBeVisible()
   })
 

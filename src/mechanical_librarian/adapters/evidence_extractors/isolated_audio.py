@@ -323,7 +323,7 @@ class IsolatedAudioInspector:
                     )
                 if expired():
                     raise AudioItemInspectionError(
-                        AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                        AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
                     )
                 if multi and (
                     opened.length > ceiling
@@ -375,7 +375,7 @@ class IsolatedAudioInspector:
                 # read leaves the item with no closed set at all, reported as
                 # what stopped that track rather than as a partial success.
                 raise AudioItemInspectionError(
-                    AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                    AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
                     if expired()
                     else inspection.outcome,
                     ordinal if multi else None,
@@ -429,7 +429,7 @@ class IsolatedAudioInspector:
 
         Re-digesting hundreds of files is the same unbounded work inspecting
         them was, so it runs under the same item wall: a revalidation that
-        outlasts it is the item budget, raised as the typed terminal rather
+        outlasts it ran out of time, raised as the typed terminal rather
         than reported as a media change nobody made.
         """
         sidecars: list[_OpenedSidecar] = []
@@ -449,7 +449,7 @@ class IsolatedAudioInspector:
                     # this unit existed, so the item clock is armed only for
                     # the sets it was added for.
                     raise AudioItemInspectionError(
-                        AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED, ordinal
+                        AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED, ordinal
                     )
                 opened = open_local_media(mount.container_path, path)
                 try:

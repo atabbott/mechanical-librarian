@@ -22,3 +22,33 @@ export const pageOf = (groups: readonly DuplicateGroup[], key: string) =>
       groups.findIndex((g) => g.key === key),
     ) / DUPLICATES_PAGE_SIZE,
   ) + 1
+
+/** Letters whose mark Unicode does not split off, and the final sigma. */
+const PLAIN_LETTERS: Readonly<Record<string, string>> = {
+  ł: 'l',
+  ø: 'o',
+  đ: 'd',
+  ı: 'i',
+  ħ: 'h',
+  ŧ: 't',
+  ß: 'ss',
+  æ: 'ae',
+  œ: 'oe',
+  ς: 'σ',
+}
+
+/**
+ * The form a search and what it searches are compared in, as `search_fold`
+ * folds the Library's (#2794): without case, the accents of Latin, Greek and
+ * Cyrillic letters, Arabic and Hebrew vowel marks, or invisible spelling marks.
+ */
+export const searchFold = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(
+      /[\u00ad\u061c\u200c\u200e\u200f\u2060\ufeff]|\u200d|[\u0300-\u036f\u064b-\u0652\u0670]|\u0640|(?=[\u0591-\u05c7])\p{Mn}/gu,
+      '',
+    )
+    .toLowerCase()
+    .replace(/[łøđıħŧßæœς]/gu, (letter) => PLAIN_LETTERS[letter] ?? letter)
+    .normalize('NFC')

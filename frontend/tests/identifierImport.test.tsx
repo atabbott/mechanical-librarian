@@ -8,6 +8,13 @@ import {
   type IdentifierPreviewView,
   type ReviewHttp,
 } from '../src/api/http'
+import {
+  countPhrase,
+  linkedWorks,
+  linkLabel,
+  withdrawQuestion,
+  withdrewLine,
+} from '../src/identifierImport'
 import { routeFailureCopy } from '../src/routeFailure'
 import { activity, createHttp, renderRoute, loadRouteModules } from './fixtures'
 import { view } from './settingsFixtures'
@@ -261,7 +268,7 @@ describe('Import identifiers in Settings › Libraries', () => {
     ).toEqual([
       'Row 6Matches no work in this library',
       'Row 9Matches more than one work. Use the item ID or a longer path.',
-      'Row 13Needs an ISBN of 10 or 13 digits with a matching check digit',
+      'Row 13Needs an ISBN of 10 digits, or 13 starting 978 or 979, with a matching check digit',
       'Row 17This is an ASIN, and an ebook needs an ISBN',
       'Row 20Matches no work in this library',
     ])
@@ -520,7 +527,7 @@ describe('Withdraw this import in Activity', () => {
   })
 
   it.each([
-    [new AmbiguousMutationError(), /^No answer came back\. The ledger below/u],
+    [new AmbiguousMutationError(), /^No answer came back\. The list below/u],
     [new ApiError(409, 'nothing_to_withdraw'), /^No links from this import remain\.$/u],
   ])('reads a refused or lost withdrawal: %s', async (error, line) => {
     const http = createHttp()
@@ -543,5 +550,25 @@ describe('Withdraw this import in Activity', () => {
     await user.click(await screen.findByRole('button', { name: /^Details for ISBN/u }))
     expect(screen.queryByRole('button', { name: /^Withdraw this import/u })).toBeNull()
     expect(http.getIdentifierImport).not.toHaveBeenCalled()
+  })
+})
+
+describe('the words of an import', () => {
+  it.each([
+    ['already_linked', 1, '1 already linked'],
+    ['already_linked', 2, '2 already linked'],
+    ['conflicting', 1, '1 gives a work a different identifier from another row'],
+    ['conflicting', 2, '2 give a work a different identifier from another row'],
+  ] as const)('counts %s rows, %i of them', (key, value, phrase) => {
+    expect(countPhrase(key, value)).toBe(phrase)
+  })
+
+  it('counts one work or link in the singular', () => {
+    expect([linkLabel(1), linkedWorks(1), withdrawQuestion(1), withdrewLine(1)]).toEqual([
+      'Link 1 work',
+      'Linked 1 work',
+      'Withdraw 1 link from this import? Each work is prepared again without its link.',
+      'Withdrew 1 link.',
+    ])
   })
 })

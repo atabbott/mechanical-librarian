@@ -39,6 +39,7 @@ import unadmittedMissingCapture from './wire/get-review-cases-unadmitted-recordi
 import unadmittedTinyCapture from './wire/get-review-cases-unadmitted-recording-tiny-cover.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
+import upgradeNoticeResetCapture from './wire/get-upgrade-notice-reset.200.json'
 import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
 import labsCapture from './wire/get-reviewer-access-labs.200.json'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
@@ -204,6 +205,8 @@ const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
   judge_mapping: null,
   judge_metadata: null,
   judge_daily_requests: 5_000,
+  cover_daily_requests: 5_000,
+  description_daily_requests: 5_000,
   judge_recommendations: ['openai/gpt-6-luna'],
   cover_metadata: null,
   cost_evidence: { models: [] },
@@ -890,6 +893,8 @@ describe('ReviewApiClient', () => {
       'response_too_large',
       'data_policy_refused',
       'image_limit_exceeded',
+      'spend_limit_reached',
+      'request_refused',
     ] as const)
       expect((await retryCover(payload('failed', code))).reviewerFailureCode).toBe(code)
     expect(await retryCover(payload('failed', null))).not.toHaveProperty('reviewerFailureCode')
@@ -900,6 +905,19 @@ describe('ReviewApiClient', () => {
       uncertain('enum@/reviewer_failure_code'),
     )
     await expect(retryCover(payload('completed', 'timed_out'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // A question not sent while its service was out of credit says why (#2279).
+    for (const code of ['quota_exhausted', 'spend_limit_reached'] as const)
+      expect((await retryCover(payload('unavailable', code))).reviewerFailureCode).toBe(code)
+    await expect(retryCover(payload('unavailable', 'request_refused'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // A question not sent at the cover daily limit says so, and only unsent (#2773).
+    expect((await retryCover(payload('unavailable', 'daily_limit'))).reviewerFailureCode).toBe(
+      'daily_limit',
+    )
+    await expect(retryCover(payload('failed', 'daily_limit'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
   })
@@ -994,15 +1012,35 @@ describe('ReviewApiClient', () => {
     ['missing', null, 'Not set in Audiobookshelf'],
     ['null', null, 'Not set in Audiobookshelf'],
     ['empty', '', 'Not set in Audiobookshelf'],
-    ['unloaded', null, 'Couldn’t be read from Audiobookshelf'],
-    ['malformed', null, 'Couldn’t be read from Audiobookshelf'],
-    ['oversized', null, 'Couldn’t be read from Audiobookshelf'],
+    ['unloaded', null, 'Could not be read from Audiobookshelf'],
+    ['malformed', null, 'Could not be read from Audiobookshelf'],
+    ['oversized', null, 'Could not be read from Audiobookshelf'],
   ])('reads a %s current value in Audiobookshelf’s terms', async (state, value, shown) => {
     expect(
       (await readCase(closedDetail({ current: targetField({ state, value }) }))).fields[0]
         ?.currentValue,
     ).toBe(shown)
   })
+
+  it.each([
+    ['isbn', '12345', true, 'Not a valid ISBN'],
+    ['asin', 'B00-BAD', true, 'Not a valid ASIN'],
+    ['isbn', '9780306406157', false, null],
+  ])(
+    'notes a current %s the server read as not a valid one (#2429)',
+    async (destination, value, notValid, note) => {
+      const field = (
+        await readCase(
+          closedDetail({
+            destination,
+            current: targetField({ destination, state: 'value', value }),
+            current_not_valid: notValid,
+          }),
+        )
+      ).fields[0]
+      expect([field?.currentValue, field?.currentNote]).toEqual([value, note])
+    },
+  )
 
   it('reads whether a field’s accept needs no write (ADR-0105)', async () => {
     expect((await readCase(closedDetail())).fields[0]?.noChangeRequired).toBe(false)
@@ -1723,6 +1761,69 @@ describe('ReviewApiClient', () => {
           items: [{ ...cover, decision: decisionProjection({ outcome }) }],
         }),
       ).rejects.toThrow(new ApiError(502, 'invalid_history_item_0_decision_outcome'))
+    // A choice or a keep names its cover's picture; a null leaves no key, so
+    // the exact views above stand (#2276).
+    const ids = {
+      review_case_id: 'review_case_' + '1'.repeat(64),
+      consideration_id: 'cover_consideration_' + '2'.repeat(64),
+      decision_id: 'human_decision_' + '3'.repeat(64),
+    }
+    const pictureUrl =
+      `/api/v1/covers/history-choice?case=${ids.review_case_id}` +
+      `&consideration=${ids.consideration_id}&decision=${ids.decision_id}`
+    const own = { ...cover, ...ids, picture_url: pictureUrl }
+    expect((await readHistory({ ...payload, items: [own] })).items[0]).toEqual({
+      category: 'cover',
+      occurredAt: 3,
+      candidateCount: 1,
+      outcome: 'selected',
+      ownerOutcome: 'accept',
+      policyReasons: ['policy_satisfied'],
+      policyStatus: 'recommended',
+      reviewerStatus: 'completed',
+      supersedesAutomatic: false,
+      pictureUrl,
+    })
+    for (const pictured of [
+      {
+        ...own,
+        kind: 'kept_incumbent',
+        decision: decisionProjection({ outcome: 'keep_current' }),
+      },
+      {
+        ...own,
+        decision: coverAutomaticDecision(),
+        decision_id: 'automatic_decision_' + '3'.repeat(64),
+        picture_url: pictureUrl.replace('human_decision_', 'automatic_decision_'),
+      },
+    ])
+      expect((await readHistory({ ...payload, items: [pictured] })).items[0]).toHaveProperty(
+        'pictureUrl',
+        pictured.picture_url,
+      )
+    // A declined change, an entry with no decision, another kind of entry, or
+    // a valid address naming another entry's choice never shows.
+    for (const unpictured of [
+      { ...own, kind: 'no_action', decision: decisionProjection({ outcome: 'reject' }) },
+      { ...own, kind: 'stale', decision: null },
+      { ...own, kind: 'superseded' },
+      { ...own, decision_id: null },
+      { ...own, consideration_id: 'cover_consideration_' + '4'.repeat(64) },
+      { ...own, decision_id: 'human_decision_' + '5'.repeat(64) },
+      { ...own, review_case_id: 'review_case_' + '6'.repeat(64) },
+    ])
+      await expect(readHistory({ ...payload, items: [unpictured] })).rejects.toThrow(
+        new ApiError(502, 'invalid_history_item_0_picture'),
+      )
+    // The generated decoder admits only the History route's own address.
+    for (const url of [
+      pictureUrl.replace('history-choice', 'earlier-choice'),
+      pictureUrl + '&preview=' + 'a'.repeat(64),
+      'https://elsewhere.test' + pictureUrl,
+    ])
+      await expect(
+        readHistory({ ...payload, items: [{ ...own, picture_url: url }] }),
+      ).rejects.toThrow(ApiError)
   })
 
   it('accepts domain-bounded history values by Unicode code points', async () => {
@@ -2112,7 +2213,7 @@ describe('ReviewApiClient', () => {
         {
           connection: 'primary',
           library: 'Fiction',
-          prepared: { automatic: 1, human: 2, total: 3 },
+          prepared: { automatic: 1, human: 2, total: 3, stale_manifest: 0 },
         },
       ],
       counts: { verified: 1 },
@@ -2135,7 +2236,7 @@ describe('ReviewApiClient', () => {
         range_days: 30,
         total: 1,
       },
-      prepared: { automatic: 1, human: 2, total: 3 },
+      prepared: { automatic: 1, human: 2, total: 3, stale_manifest: 0 },
       suspensions: [suspension],
     })
     const activity = await readActivity(payload)
@@ -2968,6 +3069,62 @@ describe('ReviewApiClient', () => {
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
   })
 
+  it('reads only closed, bounded reviewer pauses (#2279)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const pause = { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 1_800_003_600 }
+    const absent = { ...base }
+    delete absent.reviewer_pauses
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_pauses'),
+    )
+    expect(
+      (
+        await readPreparation({
+          ...base,
+          reviewer_pauses: [pause, { ...pause, service: 'openai', next_check_at: null }],
+        })
+      ).reviewer_pauses,
+    ).toEqual([pause, { ...pause, service: 'openai', next_check_at: null }])
+    for (const [invalid, failure] of [
+      [[{ ...pause, reason: 'request_refused' }], 'enum@/reviewer_pauses/0/reason'],
+      [[{ ...pause, service: 'codex' }], 'enum@/reviewer_pauses/0/service'],
+      [[{ ...pause, next_check_at: -1 }], 'min@/reviewer_pauses/0/next_check_at'],
+      [[pause, pause, pause, pause], 'max_items@/reviewer_pauses'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_pauses: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
+  })
+
+  it('reads only closed, bounded reviewer daily limits (#2773)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const limit = {
+      task: 'cover_observation',
+      limit: 5_000,
+      reached_at: 1_800_000_000,
+      resumes_at: 1_800_028_800,
+    }
+    const absent = { ...base }
+    delete absent.reviewer_limits
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_limits'),
+    )
+    const both = [limit, { ...limit, task: 'description_rewrite', limit: 1 }]
+    expect((await readPreparation({ ...base, reviewer_limits: both })).reviewer_limits).toEqual(
+      both,
+    )
+    for (const [invalid, failure] of [
+      [[{ ...limit, task: 'cover_taste_judge' }], 'enum@/reviewer_limits/0/task'],
+      [[{ ...limit, limit: 0 }], 'min@/reviewer_limits/0/limit'],
+      [[{ ...limit, limit: 50_001 }], 'max@/reviewer_limits/0/limit'],
+      [[{ ...limit, reached_at: -1 }], 'min@/reviewer_limits/0/reached_at'],
+      [[limit, limit, limit], 'max_items@/reviewer_limits'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_limits: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
+  })
+
   it('reads only closed, bounded provider throttling (#1282)', async () => {
     const base: Record<string, unknown> = preparation()
     const entry = {
@@ -3348,7 +3505,7 @@ describe('ReviewApiClient', () => {
       csrf,
       fetch: vi.fn(async () =>
         Response.json(
-          { schema_version: 'review-library-v13', error: { code: 'busy' } },
+          { schema_version: 'review-library-v14', error: { code: 'busy' } },
           { status: 503 },
         ),
       ),
@@ -3452,7 +3609,7 @@ describe('ReviewApiClient', () => {
       readLibrary({ ...page, schema_version: 'review-library-v11' }),
     ).rejects.toMatchObject(refused('const@/schema_version'))
     await expect(
-      readLibrary({ ...page, schema_version: 'review-library-v13' }),
+      readLibrary({ ...page, schema_version: 'review-library-v14' }),
     ).resolves.toBeDefined()
   })
 
@@ -3815,6 +3972,52 @@ describe('mapReportDetail', () => {
     const uncited = { ...detail().media_health[0], cited: [] }
     await expect(readReport(detail({ media_health: [uncited] }))).rejects.toMatchObject(
       refused('min_items@/media_health/0/cited'),
+    )
+  })
+})
+
+describe('the files Media health names as set aside', () => {
+  const setAside = [
+    { code: 'target_record', field: null, files: ['metadata.abs', 'metadata.json'] },
+    { code: 'sidecars_disagree', field: 'contributor', files: ['Book.nfo', 'Book.opf'] },
+  ]
+
+  it('maps the list straight through on both details', async () => {
+    const report = await readReport(reportDetail({ sidecars_set_aside: setAside }))
+    expect(report.sidecarsSetAside).toEqual(setAside)
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    const detail = await readCase({ ...payload, sidecars_set_aside: setAside })
+    expect(detail.sidecarsSetAside).toEqual(setAside)
+  })
+
+  it('refuses an older detail and an entry outside the closed shape', async () => {
+    // Neither earlier version carries the list, so accepting one would draw
+    // Media health without the files the server never stated anything about.
+    await expect(
+      readReport(reportDetail({ schema_version: 'review-report-detail-v7' })),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    await expect(
+      readCase({ ...payload, schema_version: 'review-case-detail-v19' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    const read = (entry: unknown) => readReport(reportDetail({ sidecars_set_aside: [entry] }))
+    await expect(readReport(reportDetail({ sidecars_set_aside: undefined }))).rejects.toMatchObject(
+      refused('required@/sidecars_set_aside'),
+    )
+    await expect(read({ ...setAside[0], code: 'echoed' })).rejects.toMatchObject(
+      refused('discriminator@/sidecars_set_aside/0/code'),
+    )
+    await expect(read({ ...setAside[0], field: 'series' })).rejects.toMatchObject(
+      refused('type@/sidecars_set_aside/0/field'),
+    )
+    await expect(read({ ...setAside[1], field: null })).rejects.toMatchObject(
+      refused('type@/sidecars_set_aside/0/field'),
+    )
+    await expect(read({ ...setAside[1], field: 'duration' })).rejects.toMatchObject(
+      refused('enum@/sidecars_set_aside/0/field'),
+    )
+    await expect(read({ ...setAside[0], files: [] })).rejects.toMatchObject(
+      refused('min_items@/sidecars_set_aside/0/files'),
     )
   })
 })
@@ -4689,7 +4892,7 @@ describe('deferred Activity permission contract', () => {
         backup_ready,
         capabilities: [],
         configured_libraries: [],
-        prepared: { automatic: 0, human: 1, total: 1 },
+        prepared: { automatic: 0, human: 1, total: 1, stale_manifest: 0 },
         plan: {
           total: 1,
           groups: [
@@ -4758,13 +4961,22 @@ describe('deferred Activity permission contract', () => {
     const lapsed_consents = [
       { connection: 'primary', library: 'Fiction', reason: 'policy_changed' },
     ]
-    const response = { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting }
-    const history = await readActivity({ ...currentActivity, lapsed_consents, waiting })
+    const paused = true
+    const response = {
+      backup_ready,
+      capabilities,
+      configured_libraries,
+      lapsed_consents,
+      paused,
+      waiting,
+    }
+    const history = await readActivity({ ...currentActivity, lapsed_consents, paused, waiting })
     expect(await readActivityConsent(response)).toEqual({
       backup_ready: history.backup_ready,
       capabilities: history.capabilities,
       configured_libraries: history.configured_libraries,
       lapsed_consents: history.lapsed_consents,
+      paused: history.paused,
       waiting: history.waiting,
     })
     expect(history.lapsed_consents).toEqual(lapsed_consents)
@@ -8363,13 +8575,15 @@ describe('the upgrade notice wire (#2039)', () => {
     writes_kept_for_readback: 1,
     added_destinations: ['isbn', 'narrators'],
     restore_point_kept: true,
+    reset: ['the test shelf and its labels'],
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
       upgradeNoticeSetAsideCapture.body,
-      { schema_version: 'upgrade-notice-v4', notice },
+      upgradeNoticeResetCapture.body,
+      { schema_version: 'upgrade-notice-v5', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8380,7 +8594,7 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v4',
+        schema_version: 'upgrade-notice-v5',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
@@ -8391,25 +8605,43 @@ describe('the upgrade notice wire (#2039)', () => {
     async (added) => {
       await expect(
         answering({
-          schema_version: 'upgrade-notice-v4',
+          schema_version: 'upgrade-notice-v5',
           notice: { ...notice, added_destinations: added },
         }).client.getUpgradeNotice(),
       ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
     },
   )
 
-  it('refuses a settled policy check as a listed work, a v3 notice, and no restore point answer', async () => {
+  it('refuses a settled policy check as a listed work, a v4 notice, no restore point answer, and no reset list, an empty or overlong word in it, or more than 16 words', async () => {
     const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
     const unsaid: Partial<typeof notice> = { ...notice }
     delete unsaid.restore_point_kept
+    const noReset: Partial<typeof notice> = { ...notice }
+    delete noReset.reset
     for (const body of [
-      { schema_version: 'upgrade-notice-v4', notice: { ...notice, set_aside: [policy] } },
-      { schema_version: 'upgrade-notice-v3', notice },
-      { schema_version: 'upgrade-notice-v4', notice: unsaid },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v4', notice },
+      { schema_version: 'upgrade-notice-v5', notice: unsaid },
+      { schema_version: 'upgrade-notice-v5', notice: noReset },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [''] } },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [1] } },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: ['x'.repeat(201)] } },
+      {
+        schema_version: 'upgrade-notice-v5',
+        notice: { ...notice, reset: Array.from({ length: 17 }, (_, n) => `word ${String(n)}`) },
+      },
     ])
       await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
         name: 'ResponseDecodeError',
       })
+  })
+
+  it('reads a reset list at its bounds: 16 words, one of 200 characters', async () => {
+    const reset = ['x'.repeat(200), ...Array.from({ length: 15 }, (_, n) => `word ${String(n)}`)]
+    const body = { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset } }
+    await expect(answering(body).client.getUpgradeNotice()).resolves.toMatchObject({
+      notice: { reset },
+    })
   })
 
   it('dismisses the named regeneration and accepts the 204', async () => {
@@ -8465,9 +8697,9 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
       'a suggested switch',
       closeLinkSwitchCapture,
       'replace',
-      ['excluded', 'recommended', 'excluded'],
+      ['excluded', 'excluded', 'recommended'],
     ],
-    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
+    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['acceptable', 'excluded', 'excluded']],
   ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
       csrf: new PageCsrfTokenStore(undefined),
@@ -8477,7 +8709,14 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     expect(cover?.automaticDecision).toBeNull()
     expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
     expect(cover?.coverConsideration?.stage?.outcome).toBe(outcome)
-    expect(cover?.coverConsideration?.candidates.map(({ state }) => state)).toEqual(states)
+    // Candidates are listed by an id that moves with the report version, so
+    // the states are compared as a set and the order against the wire's own.
+    const candidates = cover?.coverConsideration?.candidates ?? []
+    expect(candidates.map(({ state }) => state).sort()).toEqual(states)
+    const wireCover = wire.body.fields.find((field) => field.destination === 'cover')
+    expect(candidates.map(({ artifactId }) => artifactId)).toEqual(
+      wireCover?.cover_consideration?.candidates.map(({ artifact_id }) => artifact_id),
+    )
     expect(
       cover?.coverConsideration?.candidates.filter(({ manualEligible }) => manualEligible),
     ).toHaveLength(2)
@@ -8539,5 +8778,81 @@ describe('retryFieldEffect', () => {
       .retryFieldEffect(plan)
       .catch((error: unknown) => error)
     expect(lost).toBeInstanceOf(AmbiguousMutationError)
+  })
+})
+
+describe('why a case’s recording was accepted (#1300)', () => {
+  const match = {
+    provider: 'catalogue',
+    candidate: 'audible-product-B0SYNE7P1K',
+    source: 'Audible',
+    file_seconds: 58244,
+    provider_seconds: 58200,
+    band_seconds: 90,
+    whole_minutes: false,
+    title_match: 'band_parenthesized_series_name',
+    series_name: 'Example Saga',
+    series_numbered: false,
+    series_kept: false,
+  }
+  const recording = async (over: Record<string, unknown>) => {
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    return {
+      ...payload,
+      target: { ...payload.target, media_kind: 'm4b' },
+      audiobook_review_scope: 'recording',
+      recording_match_basis: match,
+      ...over,
+    }
+  }
+
+  it('maps the basis to its view', async () => {
+    const detail = await readCase(await recording({}))
+    expect(detail.recordingMatchBasis).toEqual({
+      provider: 'catalogue',
+      candidate: 'audible-product-B0SYNE7P1K',
+      source: 'Audible',
+      fileSeconds: 58244,
+      providerSeconds: 58200,
+      bandSeconds: 90,
+      wholeMinutes: false,
+      titleMatch: 'band_parenthesized_series_name',
+      seriesName: 'Example Saga',
+      seriesNumbered: false,
+      seriesKept: false,
+    })
+  })
+
+  it('refuses a basis that does not say whether the number went too', async () => {
+    const unsaid = Object.fromEntries(
+      Object.entries(match).filter(([key]) => key !== 'series_numbered'),
+    )
+    await expect(
+      readCase(await recording({ recording_match_basis: unsaid })),
+    ).rejects.toMatchObject(refused('required@/recording_match_basis/series_numbered'))
+  })
+
+  it('refuses it off a recording scope or beside the chapter basis', async () => {
+    const inconsistent = new ApiError(502, 'inconsistent_audiobook_review_scope')
+    await expect(readCase(await recording({ audiobook_review_scope: 'work' }))).rejects.toThrow(
+      inconsistent,
+    )
+    await expect(
+      readCase(
+        await recording({
+          recording_identity_basis: {
+            basis: 'chapter_runtime_and_structure',
+            provider: 'catalogue',
+            candidate: 'audible-product-B0SYNE7P1K',
+          },
+        }),
+      ),
+    ).rejects.toThrow(inconsistent)
+  })
+
+  it('refuses a title rule outside the closed set', async () => {
+    await expect(
+      readCase(await recording({ recording_match_basis: { ...match, title_match: 'exact' } })),
+    ).rejects.toMatchObject(refused('enum@/recording_match_basis/title_match'))
   })
 })

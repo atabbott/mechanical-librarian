@@ -67,6 +67,9 @@ const backgroundOwner = (
   const reads = new Set(cache.getAll().filter((query) => query.state.fetchStatus !== 'idle'))
   const owed = new Set<Query>()
   const ready = new Set<Query>()
+  // The full reads under way that answer a stale mark. A page read that
+  // replaces one leaves its first page unread, so the read is owed again.
+  const paying = new Set<Query>()
   // Marked stale owing no read of its own (true once a read began after the
   // mark) until a full read begun after it settles; a page read never does.
   const stale = new Map<Query, boolean>()
@@ -98,7 +101,9 @@ const backgroundOwner = (
     stale.delete(query)
     query.invalidate()
     if (!eligible(query)) {
-      owed.delete(query)
+      // A read under way began before this mark, so its answer stays stale.
+      if (query.state.fetchStatus === 'idle') owed.delete(query)
+      else owed.add(query)
       ready.delete(query)
       starts.delete(query)
       return Promise.resolve()
@@ -142,6 +147,7 @@ const backgroundOwner = (
       reads.delete(query)
       owed.delete(query)
       ready.delete(query)
+      paying.delete(query)
       stale.delete(query)
       starts.delete(query)
       held.delete(query)
@@ -153,6 +159,9 @@ const backgroundOwner = (
     ) {
       if (held.has(query)) return
       starts.delete(query)
+      // Kept through the read under way, which began before the mark: its
+      // answer then stays stale, and is read again if the view is back.
+      if (owed.has(query) && query.state.fetchStatus !== 'idle') return
       if (owed.delete(query) || ready.delete(query) || stale.has(query)) {
         ready.delete(query)
         stale.delete(query)
@@ -165,7 +174,11 @@ const backgroundOwner = (
       reads.add(query)
       if (stale.has(query)) stale.set(query, true)
       // A page read re-reads no page owed debt is for; the debt waits for it.
-      if (fetchesMore(event.action.meta)) return
+      if (fetchesMore(event.action.meta)) {
+        if (paying.delete(query)) owed.add(query)
+        return
+      }
+      if (query.state.isInvalidated) paying.add(query)
       owed.delete(query)
       ready.delete(query)
       starts.delete(query)
@@ -178,6 +191,7 @@ const backgroundOwner = (
     }
     if (event.action.type === 'error') {
       reads.delete(query)
+      paying.delete(query)
       // A failed page read leaves owed debt for the read it was waiting for.
       if (fetchesMore(query.state.fetchMeta)) {
         if (owed.delete(query)) ready.add(query)
@@ -195,6 +209,7 @@ const backgroundOwner = (
       return
     }
     reads.delete(query)
+    paying.delete(query)
     const covered = stale.get(query)
     if (covered === true && !fetchesMore(query.state.fetchMeta)) stale.delete(query)
     else if (covered !== undefined) query.invalidate()
@@ -256,6 +271,7 @@ const backgroundOwner = (
       reads.clear()
       owed.clear()
       ready.clear()
+      paying.clear()
       stale.clear()
       starts.clear()
       held.clear()
@@ -288,6 +304,13 @@ export const holdBackgroundQuery = (
   query: Query,
 ): ((succeeded: boolean) => void) => backgroundOwner(client).hold(query)
 
+/** A read under way that nothing shows, such as a prefetch, began before this mark. */
+const overtake = (client: QueryClient, filters: InvalidateQueryFilters): void => {
+  for (const query of client.getQueryCache().findAll(filters))
+    if (!query.isActive() && query.state.fetchStatus !== 'idle')
+      void backgroundOwners.get(client)?.invalidate(query, false)
+}
+
 /**
  * Mark every match stale and coalesce a concrete refresh obligation, telling
  * `onStart` when each owed read actually begins; or with `refetchType: 'none'`
@@ -310,6 +333,7 @@ export function invalidateBackgroundQueries(
   const queries = client
     .getQueryCache()
     .findAll({ ...filters, type: filters.refetchType ?? filters.type ?? 'active' })
+  overtake(client, filters)
   return Promise.all(
     queries.map((query) => owner.invalidate(query, options.throwOnError === true, options.onStart)),
   ).then(() => undefined)
@@ -351,6 +375,7 @@ export async function invalidateForegroundQueries(
   client: QueryClient,
   filters: InvalidateQueryFilters,
 ): Promise<void> {
+  overtake(client, filters)
   if (filters.refetchType === 'none') return client.invalidateQueries(filters)
   const queries = client
     .getQueryCache()
@@ -446,14 +471,14 @@ export function useRequiredQuery<TQueryFnData, TError, TData, TQueryKey extends 
         delay !== false &&
         focusManager.isFocused() &&
         query.state.fetchStatus === 'idle' &&
-        Date.now() - completedAt >= delay
+        performance.now() - completedAt >= delay
       )
         void invalidateBackgroundQueries(client, { queryKey: query.queryKey, exact: true })
     }
     const updateInterval = (completed: boolean) => {
       const candidate = typeof interval === 'function' ? interval(query) : interval
       const next = candidate && candidate > 0 && Number.isFinite(candidate) ? candidate : false
-      if (completed) completedAt = Date.now()
+      if (completed) completedAt = performance.now()
       if (next === delay && !completed) return
       window.clearInterval(timer)
       delay = next

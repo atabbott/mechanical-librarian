@@ -43,6 +43,10 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import (
+    OpenRouterFailure,
+    OpenRouterReviewerError,
+)
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -70,11 +74,19 @@ TASKS = ("description_rewrite", "cover_observation", "cover_taste_judge")
 
 @dataclass
 class _Reviewer:
-    """One OpenRouter client for all three tasks, counting each request."""
+    """One OpenRouter client for all three tasks, counting each request.
+    While ``refusal`` holds a code, the service refuses every question with
+    it, as an account out of credit does (#2279)."""
 
     model: str
     counts: Counter[str]
     description: dict[str, str] = field(default_factory=dict)
+    refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
+
+    def _asked(self, task: str) -> None:
+        self.counts[task] += 1
+        if self.refusal[0] is not None:
+            raise OpenRouterReviewerError(self.refusal[0])
 
     def probe(self) -> OpenRouterAccountStatus:
         return OpenRouterAccountStatus(
@@ -96,7 +108,7 @@ class _Reviewer:
     def run_description(
         self, _profile: bytes, instruction: bytes, packet: bytes, schema: bytes
     ) -> str:
-        self.counts["description_rewrite"] += 1
+        self._asked("description_rewrite")
         request = ContainedReviewRequest(
             instruction.decode(), packet.decode(), schema.decode()
         )
@@ -111,13 +123,13 @@ class _Reviewer:
         )
 
     def run(self, *args: Any) -> str:
-        self.counts["cover_observation"] += 1
+        self._asked("cover_observation")
         return _observer_result(*args)
 
     def run_taste_judge(
         self, _profile: bytes, request: AdmittedTasteJudgeRequest
     ) -> TasteJudgeReply:
-        self.counts["cover_taste_judge"] += 1
+        self._asked("cover_taste_judge")
         return TasteJudgeReply(_taste_answer(request), True)
 
     def close(self) -> None:
@@ -159,6 +171,11 @@ class _Volume:
     reports: dict[str, MetadataReport] = field(default_factory=dict)
     # The preparation clock; the comparisons' own clock is the real one.
     now: int = 10
+    # The code the reviewer's service refuses every question with, if any.
+    refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
+    # Reviewer access's daily limits on covers and descriptions (#2773).
+    cover_daily_requests: int = 5_000
+    description_daily_requests: int = 5_000
 
     @property
     def database(self) -> Path:
@@ -180,8 +197,11 @@ class _Volume:
             repository.reviewer_access_store(),
             openrouter_factory=cast(
                 "OpenRouterFactory",
-                lambda _key, model: _Reviewer(model, self.counts),
+                lambda _key, model: _Reviewer(model, self.counts, refusal=self.refusal),
             ),
+            clock=lambda: self.now,
+            cover_daily_requests=self.cover_daily_requests,
+            description_daily_requests=self.description_daily_requests,
         )
         return access
 
@@ -388,11 +408,18 @@ class _Volume:
                 connection.execute("SELECT task,requests FROM reviewer_requests")
             )
 
-    def daily(self) -> list[tuple[object, ...]]:
+    def daily(self, *, limits: bool = False) -> list[tuple[object, ...]]:
+        """Each task's count per UTC day, in the ledger; with ``limits``, by
+        day, with when each limited day first refused a request and when its
+        descriptions were asked again (#2773)."""
+        columns = (
+            "task,day,requests,reached_at,resumed_at"
+            if limits
+            else "task,requests,stopped"
+        )
         with sqlite3.connect(self.database) as connection:
             return connection.execute(
-                "SELECT task,requests,stopped FROM reviewer_task_requests "
-                "ORDER BY task,day"
+                f"SELECT {columns} FROM reviewer_task_requests ORDER BY task,day"
             ).fetchall()
 
 

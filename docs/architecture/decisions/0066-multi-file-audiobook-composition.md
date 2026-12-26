@@ -274,6 +274,23 @@ track 1's child, and carry none; they belong to the item only when no other
 item's audio or ebook file shares the folder
 ([ADR-0061](0061-audiobook-provider-posture.md#sidecar-association-1481)).
 
+## Amendment: running out of time is its own failure (#2597)
+
+- Status: accepted (accepted by the owner on 2026-12-25)
+
+Clause 7 puts the item wall clock under `multi_file_budget_exceeded`, because
+the owner's remedy is to reduce the item. That is the wrong remedy when the
+files are on slow storage or the machine is busy. In a test, an audiobook of
+40 files and 1 GB in all ran out of time from a share that gave 1.5 MB/s, and
+was read from one that gave 3 MB/s.
+
+Running over the item wall is now the typed terminal
+`multi_file_time_exceeded`, both when the files are first read and when
+revalidation outruns the wall. The owner reads that the files could not be read
+within ten minutes, and is asked to check their storage and how busy the
+machine is. The other bounds of clause 7 keep `multi_file_budget_exceeded`.
+`MULTI_FILE_WALL_SECONDS` stays 600, and nothing else in clause 7 changes.
+
 ## Declared part numbers (#1343)
 
 Clauses 1 and 9 describe `index` and stay as decided text. Audiobookshelf

@@ -19,7 +19,7 @@
         "group": "proposal",
         "hold": null,
         "media_kind": "m4b",
-        "review_case_id": "review_case_95f51307f54f2672a8c61ba202325d562ed2f7f90f853fa9065b9dd75a53aa38",
+        "review_case_id": "review_case_19d2fded5125de9f315d2b8d0d83a2cfe1ee4dde5fc06429dcd8976374d6a5d6",
         "suggestion": {
           "reason": "below_floor",
           "taste": null
@@ -33,7 +33,8 @@
     "page": 1,
     "previous_cursor": null,
     "query": null,
-    "schema_version": "review-covers-v4",
+    "schema_version": "review-covers-v5",
+    "show_options": null,
     "view": "decide"
   },
   "method": "GET",

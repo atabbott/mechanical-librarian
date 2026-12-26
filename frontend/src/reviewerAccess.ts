@@ -15,7 +15,11 @@ import type {
   ReviewerTask,
 } from './api/http'
 import { modelFamilyLabels } from './labels'
-import { queryWorkClass, useRequiredQuery as useQuery } from './queryWork'
+import {
+  invalidateForegroundQueries,
+  queryWorkClass,
+  useRequiredQuery as useQuery,
+} from './queryWork'
 
 export type ReviewerService = LabEngine | 'openrouter'
 export const reviewerServiceNames = {
@@ -39,10 +43,13 @@ export const labsKey = ['reviewer-access', 'labs'] as const
 export const tasteProfileKey = ['covers', 'taste'] as const
 
 export const failureCopy: Readonly<Record<string, string>> = {
-  invalid_key: 'OpenRouter rejected this key. Replace it and validate again.',
-  quota_exhausted: 'OpenRouter credits are used up. Add credits, then refresh the status.',
-  rate_limited: 'OpenRouter is rate limited. Wait, then refresh the status.',
-  model_unavailable: 'That model is unavailable. Choose another vision model and validate again.',
+  invalid_key: 'OpenRouter rejected this key. Paste another key, then check it again.',
+  quota_exhausted: 'OpenRouter is out of credit. Add credit, then refresh the status.',
+  spend_limit_reached:
+    'This OpenRouter key reached its credit limit. Raise the limit on OpenRouter, then refresh the status.',
+  request_refused: 'OpenRouter refused the request. Retry later, or choose another model.',
+  rate_limited: 'OpenRouter is limiting requests. Wait, then refresh the status.',
+  model_unavailable: 'That model is unavailable. Choose another vision model and test it.',
   model_text_only: 'That model cannot inspect covers. Choose a model with image input.',
   malformed_response:
     'OpenRouter’s answer could not be read. Retry later, or choose another model.',
@@ -62,9 +69,11 @@ export const failureCopy: Readonly<Record<string, string>> = {
 // model, the family that was checked.
 const labFailureCopy = (code: string, service: string, family: string) =>
   ({
-    invalid_key: `${service} rejected this key. Replace it and check it again.`,
-    quota_exhausted: `${service} credits are used up. Add credits, then check the key again.`,
-    rate_limited: `${service} is rate limited. Wait, then try again.`,
+    invalid_key: `${service} rejected this key. Paste another key, then check it again.`,
+    quota_exhausted: `${service} is out of credit. Add credit, then check the key again.`,
+    spend_limit_reached: `${service} reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.`,
+    request_refused: `${service} refused the request. Retry later.`,
+    rate_limited: `${service} is limiting requests. Wait, then try again.`,
     model_unavailable: `${service} does not offer ${family} to this key. Choose another model.`,
     unreachable: `${service} could not be reached. Check network access, then retry.`,
     timed_out: `${service} did not answer in time. Check network access, then retry.`,
@@ -77,12 +86,22 @@ export const staleCopy =
 const lostCopy =
   'No answer came back. Check whether the reviewer change was saved before trying again.'
 
-// The family a lab's key is checked on: the family named, else one a task
-// already uses on that lab, else the lab's setup family (as the server picks).
+// Every task, in the order the server looks for one that uses a lab.
+export const reviewerTasks: readonly ReviewerTask[] = [
+  'cover_observation',
+  'description_rewrite',
+  'cover_taste_build',
+  'cover_taste_judge',
+]
+
+// The family a lab's key is checked on: the family named, else the first task's
+// that uses that lab, else the lab's setup family (as the server picks).
 export const checkedFamily = (labs: ReviewerLabAccessView, action: Action): ModelFamily => {
   if (action.kind === 'family') return action.family
   const engine = action.kind === 'key' || action.kind === 'remove' ? action.service : null
-  const used = Object.values(labs.mappings).find((mapping) => mapping?.engine === engine)
+  const used = reviewerTasks
+    .map((task) => labs.mappings[task])
+    .find((mapping) => mapping?.engine === engine)
   return used?.family ?? (engine === 'anthropic' ? 'claude_sonnet' : 'gpt_luna')
 }
 
@@ -120,7 +139,12 @@ export const reviewerMutationFailure = (
   return lab ?? failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.'
 }
 
-export const useReviewerAccess = (http: ReviewHttp) => {
+/**
+ * `onKeyReplaced` runs once a saved key is replaced or removed, even when the
+ * row has left the page meanwhile, so Settings can offer the restore point's
+ * delete (#2770).
+ */
+export const useReviewerAccess = (http: ReviewHttp, onKeyReplaced?: () => void) => {
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['reviewer-access'] as const,
@@ -188,15 +212,26 @@ export const useReviewerAccess = (http: ReviewHttp) => {
       }
     },
     retry: false,
+    // Whether the key this action replaces or removes was saved when it was sent.
+    // An empty key checks the saved one and replaces nothing (#2279).
+    onMutate: (action) =>
+      (action.kind === 'key' && action.key !== '') || action.kind === 'remove'
+        ? action.service === 'openrouter'
+          ? query.data?.openrouter_key_configured === true
+          : labs.data?.keys_configured[action.service] === true
+        : false,
     // A stale refusal or a lost answer reads both views again.
-    onError: async (error) => {
+    onError: async (error, _action, replacedSavedKey) => {
+      // The offer deletes nothing, so a key that may have been replaced is enough.
+      if (replacedSavedKey && uncertainWriteOutcome(error)) onKeyReplaced?.()
       if (
         uncertainWriteOutcome(error) ||
         (error instanceof ApiError && error.code === 'reviewer_access_stale')
       )
         await readBoth()
     },
-    onSuccess: (result) => {
+    onSuccess: (result, _action, replacedSavedKey) => {
+      if (replacedSavedKey) onKeyReplaced?.()
       if ('view' in result) {
         queryClient.setQueryData(['reviewer-access'], result.view)
         void queryClient.invalidateQueries({ queryKey: labsKey })
@@ -205,6 +240,8 @@ export const useReviewerAccess = (http: ReviewHttp) => {
         void queryClient.invalidateQueries({ queryKey: ['reviewer-access'], exact: true })
       }
       void queryClient.invalidateQueries({ queryKey: tasteProfileKey })
+      // Any reviewer save ends a pause for credit (#2279).
+      void invalidateForegroundQueries(queryClient, { queryKey: ['review-preparation'] })
     },
   })
   return {

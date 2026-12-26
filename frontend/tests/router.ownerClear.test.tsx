@@ -405,6 +405,25 @@ describe('names entry', () => {
     await waitFor(() => expect(recorded).toHaveFocus())
   })
 
+  it.each([
+    ['soft hyphen', 'Don\u00ADau Writer'],
+    ['non-joiner', '\u0639\u0644\u06CC\u200C\u0631\u0636\u0627'],
+    // Blank space to a browser, but not to the store.
+    ['byte order mark', 'Ada\uFEFF Example\uFEFF'],
+    ['right-to-left mark', '\u05E1\u05E4\u05E8\u200F'],
+  ])('keeps a listed name’s %s when a name is added', async (_mark, listed) => {
+    const user = userEvent.setup()
+    const http = owner(field('authors', [listed], namesControl([listed], false)))
+    const panel = await open(http, 'authors')
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const names = within(panel).getByRole('textbox', { name: 'Your value for Authors' })
+    await user.type(names, '{Enter}Bo Writer')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(sent(http)[0]).toMatchObject({
+      selectedValue: { kind: 'list', value: [listed, 'Bo Writer'] },
+    })
+  })
+
   it('says one name in the singular', async () => {
     const user = userEvent.setup()
     const http = owner(field('narrators', ['Ada Reader'], namesControl(['Ada Reader'], true)))
@@ -419,6 +438,7 @@ describe('names entry', () => {
 
   it.each([
     ['Ada Example\nAda Example', 'Enter each name once.'],
+    ['Ada Example\nAda\u200D Example\u200E', 'Enter each name once.'],
     [`Ada Example\n${'n'.repeat(513)}`, 'Use up to 512 characters for each name.'],
     ['Ada Example', 'Those are already the current names.'],
   ])('refuses %j without sending it', async (text, copy) => {
@@ -439,7 +459,7 @@ describe('names entry', () => {
   it.each([
     [
       'owner_value_invalid',
-      'These names can’t be recorded. Enter up to 32 different names, one per line, with no links or file paths.',
+      'These names cannot be recorded. Enter up to 32 different names, one per line, with no links or file paths.',
     ],
     ['owner_value_unchanged', 'Those are already the current names.'],
     ['owner_value_required', 'Enter at least one author.'],
@@ -535,7 +555,7 @@ describe('a clear in History and the recorded outcome', () => {
 })
 
 describe('keeping an empty value on the case that wrote it', () => {
-  it('says a field that can’t be emptied stays as written', async () => {
+  it('says a field that cannot be emptied stays as written', async () => {
     const user = userEvent.setup()
     const isbn: Field = {
       ...base,
@@ -556,7 +576,7 @@ describe('keeping an empty value on the case that wrote it', () => {
     expect(sent(http)[0]).toMatchObject({ outcome: 'keep_current', destination: 'isbn' })
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'The ISBN can’t be emptied. Choose a new value.',
+        'The ISBN cannot be emptied. Choose a new value.',
       ),
     )
   })
@@ -564,7 +584,7 @@ describe('keeping an empty value on the case that wrote it', () => {
 
 describe('a description this case wrote over formatting (#1424)', () => {
   const FORMATTED =
-    'The earlier description has a link or formatting Mechanical Librarian can’t write, so restore it in Audiobookshelf.'
+    'The earlier description has a link or formatting Mechanical Librarian cannot write, so restore it in Audiobookshelf.'
   const over = (rest: Partial<Field> = {}): Field => ({
     ...base,
     destination: 'description',
@@ -894,11 +914,11 @@ describe('the keep card on a field this case wrote (#1523)', () => {
       const heading = await screen.findByRole('heading', { name: 'ISBN' })
       const said = heading.parentElement?.querySelector('p')
       expect(said).toHaveTextContent(
-        'The ISBN was empty before your change, and it can’t be emptied.',
+        'The ISBN was empty before your change, and it cannot be emptied.',
       )
       expect(said).not.toHaveTextContent(/There was|this change/u)
       if (another)
-        expect(said).toHaveTextContent(/can’t be emptied\. You can choose another value\.$/u)
+        expect(said).toHaveTextContent(/cannot be emptied\. You can choose another value\.$/u)
       else expect(said).not.toHaveTextContent('You can choose another value.')
       expect(keepCardShown()).toBeNull()
     },
@@ -965,7 +985,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     const http = owner(adviceWritten(`An earlier description. ${'It goes on. '.repeat(30)}`))
     renderRoute('/library?lens=all&preview=case-1&field=description', http)
     const advised = await screen.findByRole('radio', { name: /^Choose advised value:/u })
-    expect(advised).toHaveTextContent('Applied and verified')
+    expect(advised).toHaveTextContent('Written to your library and checked.')
     const card = screen.getByText('Before your change').closest('.current-choice-list')
     if (!(card instanceof HTMLElement)) throw new Error('the before-your-change card is required')
     expect(
@@ -985,7 +1005,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     await screen.findByRole('radio', { name: /^Choose advised value:/u })
     const heading = screen.getByRole('heading', { name: 'Description' })
     expect(heading.parentElement?.querySelector('p')).toHaveTextContent(
-      'The description was empty before your change, and it can’t be emptied.',
+      'The description was empty before your change, and it cannot be emptied.',
     )
     expect(keepCardShown()).toBeNull()
   })
@@ -1151,7 +1171,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     )
     const heading = await screen.findByRole('heading', { name: 'Authors' })
     expect(heading.parentElement?.querySelector('p')).toHaveTextContent(
-      'The authors were empty before your change, and they can’t be emptied.',
+      'The authors were empty before your change, and they cannot be emptied.',
     )
   })
 })

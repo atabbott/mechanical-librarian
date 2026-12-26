@@ -44,6 +44,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.application.configuration import LibraryConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -57,26 +58,18 @@ from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecis
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.field_effects import CAPABILITY, Clock, _EffectEnvironment
 from tests.support.field_effects import effects as effects
+from tests.support.waiting_writes import decision_plans as _decision_plans
 from tests.unit.test_connection_replan import _automatic_tags_lane, _sent
 from tests.unit.test_cover_activation import _selected_cover
 from tests.unit.test_field_effects import audiobook_pair as audiobook_pair
 
-_SITES = ("library_revoke", "matrix_drop", "matrix_envelope", "grant_envelope")
-
-
-def _decision_plans(
-    repository: SQLiteMetadataReportRepository, decision_id: str
-) -> list[tuple[str, str, str | None]]:
-    return [
-        (operation.plan.plan_id, operation.state, operation.failure)
-        for operation in (
-            FieldEffectOperation.from_json(row[0])
-            for row in repository._connection.execute(
-                "SELECT document FROM field_effects WHERE decision_id=? ORDER BY rowid",
-                (decision_id,),
-            )
-        )
-    ]
+_SITES = (
+    "library_revoke",
+    "matrix_drop",
+    "matrix_envelope",
+    "grant_envelope",
+    "matrix_library",
+)
 
 
 def _cleanup(
@@ -117,6 +110,19 @@ def _retire(
     elif site == "matrix_drop":
         repository.grant_field_effect_consent_matrix(
             "primary", (("ebooks", ("description",)),), effects.clock()
+        )
+    elif site == "matrix_library":
+        # The consent was given for another Audiobookshelf library than the
+        # one Settings now names, so the grant replaces it (#2418).
+        repository._connection.execute(
+            "INSERT OR REPLACE INTO field_effect_consent_libraries "
+            "VALUES('primary','ebooks','library-0',1)"
+        )
+        repository.bind_consent_library_ids(
+            (LibraryConfiguration("ebooks", "primary", "library-1", "ebook", None, ()),)
+        )
+        repository.grant_field_effect_consent_matrix(
+            "primary", (("ebooks", ("tags",)),), effects.clock()
         )
     else:
         # A changed envelope stands for a grant made under other semantics;

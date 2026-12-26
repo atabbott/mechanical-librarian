@@ -7,7 +7,8 @@ Settings come from one of two places, never both:
   described below.
 - **Store mode.** When that file is absent, settings live in
   `/data/application.sqlite3` and the owner edits them on the Settings page.
-  The deployment supplies a small bootstrap document instead.
+  The deployment supplies a few [startup settings](#startup-variables), as
+  environment variables in `compose.yaml` or as a bootstrap file.
 
 The rules for choosing between them, first boot and secrets are in
 [ADR-0058](../architecture/decisions/0058-settings-authority-and-first-boot.md).
@@ -17,20 +18,80 @@ in [compatibility](compatibility.md).
 
 ## Store mode
 
-`review-serve` needs the owner-only bootstrap document
-`/run/secrets/review-bootstrap.json` and one exact-current owner-settings
-document and owner verifier in `/data/application.sqlite3`. An empty `/data`
-volume, or one holding only
+`review-serve` needs its [startup settings](#startup-variables) and one
+exact-current owner-settings document and owner verifier in
+`/data/application.sqlite3`. An empty `/data` volume, or one holding only
 [kept answers and covers](../operations/upgrades.md#keeping-earlier-answers),
-starts guided setup instead, and an incomplete setup store bound to the same
-bootstrap resumes it. Any other missing, malformed, mixed or orphaned
-state stops startup without fallback, import, migration or repair.
+starts guided setup instead, and an incomplete setup store resumes it. Any
+other missing, malformed, mixed or orphaned state stops startup without
+fallback, import, migration or repair.
 
 Creating the owner password needs the one-time setup claim token, which is
 runtime state, not configuration
 ([ADR-0086](../architecture/decisions/0086-deployment-held-setup-claim-token.md)).
 
-The bootstrap is a closed `review-bootstrap-v2` document
+Owners edit settings on `/settings` (`GET` and `PATCH /api/v1/settings`). A
+stale revision is refused. A secret can be set, replaced or cleared, never read
+back; reads show only an indicator such as `Configured · ····1a2b`. A saved
+change applies to the next operation. If the new runtime cannot be prepared,
+the saved revision and the running runtime both stay as they were.
+
+Ports, volumes, owner-password recovery, TLS, the canonical origin, trusted
+proxies and mounts are deployment settings. Settings does not change them.
+After changing one in `compose.yaml`, run `docker compose up -d`, which
+creates the container again; `docker compose restart` does not apply a
+`compose.yaml` change. An edit to a mounted bootstrap file needs a restart.
+
+### Startup variables
+
+The startup settings are the address, its TLS files and trusted proxies, and
+the media mounts. They come from one of two sources, never both:
+
+- the environment variables below, set in `compose.yaml`, when no file is
+  mounted at `/run/secrets/review-bootstrap.json`;
+- that [bootstrap file](#bootstrap-file), when it is mounted.
+
+| Variable | Bootstrap field | Value |
+| --- | --- | --- |
+| `ML_ORIGIN` | `canonical_origin` | Required. The exact address the browser uses, as [`review.canonical_origin`](#origin-tls-and-proxies) |
+| `ML_TRUSTED_PROXIES` | `trusted_proxy_ips` | Up to 16 exact IP addresses, separated by commas. Blank means none |
+| `ML_TLS_CERTIFICATE_FILE`, `ML_TLS_PRIVATE_KEY_FILE` | `tls_certificate_file`, `tls_private_key_file` | Optional pair of paths in the container, as in [origin, TLS and proxies](#origin-tls-and-proxies) |
+| `ML_MOUNT_<NAME>` | One entry of `mounts` | One for each media folder, up to 32 |
+
+A mount variable's value is the path Audiobookshelf reports for the folder, a
+colon, then the folder's path in this container, such as
+`/library/books:/media/books`. When the two are the same, write the path once.
+The value is split at its last colon, and both paths start with `/`. `<NAME>`
+starts with a capital letter and holds up to 64 capital letters, digits and
+underscores. The mount's name is `<NAME>` in lower case: `ML_MOUNT_BOOKS` is
+the mount `books`. Every mount is read-only, as in [`mounts`](#mounts).
+
+- Names are case-exact. A name that starts with `ML_` and is not in the table
+  stops startup, and so does a value that breaks its rule. The message names
+  the variable and never its value. The repository's own
+  [build and test names](../development/testing-strategy.md#running-the-tiers)
+  are the exception, and are not read.
+- An `ML_` name holds only the letters A to Z, the digits 0 to 9 and
+  underscores. Any other character stops startup, and the message does not
+  repeat the name.
+- A name that does not start with exactly `ML_`, such as one in lower case, is
+  not read.
+- When the bootstrap file is mounted, any `ML_` variable beside it stops
+  startup, an empty one included. So does a variable set while Mechanical
+  Librarian cannot tell whether the file is mounted, such as when
+  `/run/secrets` is itself a file.
+- No variable holds a secret or an owner credential.
+- [File mode](#file-mode) reads none of them.
+
+### Bootstrap file
+
+A deployment can mount `/run/secrets/review-bootstrap.json` in place of the
+variables. A mount name with a hyphen, such as `audio-books`, cannot be
+written as a variable, so an install that has one keeps the file. Keeping the
+file under the supplied `compose.yaml` needs
+[an override](../operations/deployment.md#the-bootstrap-file).
+
+The file is a closed `review-bootstrap-v2` document
 ([example](../examples/review-bootstrap.json)). It holds only:
 
 | Field | Rule |
@@ -44,23 +105,13 @@ The bootstrap is a closed `review-bootstrap-v2` document
 
 It holds no owner credential.
 
-Owners edit settings on `/settings` (`GET` and `PATCH /api/v1/settings`). A
-stale revision is refused. A secret can be set, replaced or cleared, never read
-back; reads show only an indicator such as `Configured · ····1a2b`. A saved
-change applies to the next operation. If the new runtime cannot be prepared,
-the saved revision and the running runtime both stay as they were.
-
-Ports, volumes, owner-password recovery, TLS, the canonical origin, trusted
-proxies and mounts are deployment settings. Settings does not change them;
-changing them needs a restart.
-
 ## File mode
 
 While `/data/config.json` exists, every covered Settings write returns
 `409 settings_managed_by_file`, and the browser shows those settings
 read-only. The file alone supplies the TLS identity, canonical origin and
-trusted proxy IPs; no bootstrap is read. The file is read once at start:
-restart after an edit.
+trusted proxy IPs; neither the bootstrap file nor any `ML_` variable is read.
+The file is read once at start: restart after an edit.
 
 The document:
 
@@ -93,8 +144,8 @@ settings.
 ## Example
 
 A minimal valid file is [`synthetic-config.json`](../examples/synthetic-config.json).
-The fuller example below also enables the ebook providers and the `review`
-section:
+The fuller example below has all four ebook providers, with Hardcover disabled,
+and the `review` section:
 
 ```json
 {
@@ -184,7 +235,9 @@ section:
 `provider_recovery_generation` is the only way to wake provider recovery.
 After fixing a provider credential, authorisation or configuration problem:
 
-- in store mode, press **Retry now** on Library or Settings, which raises the
+- in store mode, press **Retry now** in the popover of the status icon in the
+  workspace header, or, when a source needs you, in the notice on Library or
+  Settings. It is there only while source lookups wait, and raises the
   generation by exactly one (Settings shows no number to edit);
 - in file mode, raise it by one in the file and restart.
 
@@ -206,6 +259,10 @@ Each entry is one Audiobookshelf server.
 certificate and host name. The token is sent only to the configured origin
 and supported routes. Redirects and ambient proxies are disabled. Provider and
 reviewer traffic keep their own HTTPS requirement.
+
+Loading the file checks only the length of `endpoint`. An `endpoint` that is
+not an HTTP or HTTPS origin, or that carries a user name, password, path other
+than `/`, query or fragment, is refused when the connection is first used.
 
 ## mounts
 
@@ -239,7 +296,7 @@ same provider.
 An ebook needs the library to name a read-only mount.
 
 An audiobook is prepared only when its library names a mount too, and only
-with 1 to 512 audio files; an item with more is listed for attention. Reading
+with 1 to 512 audio files, not counting those Audiobookshelf excludes. Reading
 audio evidence needs `ffprobe`, which the shipped image includes. The full
 admission rules are in [metadata report](../operations/metadata-report.md).
 
@@ -294,8 +351,10 @@ A destination is one of `ask`, `ignore`, `automatic` or `unsupported`. The
 built-in destination of `explicit` is `unsupported`.
 
 - An unknown category, option or destination fails loading.
-- `automatic` is accepted only for qualified category and option pairs, and
-  grants decision-only authority after the owner confirms an exact Preview.
+- `automatic` grants decision-only authority after the owner confirms an exact
+  Preview. Activation, not loading, checks that each category and option pair
+  on `automatic` is qualified: while any library has an unqualified pair on
+  `automatic`, the whole activation is refused.
 - Activation stores each library's resolved override with the new generation.
   Later edits to the file need another activation.
 
@@ -366,7 +425,7 @@ An enabled `audible_catalog` also takes `marketplaces`: the ordered,
 non-empty, duplicate-free list of Audible marketplaces an ASIN is resolved
 in, drawn from `us`, `uk`, `de`, `fr`, `au`, `in`, `ca`, `jp`, `it` and `es`.
 It defaults to all ten in that order. No other adapter, and no disabled
-Audible provider, accepts it.
+Audible provider, accepts it. Settings shows the order and cannot change it.
 
 ### Dispatch
 
@@ -399,7 +458,8 @@ Settings turns its switch on. You can turn it off. While the source is off, the
 switch is off and cannot be changed. Saved values are shown as they are: covers
 saved off stay off until you switch them on, or turn the source off and on again.
 
-The screens show one fixed display name per adapter, never the instance `name`.
+The screens show one fixed display name per adapter. Under Metadata sources,
+Settings also shows the instance `name` beside it.
 
 ## limits
 
@@ -436,7 +496,7 @@ environment.
 | `tls_private_key_file` | Absolute path or `null` | `null` |
 | `trusted_proxy_ips` | 0–16 IP addresses | `[]` |
 | `session_lifetime_seconds` | 300–2,592,000 | 2,592,000 (30 days) |
-| `library_polling_interval_seconds` | 60–86,400 | 900 |
+| `library_polling_interval_seconds` | 60–86,400 | 300 |
 | `graceful_shutdown_seconds` | 1–300 | 30 |
 | `diagnostic_timings_enabled` | Boolean | `false` |
 | `cover_reviewer_profile_file` | Absolute path or `null` | `null` |
@@ -452,6 +512,8 @@ environment.
 | `description_automatic_application` | Boolean | `false` |
 | `cover_taste_build_daily_requests` | 1–100 | 8 |
 | `cover_taste_judge_daily_requests` | 1–50,000 | 5,000 |
+| `cover_observation_daily_requests` | 1–50,000 | 5,000 |
+| `description_rewrite_daily_requests` | 1–50,000 | 5,000 |
 | `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `identifier` |
 
 No password, private-key contents, raw session token or CSRF token is stored
@@ -512,8 +574,8 @@ no work values and are advisory, not an audit record. The stages are listed in
 
 `cover_reviewer_profile_file` named the profile of the contained Codex
 reviewer that earlier builds ran. Codex is gone, so the field is still
-accepted, in the bootstrap and in `review`, but has no effect: nothing reads
-the path. You may delete the field and the file it names, and the
+accepted, in the bootstrap file and in `review`, but has no effect: nothing
+reads the path. No variable sets it. You may delete the field and the file it names, and the
 `/data/reviewer` directory those builds used; no reviewer uses it now.
 
 ### Reviewer access
@@ -540,12 +602,27 @@ cost estimate are described in
 
 ### Cover advice
 
-The three `cover_avoid_*` and `cover_prefer_minimal_composition` booleans are
-the advisory cover policy. During
-preparation the selected reviewer makes one bounded comparison before the case
-is shown; if none is ready or it fails, the case shows the manual comparison.
-Advice never selects or writes a cover. Changing these booleans invalidates
-pending cover effects until the owner chooses again.
+The two `cover_avoid_*` booleans and `cover_prefer_minimal_composition` are the
+advisory cover policy. During preparation the selected reviewer makes one
+bounded comparison before the case is shown; if none is ready or it fails, the
+case shows the manual comparison. Advice never selects or writes a cover.
+
+`cover_observation_daily_requests` is how many cover comparisons Mechanical
+Librarian sends in one UTC day, whatever the engine. Every request counts: a
+first question, a retry, Retry cover review, Scan now and a paused service's
+check. An answer the reviewer kept is used without a request and is not
+counted. At the limit nothing more is sent until the next UTC midnight: each
+case left out shows the manual comparison, and its comparison is asked once
+more after midnight. Settings → Reviewer shows the limit read-only; in store
+mode it is 5,000.
+
+Changing one of these booleans stales any planned cover change before it
+writes, and a store-mode save requests a scan, unless preparation is paused,
+that compares each prepared cover again. A cover the owner chose that is not
+yet written is kept only where the new comparison offers the same picture and
+Audiobookshelf still has the cover it was chosen over; otherwise the cover is
+asked again. An automatic cover change whose write has not started is
+withdrawn, and the new comparison decides again.
 
 ### Taste profile
 
@@ -564,6 +641,7 @@ images, within 24 MB. What is sent is in
 `cover_taste_judge_daily_requests` is how many requests the suggestion model
 may be sent in one UTC day, one per work it compares with the profile, with
 the same counting and stops; its answers are suggestions in To decide (#1372).
+Settings → Reviewer shows the limit read-only; in store mode it is 5,000.
 A suggestion kept from before an upgrade is used without a request and is
 not counted.
 
@@ -594,8 +672,9 @@ the cover policy, so changing it prepares nothing again; going back to
 that qualification, so today every taste switch is a suggestion (#1372).
 
 An automatic replacement keeps the replaced original so it can be put back.
-The store holds at most 2,000 originals and 2 GiB; while it is full, a
-replacement is suggested instead. See
+A replacement needs room in the store: fewer than 2,000 originals and under
+2 GiB, counting originals that can still be put back, writes in progress and
+removals that ran out of attempts. Without room it is suggested instead. See
 [data privacy](../architecture/data-privacy.md) for how long an original is
 kept.
 
@@ -614,16 +693,22 @@ not truncated. What is and is not sent is in
 [AI boundary](../architecture/ai-boundary.md). Every result is recorded as
 `authored_content` and `advised`.
 
+`description_rewrite_daily_requests` limits description requests the same way
+as cover comparisons, with the same counting. At the limit each book is
+prepared without a suggestion, and each description left out is asked for
+again after the next UTC midnight. Settings → Reviewer shows the limit
+read-only; in store mode it is 5,000.
+
 With `description_automatic_application` off, ordinary description fill
 still applies. With it on, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
-The floor is valid plain text with no markup or visible cut-off, not a
-placeholder and not mostly quoted praise. The owner can still choose a result
-below it. A field whose sources all repeat the current description offers the
-result and Keep current while the result is shown, as an optional choice that
-is not in Attention. Automatic may write the result there too, under the same
-rules as any other field (#1905).
+The floor is valid plain text with at least one visible character and no
+markup or visible cut-off. It is not a placeholder and not mostly quoted
+praise. The owner can still choose a result below it. A field whose sources all repeat
+the current description offers the result and Keep current while the result
+is shown, as an optional choice that is not in Attention. Automatic may write
+the result there too, under the same rules as any other field (#1905).
 
 Any description adviser the owner chose may write
 ([ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).

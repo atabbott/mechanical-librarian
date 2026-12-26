@@ -517,7 +517,7 @@ def create_setup_app(
         except ReviewWebError as error:
             status = (
                 429
-                if error.code == "throttled"
+                if error.code in {"throttled", "throttled_all"}
                 else 401
                 if error.code == "invalid_credentials"
                 else 503
@@ -625,7 +625,8 @@ def create_setup_app(
                 409
                 if error.code == "stale"
                 else 422
-                if error.code.startswith("invalid_") or error.code == "mounts_unready"
+                if error.code.startswith("invalid_")
+                or error.code in {"missing_provider_key", "mounts_unready"}
                 else 502
             )
             return HTTPException(status, {"error": error.code})
@@ -668,10 +669,27 @@ def create_setup_app(
 
         @app.get("/api/setup/libraries")
         def discover_libraries(
+            request: Request,
             expected_revision: int,
             ml_session: str | None = Cookie(default=None),
         ) -> dict[str, object]:
             authorize_read(ml_session)
+            # This read asks Audiobookshelf for its libraries. The setup page
+            # fetches it from itself; the Lax session cookie (#2109) would let
+            # another page on the same site start that request too. Browsers
+            # send Sec-Fetch-Site only to https and loopback addresses, so the
+            # setup page's own JSON Content-Type, which no other page can add
+            # without a CORS preflight, and any Origin are checked as well.
+            fetch_site = request.headers.get("sec-fetch-site")
+            origin = request.headers.get("origin")
+            content_type = request.headers.get("content-type", "")
+            if (
+                (fetch_site is not None and fetch_site != "same-origin")
+                or (origin is not None and origin != canonical_origin)
+                or content_type.split(";", 1)[0].strip().lower() != "application/json"
+                or _prefers_document(request)
+            ):
+                raise HTTPException(403, {"error": "origin"})
             try:
                 values = journey.discover(expected_revision)
             except SetupJourneyError as error:

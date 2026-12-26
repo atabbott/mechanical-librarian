@@ -306,8 +306,10 @@ _BELOW_FLOOR = pytest.mark.parametrize(
         '"A triumph." \u2014 Critic',
         "A story that ends...",
         "<p>A story.</p>",
+        "\u200b\u2060",
+        "\u3164\u2800",
     ],
-    ids=["placeholder", "praise", "cutoff", "markup"],
+    ids=["placeholder", "praise", "cutoff", "markup", "zero_width", "fillers"],
 )
 
 
@@ -352,7 +354,13 @@ def test_automatic_admission_refuses_rewrite_below_description_floor(
 
 
 @pytest.mark.parametrize(
-    "description", ["<p>An unclosed story.", "<b>A <i>crossed</b> story.</i>"]
+    "description",
+    [
+        "<p>An unclosed story.",
+        "<b>A <i>crossed</b> story.</i>",
+        "A story. &#" + "1" * 5000 + ";",
+    ],
+    ids=["unclosed", "crossed", "undecodable_reference"],
 )
 def test_advice_the_reader_refuses_cannot_be_chosen(
     tmp_path: Path, description: str
@@ -387,13 +395,40 @@ def test_authority_refuses_automatic_decision_below_floor(
         tmp_path, description=description
     )
     with monkeypatch.context() as floor:
-        floor.setattr(
-            description_advice, "automatic_description_floor_met", lambda _text: True
-        )
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
     assert decision.origin == "automatic_policy"
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["&#8203;", "&nbsp;&#x2060;", "&lt;br&gt;&#8203;", "&lt;hr&gt;\u3164"],
+    ids=["zero_width", "spaces", "encoded_line_break", "encoded_rule"],
+)
+def test_advice_whose_references_show_nothing_is_never_automatic(
+    tmp_path: Path, description: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The floor judges the text the reader writes, after its references are
+    decoded and any markup they spell is read, at admission and again at the
+    write (#2347)."""
+    from mechanical_librarian.adapters.persistence import description_advice
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, description=description
+    )
+    with pytest.raises(ValueError, match="description automatic admission unavailable"):
+        store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    with monkeypatch.context() as floor:
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        decision = store.admit(
+            candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+        )
     with pytest.raises(FieldEffectError, match="authority_binding"):
         PersistedFieldEffectAuthority(repository).resolve(decision)
     repository.close()
@@ -1205,6 +1240,59 @@ def test_an_automatic_description_writes_only_in_the_automatic_posture(
         (decision.review_case_id,),
     ).fetchone() == (decision.decision_id,)
     assert not pending() and not automatic_counted()
+    repository.close()
+
+
+def test_a_paused_automatic_description_waits_unclaimed(tmp_path: Path) -> None:
+    """While Automatic is paused a planned automatic description waits rather
+    than going stale, and is sent once Automatic is resumed (#2338)."""
+    from mechanical_librarian.application.field_effects import (
+        GuardedApplicationError,
+    )
+    from tests.support.field_effects import CAPABILITY
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    decision = store.admit(
+        candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+    )
+    authority = PersistedFieldEffectAuthority(repository)
+    snapshot = authority.resolve(decision)
+    application, target = _guarded_application(repository, tmp_path, authority)
+    operation = application.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination=snapshot.destination,
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    plan_id = operation.plan.plan_id
+    target.seed(operation.plan)
+    repository.pause_automatic_safety(True, 40)
+    assert repository.field_effect_deferred(plan_id)
+    assert repository.next_field_effect_plan_id(None) is None
+    with pytest.raises(GuardedApplicationError, match="^deferred$"):
+        application.apply(plan_id)
+    assert repository.get_field_effect(plan_id).state == "planned"
+    assert repository.field_effect_activity_summary()["counts"] == {}
+    repository.pause_automatic_safety(False, 50)
+    assert repository.next_field_effect_plan_id(None) == (plan_id, snapshot.library)
+    # Paused again after the guards ran, the claim refuses its binding and
+    # the plan still waits.
+    application._claim_hook = lambda _plan: repository.pause_automatic_safety(True, 60)
+    with pytest.raises(GuardedApplicationError, match="^deferred$"):
+        application.apply(plan_id)
+    assert repository.get_field_effect(plan_id).state == "planned"
+    application._claim_hook = lambda _plan: None
+    repository.pause_automatic_safety(False, 70)
+    assert application.apply(plan_id).state == "verified"
+    assert target.read(operation.plan).value == "Authored synthetic description."
     repository.close()
 
 
@@ -2745,6 +2833,8 @@ def test_automatic_history_values_survive_authored_selection_reversal_and_reopen
                 "timed_out",
                 "data_policy_refused",
                 "image_limit_exceeded",
+                "spend_limit_reached",
+                "request_refused",
             )
         ],
         ("access", "not_configured", "unavailable"),
@@ -3097,7 +3187,7 @@ def test_configured_activity_reprojects_authored_dependents_before_search(
     )
     assert operation is not None
     target.seed(operation.plan)
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader = open_repository(
         tmp_path / "reports.sqlite", create=False, authority=repository.authority
     )
@@ -3116,8 +3206,9 @@ def test_configured_activity_reprojects_authored_dependents_before_search(
 
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         assert application(reader).activity() == application(repository).activity()
-        admitted = facts.snapshot()
+        admitted = facts.contents()
         assert admitted is not None
         assert {key[0] for key in admitted.facts} >= {
             "description_preparation",
@@ -3127,9 +3218,9 @@ def test_configured_activity_reprojects_authored_dependents_before_search(
         projected = []
         original = reader._field_effect_activity._project_activity_facts
 
-        def project(candidates, maximum):
+        def project(candidates):
             projected.append(candidates)
-            return original(candidates, maximum)
+            return original(candidates)
 
         monkeypatch.setattr(
             reader._field_effect_activity, "_project_activity_facts", project
@@ -3732,4 +3823,193 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
         tmp_path,
         pipeline_probe=pipeline_probe,
     )
+    repository.close()
+
+
+def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
+    tmp_path,
+):
+    """S7: the refusal pauses the description's service; its answer ending
+    the pause asks again, once and as a retry, each current case whose
+    description failed on that service, and a release that ends no pause
+    asks nothing (#2279)."""
+    from mechanical_librarian.application.reviewer_contracts import (
+        OpenRouterReviewerError,
+    )
+
+    def refuse(_response):
+        raise OpenRouterReviewerError("quota_exhausted")
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, output_transform=refuse
+    )
+    assert candidate is None
+    assert (
+        store.read(binding.review_case_id)["state"],
+        store.read(binding.review_case_id)["failure"],
+    ) == ("failed", "unavailable")
+    access = repository.reviewer_access_store()
+    [hold] = access.holds()
+    assert (hold.engine, hold.reason, hold.refusals) == (
+        "openrouter",
+        "quota_exhausted",
+        1,
+    )
+
+    def pending() -> list[tuple[str, int]]:
+        return repository._connection.execute(
+            "SELECT review_case_id,retry FROM description_preparation_pending"
+        ).fetchall()
+
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    assert access.release_hold("anthropic", 2, 20) is False
+    assert access.release_hold("openrouter", 1, 20) is False
+    assert pending() == []
+    assert access.release_hold("openrouter", 2, 20) is True
+    assert pending() == [(binding.review_case_id, 1)]
+    assert access.holds() == ()
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    assert access.release_hold("openrouter", 2, 30) is False
+    assert pending() == []
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    ("reached_later", "started", "recorded", "again"),
+    [
+        pytest.param(0, None, None, True, id="refused"),
+        pytest.param(1, None, None, False, id="failed-before-the-limit"),
+        pytest.param(0, -1, 3_599, True, id="recorded-long-after-midnight"),
+        pytest.param(0, -1, None, False, id="left-running-by-a-fault"),
+        pytest.param(0, 0, 0, False, id="started-the-next-day"),
+        pytest.param(0, 0, -1, False, id="failed-the-next-day-before-the-resume"),
+    ],
+)
+def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
+    tmp_path, reached_later, started, recorded, again
+):
+    """Criteria 3 and 4 (#2773): at the description limit the question is
+    refused unsent, the case finishes with no advice, and it is not counted
+    as asked; after the UTC midnight that ends the day, each description
+    that failed from the first refusal on is asked again once, as a retry.
+
+    DP1: the limit and the attempt read one clock here, as in production.
+    One refused at the very end of the day may be recorded after midnight,
+    however late: the day waits for it to end, and it is asked again too.
+    Negative controls: an attempt that failed before the first refusal, or
+    that started the next day, is not asked again; and one a fault left
+    running holds the day for an hour at most."""
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceSettings,
+        description_digest,
+    )
+
+    captured = []
+    repository, store, binding, _original, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    report, access, calls = captured[0]
+    day = 20_000
+    now = day * 86_400 + 500
+    clock = [now]
+    limited = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=access._openrouter_factory,
+        description_daily_requests=1,
+        clock=lambda: clock[0],
+    )
+    connection = repository._connection
+    connection.execute(
+        "INSERT INTO reviewer_task_requests(task,day,requests) "
+        "VALUES('description_rewrite',?,1)",
+        (day,),
+    )
+
+    def asked() -> int:
+        row = connection.execute(
+            "SELECT requests FROM reviewer_requests WHERE task='description_rewrite'"
+        ).fetchone()
+        return 0 if row is None else row[0]
+
+    before = asked()
+    # A new question: other preferences make another request.
+    settings = DescriptionAdviceSettings(
+        automatic_application=True, remove_marketing=False
+    )
+    store.bind_settings(settings)
+    fresh = binding.model_copy(
+        update={"preferences_digest": description_digest(settings.model_dump())}
+    )
+    candidate = DescriptionAdviceService(
+        store, limited, store.current_settings, lambda: now
+    ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
+    assert candidate is None
+    assert len(calls) == 1
+    assert asked() == before
+    assert (
+        store.read(fresh.review_case_id)["state"],
+        store.read(fresh.review_case_id)["failure"],
+    ) == ("failed", "unavailable")
+    assert limited.daily_limits() == (
+        {
+            "task": "description_rewrite",
+            "limit": 1,
+            "reached_at": now,
+            "resumes_at": (day + 1) * 86_400,
+        },
+    )
+    connection.execute(
+        "UPDATE reviewer_task_requests SET reached_at=?", (now + reached_later,)
+    )
+    midnight = (day + 1) * 86_400
+    if started is not None:
+        # Still under way at midnight.
+        connection.execute(
+            "UPDATE description_advice_attempts SET state='running',failure=NULL,"
+            "created_at=?,updated_at=? WHERE state='failed'",
+            (midnight + started, midnight + started),
+        )
+
+    def pending() -> list[tuple[str, int]]:
+        return connection.execute(
+            "SELECT review_case_id,retry FROM description_preparation_pending"
+        ).fetchall()
+
+    connection.execute("DELETE FROM description_preparation_pending")
+    clock[0] = midnight - 1
+    assert limited.resume_after_daily_limits() is False
+    assert pending() == []
+    clock[0] = midnight
+    if recorded == -1:
+        # Another day's failure is already recorded when this day resumes.
+        connection.execute(
+            "UPDATE description_advice_attempts SET state='failed',"
+            "failure='unavailable' WHERE state='running'"
+        )
+        assert limited.resume_after_daily_limits() is True
+        assert pending() == []
+    elif started is not None:
+        # The day waits only for an attempt started on it.
+        waits = started < 0
+        assert limited.resume_after_daily_limits() is not waits
+        assert pending() == []
+        clock[0] = midnight + (3_599 if recorded is None else recorded)
+        if recorded is None:
+            assert limited.resume_after_daily_limits() is False
+            clock[0] += 1
+    if recorded is not None and recorded >= 0:
+        connection.execute(
+            "UPDATE description_advice_attempts SET state='failed',"
+            "failure='unavailable',updated_at=? WHERE state='running'",
+            (clock[0],),
+        )
+    assert limited.resume_after_daily_limits() is (started != 0)
+    assert pending() == ([(fresh.review_case_id, 1)] if again else [])
+    connection.execute("DELETE FROM description_preparation_pending")
+    clock[0] = (day + 2) * 86_400
+    assert limited.resume_after_daily_limits() is False
+    assert pending() == []
     repository.close()

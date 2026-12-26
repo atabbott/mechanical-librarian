@@ -978,28 +978,45 @@ def test_a_size_or_added_time_of_another_shape_is_refused(
         replace(_entry(), **fields)
 
 
-def test_a_catalogue_v4_main_without_sizes_is_refused_unchanged(
-    tmp_path: Path,
+_V6_COLUMNS = (
+    " listing_digest TEXT CHECK(listing_digest IS NULL OR (length(listing_digest)=64"
+    " AND listing_digest NOT GLOB '*[^0-9a-f]*')),"
+    " read_at INTEGER CHECK(read_at IS NULL OR read_at >= 0),"
+)
+_V5_COLUMNS = (
+    " size INTEGER CHECK(size IS NULL OR size >= 0),"
+    " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
+)
+
+
+@pytest.mark.parametrize(
+    ("version", "removed"),
+    [
+        ("catalogue-v5", (_V6_COLUMNS,)),
+        ("catalogue-v4", (_V6_COLUMNS, _V5_COLUMNS)),
+    ],
+    ids=["v5_without_read_bookkeeping", "v4_without_sizes"],
+)
+def test_an_earlier_catalogue_main_is_refused_unchanged(
+    tmp_path: Path, version: str, removed: tuple[str, ...]
 ) -> None:
-    """The catalogue-v4 shape, rebuilt from the current DDL without `size` and
-    `added_at`, fails schema validation and is left as it was (#1342)."""
-    columns = (
-        " size INTEGER CHECK(size IS NULL OR size >= 0),"
-        " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
-    )
-    assert columns in catalogue_module._SQL[3]
+    """The catalogue-v5 shape, rebuilt from the current DDL without
+    `listing_digest` and `read_at` (#2373), and the catalogue-v4 shape,
+    without `size` and `added_at` too (#1342), each fail schema validation
+    and are left as they were."""
+    statements = list(catalogue_module._SQL)
+    for columns in removed:
+        assert columns in statements[3]
+        statements[3] = statements[3].replace(columns, "")
     statements = [
-        sql.replace(catalogue_module.CATALOGUE_SCHEMA, "catalogue-v4").replace(
-            columns, ""
-        )
-        for sql in catalogue_module._SQL
+        sql.replace(catalogue_module.CATALOGUE_SCHEMA, version) for sql in statements
     ]
     path = tmp_path / "catalogue.sqlite"
     connection = sqlite3.connect(path)
     try:
         connection.executescript("".join(statements))
         connection.execute(
-            "INSERT INTO catalogue_schema(version) VALUES('catalogue-v4')"
+            "INSERT INTO catalogue_schema(version) VALUES(?)", (version,)
         )
         connection.commit()
     finally:
@@ -1078,3 +1095,50 @@ def test_another_catalogue_with_a_hot_journal_is_refused_unchanged(
     assert {
         name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
     } == before
+
+
+def test_a_catalogue_damaged_after_start_is_refused_when_attached(
+    tmp_path: Path,
+) -> None:
+    """One damaged bit in the schema's own text, on the first attachment and
+    after an earlier one admitted the file: SQLite's complaint quotes bytes
+    that are not UTF-8, and the attachment refuses it as a catalogue that is
+    unavailable, leaving nothing attached."""
+    from mechanical_librarian.adapters.persistence.catalogue import (
+        CatalogueReadAdmission,
+    )
+
+    tmp_path.chmod(0o700)
+    path = tmp_path / "catalogue.sqlite3"
+    open_catalogue(path, create=True).close()
+    reader = sqlite3.connect(path)
+    reader.execute("PRAGMA journal_mode=DELETE")
+    (statement,) = reader.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+    ).fetchone()
+    reader.close()
+    connection = sqlite3.connect("file::memory:", uri=True, isolation_level=None)
+    admitted = CatalogueReadAdmission(path, "a" * 64)
+    with admitted.attach(connection):
+        assert admitted.active
+    # Damaged in place, so the admitted file keeps its identity; every copy,
+    # so the page SQLite reads is damaged whichever it is.
+    with path.open("r+b") as file:
+        content = bytearray(file.read())
+        start = content.find(statement.encode())
+        while start >= 0:
+            content[start + len("CREATE ") + 1] ^= 0x80
+            start = content.find(statement.encode(), start + 1)
+        file.seek(0)
+        file.write(content)
+    fresh = CatalogueReadAdmission(path, "a" * 64)
+
+    for admission in (admitted, fresh):
+        with pytest.raises(CatalogueError, match="unavailable"):
+            with admission.attach(connection):
+                pytest.fail("damaged catalogue attached")
+        assert connection.execute("PRAGMA database_list").fetchall() == [
+            (0, "main", "")
+        ]
+        admission.close()
+    connection.close()

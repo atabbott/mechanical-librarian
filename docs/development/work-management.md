@@ -87,6 +87,7 @@ own; otherwise the tracker is the only issue.
 
 Labels carry only cross-cutting signals: `needs-triage`, `needs-design`,
 `needs-adr`, `good-first-issue`, `help-wanted`, `breaking-change`, `security`,
+`dependencies` (which Renovate puts on its pull requests), `tracking-exempt`,
 and `area:*` ownership labels. Do not create status, priority, risk, size,
 milestone or type labels.
 

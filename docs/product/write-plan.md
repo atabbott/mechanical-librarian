@@ -7,7 +7,7 @@ download it. It is never stored, and reading it grants nothing.
 ## In the panel
 
 The lead says how many changes are prepared so far, and that permission also
-covers changes prepared after you allow writes. Under each field of each
+covers changes prepared after you give it. Under each field of each
 library, the field's changes are grouped as chosen by you or chosen
 automatically, each group with its count.
 
