@@ -249,7 +249,7 @@ _NO_SCHEME = re.compile(
 # Some link finders read a name after `www.`, and an email address's domain,
 # whatever its last label is (`www.nas1/admin`, `jane@example.ab1`).
 _WWW = re.compile(r"www\.[^.\-_]")
-_SOURCE_WWW = re.compile(r"(?<![^\W_])www\.[^.\-_]")
+_SOURCE_WWW = re.compile(r"(?<![a-z0-9])www\.[^.\-_]")
 _MAILBOX = re.compile(
     r"(?<![a-z0-9.+_\-])[a-z0-9.+_\-]++@[a-z0-9_\-]++(?:\.[a-z0-9_\-]++)++"
 )
@@ -430,7 +430,7 @@ def _parted(shown: str, *, as_source: bool) -> str:
 
     def part(match: re.Match[str]) -> str:
         following = shown[match.end()]
-        joined = _mark(following) or unicodedata.name(following, "").startswith("LATIN")
+        joined = _mark(following) or _latin(following)
         if match.group().isascii():
             ends = not joined
         elif shown[match.start() - 1].isascii():
@@ -449,6 +449,10 @@ def _in_local_part(character: str) -> bool:
         or character.isalnum()
         or unicodedata.category(character)[0] == "M"
     )
+
+
+def _latin(character: str) -> bool:
+    return unicodedata.name(character, "").startswith("LATIN")
 
 
 def _unspaced(character: str) -> bool:
@@ -575,44 +579,45 @@ def _name_runs(
     return (runs, False), (signed, True)
 
 
-def _name_addresses(
+def _run_hosts(
+    match: re.Match[str], *, signed: bool, as_source: bool
+) -> tuple[list[tuple[str, int, int]], bool]:
+    """`_hosts` of a run; of one a sign is part of, only those with a sign."""
+    hosts, starts = _hosts(match.group())
+    if signed and hosts:
+        first = hosts[0]
+        # A name before the sign is read by the other runs, and a source's
+        # name that goes on does not hold the shorter one.
+        hosts = [
+            host
+            for host in hosts
+            if _SIGN.search(host[0])
+            and (not as_source or _HOST_TRAIL.fullmatch(match.group(), host[2]))
+        ]
+        starts = starts and first in hosts
+    return hosts, starts
+
+
+def _mailboxes(
     word: str,
     runs: list[re.Match[str]],
     found: set[str],
     *,
     signed: bool,
     as_source: bool,
-) -> int | None:
-    """Add the hosts and email addresses in a word's runs to `found`, and
-    return where its first host that a path, port, query or fragment follows
-    starts."""
-    whole: int | None = None
-
-    def read(match: re.Match[str]) -> tuple[list[tuple[str, int, int]], bool]:
-        hosts, starts = _hosts(match.group())
-        if signed and hosts:
-            first = hosts[0]
-            # A name before the sign is read by the other runs, and a source's
-            # name that goes on does not hold the shorter one.
-            hosts = [
-                host
-                for host in hosts
-                if _SIGN.search(host[0])
-                and (not as_source or _HOST_TRAIL.fullmatch(match.group(), host[2]))
-            ]
-            starts = starts and first in hosts
-        return hosts, starts
-
+) -> set[tuple[int, int]]:
+    """Add the email addresses at a word's runs to `found`, and return where
+    their local parts start and end."""
     # An email address is a name that starts right after an `@`, with the
     # local part read back from the `@` over atext; the `@` before it stops
     # the reading, so no character is read for two addresses. The names
     # inside a local part are part of it, not hosts of their own.
-    mailboxes: list[int] = []
+    spans: set[tuple[int, int]] = set()
     for match in runs:
         at = match.start() - 1
         if at < 0 or word[at] != "@":
             continue
-        domains, starts = read(match)
+        domains, starts = _run_hosts(match, signed=signed, as_source=as_source)
         if not starts:
             continue
         local = at
@@ -627,16 +632,42 @@ def _name_addresses(
             inner = mailbox[max(mailbox.rfind('"'), mailbox.rfind("(")) + 1 :]
             if inner:
                 found.add(inner + "@" + domain)
-            mailboxes.extend((local, at))
-    spans = iter(zip(mailboxes[::2], mailboxes[1::2], strict=True))
+            spans.add((local, at))
+    return spans
+
+
+def _name_addresses(
+    word: str,
+    runs: list[re.Match[str]],
+    local_parts: set[tuple[int, int]],
+    found: set[str],
+    *,
+    signed: bool,
+    as_source: bool,
+    opens: bool,
+) -> int | None:
+    """Add the hosts in a word's runs, but for those in an email address's
+    local part, to `found`, and return where its first host that a path, port,
+    query or fragment follows starts. `opens` says the word starts the text."""
+    whole: int | None = None
+    spans = iter(sorted(local_parts))
     span = next(spans, None)
     for match in runs:
         while span is not None and span[1] < match.end():
             span = next(spans, None)
         if span is not None and span[0] <= match.start():
             continue
-        hosts, _ = read(match)
+        hosts, _ = _run_hosts(match, signed=signed, as_source=as_source)
         found.update(host for host, _, _ in hosts)
+        for host, start, _ in () if as_source else hosts:
+            # Some link finders leave out such a first letter there.
+            before = match.start() + start
+            if (
+                not host[0].isascii()
+                and (host[1].isascii() or _latin(host[1]))
+                and (word[before - 1] in "@#$" if before else opens)
+            ):
+                found.add(host[1:])
         www = (_SOURCE_WWW if as_source else _WWW).search(match.group())
         # Text that runs straight on from a domain is not part of the name.
         if www is not None and not _RUN_ON.search(match.group(), www.start()):
@@ -656,7 +687,9 @@ def _name_addresses(
     return whole
 
 
-def _word_addresses(word: str, found: set[str], *, as_source: bool = False) -> set[str]:
+def _word_addresses(
+    word: str, found: set[str], *, as_source: bool = False, opens: bool = False
+) -> set[str]:
     """Add the addresses in one word to `found`, and return its web address,
     whole, if it holds one: from its first scheme or host that a path, port,
     query or fragment follows, whichever comes first, to the word's end; and
@@ -671,8 +704,29 @@ def _word_addresses(word: str, found: set[str], *, as_source: bool = False) -> s
         whole = no_scheme.end() if whole is None else min(whole, no_scheme.end())
     for mailbox_match in _MAILBOX.finditer(word):
         found.add(mailbox_match.group().rstrip(".-_"))
-    for runs, signed in _name_runs(word, as_source=as_source):
-        start = _name_addresses(word, runs, found, signed=signed, as_source=as_source)
+    readings = _name_runs(word, as_source=as_source)
+    local_parts = [
+        _mailboxes(word, runs, found, signed=signed, as_source=as_source)
+        for runs, signed in readings
+    ]
+    if as_source and len(readings) > 1:
+        # A source's local part names no host, however its domain is read.
+        every_run = list(_RUNS.finditer(word))
+        local_parts = [
+            _mailboxes(word, every_run, set(), signed=False, as_source=True).union(
+                *local_parts
+            )
+        ] * 2
+    for (runs, signed), spans in zip(readings, local_parts, strict=True):
+        start = _name_addresses(
+            word,
+            runs,
+            spans,
+            found,
+            signed=signed,
+            as_source=as_source,
+            opens=opens,
+        )
         if signed:
             signed_whole = start
         elif start is not None:
@@ -757,7 +811,9 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
     )
     for shown in shown_readings:
         for word in _WORDS.finditer(shown):
-            addresses = _word_addresses(word.group(), found, as_source=as_source)
+            addresses = _word_addresses(
+                word.group(), found, as_source=as_source, opens=word.start() == 0
+            )
             if as_source:
                 for address in addresses:
                     found.update(_source_forms(address))
