@@ -12,10 +12,12 @@ from mechanical_librarian.adapters.persistence.description_advice import (
     retry_description_preparations,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    ReviewerRequestCounting,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     paused_service_next_check,
 )
-from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
     LimitedTask,
@@ -58,8 +60,9 @@ class ReviewerAccessStoreError(ReviewerAccessRepositoryError):
     """Value-free reviewer-access persistence failure."""
 
 
-class ReviewerAccessStore(ConnectionScoped):
-    """One current document plus one write-only key per engine."""
+class ReviewerAccessStore(ReviewerRequestCounting):
+    """One current document plus one write-only key per engine, and the
+    count of questions sent to the reviewer it selects."""
 
     def __init__(
         self, connection: sqlite3.Connection, lock: RLock | None = None

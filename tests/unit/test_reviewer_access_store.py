@@ -691,6 +691,34 @@ def test_opening_the_database_snapshots_reviewer_access_whole(tmp_path: Path) ->
         open_repository(path, create=False)
 
 
+def test_a_reviewer_request_is_counted_in_its_own_short_write() -> None:
+    """Each count commits on its own and leaves no transaction open (#2189);
+    a store that cannot count says so, value-free, and rolls back."""
+    from mechanical_librarian.application.metadata_report import (
+        MetadataReportError,
+    )
+
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    _create_schema(connection)
+    lock = RLock()
+    store = ReviewerAccessStore(connection, lock)
+    store.count_reviewer_request("cover_observation")
+    store.count_reviewer_request("cover_observation")
+    store.count_reviewer_request("cover_taste_judge")
+    assert not connection.in_transaction
+    assert cast(Any, lock)._recursion_count() == 0
+    assert connection.execute(
+        "SELECT task,requests FROM reviewer_requests ORDER BY task"
+    ).fetchall() == [("cover_observation", 2), ("cover_taste_judge", 1)]
+
+    connection.execute("DROP TABLE reviewer_requests")
+    with pytest.raises(
+        MetadataReportError, match="^reviewer request count is unavailable$"
+    ):
+        store.count_reviewer_request("description_rewrite")
+    assert not connection.in_transaction
+
+
 def _holds(store: ReviewerAccessStore) -> list[tuple[str, str, int, int]]:
     return [
         (hold.engine, hold.reason, hold.refusals, hold.next_check_at)

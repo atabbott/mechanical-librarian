@@ -38,6 +38,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
+    OpenRouterReviewerError,
     ReviewerDispatch,
 )
 from mechanical_librarian.domain.cover_evidence import (
@@ -86,7 +87,7 @@ def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
     profile = b"openrouter-profile"
     dispatches: list[str] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append("openrouter")
         return _observer_result(
             *cast(
@@ -135,13 +136,18 @@ def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
 def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
     case: _Case,
 ) -> None:
-    """A live first check is a question the reviewer had not answered; the
-    owner's Try again asks live too, but is not counted (#2155, ADR-0112)."""
+    """A live first check is a question the reviewer had not answered, so
+    its runner is handed the dispatch's count; the owner's Try again asks
+    live too, but is handed none (#2189). Only preparation's own question
+    meets a request to ask a failed answer again (#2289)."""
     profile = b"openrouter-profile"
-    dispatches: list[str] = []
+    given: list[object] = []
 
-    def reviewer(*args: object) -> str:
-        dispatches.append("openrouter")
+    def count() -> None:
+        return None
+
+    def reviewer(*args: object, sent: object = None) -> str:
+        given.append(sent)
         return _observer_result(
             *cast(
                 "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
@@ -156,18 +162,14 @@ def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
         asked.append((values["preparation_kind"], values["reviewer_asked"]))
         return record(document, **values)
 
-    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service hands the store's counter
+    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service tells the store it asked
     service = CoverConsiderationService(
         case.store,
         read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
         read_preview_digest=lambda digest: case.payload_by_preview[digest],
         clock=lambda: case.now,
         reviewer_dispatch=lambda: ReviewerDispatch(
-            7,
-            "openrouter",
-            "example/vision",
-            profile,
-            cast("ReviewRunner", reviewer),
+            7, "openrouter", "example/vision", profile, reviewer, count=count
         ),
         reviewer_identity=lambda: (7, "openrouter", "example/vision", profile),
         reviewer_revision_current=lambda revision: revision == 7,
@@ -177,8 +179,115 @@ def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
     case.now += 1
     service.ensure(case_id, case.report.to_json(), case.proposal, retry=True)
 
-    assert dispatches == ["openrouter", "openrouter"]
+    assert given == [count, None]
     assert asked == [("automatic_prepared", True), ("owner_retry_prepared", False)]
+
+
+class _KeptAnswers:
+    """An in-memory kept-answer store (ADR-0112)."""
+
+    def __init__(self) -> None:
+        self.kept: dict[tuple[str, str], str] = {}
+
+    def get(self, task: str, key: str) -> str | None:
+        return self.kept.get((task, key))
+
+    def put(self, task: str, key: str, document: str) -> None:
+        self.kept[(task, key)] = document
+
+    def discard(self, task: str, key: str, document: str) -> None:
+        if self.kept.get((task, key)) == document:
+            del self.kept[(task, key)]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ("stale_after_send", "try_again", "dispatch_raises", "unsent", "kept_answer"),
+    ids=("stale_after_send", "try_again", "dispatch_raises", "unsent", "kept_answer"),
+)
+def test_a_cover_question_is_counted_once_it_is_sent(
+    case: _Case, scenario: str
+) -> None:
+    """The staged path counts a question when its runner sends it: one that
+    then goes stale is still counted; the owner's Try again, a dispatch that
+    fails, a refusal before sending and a kept answer are not (#2189)."""
+    profile = b"openrouter-profile"
+    revision = [7]
+    counted: list[int] = []
+    asked: list[object] = []
+
+    def reviewer(*args: object, sent: Any = None) -> str:
+        asked.append(sent is not None)
+        if scenario == "unsent":
+            raise OpenRouterReviewerError("model_unavailable")
+        if sent is not None:
+            sent()
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    def dispatch() -> ReviewerDispatch:
+        if scenario == "dispatch_raises":
+            raise ReviewerAccessApplicationError(
+                "unreachable", (revision[0], "openrouter", "example/vision", profile)
+            )
+        return ReviewerDispatch(
+            revision[0],
+            "openrouter",
+            "example/vision",
+            profile,
+            reviewer,
+            count=lambda: counted.append(1),
+        )
+
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=dispatch,
+        reviewer_identity=lambda: (
+            revision[0],
+            "openrouter",
+            "example/vision",
+            profile,
+        ),
+        reviewer_revision_current=lambda value: value == revision[0],
+        answers=_KeptAnswers() if scenario == "kept_answer" else None,
+    )
+    report = case.report.to_json()
+
+    def compare(case_id: str, *, retry: bool = False) -> dict[str, object]:
+        request = service.prepare_observation(case_id, report)
+        evidence = service.observe(request, retry=retry)
+        if scenario == "stale_after_send":
+            revision[0] = 8
+        return service.ensure(
+            case_id, report, case.proposal, retry=retry, reviewer_evidence=evidence
+        )
+
+    first = "review_case_" + "1" * 64
+    if scenario == "stale_after_send":
+        with pytest.raises(CoverConsiderationError, match="stale"):
+            compare(first)
+        assert (asked, counted) == ([True], [1])
+    elif scenario == "try_again":
+        compare(first, retry=True)
+        assert (asked, counted) == ([False], [])
+    elif scenario == "dispatch_raises":
+        assert compare(first)["reviewer_status"] == "unavailable"
+        assert (asked, counted) == ([], [])
+    elif scenario == "unsent":
+        assert compare(first)["reviewer_status"] == "failed"
+        assert (asked, counted) == ([True], [])
+    else:
+        assert compare(first)["reviewer_status"] == "completed"
+        # Another case with the same pictures reads the kept answer.
+        assert compare("review_case_" + "2" * 64)["reviewer_status"] == "completed"
+        assert (asked, counted) == ([True], [1])
 
 
 def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -> None:
@@ -303,7 +412,7 @@ def test_a_kept_answer_reused_at_a_new_level_is_bound_to_the_live_revision(
     after it was captured is still refused."""
     dispatches: list[int] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(1)
         return _observer_result(
             *cast(
@@ -359,7 +468,7 @@ def test_a_failed_answer_asked_again_at_a_new_level_is_not_reused(
     dispatches: list[int] = []
     failing = [True]
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(1)
         if failing[0]:
             raise RuntimeError("synthetic reviewer failure")
@@ -610,7 +719,7 @@ def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
     comparison out of date (#2289); a changed model does."""
     dispatches: list[int] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(1)
         return _observer_result(
             *cast(
@@ -655,7 +764,7 @@ def test_preparation_asks_a_failed_answer_again_unless_the_owner_decided(
     never once the owner decided on it (#2289)."""
     answers = ["fail", "answer"]
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         if answers.pop(0) == "fail":
             raise RuntimeError("contained reviewer exited")
         return _observer_result(
@@ -1365,7 +1474,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
 
     dispatches: list[object] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(args)
         return _observer_result(
             *cast(
@@ -1413,7 +1522,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
 def test_legacy_observations_never_project_as_complete_current_visual_checks(
     case: _Case,
 ) -> None:
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         return _observer_result(
             *cast(
                 "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
@@ -1559,7 +1668,7 @@ def test_local_projection_fault_is_not_recorded_as_reviewer_failure(
     """
     dispatches: list[object] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(args)
         raise RuntimeError("contained reviewer exited")
 
@@ -1611,7 +1720,7 @@ def test_assembly_fault_after_the_reviewer_returns_is_not_reviewer_failure(
     """
     dispatches: list[object] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append(args)
         return _observer_result(
             *cast(
@@ -1734,7 +1843,7 @@ def _audiobook_case() -> tuple[
     }
     dispatches: list[str] = []
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append("dispatched")
         return _observer_result(
             *cast(
@@ -2124,7 +2233,7 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
     profile = openrouter_cover_profile(model)
     dispatches = []
 
-    def reviewer(*args):
+    def reviewer(*args, sent=None):
         dispatches.append(args)
         return _observer_result(*args)
 
@@ -2237,7 +2346,7 @@ def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
 
     profile = b"reviewer-profile"
 
-    def reviewer(*_args: object) -> str:
+    def reviewer(*_args: object, sent: object = None) -> str:
         if kind in {"openrouter", "lab"}:
             raise OpenRouterReviewerError(cast("OpenRouterFailure", code))
         error = RuntimeError("private reviewer canary")
@@ -3602,7 +3711,7 @@ def test_a_cover_its_runner_refuses_unsent_is_unavailable_and_not_asked(
     identity = (7, "anthropic", "claude-haiku-5-5", profile)
     failures: list[Exception] = [ReviewerAccessApplicationError(cast("Any", code))]
 
-    def runner(*_args: object) -> str:
+    def runner(*_args: object, sent: object = None) -> str:
         raise failures[0]
 
     asked: list[object] = []

@@ -26,6 +26,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     AdmittedTasteJudgeRequest,
     TasteJudgeReply,
 )
+from mechanical_librarian.application.reviewer_answers import ReviewerAnswerTask
 from mechanical_librarian.application.reviewer_contracts import (
     CREDIT_REFUSALS,
     OpenRouterAccountStatus,
@@ -205,6 +206,7 @@ class ReviewerAccessRepository(Protocol):
         clear: ReviewerEngine | None = None,
     ) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]: ...
 
+    def count_reviewer_request(self, task: ReviewerAnswerTask) -> None: ...
     # The pauses (#2279), each bound to the access revision it was refused
     # at: one at any other revision is no pause.
     def holds(self) -> tuple[ReviewerHold, ...]: ...
@@ -243,7 +245,13 @@ class ReviewerAccessRepository(Protocol):
 
 class OpenRouterClient(Protocol):
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str: ...
 
     def probe(self) -> OpenRouterAccountStatus: ...
@@ -257,6 +265,8 @@ class OpenRouterClient(Protocol):
         packet: bytes,
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str: ...
 
     def close(self) -> None: ...
@@ -274,10 +284,18 @@ class LabClient(Protocol):
         packet: bytes,
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str: ...
 
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str: ...
 
     def close(self) -> None: ...
@@ -299,7 +317,11 @@ class TasteJudgeClient(Protocol):
     """What a taste judgement needs from the selected engine's client (#1372 PR 4)."""
 
     def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply: ...
 
     def close(self) -> None: ...
@@ -528,6 +550,23 @@ class ReviewerAccessOperations:
         self, serialized: Callable[[Callable[[], object]], object]
     ) -> None:
         self._serialized = serialized
+
+    def counting(self, task: ReviewerAnswerTask) -> Callable[[], None]:
+        """Count one question for the upgrade notice once it is sent (#2189).
+
+        The count is its own short write, made outside the owner gate as the
+        question goes out. It is advisory: a fault in it never fails the
+        answer it counts, and the attempt's own recording reports a database
+        that is out.
+        """
+
+        def count() -> None:
+            try:
+                self._repository.count_reviewer_request(task)
+            except Exception:  # noqa: BLE001 - an advisory count never fails an answer
+                return
+
+        return count
 
     def _replace_document(
         self,
@@ -1356,6 +1395,9 @@ class ReviewerAccessOperations:
             packet: bytes,
             schema: bytes,
             images: tuple[tuple[str, str, bytes], ...],
+            /,
+            *,
+            sent: Callable[[], object] | None = None,
         ) -> str:
             try:
                 return self._answer(
@@ -1363,9 +1405,13 @@ class ReviewerAccessOperations:
                     identity,
                     checked,
                     lambda: (
-                        client.run_description(profile, instruction, packet, schema)
+                        client.run_description(
+                            profile, instruction, packet, schema, sent=sent
+                        )
                         if task == "description_rewrite"
-                        else client.run(profile, instruction, packet, schema, images)
+                        else client.run(
+                            profile, instruction, packet, schema, images, sent=sent
+                        )
                     ),
                 )
             finally:
@@ -1374,7 +1420,13 @@ class ReviewerAccessOperations:
         # `run` reads `checked` when it asks, after `_hand_out`.
         checked = self._hand_out(identity, paused, client.close, expected, task)
         return ReviewerDispatch(
-            revision, selection.engine, model, profile, run, client.close
+            revision,
+            selection.engine,
+            model,
+            profile,
+            run,
+            client.close,
+            self.counting(cast("LimitedTask", task)),
         )
 
     def dispatch_description_rewrite(
@@ -1734,6 +1786,9 @@ class ReviewerAccessOperations:
             packet: bytes,
             schema: bytes,
             images: tuple[tuple[str, str, bytes], ...],
+            /,
+            *,
+            sent: Callable[[], object] | None = None,
         ) -> str:
             try:
                 return self._answer(
@@ -1741,16 +1796,26 @@ class ReviewerAccessOperations:
                     identity,
                     checked(),
                     lambda: (
-                        client.run_description(profile, instruction, packet, schema)
+                        client.run_description(
+                            profile, instruction, packet, schema, sent=sent
+                        )
                         if task == "description_rewrite"
-                        else client.run(profile, instruction, packet, schema, images)
+                        else client.run(
+                            profile, instruction, packet, schema, images, sent=sent
+                        )
                     ),
                 )
             finally:
                 client.close()
 
         return ReviewerDispatch(
-            revision, "openrouter", model, identity[3], run, client.close
+            revision,
+            "openrouter",
+            model,
+            identity[3],
+            run,
+            client.close,
+            self.counting(cast("LimitedTask", task)),
         )
 
 

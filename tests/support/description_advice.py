@@ -54,7 +54,8 @@ DESCRIPTION_KEY = "synthetic-openrouter-key-0000"
 
 class DescriptionOpenRouter:
     """An OpenRouter client that reports a priced model and runs the
-    description request on ``runner``; a cover request fails the test."""
+    description request on ``runner`` once it is sent; a cover request
+    fails the test."""
 
     def __init__(self, model: str, runner) -> None:
         self._model = model
@@ -73,7 +74,11 @@ class DescriptionOpenRouter:
             request_price="0",
         )
 
-    def run_description(self, profile, instruction, packet, schema) -> str:
+    def run_description(
+        self, profile, instruction, packet, schema, *, sent=None
+    ) -> str:
+        if sent is not None:
+            sent()
         return self._runner(profile, instruction, packet, schema, ())
 
     def probe(self) -> OpenRouterAccountStatus:
@@ -86,7 +91,7 @@ class DescriptionOpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args):
+    def run(self, *_args, sent=None):
         pytest.fail("unexpected cover request")
 
     def close(self) -> None:

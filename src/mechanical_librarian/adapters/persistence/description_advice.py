@@ -22,9 +22,6 @@ from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkStoreError,
     owner_link_bound,
 )
-from mechanical_librarian.adapters.persistence.regeneration_notice import (
-    count_reviewer_request,
-)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
     _CASE_AUTHORS_SQL,
@@ -1041,7 +1038,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         case_current: Callable[[], bool],
         *,
         failure: Literal["unavailable", "invalid_output"] | None = None,
-        asked: bool = False,
     ) -> bool:
         if (candidate is None) != (failure is not None) or failure not in {
             None,
@@ -1058,8 +1054,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).fetchone()
             if row is None:
                 raise ValueError("description attempt is not running")
-            if asked:
-                count_reviewer_request(self._connection, "description_rewrite")
             binding = DescriptionAdviceBinding.model_validate_json(row[1])
             if candidate is not None:
                 DescriptionAdviceCandidate.from_json(candidate.to_json())

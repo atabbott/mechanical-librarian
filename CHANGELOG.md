@@ -1302,6 +1302,11 @@ brackets are GitHub issues.
   a description only with the switch on and Description set to Automatic. A
   description decided under Ask me and not yet written is asked in Attention
   again. One already written is not touched (#2354).
+- The upgrade notice now counts a question to the reviewer once, when it is
+  sent, even when its answer is then set aside. A question never sent, such
+  as one stopped by a failed key or model check, is no longer counted. Your
+  Retry and Try again are still not counted, nor is a kept answer. No
+  choice, write or kept answer changes (#2189).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit

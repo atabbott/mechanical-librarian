@@ -76,11 +76,14 @@ _HOUR = 3600
 
 
 class _HookedReviewer(_Reviewer):
-    """The fake whose volume sees each cover request before it is answered."""
+    """The fake whose volume sees each cover request after it is sent and
+    before it is answered."""
 
     answering: Callable[[], None] = staticmethod(lambda: None)
 
-    def run(self, *args: Any) -> str:
+    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
+        if sent is not None:
+            sent()
         self.answering()
         return super().run(*args)
 
@@ -1743,6 +1746,40 @@ def test_a_stored_proposal_that_fails_validation_ends_the_request_unchanged(
         assert connection.execute(
             "SELECT DISTINCT stage,state FROM review_preparation_work"
         ).fetchall() == [("complete", "complete")]
+
+
+def test_a_cover_question_a_save_interrupts_is_counted_as_it_was_sent(
+    library: _Library,
+) -> None:
+    """The upgrade notice counts each cover question the reviewer was sent
+    (#2189): the one a reviewer save interrupts, which the fence then
+    refuses as stale, is counted too, so the count equals the questions
+    sent.
+
+    Negative control: with the count made in the transaction that records
+    the comparison (main before #2189), the interrupted question rolls back
+    with it and the count is one short."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.interrupts = 1
+    library.read(saved=True)
+    sent = library.asked()
+    # The interrupted question, then each cover under the model saved last.
+    assert sent == 3
+    # The fixture's first read asked both covers.
+    assert library.counted()["cover_observation"] == 2 + sent
+
+
+def test_a_failed_cover_answer_asked_again_is_counted_each_time_it_is_sent(
+    library: _Library,
+) -> None:
+    """Each question that fails after it was sent is counted, and so is
+    asking it again, so the count equals the questions sent (#2189)."""
+    _failed_twice(library)
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert [row[3:] for row in library.comparisons()] == [("failed", 3), ("failed", 3)]
+    # Two at the fixture's read, two failed, two asked again.
+    assert library.counted()["cover_observation"] == 6
 
 
 def test_each_due_delayed_work_a_claim_promotes_keeps_its_row_true(
