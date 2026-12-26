@@ -738,7 +738,7 @@ brackets are GitHub issues.
   its own; you run nothing (#2756).
 - Searching Activity is faster. Finding the matching events and their count,
   one part of the page load, took about 0.8 to 1.2 seconds at 10,000 works and
-  100,000 writes, now 0.1 to 0.2. Events, count and order are the same.
+  100,000 writes, now 0.1 to 0.25. Events, count and order are the same.
   Activity rewrites its file in the background; you run nothing (#2855).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
