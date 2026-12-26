@@ -35,8 +35,9 @@ that can be searched:
 
 You search by title and authors (up to four), or by ISBN, or, on Audible, by
 ASIN at the marketplace you pick. The fields start with the work's current
-values, and you can change them. A line above Search says what is sent, for
-example "Search sends the ISBN to Open Library."
+values, and you can change them. Until a first search has been answered, a line
+above Search says what is sent, for example "Search sends the ISBN to Open
+Library."
 
 Each search sends what you typed to that one source, in the request it already
 uses for preparation, with the same key or contact email:
@@ -50,9 +51,9 @@ uses for preparation, with the same key or contact email:
   chose and no other.
 
 A title or author is 1 to 512 characters with no web address or file path. An
-ISBN is 10 or 13 digits with a valid check digit, and an ASIN is 10 letters
-and digits. A value outside these is refused beside its field and kept as
-typed.
+ISBN is 10 or 13 digits with a valid check digit, which may be X in a 10-digit
+one; spaces and hyphens in it are dropped. An ASIN is 10 letters and digits. A
+value outside these is refused beside its field and kept as typed.
 
 ## Limits
 
@@ -68,12 +69,12 @@ typed.
 
 ## Results
 
-A search shows at most ten records. When the source has more, the dialog
-reads "More results. Refine the search." A record that cannot be read is left
-out and counted. A record shows its title, authors, narrators, year,
+A search shows at most ten records. When the source has more, the dialog reads
+"More results. Refine the search." A record that cannot be read is left out and
+counted. A record shows its title, subtitle, authors, narrators, year,
 publisher, language, ISBN or ASIN and running time where it states them, and
-its cover where the source names one Mechanical Librarian fetches covers
-from. A record with no ISBN or ID cannot be linked, and says so.
+its cover where the source names one Mechanical Librarian fetches covers from.
+A record with no ISBN or ID cannot be linked, and says so.
 
 Results and covers are held in memory for this browser session for 15
 minutes, and a new search replaces them. Signing out or restarting
@@ -130,9 +131,10 @@ Change and Withdraw. Change turns the dialog into a search, and choosing
 there replaces the link. Withdraw asks first, "Withdraw the link to {title}?
 Its evidence leaves this work at the next preparation."
 
-If the link changed in another window, a choice or withdrawal is refused and
-asks you to check it first. If no answer came back, check whether the work is
-linked before choosing again.
+If the link changed in another window, a choice or withdrawal is refused. A
+refused choice asks you to search again, and a refused withdrawal asks you to
+check the link, then withdraw again. If no answer came back, check whether the
+work is linked before choosing again.
 
 ## After a link changes
 
@@ -149,8 +151,9 @@ your own answer, beside one line; what Automatic chose is not shown:
 |---|---|
 | "Finding options for Dune from Hardcover…" | Preparation is to read the link. A link from a file names its ISBN or ASIN. |
 | "Link withdrawn. Finding options again…" | Preparation is to run without the link. |
-| "Options will appear when preparation resumes." | Preparation is paused, or stopped until you act. |
+| "Options will appear when preparation resumes." | Preparation is paused, stopped until you act, or a connection check holds the work's own connection. |
 | "Preparation could not finish, so …" | The last preparation could not finish. The line gives the next step. |
+| "Could not be checked against the new Book matching setting, so …" | A Book matching check gave up. The line says how to retry it. |
 
 Tabs of fields you have not answered say "Finding options", "Paused" or "No
 options yet". The link can still be opened, changed and withdrawn, and the
@@ -164,15 +167,16 @@ current values, as it does when you open such a work.
 Until then, a decision on the work's case is refused with "Not recorded. The
 book link changed. Choose again when preparation has used the link." That
 covers choosing, pinning, withdrawing and the description choice. It holds
-while preparation is paused. After a preparation that could not finish, a
-refusal in Library says so instead and gives the row's next step.
+while preparation is paused. After a preparation that could not finish, or a
+Book matching check that gave up, a refusal in Library says so instead and
+gives the next step.
 
 A change already decided but not yet sent waits too, whether you chose it or
 Automatic did, and Activity shows "Waiting for book link". If you put the
 earlier link back, it is written. Once preparation has read the new link,
 Automatic decides again. Your own choice is kept where the same options are
 offered, and asked again where they are not; a cover you chose is kept when
-the same picture is offered.
+the same picture is offered and the cover in Audiobookshelf is unchanged.
 
 Evidence that only the link supports never decides a field automatically.
 Such a value is left to you, with "Only the book you linked supports this
@@ -181,8 +185,8 @@ for your choice and is never switched automatically. A link never fills an
 ISBN or ASIN and never withdraws a decision you made.
 
 Automatic matching accepts a recording whose running time is within 90 seconds
-of your files, or up to 59 seconds more where the source states whole minutes.
-A recording you linked outside that is kept because you saw both
+of your files, or up to 149 seconds shorter where the source states whole
+minutes. A recording you linked outside that is kept because you saw both
 times. The time you saw is Audible's, so such a link may wait until Audible
 answers. Its values are offered for review, and while it is linked nothing on
 that work is decided automatically. A field with a value to choose that
@@ -200,9 +204,10 @@ ID or its path in the library, with an ebook's ISBN or an audiobook's ASIN
 
 Preview counts the rows and lists the ones that will be linked, with each
 work's title and authors, and the ones that will not, with the reason. Nothing
-is recorded until you choose Link. Every row that will be linked then becomes
-a link as this edition or this recording, in one import, and each work is
-prepared again. A row whose work is already linked is left alone.
+is recorded until you choose the button that links them, such as "Link 3
+works". Every row that will be linked then becomes a link as this edition or
+this recording, in one import, and each work is prepared again. A row whose
+work is already linked is left alone.
 
 A recording linked from a file must have a running time that automatic
 matching would accept, because nobody has compared the two times, unless the

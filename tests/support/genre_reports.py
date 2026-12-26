@@ -153,10 +153,12 @@ def publish_genre_case(
     tags_option: str | None = None,
     category: str = "genres",
     preview: bool = False,
+    options: dict[str, str] | None = None,
 ):
     """Publish an actual policy, proposal, review case and persisted outcome.
 
-    ``tags_option`` replaces the default tags option (off) when given.
+    ``tags_option`` replaces the default tags option (off) when given, and
+    ``options`` replaces any others (genres fill when empty by default).
     ``category`` is the policy category ``destination`` governs. With
     ``preview`` the owner stays in Preview, so the work is first prepared
     there and Automatic decides nothing until it is turned on.
@@ -166,10 +168,10 @@ def publish_genre_case(
         for name in OPTION_CATALOGUE
     }
     destinations[category] = destination
-    options = dict(DEFAULT_OPTIONS) | {"genres": "fill_empty"}
+    chosen = dict(DEFAULT_OPTIONS) | {"genres": "fill_empty"} | (options or {})
     if tags_option is not None:
-        options["tags"] = tags_option
-    profile = MetadataPolicyProfile.create("Genre evidence", options, destinations)
+        chosen["tags"] = tags_option
+    profile = MetadataPolicyProfile.create("Genre evidence", chosen, destinations)
     resolved = resolve_policy(profile, report.target.library)
     repository.enter_shadow_preview(1, ())
     repository.create_metadata_policy_draft(profile.canonical_json)

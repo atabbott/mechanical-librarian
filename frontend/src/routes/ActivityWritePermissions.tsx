@@ -18,7 +18,7 @@ import type { PermissionCheck } from './ActivityPermissionCheck'
 // enabled; it is not still waiting for consent (#1286).
 const capabilityLabel = (state: CapabilityState, consented: boolean) =>
   consented
-    ? 'Writes enabled'
+    ? 'Writes on'
     : {
         allowed: 'Ready',
         partially_allowed: 'Some fields are ready',
@@ -128,7 +128,12 @@ export const ActivityWritePermissions = ({
               />
               <strong>{displayName}</strong>
               <small>
-                {(library.prepared?.total ?? 0).toLocaleString('en-US')} prepared ·{' '}
+                {/* What permission would write, as each field below says: not a
+                    change an earlier version decided (#1261). */}
+                {(
+                  (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
+                ).toLocaleString('en-US')}{' '}
+                prepared ·{' '}
                 {permission?.backup_ready !== true
                   ? 'Backup not confirmed'
                   : libraryWritesHeld(destinations)
@@ -142,7 +147,7 @@ export const ActivityWritePermissions = ({
                   <span>{destinationLabel(entry.destination)}</span>
                   <small>
                     {writesEnabled(entry)
-                      ? `Writes enabled · ${entry.prepared.toLocaleString('en-US')} prepared`
+                      ? `Writes on · ${entry.prepared.toLocaleString('en-US')} prepared`
                       : entry.state === 'allowed'
                         ? `Included · ${entry.prepared.toLocaleString('en-US')} prepared`
                         : `${entry.consented ? 'Writes held' : 'Excluded'}: ${destinationReason(entry.state, lapsed)}`}

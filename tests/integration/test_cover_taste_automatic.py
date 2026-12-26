@@ -22,6 +22,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObserver
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence import retained_covers
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
@@ -33,6 +34,9 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
+)
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
@@ -46,6 +50,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
 from mechanical_librarian.application.cover_taste_switching import (
     CoverTasteSwitching,
 )
+from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.review_covers import cover_page
@@ -92,6 +97,7 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
+from tests.support.waiting_stamp import assert_stamp_lists_what_evaluation_reads
 from tests.unit.test_cover_taste_judge import WORKS, _report
 from tests.unit.test_cover_taste_suggestions import _detail_suggestion
 
@@ -275,7 +281,8 @@ def _judge(library: _Library, plan: set[str], now: int = NOW) -> None:
 def _wake(library: _Library, now: int = NOW + 1) -> bool:
     """One switching step of lane 1, as the background lane runs it."""
     store = library.repository.cover_taste_judge_store()
-    return CoverTasteSwitching(lambda: store).wake(now)
+    switching = CoverTasteSwitching(lambda: store)
+    return switching.retire(now) or switching.admit(now)
 
 
 def _wakes(library: _Library, now: int = NOW + 1) -> int:
@@ -283,7 +290,7 @@ def _wakes(library: _Library, now: int = NOW + 1) -> int:
         lambda: library.repository.cover_taste_judge_store()
     )
     count = 0
-    while switching.wake(now):
+    while switching.retire(now) or switching.admit(now):
         count += 1
     return count
 
@@ -728,6 +735,12 @@ def test_a_taste_switch_writes_reads_back_lists_and_puts_back(
         assert taste["version"] == 1
         assert [rule["number"] for rule in taste["rules"]] == [1, 2]
         assert all(rule["section"] and rule["text"] for rule in taste["rules"])
+        # Show lists the version and keeps the switch under it alone; a
+        # fault-free cover's switch records no reason to list (#2383).
+        assert page["show_options"] == {"reasons": [], "versions": [1]}
+        for show, kept in (("taste-1", [library.cases["keep"]]), ("taste-2", [])):
+            shown = cover_page(library.repository, "switched", None, show=show)
+            assert [row["review_case_id"] for row in shown["items"]] == kept
         # Activity names the version only (K10).
         events = library.repository.field_effect_activity_page(
             search=None,
@@ -1405,3 +1418,28 @@ def test_switching_content_never_reaches_operational_output(
             assert reference not in text, name
         for verdict in verdicts:
             assert verdict not in text, name
+
+
+def test_the_waiting_stamp_lists_what_a_taste_switch_is_evaluated_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: None
+) -> None:
+    """No write permission is given here, so the switch waits, and evaluating
+    it reads the judge's verdict too: the stamp lists it (#2653)."""
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert _wake(library)
+        target = _current_report(library, "keep").target
+        key = (target.connection, target.library)
+        application = ContinuousGuardedApplication(
+            library.repository,
+            # Never asked: an evaluation ends at the missing permission.
+            {key: cast(GuardedFieldApplication, None)},
+            {key: FakeCapabilityObserver("c" * 64)},
+            PersistedFieldEffectAuthority(library.repository),
+            (key,),
+            lambda: NOW + 2,
+            lambda *_: None,
+        )
+        assert_stamp_lists_what_evaluation_reads(
+            library.repository, application, monkeypatch
+        )

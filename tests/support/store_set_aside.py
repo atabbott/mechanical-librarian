@@ -79,7 +79,7 @@ _catalogue_earlier = _catalogue_with(
     "",
 )
 _catalogue_later = _catalogue_with(
-    "catalogue-v6", "", "CREATE TABLE catalogue_future(value TEXT);"
+    "catalogue-v7", "", "CREATE TABLE catalogue_future(value TEXT);"
 )
 
 

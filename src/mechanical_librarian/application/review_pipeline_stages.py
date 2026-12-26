@@ -14,6 +14,7 @@ secrets, and builds the cover-consideration service; nothing here does.
 
 from __future__ import annotations
 
+import queue
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -182,6 +183,7 @@ class ReviewPipelineStages:
         discovery_lock: threading.Lock,
         clock: Callable[[], int],
         google_burst_remaining: Callable[[], int | None] | None = None,
+        retry_after_remaining: Callable[[str, str], int | None] | None = None,
         admit_description: Callable[[ReviewPipelineRepository, PipelineAction], None]
         | None = None,
         prepare_description: DescriptionPreparation | None = None,
@@ -190,6 +192,7 @@ class ReviewPipelineStages:
         cover_observation_ready: Callable[[], int | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
+        self._retry_after_remaining = retry_after_remaining
         self._cover_observation_ready = cover_observation_ready
         self._prepare_description = prepare_description
         self._admit_description = admit_description
@@ -209,6 +212,18 @@ class ReviewPipelineStages:
         self._drain_outbox = drain_outbox
         self._discovery_lock = discovery_lock
         self._clock = clock
+        # A scan reuses only catalogue entries read since these stages' first
+        # scan, so the first scan after a start, an upgrade or a settings save
+        # reads every item, even one an outgoing generation read (#2373).
+        self._catalogue_reads_valid_from: int | None = None
+        # Items whose fresh read disagreed with their catalogue entry. A
+        # track reorder changes no list row, so the rescan that follows reads
+        # them again rather than handing back the same entry (#2373). Kept in
+        # memory: after a start nothing read earlier is reused anyway. A queue,
+        # so a work's read adds to it without waiting on a lock.
+        self._catalogue_reads_doubted: queue.SimpleQueue[tuple[str, str, str]] = (
+            queue.SimpleQueue()
+        )
 
     def pipeline(
         self,
@@ -291,7 +306,25 @@ class ReviewPipelineStages:
             repository = self._catalogue(True)
             try:
                 service = RefreshCurrentCatalogue(self._catalogue_reader, repository)
-                service.refresh_library(self._configuration, connection, library)
+                now = self._clock()
+                if self._catalogue_reads_valid_from is None:
+                    self._catalogue_reads_valid_from = now
+                # Taken out before the read and put back only if it fails, so
+                # a doubt raised while the read runs is kept for the next one.
+                doubted = self._take_doubts(connection, library)
+                try:
+                    service.refresh_library(
+                        self._configuration,
+                        connection,
+                        library,
+                        now=now,
+                        valid_from=self._catalogue_reads_valid_from,
+                        read_again=frozenset(doubted),
+                    )
+                except BaseException:
+                    for item in doubted:
+                        self._catalogue_reads_doubted.put((connection, library, item))
+                    raise
                 snapshot = repository.snapshot(
                     batch_catalogue_fingerprint(self._configuration)
                 )
@@ -306,6 +339,23 @@ class ReviewPipelineStages:
                 raise ReviewPipelineError("catalogue_unavailable") from error
             finally:
                 repository.close()
+
+    def _take_doubts(self, connection: str, library: str) -> set[str]:
+        """Take the doubted items of one library out, leaving the others."""
+        taken: set[str] = set()
+        others: list[tuple[str, str, str]] = []
+        while True:
+            try:
+                key = self._catalogue_reads_doubted.get_nowait()
+            except queue.Empty:
+                break
+            if key[:2] == (connection, library):
+                taken.add(key[2])
+            else:
+                others.append(key)
+        for key in others:
+            self._catalogue_reads_doubted.put(key)
+        return taken
 
     def extract(
         self,
@@ -322,6 +372,10 @@ class ReviewPipelineStages:
         except CredentialError as error:
             raise self._credential_failure(error, action) from error
         except (CurrentnessError, TargetNotFoundError) as error:
+            if action.item_id is not None:
+                self._catalogue_reads_doubted.put(
+                    (action.connection, action.library, action.item_id)
+                )
             raise ReviewPipelineError("stale") from error
         except ReportStorageError as error:
             # A briefly busy application database retries the work later; any
@@ -366,6 +420,7 @@ class ReviewPipelineStages:
             generation=self._configuration.provider_recovery_generation,
             now=self._clock(),
             google_burst_remaining=self._google_burst_remaining,
+            retry_after_remaining=self._retry_after_remaining,
         )
 
     def _require_eligible_entry(self, action: PipelineAction) -> None:

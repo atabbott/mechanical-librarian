@@ -81,6 +81,42 @@ comes out twice, and the check below reads only open sections.
   production identifiers.
 - Write every link inline, as `[text](path.md)`.
 
+## README screenshots
+
+One command, run from the repository root, takes the README's screenshots:
+
+```text
+uv run python scripts/readme_screenshots.py OUTPUT_DIR
+```
+
+It needs Playwright's Chromium (`uv run playwright install chromium`, as
+[the testing strategy](testing-strategy.md) describes). It builds the frontend
+with `scripts/build_frontend.py`, which needs the Node and npm versions
+[`frontend/package.json`](../../frontend/package.json) pins. `--assets DIR`
+uses an existing build. It then runs the real service against a synthetic
+library of six public-domain books, kept in `tests/support/readme_demo.py`.
+Audiobookshelf, Open Library and Google Books are fakes on the same machine
+and the covers are drawn as it runs, so nothing reaches a real library, source
+or service. It completes setup through the real pages, gives write permission
+for the demo library and makes four owner choices: two title choices, a cover
+switch, and a title choice for a work that is edited in the fake
+Audiobookshelf first. Activity shows that last choice as asked again instead
+of written.
+
+It writes ten PNG files to `OUTPUT_DIR` and overwrites files with the same
+names: Library, Covers, Policy and Activity at 1280 × 860, and a sheet of
+three phone screens at 390 × 844, each at twice that resolution, in light and
+dark. A run with the frontend build took about two minutes.
+`tests/integration/test_readme_demo.py` (fast tier) pins what the demo library
+prepares into: which fields need the owner's choice, the cover switch, the
+automatic publisher choices, and no write before permission.
+`tests/browser/test_readme_screenshots_browser.py` (browser tier) runs the
+capture from start to finish in light and checks each file's size. A product
+change that breaks the capture or changes what the demo prepares into fails
+there. The tests do not compare pictures, so a layout or wording change passes
+them. Retake the screenshots when a screen they show changes, and commit only
+the files the README uses.
+
 ## What CI checks
 
 `scripts/verify_documentation_integrity.py` runs in the `fast-source` gate job.
@@ -88,10 +124,13 @@ It checks that every document under `docs/` is reachable from `docs/README.md`,
 that every relative link resolves, that the ADR index and the ADR files match
 one to one with no shared numbers, that no heading outside an ADR names an
 issue (such as `(#1070)`), that no living document other than the
-changelog exceeds 6,000 words, and that every entry in an open changelog
-section is one block without blank lines that ends with a full stop, with no
-sentence starting in lower case straight after a closing bracket, the marks a
-union merge leaves when it splices two entries. Run it locally with:
+changelog exceeds 6,000 words, or its own higher cap where the owner allowed
+one (`WORD_BUDGETS`), that every version identifier on the
+[compatibility page](../reference/compatibility.md) is the code's current one,
+and that every entry in an open changelog section is one block without blank
+lines that ends with a full stop, with no sentence starting in lower case
+straight after a closing bracket, the marks a union merge leaves when it
+splices two entries. Run it locally with:
 
 ```text
 uv run python scripts/verify_documentation_integrity.py
@@ -99,7 +138,8 @@ uv run python scripts/verify_documentation_integrity.py
 
 The fast tier also checks that the generated OpenAPI and configuration schemas
 match the code, that `docs/examples/synthetic-config.json` loads, that every
-direct dependency has a grant in [dependencies](dependencies.md), and that the
-check table in [CONTRIBUTING.md](../../CONTRIBUTING.md#what-merging-proves)
-matches the gate workflow. Everything else, including whether prose is still
-true, is checked in review.
+direct dependency in `pyproject.toml` has a grant in
+[dependencies](dependencies.md), and that the check table in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#what-merging-proves) matches the gate
+workflow. Everything else, including whether prose is still true, is checked
+in review.

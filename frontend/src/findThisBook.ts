@@ -14,10 +14,16 @@ import type {
   WorkAddress,
 } from './api/http'
 import type { LibraryWorkView } from './api/http'
-import { ApiError, TARGET_DESTINATIONS, uncertainWriteOutcome } from './api/http'
+import {
+  ApiError,
+  CsrfRenewedError,
+  TARGET_DESTINATIONS,
+  sessionRefreshedCopy,
+  uncertainWriteOutcome,
+} from './api/http'
 import { givenUpCopy } from './bookMatchingRetry'
 import { formatRunningTime, formatWhen } from './dates'
-import { destinationPhrase, languageName, listPhrase } from './labels'
+import { destinationPhrase, isolated, languageName, listPhrase } from './labels'
 
 /**
  * The selected work's header actions, in order (L1). Swapping Evidence and
@@ -79,14 +85,16 @@ export const linkTone = (state: OwnerLinkState) =>
 
 const creatorsText = (creators: readonly string[]) => creators.join(', ')
 const byCreators = (creators: readonly string[]) =>
-  creators.length ? ` by ${creatorsText(creators)}` : ''
+  creators.length ? ` by ${isolated(creatorsText(creators))}` : ''
 
 /**
  * What a link names: its record's title, or for a link from an identifiers
  * file, which keeps no title, its ISBN or ASIN (#1478).
  */
 export const linkName = (link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'>): string =>
-  link.title ?? `${link.scope === 'recording' ? 'ASIN' : 'ISBN'} ${link.identifier ?? ''}`
+  link.title === null
+    ? `${link.scope === 'recording' ? 'ASIN' : 'ISBN'} ${link.identifier ?? ''}`
+    : isolated(link.title)
 
 // The link view's two lines and its state line (§6).
 export const linkLine = (link: OwnerLinkCurrent) =>
@@ -232,7 +240,7 @@ export const cardFacts = (card: OwnerSearchCard) =>
 
 // Confirmation (§6).
 export const confirmQuestion = (card: OwnerSearchCard, provider: OwnerLinkProvider) =>
-  `Link this work to ${card.title}${byCreators(card.creators)} from ${sourceName(provider)}?`
+  `Link this work to ${isolated(card.title)}${byCreators(card.creators)} from ${sourceName(provider)}?`
 export const contradictionLines = (card: OwnerSearchCard) =>
   card.contradictions.map((each) => {
     switch (each.code) {
@@ -380,6 +388,8 @@ export const refusalFor = (
   now: Date,
 ): Refusal => {
   const source = provider === null ? 'Its sources' : sourceName(provider)
+  // The request was refused before it was read, so the same press is safe.
+  if (error instanceof CsrfRenewedError) return { at: action, text: sessionRefreshedCopy }
   // A write whose answer was lost, or a 503 after it, may have landed.
   if (
     action !== 'search' &&
@@ -469,4 +479,11 @@ export const refusalFor = (
         ? { at: 'search', text: `${source} did not answer. Search again.` }
         : { at: action, text: uncertainLinkCopy }
   }
+}
+
+// How far along a work's open More list must move to lie between `from` and
+// `to`: nothing where it already does, and its start wins where it cannot.
+export function menuShift(left: number, right: number, from: number, to: number): number {
+  if (left < from) return from - left
+  return Math.min(to - right, 0)
 }

@@ -26,7 +26,11 @@ when it starts and keeps every row, as the command does. A build that
 changes the ledger is marked
 **Ledger migration**, and the container converts it when it starts, in the
 same run. A
-ledger change that cannot be converted is marked **Clean rebuild required**.
+ledger migration that cannot keep some records names what it resets, and the
+container resets them only after the owner password is entered on its waiting
+page; settings, write permissions, API keys, the owner password and write
+history are always kept. A ledger change that cannot keep those is marked
+**Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.
@@ -40,10 +44,14 @@ the two parts and the command, and
 rule for everything else.
 
 - **Absent or exact.** Each store opens only when it is absent or at its exact
-  current schema. A kept-answer store also treats an empty `0600` file, which a
-  crash before its first commit leaves, as absent. An absent store is created
+  current schema. A kept-answer store and the session database also treat an
+  empty `0600` file, which a crash before the first commit leaves, as absent.
+  An absent store is created
   fresh; in store mode the application database is created only by first-run
-  setup, on an empty `/data` volume or one that holds only kept answers. An earlier
+  setup, on an empty `/data` volume or one that holds only kept answers. The
+  application database is made under a scratch name and moved into place once
+  complete, so a start stopped meanwhile leaves only a scratch file, which the
+  next start removes. An earlier
   or later schema, an extra object, altered SQL, an unknown vocabulary member
   or a failed integrity check is refused without touching the file;
   [Upgrades](../operations/upgrades.md#rebuilding-one-store) says which
@@ -85,7 +93,7 @@ rule for everything else.
 | Component | Supported |
 | --- | --- |
 | Runtime | The single non-root container built from this repository's `Dockerfile` and `compose.yaml`, as described in [Deployment](../operations/deployment.md). There is no published image. |
-| Container engine | Docker Engine 25 or newer with Compose v2.20 or newer. |
+| Container engine | Docker Engine 25 or newer with Compose v2.24.4 or newer. |
 | Python | 3.13, 3.14 or 3.15. The image ships Python 3.15, and a checkout's `.python-version` pins `uv run` to it. |
 | Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
 | Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB) or audiobooks. Media is read through read-only mounts and never written. |
@@ -118,10 +126,10 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v88` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
-| `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v52` | The proposal policy |
-| `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
+| `metadata-report-v90` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
+| `fixed-conservative-v58` | The proposal policy |
+| `closed-title-creator-publication-work-identity-v7` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
 | `level-proposal-set-v2` | The proposal set a wider Book matching level derives beside the live one, with its lineage ([Book matching levels](../operations/metadata-report.md#book-matching-levels-for-other-fields)) |
@@ -129,8 +137,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v29` |
-| `deterministic-shadow-decision-policy-v29` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v31` |
+| `deterministic-shadow-decision-policy-v31` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
@@ -149,8 +157,8 @@ refused.
 | `cover-automatic-decision-v6` | An automatic cover decision, with the measured rule's reason for a replacement and which shadow identity admitted it: one for a confirmed current cover, one for a cover that is not confirmed, or the taste identity, which also names the taste verdict and profile version behind the switch |
 | `cover-selection-authority-v1`, `cover-selection-authority-v3` | Cover selections: v1 wraps an automatic choice, v3 an owner choice and the switch a Put back undoes |
 | `cover-taste-build-packet-v2` | The closed facts and image transports one taste profile build sends to its model, with the owner's kept rules, the rules the owner removed and the budget left |
-| `cover-taste-profile-v2` | A taste profile version, built or edited: up to 40 numbered rules in four sections, each written by the model, edited by the owner or the owner's own, with the texts the owner removed and the inputs it was built from. The taste judge reads it; nothing shows its verdicts yet |
-| `cover-taste-verdict-v1` | One admitted taste judge verdict: the comparison's own chosen cover reference or none, the decision, a confidence and rule numbers, bound to the profile version, packet and model. Nothing shows it yet |
+| `cover-taste-profile-v2` | A taste profile version, built or edited: up to 40 numbered rules in four sections, each written by the model, edited by the owner or the owner's own, with the texts the owner removed and the inputs it was built from. The taste judge reads it |
+| `cover-taste-verdict-v1` | One admitted taste judge verdict: the comparison's own chosen cover reference or none, the decision, a confidence and rule numbers, bound to the profile version, packet and model. When a current verdict chooses another cover, Covers suggests it while the work's cover has no answer |
 | `field-effect-consent-state-v2` | A library consent and its basis: the owner's grant, or the policy activation or upgrade that carried or added it |
 | `field-effect-consent-envelope-v1` | The consent envelope whose identity digests the destination set |
 | `field-effect-plan-v2`, `field-effect-operation-v1`, `field-effect-event-v1` | Guarded write plans, operations and their append-only audit events |
@@ -159,11 +167,13 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `catalogue-v5` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
+| `catalogue-v6` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
-| `cold-start-report-v10` | The read-only [cold-start report](../operations/cold-start-report.md) |
+| `cold-start-report-v11` | The read-only [cold-start report](../operations/cold-start-report.md) |
+| `settled-library-report-v1` | The read-only [settled-library report](../operations/settled-library-report.md) |
+| `owner-latency-report-v1` | The [page speed probe](../operations/settled-library-report.md#how-fast-the-pages-answer)'s report |
 | `work-route-measurement-v1` | The read-only [work-route measurement](../operations/work-route-measurement.md) |
 | `match-dropout-measurement-v1` | The read-only [match-dropout measurement](../operations/match-dropout-measurement.md) |
 | `review-react-assets-v1` | The browser bundle identity manifest |
@@ -171,17 +181,20 @@ refused.
 The session database (`/data/private/review-sessions.sqlite`), the provider
 recovery database (`/data/private/provider-recovery.sqlite`), the
 provider-response database (`/data/private/provider-responses.sqlite`), the
-reviewer-answer database (`/data/private/reviewer-answers.sqlite`) and the
-cover-download database (`/data/private/cover-downloads.sqlite`) have exact
-schemas of their own and no separate version string.
+reviewer-answer database (`/data/private/reviewer-answers.sqlite`), the
+cover-download database (`/data/private/cover-downloads.sqlite`) and the
+Activity-facts file (`/data/private/activity-facts.sqlite`) have exact schemas
+of their own and no separate version string. The Activity-facts file also
+records the build that wrote it; a file of another format or build is
+discarded and written again, so it never needs a clean rebuild.
 
 ### HTTP API
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v13`, `review-preparation-v3`, `review-case-detail-v19`,
-`review-case-evidence-v6`, `review-report-detail-v7`, `review-case-history-v10`,
-`review-attention-v2` and `continuous-field-activity-v7`. The generated
+`review-library-v13`, `review-preparation-v3`, `review-case-detail-v21`,
+`review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
+`review-attention-v2` and `continuous-field-activity-v8`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.
 
@@ -191,7 +204,7 @@ The container serves one React bundle. Its content-derived build identity must
 match the identity packaged with the application. A missing, extra, stale,
 corrupt or source-map-bearing bundle is not served; the page shows only an
 owner rebuild message. An open page must send the exact identity in the
-`x-ml-build-identity` header on every unsafe API request. A missing or
+`x-ml-build-identity` header on every unsafe `/api/v1` request except sign-in. A missing or
 different identity is refused before any change, so a page left open across an
 upgrade must be reloaded.
 
@@ -230,5 +243,8 @@ records are evidence formats and cannot be loaded as application state.
 ## After the first release
 
 A public release will publish its own compatibility, migration and restore
-promises before anyone depends on them. Post-release migration and restore is
-tracked in [#57](https://github.com/atabbott/mechanical-librarian/issues/57).
+promises before anyone depends on them. Until then, an upgrade carries the
+owner's state through ledger migrations and regeneration, with a restore point
+([ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md)),
+except after a change marked **Clean rebuild required**.
+[Upgrades](../operations/upgrades.md) says what an owner does.

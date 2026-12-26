@@ -51,6 +51,7 @@ from mechanical_librarian.domain.audio_sidecar_association import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     CorroborationOutcome,
     RecordingAdmissionBasis,
+    RecordingMatchBasis,
     _chapter_candidate_support,
     admitted_recording_asin,
     candidate_narrator_disjoint,
@@ -76,6 +77,9 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     recording_identity_basis as _domain_recording_identity_basis,
+)
+from mechanical_librarian.domain.audiobook_corroboration import (
+    recording_match_basis as _domain_recording_match_basis,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -180,6 +184,7 @@ from mechanical_librarian.domain.metadata_report import (
     surviving_discovery_titles,
     target_performance_claims,
     target_work_identity_context,
+    title_key,
     validate_provider_access_time,
     work_discovery_lane_payloads,
     work_ladder_diagnostics,
@@ -233,6 +238,21 @@ class LedgerRebuildRequired(PersistedStateRefusal):
         super().__init__(
             "This database is from a build this one cannot read, so it needs a "
             "clean rebuild. Upgrades has the steps."
+        )
+
+
+class LedgerAltered(PersistedStateRefusal):
+    """A ledger object of this build's format is missing or stored
+    otherwise: the records were changed by hand or by another tool.
+
+    The container prints it as one line, in the words ``regenerate-derived``
+    uses for the same case (#2379).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The database's records do not match this build, so nothing was "
+            "changed. Start the build that made it, or restore your backup of /data."
         )
 
 
@@ -428,9 +448,7 @@ def _validate_recording_context(
         normalize_title(title)
         for author in authors:
             normalize_title(author)
-        if len({normalize_title(value).casefold() for value in authors}) != len(
-            authors
-        ):
+        if len({title_key(value) for value in authors}) != len(authors):
             raise MetadataReportError("recording context is invalid")
 
 
@@ -2863,8 +2881,9 @@ class ProviderCoverDescriptor:
     redirects: CoverRedirects = CoverRedirects.NONE
     user_agent: str | None = None
     terminal_state: CoverSourceState | None = None
-    # The adapter's order among its own listed-edition covers (#1380), which
-    # the cover observer reads after the designation. Process-local: it is
+    # The adapter's order among its own covers of one designation: Hardcover's
+    # listed editions (#1380) and an audiobook's iTunes listings (#2640). The
+    # cover observer reads it after the designation. Process-local: it is
     # never persisted.
     order: int = 0
 
@@ -3456,7 +3475,7 @@ def metadata_lookup(
         or len(
             {
                 # Reached only once every author entry is a ``str``.
-                normalize_title(comparison_author(cast("str", value))).casefold()
+                title_key(comparison_author(cast("str", value)))
                 for value in authors.value
             }
         )
@@ -3984,13 +4003,15 @@ def qualify_provider_observation(
     lookup: MetadataLookup,
     *,
     corroborate: bool = False,
+    lift: bool = False,
 ) -> ProviderObservation:
     """Qualify one provider answer against the lookup that asked it.
 
     `corroborate` adds the band-first set rule and the corroborated
-    admission rule (#1307) to a WORK answer's set admission. Only the
-    catalogue's ladder walk sets it, and only once its exact walk admitted
-    nothing, on its asserted lane.
+    admission rule (#1307) to a WORK answer's set admission, and `lift` the
+    listed-translation lift (#1878). Only the catalogue's ladder walk sets
+    them, on its asserted lane: `corroborate` once its exact walk admitted
+    nothing, `lift` once its whole walk did.
     """
     observation = _requested_asin_checked(observation, lookup)
     if lookup.kind is ProviderQueryKind.RECORD:
@@ -4049,6 +4070,8 @@ def qualify_provider_observation(
         and lookup.title_basis is None
         and observation.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
     )
+    rule = lookup.recording_corroboration
+    catalogue = asserted_band and observation.authority == CORROBORATED_RULE_AUTHORITY
     set_admission = provider_candidate_set_work_identity_admission(
         observation.candidates,
         lookup.title or "",
@@ -4056,17 +4079,12 @@ def qualify_provider_observation(
         observation.dispatch_lineage,
         audiobook=lookup.audio is not None,
         band_claims=lookup.local_claims if asserted_band else None,
-        corroboration=(
-            lookup.recording_corroboration
-            if corroborate
-            and asserted_band
-            and observation.authority == CORROBORATED_RULE_AUTHORITY
-            else None
-        ),
-        leading_number=asserted_band
-        and observation.authority == CORROBORATED_RULE_AUTHORITY,
+        corroboration=rule if corroborate and catalogue else None,
+        lift=lift,
+        leading_number=catalogue,
         library_languages=lookup.library_languages,
         echoed_languages=lookup.echoed_languages,
+        narrators=() if rule is None else rule.narrators,
     )
     if not set_admission.admitted:
         return _refused_work_answer(
@@ -4145,7 +4163,14 @@ def qualify_provider_observation(
             (selected,)
             if lookup.title_basis is not None
             else set_admission.candidates
-            if (is_audio and observation.authority != "itunes_search")
+            # An ebook keeps one iTunes listing. An audiobook keeps each that
+            # matches, for its cover (#2640).
+            if (
+                is_audio
+                and (
+                    observation.authority != "itunes_search" or lookup.audio is not None
+                )
+            )
             or (
                 lookup.audio is not None
                 and all(
@@ -4267,7 +4292,12 @@ def observe_work_ladder(
     keeps every rung's hints; a band-first admission, whose lineage is the
     exact path's, is recorded as that path stops. The caller runs it only
     after every exact path, the alternative lane's and every ASIN lane's
-    included, admitted nothing.
+    included, admitted nothing. Every reading up to here leaves a translator
+    the source listed inside its authors as one more author. Only where all
+    of them admitted nothing are the same refused pages read again with the
+    lift (#1878), every exact pass and then the rule's, with no request
+    added, and a page's admission is recorded as its replay reads it
+    (`_lifted_answer`).
     """
     corroborate = (
         corroborate
@@ -4366,39 +4396,24 @@ def observe_work_ladder(
             ladder_identity_refused=identity_refused,
         )
     observation = replace(observation, recording_lookup_candidates=hints)
-    sent = len(exhausted)
 
     def corroborated() -> QualifiedLaneObservation | None:
         for index, physical in refused_pages:
             admitted = qualify_provider_observation(physical, lookup, corroborate=True)
-            if admitted.status is not ProviderStatus.CANDIDATES:
-                continue
-            # A rule admission names its own production, so its record can
-            # count every rung sent. A band-first admission replays as the
-            # exact path that admitted its one product, so it is recorded as
-            # that path would be: rungs and hints up to its rung.
-            ruled = (
-                admitted.transformation_lineage is not None
-                and admitted.transformation_lineage.production
-                == CORROBORATED_TITLE_PRODUCTION
-            )
-            return QualifiedLaneObservation(
-                admitted,
-                recording_lookup_hints=_bounded_lookup_hints(
-                    (
-                        tight
-                        if ruled
-                        else [
-                            hint
-                            for hint in tight
-                            if exhausted.index(hint.rung) <= index
-                        ]
-                    ),
-                    admitted,
-                    lookup.local_claims,
-                ),
-                rungs=sent if ruled else index + 1,
-            )
+            if admitted.status is ProviderStatus.CANDIDATES:
+                return _refused_page_admission(
+                    admitted, index, tight, exhausted, lookup
+                )
+        # Only once the walk as main made it admitted nothing is the lane
+        # read again with the lift, from the same pages: every exact pass,
+        # then the rule's (#1878).
+        for ruling in (False, True):
+            for index, physical in refused_pages:
+                lifted = _lifted_answer(physical, lookup, corroborate=ruling)
+                if lifted is not None:
+                    return _refused_page_admission(
+                        lifted, index, tight, exhausted, lookup
+                    )
         return None
 
     return QualifiedLaneObservation(
@@ -4406,12 +4421,76 @@ def observe_work_ladder(
         tuple(exhausted),
         work_ladder_diagnostics(empty_rungs, refused_products),
         _bounded_lookup_hints(tight, observation, lookup.local_claims),
-        sent,
+        len(exhausted),
         corroborated
         if corroborate and lookup.corroborated_rule and refused_pages
         else None,
         ladder_identity_refused=identity_refused,
     )
+
+
+def _refused_page_admission(
+    admitted: ProviderObservation,
+    index: int,
+    tight: list[RecordingLookupHint],
+    exhausted: list[WorkDispatchLineage],
+    lookup: MetadataLookup,
+) -> QualifiedLaneObservation:
+    """Record one refused page's later admission as the lane's result.
+
+    A rule admission names its own production, so its record can count
+    every rung sent. A band-first admission replays as the exact path that
+    admitted its one product, so it is recorded as that path would be:
+    rungs and hints up to its rung, page `index` (#1307).
+    """
+    ruled = (
+        admitted.transformation_lineage is not None
+        and admitted.transformation_lineage.production == CORROBORATED_TITLE_PRODUCTION
+    )
+    return QualifiedLaneObservation(
+        admitted,
+        recording_lookup_hints=_bounded_lookup_hints(
+            (
+                tight
+                if ruled
+                else [hint for hint in tight if exhausted.index(hint.rung) <= index]
+            ),
+            admitted,
+            lookup.local_claims,
+        ),
+        rungs=len(exhausted) if ruled else index + 1,
+    )
+
+
+def _lifted_answer(
+    physical: ProviderObservation, lookup: MetadataLookup, *, corroborate: bool
+) -> ProviderObservation | None:
+    """One refused page read with the lift, as its lane's replay reads it.
+
+    The report and every replay read the lane's recorded products alone,
+    every reading made before the lift first (#1878). So the products the
+    lift admits from the page are qualified again on their own, with the
+    rule beside them as the replay has it, until that reading keeps exactly
+    the products it read: what is recorded is what the replay computes.
+    """
+    answer = qualify_provider_observation(
+        physical, lookup, corroborate=corroborate, lift=True
+    )
+    page: tuple[ProviderCandidate, ...] | None = None
+    # Each reading keeps some of the products it read, so the page shrinks
+    # until it holds.
+    for _reading in range(len(physical.candidates) + 1):
+        if answer.status is not ProviderStatus.CANDIDATES:
+            return None
+        kept = {candidate.identity for candidate in answer.candidates}
+        read = tuple(c for c in physical.candidates if c.identity in kept)
+        if read == page:
+            return answer
+        page = read
+        answer = qualify_provider_observation(
+            replace(physical, candidates=read), lookup, corroborate=True, lift=True
+        )
+    return None
 
 
 def _bounded_lookup_hints(
@@ -5416,15 +5495,15 @@ class GenerateMetadataReport:
             return persisted
         except TargetConnectionError:
             raise
-        except MetadataReportError as error:
-            if str(error) in {"target or media changed", "current report changed"}:
-                raise CurrentnessError("target or media changed") from error
+        except CurrentnessError as error:
+            raise CurrentnessError("target or media changed") from error
+        except MetadataReportError:
             raise
         except Exception as error:
             # Publication runs the currentness guard, the injected receipt, and
             # the durable write and read-back through one undeclared repository
-            # seam. The typed outcomes callers act on -- a lost connection and
-            # the two currentness messages -- are already re-raised above, so
+            # seam. The typed outcomes callers act on -- a lost connection and a
+            # source that is no longer current -- are already re-raised above, so
             # what remains is a publication that did not complete, whatever
             # stopped it, and the cause is chained.
             raise MetadataReportError("report publication failed") from error
@@ -5599,12 +5678,9 @@ class GenerateMetadataReport:
             # original failure while releasing the already-open repository.
             _release_repository(repository, error)
             raise
-        recording_title = (
-            TargetFacts(
-                self._connection.name, self._library.name, item, initial.fields
-            ).current_title
-            or ""
-        )
+        recording_title = TargetFacts(
+            self._connection.name, self._library.name, item, initial.fields
+        ).work_title
         phase = self._observe_owner_link(
             repository, link, base_plan, cover_aggregate_deadline, item, initial
         )
@@ -5756,8 +5832,7 @@ class GenerateMetadataReport:
             descriptors,
             work_title=TargetFacts(
                 self._connection.name, self._library.name, item, initial.fields
-            ).current_title
-            or "",
+            ).work_title,
         )
 
     def _main_bindings(self, phase: OwnerLinkPhase) -> tuple[ProviderBinding, ...]:
@@ -6040,6 +6115,7 @@ __all__ = [
     "ArtifactAuthorityError",
     "InspectionResult",
     "ItemInspectionError",
+    "LedgerAltered",
     "LedgerFromNewerBuild",
     "LedgerMigrationRequired",
     "LedgerRebuildRequired",
@@ -6069,6 +6145,7 @@ __all__ = [
     "UnsupportedMediaError",
     "admitted_audiobook_identity",
     "recording_admission_basis",
+    "recording_match_basis",
     "qualify_provider_lane",
     "alternative_work_lane_permitted",
     "asin_fallback_lane",
@@ -6112,3 +6189,9 @@ def admitted_audiobook_identity(report: MetadataReport) -> bool:
     if type(report) is not MetadataReport:
         raise MetadataReportError("provider observation is invalid")
     return _domain_admitted_audiobook_identity(report)
+
+
+def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
+    if type(report) is not MetadataReport:
+        raise MetadataReportError("provider observation is invalid")
+    return _domain_recording_match_basis(report)

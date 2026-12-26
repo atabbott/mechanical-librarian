@@ -8,6 +8,8 @@
   unchanged. ADR-0036's qualified envelope is unchanged.
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0096](0096-owner-chosen-work-identity-strictness.md)
+  (accepted 2026-11-15: the placement of the would-admit note, decision 4)
 
 ## Context
 

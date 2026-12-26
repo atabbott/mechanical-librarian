@@ -64,6 +64,8 @@ DERIVED_TABLES = frozenset(
         "automatic_decisions",
         "automatic_description_decisions",
         "browse_fact_identity",
+        # Activity's change numbers (#2108).
+        "change_numbers",
         "cover_automatic_held",
         "cover_consideration_events",
         "cover_considerations",
@@ -86,6 +88,7 @@ DERIVED_TABLES = frozenset(
         "metadata_report_browse_authors",
         "metadata_report_browse_facts",
         "metadata_report_cover_references",
+        "metadata_report_name_forms",
         "metadata_report_value_flags",
         "metadata_reports",
         "proposal_set_browse_facts",
@@ -111,8 +114,9 @@ DERIVED_TABLES = frozenset(
     }
 )
 DERIVED_VIEWS = frozenset({"review_attention_refresh"})
+# An upsert's DO UPDATE SET writes the table its INSERT names.
 _WRITE = re.compile(
-    r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?"
+    r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|(?<!DO\s)UPDATE(?:\s+OR\s+\w+)?"
     r"|DELETE\s+FROM)\s+(\w+)",
     re.IGNORECASE,
 )
@@ -200,21 +204,26 @@ def test_triggers_writing_derived_state_are_derived_and_ledger_triggers_read_led
             assert not writes & _LEDGER, name
         elif writes - _LEDGER:
             # A trigger that writes derived state, such as an attention
-            # trigger on a ledger table, is derived.
-            assert writes == {"review_attention_refresh"}, name
+            # trigger or a change number (#2108) on a ledger table, is
+            # derived.
+            assert writes in ({"review_attention_refresh"}, {"change_numbers"}), name
             derived_on_ledger.add(table)
         else:
             assert _references(_body(sql), names) <= _LEDGER, name
     assert derived_on_ledger == {
         "automatic_safety_state",
         "carry_outcomes",
+        "field_effect_no_changes",
         "field_effect_suspensions",
+        "field_effects",
         "human_decisions",
         "metadata_policy_resolutions",
         "metadata_policy_state",
+        "metadata_policy_transitions",
         "owner_cover_pointers",
         "owner_field_answers",
         "owner_field_events",
+        "owner_library_edits",
     }
 
 

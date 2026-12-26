@@ -30,6 +30,7 @@ from mechanical_librarian.adapters.providers.visible_text import (
     carries_markup,
     decoded_description,
     read_description,
+    reading_references_decode,
 )
 from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.metadata_report import (
@@ -97,8 +98,12 @@ def stored_description_reading(value: str) -> tuple[object, str | None, bool]:
     keeps every piece of the stored markup (#1995, ADR-0107).
 
     A restore writes that copy back, so only a lossless one is restorable.
+    Stored text with a character reference that cannot be decoded, as stored
+    or once read, is malformed, as it was before the reader refused it (#2491).
     """
     shown, rendered, formatted, lossless = read_description(value)
+    if shown is None and not reading_references_decode(value):
+        raise ValueError("target description is malformed")
     if rendered and not carries_markup(value):
         return None, None, False
     return shown, formatted, lossless
@@ -172,7 +177,7 @@ class AudiobookshelfItemReader:
                 )
         except MetadataReportError:
             raise
-        except (httpx.HTTPError, OSError) as error:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError, OSError) as error:
             raise TargetConnectionError(target_connection_code(error)) from None
         try:
             source = json.loads(
@@ -221,7 +226,7 @@ class AudiobookshelfItemReader:
             return value
         except MetadataReportError:
             raise
-        except (httpx.HTTPError, OSError, ValueError) as error:
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
             raise MetadataReportError("target cover is unavailable") from error
 
     def _read_raw_cover(
@@ -343,7 +348,7 @@ def _snapshot(
     if cover_state is TargetFieldState.VALUE and cover_path is not None:
         # Metadata declares presence, never the acquisition URL.
         cover = TargetCover(
-            hashlib.sha256(cover_path.encode()).hexdigest(),
+            hashlib.sha256(cover_path.encode("utf-8", "surrogatepass")).hexdigest(),
             f"/api/items/{quote(item, safe='')}/cover?raw=1",
             item,
         )

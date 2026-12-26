@@ -1,0 +1,26 @@
+{
+  "body": {
+    "connection": "primary",
+    "form": {
+      "form": "Given O'Family",
+      "works": 1
+    },
+    "library": "ebooks",
+    "next_cursor": null,
+    "previous_cursor": null,
+    "role": "authors",
+    "schema_version": "review-name-variants-v1",
+    "total": 1,
+    "works": [
+      {
+        "authors": ["Given O'Family"],
+        "review_case_id": "review_case_30c7bf3f87b0b29ca38c917272fca85e03d1d42b5854709334b2e36b0930f061",
+        "title": "Synthetic named work 0",
+        "work_id": "library_work_dde5ff6ca89e6ea1e2206ccaa3074314bc507e53064d2ca2e46c0d86dc3c580d"
+      }
+    ]
+  },
+  "method": "GET",
+  "path": "/api/v1/library/names/works?connection=primary&library=ebooks&role=authors&form=1d2a4a5de7072ba359ef36f2bff07a920b50a8f1dcb640c9f29dd77adb41a139",
+  "status": 200
+}

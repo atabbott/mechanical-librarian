@@ -3433,3 +3433,24 @@ def test_a_current_cover_whose_sources_name_another_book_is_held(
     assert fault_free["stage"]["issues"] == (
         ["current_contradicted"] if outcome == "hold" else []
     )
+
+
+def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
+    tmp_path,
+) -> None:
+    """The copy would share the current cover's identity, which is not confirmed,
+    so the undersized cover takes the confirmed candidate instead (#1363)."""
+    from tests.support.cover_producers import incumbent_identity
+
+    with incumbent_identity("plausible_match"):
+        policy = _policy_over(
+            tmp_path,
+            incumbent_size=(200, 300),
+            incumbent_duplicate_size=(1200, 1800),
+        )
+
+    assert (policy["stage"]["outcome"], policy["stage"]["reason"]) == (
+        "replace",
+        "below_floor",
+    )
+    assert policy["acceptable_candidate_references"] == [policy["stage"]["choice"]]

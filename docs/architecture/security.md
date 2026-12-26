@@ -10,16 +10,15 @@ states the invariants the code must keep; exact shapes live in the
 - Media is read-only. The only writes are guarded metadata and cover updates
   through Audiobookshelf's supported API, each with a pre-read and a read-back.
 - No report, proposal, model output or policy preview carries write authority.
-  Only an owner decision or a qualified automatic decision does, through the
-  guarded effect pipeline.
+  Only the inputs [decision and write authority](#decision-and-write-authority)
+  lists do, through the guarded effect pipeline.
 - Secrets are write-only at the HTTP boundary and never appear in a report,
   log, diagnostic, support bundle, URL, browser cache or model input.
 - Every external input (provider response, media file, sidecar, image, model
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
 - Persisted state is accepted only in its exact current schema. Only
-  `regenerate-derived`, run at each start, migrates: the ledger and plain
-  derived indexes.
+  `regenerate-derived` migrates: the ledger and plain derived indexes.
 
 ## Assets and actors
 
@@ -57,9 +56,11 @@ owner-operation gate
 ### Unauthenticated reach
 
 Without a session a client can reach only liveness, readiness and owner words, the
-login form and its assets, the fixed login failure envelope and, while setup
-is unclaimed, the setup page and its nonce, and, while an upgrade waits, one
-fixed page naming no work or value.
+login form and its assets, the workspace build's scripts, styles and fonts,
+redirects to sign-in or Library, the fixed login failure envelope and, until
+setup finishes, the setup page and its nonce, and, while an upgrade waits,
+one fixed page naming no work or value, and a reset's
+[password form](#sign-in-and-sessions).
 
 ### First-owner setup
 
@@ -68,30 +69,34 @@ visitor who reaches the port first cannot take the workspace
 ([ADR-0086](decisions/0086-deployment-held-setup-claim-token.md),
 [first-run setup](../operations/deployment.md#first-run-setup)).
 
-- Each unclaimed start mints a `secrets.token_urlsafe(32)` token, revokes any
-  earlier one and stores only its domain-separated SHA-256 digest. The token
-  goes, without following links, to the owner-only
-  `/data/private/setup-claim-token` and once to standard output, bypassing
-  logging; never to a response, log, exception or evidence.
+- Each unclaimed start mints a `secrets.token_urlsafe(32)` token and stores
+  only its domain-separated SHA-256 digest. The token goes, without following
+  links, to the owner-only `/data/private/setup-claim-token` and once to
+  standard output, bypassing logging; never to a response, log, exception or
+  evidence.
 - A claim needs the exact Origin, the token and a nonce in a host-only cookie
   and a header (at most 100 nonces for 600 seconds, 10 per client, in
   memory).
 - A wrong token is `403 claim_token` before Argon2, with no state change or
-  throttle debt. A password under 12 code points or over 1,024 UTF-8 bytes is
-  `422 invalid_password`. Validation errors echo no input.
+  throttle debt. An empty password or one over 1,024 code points is
+  `422 invalid_request`; any other under 12 code points or over 1,024 UTF-8
+  bytes is `422 invalid_password`.
 - One transaction compares the token in constant time, claims ownership,
   clears the digest and stores the Argon2id verifier; a concurrent loser gets
   `409`. The token file is removed. Later steps need a session, and
   kickoff closes setup for good.
 
-Startup admits only the exact seeded predecessor, regenerated or not, valid
-current incomplete setup, or
-[kept provider answers](decisions/0101-reuse-stored-provider-answers.md)
-alone; any other non-empty, malformed or store-mode state fails closed.
-Connection setup stores endpoint and key only after one bounded
-`GET /api/libraries` under the [egress rules](#credentials-and-egress)
-succeeds, and failures echo no key or userinfo. Service folder paths are kept
-to compare with mount mappings, and those checks never read media.
+With no `config.json` or finished store, startup admits only the exact seeded
+predecessor, regenerated or not, valid current incomplete setup, or a volume
+whose only state is kept [provider
+answers](decisions/0101-reuse-stored-provider-answers.md), [reviewer
+answers](decisions/0112-keep-the-reviewers-answers.md) or [cover
+downloads](decisions/0113-keep-downloaded-covers.md), in place or set aside by
+a start; any other non-empty state fails closed, apart from an empty
+`/data/reviewer`. Connection setup stores endpoint and key only after one
+bounded `GET /api/libraries` under the [egress rules](#credentials-and-egress)
+succeeds, and failures echo no key or userinfo. Mount mapping checks never read
+media.
 
 ### Sign-in and sessions
 
@@ -135,15 +140,24 @@ sign-in at the global ceiling for everyone, an accepted gap that only an
 allow list or owner lockout would close. Forced Argon2 work stays near one
 verification every three seconds.
 
+A waiting reset's page takes the owner password at `POST /finish-update`,
+with no session or cookie, to authorize that one request
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
+It needs the exact Host and Origin, a 4 KiB body, a per-process token and the
+page's keyed digest of the ledger, and counts attempts in memory at sign-in's
+limits. The reset runs only while the ledger still matches the digest.
+
 ### Requests and CSRF
 
-- Exact Host is enforced on every request, exact Origin on every unsafe one.
-  Forwarded Host or scheme is honoured only from a trusted proxy, not by
-  Uvicorn.
+- Exact Host is enforced on every request except health checks, exact Origin on
+  every unsafe one. Forwarded Host or scheme is honoured only from a trusted
+  proxy, not by Uvicorn.
 - Every unsafe request body is bounded before routing, at 2 KiB unless its
   route needs more (`413 body_too_large`).
-- Every unsafe request needs the session, the CSRF token and an
-  `x-ml-build-identity` header matching the installed build.
+- Every unsafe `/api/v1` request except sign-in needs the session, the CSRF
+  token and an `x-ml-build-identity` header matching the installed build.
+  Setup's unsafe requests after its own sign-in need the session and the CSRF
+  token.
 - The build identity, a non-secret version gate, is sent only as a response
   header to session-authenticated `/api/v1` requests, never in asset
   recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
@@ -155,43 +169,44 @@ verification every three seconds.
   A lost acknowledgement reloads authoritative state and never resubmits.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
+- Names routes refuse unlisted parameters.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
-and build identity before serving an authenticated shell. Three cookies hold
-no credential: Setup's Start sets `ml_first_review`, cleared when the first
-review guide closes; Covers' walkthrough sets `ml_covers_intro=seen`, and its
-Hide `ml_covers_picks=hidden`.
+and build identity before serving an authenticated shell. These cookies hold
+only display state, no credential: `ml_theme`, `ml_review_keys`,
+`ml_first_review`, `ml_covers_intro` and `ml_covers_picks`.
 
-A description's formatting is read in the browser without handing markup
-to the page: a strict reader rebuilds a closed set of tags (bold, italic,
-underline, strikethrough, paragraphs, breaks and lists) as React elements
-with no attributes, and drops any other tag, keeping its words. A refused
-element, an event handler, a link, a comment, unbalanced or over-deep
-markup, or an over-bound value leaves the description shown as written
+Description formatting never reaches the page as markup: a strict reader
+rebuilds bold, italic, underline, strikethrough, paragraphs, breaks and lists
+as attribute-free React elements and keeps other tags' words; anything
+refused shows the description as written
 ([ADR-0106](decisions/0106-show-description-formatting.md)).
 
 ### Responses and caching
 
 Every response has a restrictive same-origin CSP, frame denial,
-`no-referrer` and `nosniff`, plus HSTS under browser HTTPS. Fonts are
+`no-referrer` and `nosniff`, plus HSTS under browser HTTPS; the reset page
+alone sets `same-origin`, so its form carries its Origin. Fonts are
 vendored. Errors are fixed value-free codes.
 
 Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
-max-age=31536000, immutable`). Logout keeps the browser cache, which
-can show a viewed cover for up to a year. The library cover route serves only
-the preview the current report binds to the item's cover, and the
-earlier-choice route only an asked, unwritten cover answer's,
+max-age=31536000, immutable`). Logout keeps the browser cache, so a viewed
+cover can show for a year. The library cover route serves only
+the preview the current report binds to the item's cover, the
+earlier-choice route only an asked, unwritten cover answer's, and the
+History route only the cover a History entry chose or kept, each
 digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
-support bundles or reviewer input. `GET /api/v1/updates` streams
-invalidation, never state: each frame is a sequence, a topic and an optional
-case identity, and the session is re-checked throughout. Only an
-authenticated shell names its stream position, non-secret, granting
-nothing: `after` only picks exact replay or resync.
+support bundles or reviewer input. `GET /api/v1/updates` streams invalidation,
+never state: each frame is a sequence, a topic and an optional case identity,
+and the session is re-checked throughout. Only a request naming
+`text/event-stream` starts one, so no navigation can, even over plain HTTP
+without `Sec-Fetch-Site`; Setup's library discovery answers only its
+page's JSON request. `after`, a non-secret position, picks exact replay or resync.
 
 ### Settings API
 
@@ -211,9 +226,8 @@ rather than run mismatched authority.
 
 ### Find this book
 
-The [Find this book](../product/find-this-book.md) routes read and write
-only through named application operations, addressed by connection, library
-and item. The link view, search and preview need the session; search, choose
+The [Find this book](../product/find-this-book.md) routes are addressed by connection,
+library and item. The link view, search and preview need the session; search, choose
 and withdraw are unsafe requests under every check above, with the CSRF token
 checked before the body is read. Bodies are bounded at 16 KiB for a search
 and 4 KiB for a withdrawal. A work that could not finish, or whose library
@@ -222,9 +236,8 @@ has no searchable source, is refused before any request.
 A search is refused, before any request, unless its title and authors pass
 the owner-entered text rule, its ISBN has a valid checksum and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
-sliding hour. A source with a current recovery deferral is refused, and one
-whose shared pacer cannot admit it within 10 seconds is refused as busy. The
-search sends one request in the source's existing shape
+sliding hour. The search sends one request in the source's existing shape,
+and is refused while the source defers or its pacer is busy
 ([provider egress](provider-egress.md#owner-search)).
 
 Search state is held only in process memory, keyed by a digest of the session
@@ -236,12 +249,11 @@ restart.
 
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused, as the write-plan export is,
-when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched only
-from the cover URL the source's adapter admits, only while the connection's
-cover switch is on, and
-decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
-search, served `private, no-store`, never written to disk or the artifact
-store, and never a cover candidate.
+when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched and
+re-encoded as [provider egress](provider-egress.md#owner-search) says, into a
+bounded PNG kept with the search, served `private, no-store`, never written
+to disk or the artifact store and never a cover candidate; the
+[download](data-privacy.md#what-is-retained) it was made from is kept.
 
 Choose records from the server's retained card, never from an identity the
 browser sends. Choose and withdraw each need an `Idempotency-Key` of 16 to 128
@@ -250,16 +262,14 @@ request returns the stored answer, even after the search expired, and a
 different request under it is refused `idempotency_conflict`. Choose then
 refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
-Withdraw is refused unless the row it names is current. The link row and the
-work's fresh mark commit in one transaction. A fault after
-it answers `503 unavailable`, and the browser asks the owner to check the
-link before choosing again.
+Withdraw is refused unless the row it names is current. A fault after the
+link and the work's fresh mark commit together answers `503 unavailable`, and
+the browser asks the owner to check the link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
 `text/plain` bytes and refused above 1 MiB before it is read, then
 decoded as strict UTF-8 and parsed in process in linear time. Its paths are matched in memory only: no path, row or item ID is
-kept, logged or answered. The preview is held in process memory for its
-session for 15 minutes. Import and withdraw each need an `Idempotency-Key`.
+kept, logged or answered. Import and withdraw each need an `Idempotency-Key`.
 An import's links, its record and its event commit in one transaction, and
 Withdraw this import changes only links still current.
 
@@ -339,7 +349,7 @@ an XML or container parser.
 - An over-long, unreadable or non-UTF-8 sidecar is dropped whole; a badly
   shaped identifier is reported as malformed, not believed. A UTF-8 sidecar
   starting with one byte-order mark is also read once without it, in the same
-  child under the same bounds; what only that reading finds is recorded in its
+  child and bounds; what only that reading finds is recorded in its
   manifest entry, never as a claim, a refusal or a reason to withhold one.
   Recorded values pass the projection grammar, carry no excerpt or
   association text, and are dropped for size before they could deny an item
@@ -357,9 +367,9 @@ an XML or container parser.
 - Sidecars are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
-  never handed to a child. A folder-level document beside another item's audio
-  or ebook file, or beside an item whose file list is unknown, is never
-  handed to a child. No archive member is opened.
+  never handed to a child, nor is a folder-level document beside another
+  item's audio or ebook file, or beside an item whose file list is unknown.
+  No archive member is opened.
 - The OPF reader is two linear scanners: each tag closes within 4 KiB, names
   within 64 characters, at most 64 matches, and no DTD or entity beyond the
   five XML escapes is resolved. A JSON document is parsed whole within 1 MiB;
@@ -369,16 +379,23 @@ an XML or container parser.
   at most 255 characters and 16 creators, refused whole on a forbidden code
   point, used only to decide whether the document belongs to the item, and
   never a claim, persisted, logged or query text.
-- Refusals are closed codes in the report's sidecar manifest only. No sidecar
-  name, path or text reaches an operational event, diagnostic, status or
-  support bundle. A sidecar fault drops that document, never the item.
+- Refusals are closed codes in the report's sidecar manifest. Media health
+  shows each file's reason. No sidecar name, path or text reaches an
+  operational event, diagnostic, status or support bundle. A sidecar fault
+  drops that document, never the item.
 - Currentness re-derives each document's kind, binding and parent-side refusal
   from the listing and the re-read target file list, so an added foreign file
   or an edited refused document makes the report stale.
 
 **Text.** Every value entering a report passes the shared projection grammar:
 forbidden code points, private paths and credentials are refused, never
-repaired. Comparison never strips diacritics or uses fuzzy distance.
+repaired. Comparison never strips diacritics or uses fuzzy distance. Projection
+text admits [ADR-0018](decisions/0018-closed-title-creator-comparison.md)'s
+eight spelling marks; titles and names keep them as spelled, fold them in every
+comparison and search, and are shown isolated. Paths, descriptions and audio
+track file names refuse its direction marks, owner-typed text and provider
+identities refuse every format character, and overrides, embeddings and
+isolates are refused everywhere.
 ADR-0096's creator predicates fold dotted initials ("R.F." and "R. F."
 agree), only in a name whose dotted tokens are letters and that keeps a token
 of two or more letters. Letter count and order count, no NFKC,
@@ -398,8 +415,10 @@ own re-serialisation of a closed set of tags without attributes reaches a
 write ([ADR-0107](decisions/0107-write-description-formatting.md)). Markup
 built to hide a path is an accepted risk.
 
-**Images.** JPEG, PNG and static WebP are decoded only in a constrained
-child that computes the perceptual hash.
+**Images.** JPEG, PNG and static WebP bytes from outside are decoded only in a
+constrained child that computes the perceptual hash. The server process decodes
+only previews that child made, each at most 1 MiB and first matched to its
+recorded digest.
 
 ## AI reviewer boundary
 
@@ -417,14 +436,12 @@ change cannot make old evidence current.
 
 Owner taste rules reach the builder and the
 [judge](ai-boundary.md#taste-judge) only as sealed packet data; edits are
-capped at 8 KiB. A judge verdict is admitted only by a reference sent in that
-request and rule numbers of its version. A verdict marks and orders a
-suggestion, and the owner's answer is the ordinary cover decision, with its
-own checks. Once qualified, a verdict may choose an automatic write inside the eligible set, under its own
+capped at 8 KiB. A verdict marks and orders a suggestion, and the owner's
+answer is the ordinary cover decision, with its own checks. Once qualified, a
+verdict may choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and
-again when written. It adds no egress or credential. Try again needs the
-owner session and its request token and must name the profile version in
-use.
+again when written. It adds no egress or credential. Try again needs the owner
+session and its request token and must name the profile version in use.
 
 ### Reviewer egress
 
@@ -433,22 +450,23 @@ Each task runs on one engine, with one attempt and no fallback or retry
 write-only key goes only to its fixed origin, in its own header:
 `https://openrouter.ai`, `https://api.anthropic.com` (`x-api-key`) or
 `https://api.openai.com` (bearer). No origin, proxy or key comes from the
-environment. A lab request names the exact model of its family in the pinned
-table and asks for strict structured output; OpenAI requests set
-`store: false`. OpenRouter requests name one exact model with
+environment. A lab request asks for strict structured output; OpenAI requests
+set `store: false`. OpenRouter requests name one exact model with
 `require_parameters: true`; cover, [taste
 profile](ai-boundary.md#taste-profile-builder) and taste judge requests deny
 data collection, and description requests set `allow_fallbacks: false`.
-Upstream data practice is unverified. A reply from another model, a refusal
-or a cut-off answer is unusable. Responses past each endpoint's cap are
-refused `response_too_large`, whatever `Content-Length` says. One deadline
-spans a call's requests; a single read can overrun it by its phase cap (30
-seconds by default). OpenRouter error bodies are read up to 8 KiB to recognise
-known refusals and never kept; a lab's are not read.
+Upstream data practice is unverified. A reply from another model, a refusal or
+a cut-off answer is unusable. Responses past an endpoint's cap are refused
+`response_too_large` (`unknown_charge` for a taste completion), whatever
+`Content-Length` says; OpenRouter's model
+catalogue is capped per entry, not in total. One deadline spans a call's
+requests; a single read can overrun it by its phase cap (30 seconds by default,
+300 for a taste completion). OpenRouter error bodies are read up to 8 KiB to
+recognise known refusals and never kept; a lab's are not read.
 
 ### No local reviewer process
 
-Every reviewer is one HTTPS request from the serving process
+Each reviewer task calls its model from the serving process
 ([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)); the image ships no
 reviewer binary, sandbox or sign-in store. The container is non-root,
 read-only, capability-free and no-new-privileges, with PID and memory ceilings,
@@ -457,19 +475,19 @@ under Docker's default seccomp profile
 
 ### Cover observer
 
-Only the cover observer influences decisions, as advisory evidence
-([ADR-0049](decisions/0049-owner-confirmed-cover-considerations.md)). It
-returns a fixed set of visual properties with explicit unknowns and no
-ranking, winner or identity field. The local parser needs exactly one
-observation per admitted candidate and checks every binding. The adjudicator
-makes no model call and recomputes identity from the retained report, under
-the Book matching level the comparison binds.
+The [cover observer](ai-boundary.md#where-models-are-used) influences decisions
+only as advisory evidence
+([ADR-0049](decisions/0049-owner-confirmed-cover-considerations.md)). The local
+parser needs exactly one observation per admitted candidate and checks every
+binding. The adjudicator makes no model call and recomputes identity from the
+retained report, under the Book matching level the comparison binds.
 
 Each preview is verified against its report digest and re-encoded into a
 metadata-free single-frame PNG; admission requires byte equality after
-re-decoding. Bytes, taste profile JPEGs (`/images/NN.jpg`) and taste judge
-PNGs (`/images/NN.png`) are admitted only when their digests match the
-request packet, before anything is sent.
+re-decoding. Before anything is sent, the observer's image bytes must match the
+request packet's digests; the [taste
+builder](ai-boundary.md#taste-profile-builder) and
+[judge](ai-boundary.md#taste-judge) re-check their images too.
 
 ### Description advice
 
@@ -479,14 +497,18 @@ credentials, and accepts one bounded description with a closed disposition
 ([AI trust boundary](ai-boundary.md#where-models-are-used),
 [configuration](../reference/configuration.md#description-advice)). An
 attempt is durable before transport; after a crash only an explicit retry
-calls again.
+calls again. Hostile source text can steer a rewrite that Automatic, switched
+on, writes unread.
 
 ## Decision and write authority
 
-Only these project authority, and only into the guarded effect pipeline: an
+Only these project authority into the guarded effect pipeline: an
 owner `accept` or `owner_entered`, an owner `keep_current` as a corrective
-write back to the case target, or a sealed qualified automatic decision
-(`candidate`). Proposals, previews, advice and policy dispositions cannot
+write back to the case target, a sealed qualified automatic decision
+(`candidate`), or, with its switch on, a ready rewrite from the description
+adviser the owner chose
+([ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
+Proposals, previews, other advice and policy dispositions cannot
 ([ADR-0037](decisions/0037-origin-neutral-guarded-field-effects.md),
 [ADR-0071](decisions/0071-book-media-guarded-application.md)). Which values a
 field may take, and when automation may decide, is in
@@ -514,7 +536,7 @@ asks the same question, within a release or after a regeneration; an unwritten
 cover only when a later case's first comparison offers its exact picture.
 The carried row names its original and grants exactly what it granted, under
 current consent and every write guard. It is the one owner decision not made by
-an owner request, and the one exception to preparation creating none.
+an owner request.
 
 Owner-entered text is refused, never rewritten, unless it is 1 to 512 code
 points of NFC text with no control, path, credential or URI. No automatic path
@@ -544,15 +566,15 @@ An owner link names the provider record that is a work's book
 `record_owner_link` inside the caller's write transaction: the row is its own
 audit record, append-only (update and delete abort), keyed by connection,
 library and item, and sequenced so one link is current. Writing it marks the
-work fresh in the same transaction. Only the owner's choose and withdraw
-routes write one, under the checks in [Find this book](#find-this-book). Until
-a case's report has read the current link, or its withdrawal, no write decided
-on the case is claimed, and every owner decision on it, pin, unpin, withdrawal
-and description choice is refused `link_changed`, checked inside the
-decision's own write transaction. A link grants
-no write authority: it never fills an identifier field or withdraws an
-owner decision. Preparation re-reads it each time and re-checks an edition or
-recording link against the book's own facts; one that fails admits nothing.
+work fresh in the same transaction. Only the owner's Choose, Withdraw, Import
+and Withdraw this import write one, under the checks in [Find this
+book](#find-this-book). Until a case's report has read the current link, or its
+withdrawal, no write decided on the case is claimed, and every owner decision
+on it, pin, unpin, withdrawal and description choice is refused `link_changed`,
+checked inside the decision's own write transaction. A link grants no write
+authority: it never fills an identifier field or withdraws an owner decision.
+Preparation re-reads it each time and re-checks an edition or recording link
+against the book's own facts; one that fails admits nothing.
 
 ### Automatic decisions
 
@@ -570,9 +592,10 @@ is a CSRF-protected mutation bound to the expected active policy and exact
 draft, and old proposals then fail as stale.
 
 Automation replaces a populated cover only for a fault the measured cover
-rules record, under Current covers, whose settings change stales any switch
-planned before it, and a qualification no release ships yet, a separate one
-for an unconfirmed current cover
+rules record or on a [taste verdict](ai-boundary.md#taste-judge), under Current
+covers, whose settings change stales any switch planned before it, and a
+qualification no release ships yet, with separate ones for an unconfirmed
+current cover and for taste
 ([ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md),
 [ADR-0094](decisions/0094-unconfirmed-current-covers-take-part.md)). Identity
 never replaces a cover, and one whose sources name another book is held.
@@ -643,7 +666,7 @@ private path, rejected provider value, response body or arbitrary EPUB text
 ebook's own EPUB creators may leave the host as query text: one to four
 distinct package creators with no role or an author role. Every enabled ebook
 provider in the [dispatch](../reference/configuration.md#dispatch) set receives
-them through the shared plan.
+them.
 
 ### Publication
 
@@ -672,8 +695,8 @@ does not admit. Each accepted gap below needs volume write access:
 - A read-only open re-evaluates every CHECK constraint, because
   SQLite's read-only integrity check skips them. A CHECK it cannot extract
   refuses. The permission-readiness check misses a CHECK-breaking row.
-- Every current row's browse and attention facts are compared with their
-  documents at open; any difference refuses
+- Every current row's browse, name form and attention facts are compared with
+  their documents at open; any difference refuses
   ([ADR-0084](decisions/0084-persisted-attention-facts.md)). No product code
   writes with `REPLACE`, which would skip delete triggers.
 - Ledger rows are checked against ledger tables, and a live write
@@ -702,12 +725,12 @@ In-memory caches ([sizes](data-privacy.md#what-surfaces-show)) hold only
 admitted documents, never credentials, and grant no authority. Browse, detail
 and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
-([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity
-facts are re-verified against source rows
+([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity's
+owner-only facts file is checked against digests and source rows
 ([activity reads](sqlite-topology.md#activity-reads)); an out-of-band edit
-may show briefly there, but Activity feeds no write. Library, Attention
-and Activity each read one snapshot and fail closed on a malformed row;
-consent grants and claims read the writable store afresh.
+may show briefly but feeds no write. Library, Attention and Activity each
+read one snapshot and fail closed on a malformed row; consent grants and
+claims reread the writable store.
 
 ### Diagnostics and support
 

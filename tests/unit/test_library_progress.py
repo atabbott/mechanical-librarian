@@ -40,7 +40,6 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     MetadataReport,
     TargetDestination,
-    TargetFacts,
     TargetField,
     TargetFieldState,
 )
@@ -51,7 +50,7 @@ from tests.support.proposal_evidence import _claim as _proposal_claim
 from tests.support.proposal_evidence import _fields as _proposal_fields
 from tests.support.proposal_evidence import _provider as _proposal_provider
 from tests.support.proposal_evidence import _report as _proposal_report
-from tests.support.review_cases import _report
+from tests.support.review_cases import _admit, _at, _report
 from tests.unit import test_review_read_indexes as representative
 from tests.unit.test_bibliographic_bundles import (
     _bibliographic_report,
@@ -67,26 +66,6 @@ _LENSES = (
     "not_matched",
     "preparation_failed",
 )
-
-
-def _at(source: MetadataReport, library: str, item: str) -> MetadataReport:
-    return MetadataReport.create(
-        target=TargetFacts(
-            source.target.connection, library, item, source.target.fields
-        ),
-        file=source.file,
-        local_claims=source.local_claims,
-        local_reasons=source.local_reasons,
-        providers=source.providers,
-        cover_sources=source.cover_sources,
-    )
-
-
-def _admit(repository: SQLiteMetadataReportRepository, report: MetadataReport) -> None:
-    repository.publish(report, lambda: True)
-    proposal = evaluate_report(report)
-    repository.publish_proposal(proposal)
-    repository.admit_review_case(proposal)
 
 
 def _narrator_conflict() -> MetadataReport:

@@ -30,6 +30,12 @@ second, since restoring the database and running the same build again can
 give the next run the id an earlier one had (#2232). `reviewer_requests` is derived, so it counts only what
 preparation asked the reviewer since the regeneration; preparation's stores
 call `count_reviewer_request` in the transaction that records each request.
+
+What the notice lists as reset is read from the same runs' audit rows: each
+run's ledger formats before and after name the migration steps it ran, and
+those steps' words say what they reset (#2156). A step resets only once the
+owner confirmed it, so a run that crossed one reset it; nothing more is
+stored.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ import json
 import sqlite3
 from typing import Literal, cast
 
+from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
@@ -173,6 +180,13 @@ _POLICY_SETTLED_SQL = (
     f"WHERE regeneration_id>{_LAST_DISMISSED} "
     "AND regeneration_id<=:regeneration AND kind='policy_settled')"
 )
+# The ledger formats each of those regenerations migrated from and to, in
+# run order.
+_FORMATS_SQL = (
+    "SELECT ledger_format_version_before,ledger_format_version_after "
+    f"FROM derived_regenerations WHERE regeneration_id>{_LAST_DISMISSED} "
+    "AND regeneration_id<=:regeneration ORDER BY regeneration_id"
+)
 _REVIEWER_REQUESTS_SQL = "SELECT COALESCE(SUM(requests),0) FROM reviewer_requests"
 ReviewerRequestTask = Literal[
     "description_rewrite", "cover_observation", "cover_taste_judge"
@@ -249,6 +263,16 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                 (requests,) = self._connection.execute(
                     _REVIEWER_REQUESTS_SQL
                 ).fetchone()
+                reset = tuple(
+                    dict.fromkeys(
+                        word
+                        for before, after in self._connection.execute(
+                            _FORMATS_SQL, listed
+                        )
+                        for step in ledger_migrations.steps_from(before, after) or ()
+                        for word in step.reset_words
+                    )
+                )
                 notice = RegenerationNotice(
                     regeneration_id=regeneration_id,
                     derived_epoch=epoch,
@@ -263,12 +287,16 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     policy_check_settled=bool(settled),
                     reviewer_requests=requests,
                     writes_kept_for_readback=readback,
+                    reset=reset,
                 )
             transaction.commit()
             return notice
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("regeneration notice is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def dismiss_regeneration_notice(
         self, regeneration_id: int, finished_at: int, dismissed_at: int
@@ -311,12 +339,12 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
             )
             transaction.commit()
             return dismissed
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("regeneration notice is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
 
 __all__ = ["SQLiteRegenerationNoticeStore", "count_reviewer_request"]

@@ -130,3 +130,37 @@ Not chosen here: a margin is a pass mark and belongs to the owner.
   holds counts only, with synthetic fixtures and no network.
 - The owner's first run qualifies the first candidate family against
   today's recommended models.
+
+## Amendment 1 (2026-12-24): a local engine
+
+Status: accepted (accepted by the owner on 2026-12-24) (#2365)
+
+The qualifier can score a candidate served by llama.cpp's server on the
+owner's own machine (#2365). Two decisions change for that candidate only.
+
+- **Decision 2.** The product has no local adapter, so the candidate runs
+  through the qualifier's own adapter, built on the product's lab adapter
+  boundary. The request builders, instructions, reply schemas and admission
+  stay the product's own.
+- **Decision 6.** The local side uses no key and costs nothing. The spending
+  cap counts only OpenRouter requests, and a run that sends nothing to
+  OpenRouter needs no key.
+
+The candidate's server is reached only over `http` on a loopback address, so
+the pack stays on the machine. The plan, the result and the confirmation code
+record the server build, the model file and projector file (name, size and
+SHA-256, no path), the quantisation, the context size and the slot count.
+Before every request the run checks the server and both files again, and any
+change stops it.
+
+A pass is evidence for a future backend under
+[future reviewer backends](../../product/future-reviewer-backends.md). It
+gives the product no local reviewer.
+
+## Amendment note: a deferred item edited in place (2026-12-15)
+
+This note records history and changes nothing. #2236 edited one item under
+"Neutral or deferred". The item says the pack does not replace ADR-0099's bar
+for automatic description writes; #2236 added "(ADR-0115 replaces that bar; the
+pack still gates no write.)". The owner accepted ADR-0115 on 2026-12-15. No
+decision was edited.

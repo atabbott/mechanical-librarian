@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 
 from mechanical_librarian.adapters.providers.visible_text import stated_description
 from mechanical_librarian.domain.audio_inspection import (
     MAX_ASSOCIATION_CREATORS,
+    MAX_CHAPTER_TITLE_CHARACTERS,
     MAX_CHAPTERS,
     MAX_DESCRIPTION_CHARACTERS,
     MAX_DURATION_MILLISECONDS,
@@ -42,6 +44,7 @@ from mechanical_librarian.domain.audio_inspection import (
     association_text,
     normalize_duration_seconds,
 )
+from mechanical_librarian.domain.edition_words import edition_cut
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
@@ -101,8 +104,15 @@ _XML_META_CONTENT = re.compile(r"\bcontent\s*=\s*\"([^\"]{0,512})\"", re.IGNOREC
 _MAX_XML_TAG_CHARACTERS = 4_096
 _MAX_XML_NAME_CHARACTERS = 64
 _MAX_XML_MATCHES = 64
-_NFO_LINE = re.compile(r"^\s*([A-Za-z][\w .-]{0,63})\s*:\s*(.{1,512})$")
-_CUE_LINE = re.compile(r"^\s*(REM\s+[A-Z_]{1,32}|PERFORMER|TITLE)\s+(.{1,512})$")
+# Each quantifier that borders another one able to match the same characters is
+# possessive, so each line is read in one pass.  A value of nothing but spaces
+# is the empty second alternative, so the lines matched and the key and value
+# read from each are those of the plain form
+# (tests/unit/test_audio_line_grammar_differential.py holds the two equal).
+_NFO_LINE = re.compile(r"^\s*+([A-Za-z][\w .-]{0,63}+)\s*+:(?:\s*+(.{1,512})|\s++())$")
+_CUE_LINE = re.compile(
+    r"^\s*+(REM\s++[A-Z_]{1,32}+|PERFORMER|TITLE)(?:\s++(.{1,512})|\s{2,}+())$"
+)
 _XML_ENTITIES = (
     ("&lt;", "<"),
     ("&gt;", ">"),
@@ -622,7 +632,7 @@ def _clean(value: object) -> str | None:
         value = str(value)
     if type(value) is not str:
         return None
-    text = " ".join(value.split())
+    text = " ".join(unicodedata.normalize("NFC", value).split())
     return text or None
 
 
@@ -658,11 +668,24 @@ def _container_facts(
         None,
     )
     return AudioContainerFacts(
-        _clean(names),
-        None if stream is None else _clean(stream.get("codec_name")),
-        None if stream is None else _clean(stream.get("codec_tag_string")),
+        _header_text(names),
+        None if stream is None else _header_text(stream.get("codec_name")),
+        None if stream is None else _header_text(stream.get("codec_tag_string")),
         "duration" in container,
     )
+
+
+def _header_text(value: object) -> str | None:
+    """One header value, or nothing where the container facts could not hold it."""
+    text = _clean(value)
+    if text is None:
+        return None
+    try:
+        return validate_projection_text(
+            text, "audio container fact", MAX_OBSERVED_CHARACTERS
+        )
+    except EvidenceValueError:
+        return None
 
 
 def _tag_surface_for(container: dict[str, object]) -> AudioEvidenceSurface:
@@ -777,7 +800,7 @@ def _performance_type(key: str, value: object) -> tuple[str, str] | None:
         if lowered in _FALSE_VALUES:
             return text, AudioPerformanceType.UNABRIDGED.value
         return None
-    normalized = lowered.replace(" ", "_").replace("-", "_")
+    normalized = edition_cut(text) or lowered.replace(" ", "_").replace("-", "_")
     if normalized in {value.value for value in AudioPerformanceType}:
         return text, normalized
     return None
@@ -843,7 +866,9 @@ def _title(value: str | None) -> str | None:
         validate_projection_text(value, "audio chapter title", len(value) or 1)
     except EvidenceValueError:
         return None
-    return value[:280]
+    # A cut that lands just after a space would leave a title the chapter
+    # refuses, and the whole row with it.
+    return value[:MAX_CHAPTER_TITLE_CHARACTERS].rstrip()
 
 
 def _milliseconds(value: object) -> int | None:
@@ -1353,7 +1378,7 @@ def _line_sidecar_facts(
         if matched is None:
             continue
         key = " ".join(matched.group(1).split()).lower()
-        value = matched.group(2).strip().strip('"')
+        value = (matched.group(2) or "").strip().strip('"')
         if cue and disc_level:
             if key == "title":
                 text.name_title(value)

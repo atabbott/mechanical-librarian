@@ -27,7 +27,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -38,7 +38,12 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_bounds,
     provider_client_lifetime,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    claim_text,
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryLane,
     MetadataDiscoveryPlan,
@@ -334,7 +339,7 @@ class AudioSiloMetadataProvider(SchemaRejections):
             # over-bound body is a stated diagnostic rather than a silent drop.
             return None
         try:
-            return _chapter_structure(payload, self._reject_schema_members)
+            return _chapter_structure(payload)
         except (TypeError, ValueError, UnicodeError, RecursionError):
             self._reject_schema_members(1)
             return None
@@ -423,7 +428,7 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
             ProviderStatus.RATE_LIMITED,
             category="http_429",
             retryable=True,
-            retry_after=bounded_retry_after(
+            retry_after=retry_after_seconds(
                 facts.headers.get("retry-after"), now=facts.now
             ),
         )
@@ -624,25 +629,23 @@ def _regional_asins(
     return regional
 
 
-def _chapter_structure(
-    payload: dict[str, Any], schema_rejections: Callable[[int], None]
-) -> ProviderChapterStructure | None:
+def _chapter_structure(payload: dict[str, Any]) -> ProviderChapterStructure:
+    """Read the chapter document whole; the caller counts one it can't read."""
     chapters = payload.get("chapters")
     if type(chapters) is not list:
-        schema_rejections(1)
-        return None
+        raise ValueError("provider chapters are malformed")
     durations: list[int] = []
     total = 0
     for chapter in chapters:
         if type(chapter) is not dict:
-            return None
+            raise ValueError("provider chapter is malformed")
         length = chapter.get("length_ms")
         if (
             type(length) is not int
             or isinstance(length, bool)
             or not 0 <= length <= _MAX_RUNTIME_SECONDS * 1000
         ):
-            return None
+            raise ValueError("provider chapter length is malformed")
         total += length
         if len(durations) < MAX_PROVIDER_CHAPTER_DURATIONS:
             durations.append(length // 1000)
@@ -662,18 +665,18 @@ def _names(
     if type(value) is not list or len(value) > _MAX_VALUES:
         schema_rejections(1)
         return (_UNPROJECTABLE,)
-    names: list[object] = []
+    names = StatedMembers[object]()
     for item in value:
         if type(item) is not dict:
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
             continue
         try:
-            names.append(_text(item.get("name")))
+            names.add(item.get("name"), _text(item.get("name")))
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-    return tuple(names)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
+    return names.values
 
 
 def _series(
@@ -697,6 +700,9 @@ def _series(
         sequence = item.get("sequence")
         if type(sequence) is int:
             sequence = str(sequence)
+        elif type(sequence) is str and not sequence.strip():
+            # A blank position is an unnumbered membership, as on Audible.
+            sequence = None
         elif sequence is not None and type(sequence) is not str:
             schema_rejections(1)
             sequence = _UNPROJECTABLE
@@ -725,7 +731,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
         return FieldState.VALID, text
@@ -739,7 +745,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 AudioSiloPacer = ProviderRequestPacer
