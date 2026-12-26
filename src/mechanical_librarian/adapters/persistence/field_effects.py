@@ -106,6 +106,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
+    database_revision,
     local_operation,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -280,9 +281,18 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             lambda _connection, _library, _item, _at: None
         ),
         consent_library_ids: Callable[[], ConsentLibraryIds | None] = lambda: None,
+        keep_authority_source: Callable[
+            [
+                AutomaticDecision | AuthoredDescriptionDecision,
+                dict[str, object],
+                tuple[int, int] | None,
+            ],
+            None,
+        ] = lambda _decision, _source, _revision: None,
     ) -> None:
         super().__init__(connection, binding)
         self._consent_library_ids = consent_library_ids
+        self._keep_authority_source = keep_authority_source
         self._record_field_effect_event = record_field_effect_event
         self.field_effect_consent_envelope_identity = (
             field_effect_consent_envelope_identity
@@ -329,7 +339,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if not explicit_absence_preservation and not value_already_written(
                 TargetDestination(decision.destination), source["pre_value"], desired
             ):
-                transaction.commit()
+                # Read while this transaction still holds every other writer
+                # out, so a commit after it always shows (#2829). A savepoint
+                # keeps nothing: what encloses it may still roll back.
+                revision = database_revision(self._connection)
+                transaction.commit(
+                    after_commit=lambda: self._keep_authority_source(
+                        decision, source, revision
+                    )
+                )
                 return False
             record = FieldEffectNoChange.create(
                 decision_id=decision.decision_id,

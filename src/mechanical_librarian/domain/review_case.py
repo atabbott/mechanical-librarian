@@ -572,6 +572,15 @@ class ReviewCase:
         return _thaw_json_object(self._target)
 
     @property
+    def lineage(self) -> tuple[object, object, object]:
+        """The connection, library and item of the work the case is about."""
+        return (
+            self._target["connection"],
+            self._target["library"],
+            self._target["item"],
+        )
+
+    @property
     def results(self) -> tuple[dict[str, object], ...]:
         """Return detached target-ordered evaluator results."""
         return tuple(_thaw_json_object(value) for value in self._results)
