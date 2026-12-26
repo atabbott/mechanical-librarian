@@ -517,7 +517,8 @@ credentials, and accepts one bounded description with a closed disposition
 [configuration](../reference/configuration.md#description-advice)). An
 attempt is durable before transport; after a crash only an explicit retry
 calls again. Hostile source text can steer a rewrite that Automatic, switched
-on, writes unread.
+on, writes unread. Automatic never writes one holding a link, an address or
+an invisible character that no source description has.
 
 ## Decision and write authority
 

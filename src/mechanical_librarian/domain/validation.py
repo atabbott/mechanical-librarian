@@ -78,10 +78,17 @@ def shows_visible_character(value: object) -> bool:
     """
     return type(value) is str and any(
         not character.isspace()
-        and category(character) not in {"Cc", "Cf", "Cs", "Cn"}
-        and character not in _SHOWS_NOTHING
+        and category(character) not in {"Cc", "Cs", "Cn"}
+        and not invisible_character(character)
         for character in value
     )
+
+
+def invisible_character(character: str) -> bool:
+    """Whether one character is a format character or another that shows
+    nothing on its own, such as a zero-width space or joiner, a Hangul
+    filler or a variation selector. Whitespace and controls are not."""
+    return category(character) == "Cf" or character in _SHOWS_NOTHING
 
 
 def owner_text_value(value: object) -> bool:

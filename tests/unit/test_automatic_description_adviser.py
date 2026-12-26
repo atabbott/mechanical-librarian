@@ -142,9 +142,11 @@ def test_advice_that_shows_nothing_never_replaces_the_description(
     action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
     admit_staged_description(repository, action)
     assert _decisions(repository) == 0
-    # Admitted anyway, the write still refuses it.
+    # Admitted anyway, the write still refuses it. The invisible characters
+    # are in no source either (#2771), so that check is lifted too.
     with monkeypatch.context() as floor:
         floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        floor.setattr(description_advice, "adds_unsourced_address", lambda *_: False)
         admit_staged_description(repository, action)
     ((document,),) = repository._connection.execute(
         "SELECT document FROM automatic_description_decisions"
@@ -152,4 +154,177 @@ def test_advice_that_shows_nothing_never_replaces_the_description(
     decision = AuthoredDescriptionDecision.from_json(document)
     with pytest.raises(FieldEffectError, match="authority_binding"):
         PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
+
+
+_LINKED_SOURCE = (
+    "A qualified description. More at https://example.com/book, "
+    "or write to Jane.Doe@example.org."
+)
+
+
+def _linked_source_report() -> Any:
+    """The prepared report, its source description holding a web address and
+    an email address."""
+    from dataclasses import replace
+
+    from mechanical_librarian.domain.metadata_report import ClaimKind
+    from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.proposal_evidence import _claim, _report
+
+    source, *_ = _automatic_no_change_inputs("description_preserved")
+    return _report(
+        fields=source.target.fields,
+        local_claims=source.local_claims,
+        providers=tuple(
+            replace(
+                provider,
+                candidates=tuple(
+                    replace(
+                        candidate,
+                        claims=tuple(
+                            _claim(
+                                provider.provider,
+                                candidate.identity,
+                                ClaimKind.DESCRIPTION,
+                                _LINKED_SOURCE,
+                                scope=claim.scope,
+                                order=claim.raw_order,
+                            )
+                            if claim.kind is ClaimKind.DESCRIPTION
+                            else claim
+                            for claim in candidate.claims
+                        ),
+                    )
+                    for candidate in provider.candidates
+                ),
+            )
+            for provider in source.providers
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "A qualified description. More at https://evil.example.net/book.",
+        "A qualified description. More at www.evil.example.net.",
+        "A qualified description. More at evil.example.net/book.",
+        "A qualified description. More at https&#58;//evil.example.net.",
+        "A qualified description. More at \uff45\uff56\uff49\uff4c\uff0e\uff4e\uff45\uff54.",
+        "A qualified description. Write to someone@evil.example.net.",
+        "A qualified [description](https://example.com/book).",
+        "A qualified description. More at https://example.com/book.evil.net.",
+        "A qualified de\u200bscription.",
+        "A qualified description.\U000e0041\U000e0042",
+        "A qualified description. More at evil&lt;wbr&gt;.example.net.",
+        "A qualified description. More at evil&lt;!-- --&gt;.example.net.",
+        "A qualified description. Write to x&lt;wbr&gt;@evil.example.net.",
+        "A qualified description. More at \u0301evil.example.net today.",
+        "A qualified description. Write to evil+@example.org.",
+        "A qualified description. More at example.com.:443/evil today.",
+    ],
+    ids=[
+        "web_address",
+        "www_address",
+        "bare_domain",
+        "encoded_address",
+        "full_width_domain",
+        "email_address",
+        "markdown_link_to_a_source_address",
+        "source_address_extended",
+        "zero_width_space",
+        "tag_characters",
+        "address_joined_by_encoded_markup",
+        "address_joined_by_encoded_comment",
+        "email_joined_by_encoded_markup",
+        "mark_before_a_host",
+        "email_ending_in_a_plus_sign_at_a_source_domain",
+        "source_host_with_a_final_dot_before_a_port",
+    ],
+)
+def test_advice_that_adds_an_unsourced_address_is_never_written_unasked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, description: str
+) -> None:
+    """#2771 (ADR-0115 amendment): a rewrite holding a link, an address or an
+    invisible character that no source description holds is not admitted,
+    and not written if admitted anyway; the owner can still choose it."""
+    from mechanical_librarian.adapters.persistence import description_advice
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, description=description, report_override=_linked_source_report()
+    )
+    assert candidate.output.disposition == "ready"
+    # The floor alone would admit it: only the new condition refuses.
+    assert description_advice.automatic_floor_met(candidate.output.description)
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    assert _decisions(repository) == 0
+    with pytest.raises(ValueError, match=_UNAVAILABLE):
+        store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    with monkeypatch.context() as unchecked:
+        unchecked.setattr(
+            description_advice, "adds_unsourced_address", lambda *_: False
+        )
+        admit_staged_description(repository, action)
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_description_decisions"
+    ).fetchall()
+    decision = AuthoredDescriptionDecision.from_json(document)
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
+
+
+def test_the_owner_can_choose_advice_that_adds_an_unsourced_address(
+    tmp_path: Path,
+) -> None:
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path,
+        description="A qualified description. More at https://evil.example.net.",
+        report_override=_linked_source_report(),
+    )
+    shown = next(
+        field
+        for field in InspectCurrentReviewCase(repository).run(binding.review_case_id)[
+            "fields"
+        ]
+        if field["destination"] == "description"
+    )["description_advice"]["candidate"]
+    assert shown["candidate_id"] == candidate.candidate_id
+    decision = store.admit(candidate.candidate_id, binding, "human", "b" * 64, 12)
+    resolved = PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert resolved.decision_value == {
+        "kind": "text",
+        "value": "A qualified description. More at https://evil.example.net.",
+    }
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "A qualified description. More at https://example.com/book.",
+        "A qualified description. More at HTTPS://Example.com/book!",
+        "A qualified description. More at example.com.",
+        "A qualified description. Write to jane.doe@example.org.",
+        "A qualified description, e.g. a story. U.S. edition, 3.5 stars, Ph.D.",
+    ],
+    ids=["same_address", "other_case", "its_domain", "same_email", "abbreviations"],
+)
+def test_advice_that_keeps_a_source_address_is_written(
+    tmp_path: Path, description: str
+) -> None:
+    repository, _, binding, _, _ = _prepared(
+        tmp_path, description=description, report_override=_linked_source_report()
+    )
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_description_decisions"
+    ).fetchall()
+    decision = AuthoredDescriptionDecision.from_json(document)
+    resolved = PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert resolved.decision_value == {"kind": "text", "value": description}
     repository.close()

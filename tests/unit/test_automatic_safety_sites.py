@@ -540,6 +540,12 @@ def test_description_sites_check_their_declared_sets(
         lambda _text: False,
         C.DESCRIPTION_FLOOR,
     )
+    # The floor's source condition (#2771): nothing it adds is unsourced.
+    unsourced = (
+        "adds_unsourced_address",
+        lambda _text, _sources: True,
+        C.DESCRIPTION_FLOOR,
+    )
     manifest = (
         "description_qualification_manifest",
         lambda _cleanup: "f" * 64,
@@ -564,7 +570,7 @@ def test_description_sites_check_their_declared_sets(
             held = {C.DESCRIPTION_APPLICATION: False}
             assert _mismatches(site, connection, "description", acts, held) == []
 
-    check("description_admission", admits, floor)
+    check("description_admission", admits, floor, unsourced)
     with monkeypatch.context() as bypassed:
         bypassed.setattr(
             description_advice, "automatic_safety_row_permits", lambda *_: True
@@ -591,7 +597,7 @@ def test_description_sites_check_their_declared_sets(
             return False
         return True
 
-    check("description_authority", resolves, floor, manifest)
+    check("description_authority", resolves, floor, unsourced, manifest)
     assert _edges(connection, resolves) == ["refuses", "refuses", "refuses"]
 
     repository.close()

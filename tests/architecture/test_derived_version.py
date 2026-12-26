@@ -164,6 +164,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # ASIN that is not valid is offered a valid one with Automatic held
     # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
     54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
+    # A manual revision: Automatic never writes an adviser's rewrite holding
+    # a link, an address or an invisible character no source holds, so one
+    # admitted before the upgrade is retired (#2771).
+    55: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2771),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

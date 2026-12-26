@@ -2329,6 +2329,12 @@ brackets are GitHub issues.
   beside it is not chosen for you either and you are asked to decide. When your
   sources support the current title, it is still kept automatically, even if
   one source drops its accents (#2555).
+- **Derived regeneration required.** Automatically apply ready description
+  advice no longer writes a rewrite holding a link, an email address or an
+  invisible character, such as a zero-width space, that no source description
+  has; you can still choose it in Library. A rewrite keeping a source's link is
+  written as before. One decided but not yet written by an earlier version is
+  asked in Attention again; one already written is not touched (#2771).
 - **Derived regeneration required.** With Title set to Automatic, a source
   found by the file's ISBN no longer takes the volume number off a title that
   would keep only its series' name. Until now "Stone Saga, Book 2" could become

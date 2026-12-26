@@ -705,14 +705,17 @@ description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
 The floor is valid plain text with at least one visible character and no
 markup or visible cut-off. It is not a placeholder and not mostly quoted
-praise. The owner can still choose a result below it. A field whose sources all repeat
+praise. Every web address, email address, Markdown link and invisible
+character in it, such as `example.com` or a zero-width space, also appears in
+one of the source descriptions the adviser was given. The owner can still
+choose a result below it. A field whose sources all repeat
 the current description offers the result and Keep current while the result
 is shown, as an optional choice that is not in Attention. Automatic may write
 the result there too, under the same rules as any other field (#1905).
 
 Any description adviser the owner chose may write
 ([ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
-Nothing checks a result against its sources, so an owner who finds the
+Nothing else checks a result against its sources, so an owner who finds the
 descriptions wrong or poor chooses another model. The work's page can put a
 replaced description back only until a later scan opens a new case for the work.
 
