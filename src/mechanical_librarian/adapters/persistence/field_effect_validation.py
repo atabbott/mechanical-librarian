@@ -29,6 +29,7 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
 )
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
+    audiobook_split_requested,
     audiobook_title_candidate_bundle,
     audiobook_title_subtitle_bundle,
     title_preservation_bundle,
@@ -230,12 +231,10 @@ def _validate_automatic_decision_authority(
         for field in source_outcome.outcomes
         if field.destination in {"title", "subtitle"}
     )
-    split_requested = any(
-        field.policy_category == "subtitle"
-        and (field.policy_option or "").startswith("corroborated_split:")
-        for field in split_members
-    )
-    if split_requested and decision.destination in {"title", "subtitle"}:
+    if audiobook_split_requested(split_members) and decision.destination in {
+        "title",
+        "subtitle",
+    }:
         expected_bundle = audiobook_title_subtitle_bundle(split_members)
         if expected_bundle is None or decision.bundle_id != expected_bundle:
             raise FieldEffectError("authority_binding")

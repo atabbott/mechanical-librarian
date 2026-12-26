@@ -174,9 +174,13 @@ PINNED: dict[int, tuple[str, int]] = {
     # Automatic, so one admitted under Ask me before the upgrade is retired
     # (#2354).
     57: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2354),
+    # An accent on a one-letter word is not dropped where the source adds words
+    # around it, and a title is decided alone when its subtitle has nothing to
+    # split (#2809, #2810; shadow decision policy v35).
+    58: ("b651605c3d53fc4ec95463786bd58c44c0e4dced7bee27037e0b008e3ea6c951", 2809),
     # Each manifest track states its declared disc, and its sequence is the
     # declared track number, not the play position (#1343; metadata-report-v95).
-    58: ("d3342a22280c1167ae2caf17c60eddc5b675b455d75365d922ac8402b7f67477", 1343),
+    59: ("014c1b0952f2bc37b737118f797f752451836ce8dbcf7b19295b4b11a83d25c4", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
