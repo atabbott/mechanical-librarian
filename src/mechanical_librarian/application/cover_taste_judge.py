@@ -513,9 +513,10 @@ class CoverTasteJudgeService:
 
 
 class CoverTasteBackground:
-    """The taste profile's background work on lane 1, one step per wake: a
-    due build; else retiring or admitting a taste switch (#1372 PR 5); else
-    at most one judgement (J6)."""
+    """The taste profile's background work on lane 1, one step per wake:
+    revoking stale unwritten taste switches (K6, #2382); else a due build;
+    else admitting a taste switch (#1372 PR 5); else at most one judgement
+    (J6)."""
 
     def __init__(
         self,
@@ -528,9 +529,12 @@ class CoverTasteBackground:
         self._switching = switching
 
     def wake(self, now: int, changed: Callable[[], object] = lambda: None) -> bool:
+        if self._switching.retire(now):
+            changed()
+            return True
         if self._build.wake(now, changed):
             return True
-        if self._switching.wake(now):
+        if self._switching.admit(now):
             changed()
             return True
         return self._judge.wake(now, changed)

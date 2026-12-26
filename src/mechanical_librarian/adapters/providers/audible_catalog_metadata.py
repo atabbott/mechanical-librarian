@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Any, Callable
+from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -27,7 +27,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -42,8 +42,11 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
@@ -84,6 +87,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     MAX_SCALAR_CHARACTERS,
+    RECORDING_CUTS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -100,6 +104,7 @@ from mechanical_librarian.domain.metadata_report import (
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
+    listed_translator_claim,
     normalize_date_value,
     validate_observed_title,
 )
@@ -114,6 +119,7 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkQuery,
+    listed_translator_name,
     work_query_ladder,
 )
 
@@ -484,8 +490,9 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
 
         A marketplace that does not carry the product is not a failure: an ASIN
         is marketplace-scoped, so absence in one marketplace says nothing about
-        the next.  Any other outcome is terminal for the lane, because a quota
-        or service failure must never be reclassified as a no-match.
+        the next.  The store says so with a 404 or a product naming only an ASIN.
+        Any other outcome is terminal for the lane, because a quota or service
+        failure must never be reclassified as a no-match.
         """
         asin = _lane_asin(lane)
         for index, code in enumerate(self._marketplaces):
@@ -690,13 +697,12 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
                         deadline=deadline,
                         session=session,
                     )
+                    product = _lookup_product(payload, lambda _count: None)
                 except ProviderFailure as error:
                     if error.status is ProviderStatus.NO_MATCH:
                         return OwnerSearchAnswer()
                     raise
-                return owner_search_page(
-                    [_lookup_product(payload, lambda _count: None)], project
-                )
+                return owner_search_page([product], project)
             payload = self._request(
                 url,
                 {
@@ -946,7 +952,7 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
             ProviderStatus.RATE_LIMITED,
             category="http_429",
             retryable=True,
-            retry_after=bounded_retry_after(
+            retry_after=retry_after_seconds(
                 facts.headers.get("retry-after"), now=facts.now
             ),
         )
@@ -966,6 +972,12 @@ def _lookup_product(
     product = payload.get("product")
     if type(product) is not dict:
         raise ValueError("provider product is malformed")
+    if canonical_asin(product.get("asin")) is not None and all(
+        product.get(name) is None for name in ("title", "authors", "runtime_length_min")
+    ):
+        # Asked for an ASIN a marketplace does not sell, the store answers 200
+        # and repeats the ASIN back, whether or not any marketplace sells it.
+        raise ProviderFailure(ProviderStatus.NO_MATCH)
     return product
 
 
@@ -1071,9 +1083,19 @@ def _candidate(
     add(ClaimKind.TITLE, product.get("title"))
     add(ClaimKind.SUBTITLE, product.get("subtitle"))
     authors = _names(product.get("authors"), schema_rejections)
+    # A credit listed as "Name - translator" names the translator, not an
+    # author (#1878): a translator claim of the bare name, keeping the credit
+    # as listed. A listing left with no author states none.
+    credited = 0
     for author in authors:
-        add(ClaimKind.CREATOR, author, role="author")
-    if not authors:
+        translator = listed_translator_name(author)
+        if translator is None:
+            add(ClaimKind.CREATOR, author, role="author")
+            credited += 1
+        else:
+            add(ClaimKind.CONTRIBUTOR, translator, role="translator")
+            claims[-1] = listed_translator_claim(claims[-1], cast("str", author))
+    if not credited:
         add(ClaimKind.CREATOR, None, role="author")
     narrators = _names(product.get("narrators"), schema_rejections)
     for narrator in narrators:
@@ -1110,6 +1132,14 @@ def _candidate(
             ClaimScope.EDITION,
         ),
     ]
+    # Every other value, "original_recording" among them, says nothing of the cut.
+    cut = product.get("format_type")
+    if type(cut) is str and cut in RECORDING_CUTS:
+        evidence.append(
+            ProviderEvidence(
+                ProviderEvidenceKind.RECORDING_CUT, cut, ClaimScope.EDITION
+            )
+        )
     if description_transformed:
         evidence.append(
             ProviderEvidence(
@@ -1139,18 +1169,18 @@ def _names(
     if type(value) is not list or len(value) > _MAX_VALUES:
         schema_rejections(1)
         return (_UNPROJECTABLE,)
-    names: list[object] = []
+    names = StatedMembers[object]()
     for item in value:
         if type(item) is not dict:
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
             continue
         try:
-            names.append(_text(item.get("name")))
+            names.add(item.get("name"), _text(item.get("name")))
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-    return tuple(names)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
+    return names.values
 
 
 def _series(
@@ -1175,6 +1205,9 @@ def _series(
         sequence = item.get("sequence")
         if type(sequence) is int and not isinstance(sequence, bool):
             sequence = str(sequence)
+        elif type(sequence) is str and not sequence.strip():
+            # Audible states an unnumbered membership as a blank position.
+            sequence = None
         memberships.append((title, sequence))
     return tuple(memberships) or ((None, None),)
 
@@ -1198,7 +1231,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
@@ -1214,7 +1247,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 AudibleCatalogPacer = ProviderRequestPacer

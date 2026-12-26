@@ -163,6 +163,7 @@ def _report(
     target: TargetFacts | None = None,
     identifier_evidence: tuple[object, ...] = (),
     lanes: tuple[object, ...] = (),
+    local_claims: tuple[object, ...] = (),
 ) -> MetadataReport:
     # A duck-typed stand-in: the classifier reads only these members.
     return cast(
@@ -181,7 +182,7 @@ def _report(
                 ),
             ),
             identifier_evidence=identifier_evidence,
-            local_claims=(),
+            local_claims=local_claims,
             owner_link=None,
         ),
     )
@@ -285,6 +286,17 @@ def test_a_contradicted_listed_edition_cannot_be_chosen() -> None:
             ],
             [],
         )
+
+
+def test_a_creator_the_file_names_does_not_contradict_a_listed_edition() -> None:
+    """One disagreeing link does not outweigh a creator the file itself states."""
+    disagreement = SimpleNamespace(outcome=Comparison.DISAGREEMENT)
+    stated = SimpleNamespace(
+        kind=ClaimKind.CREATOR, observed="Ada Author", canonical="Ada Author"
+    )
+    report = _report(_candidate(creator_links=(disagreement,)), local_claims=(stated,))
+    _outcome, reasons, _evidence = _classify(report, (_listed_source(),))
+    assert "retained_creator_or_contributor_disagreement" not in reasons
 
 
 def test_a_listed_edition_keeps_the_existing_conflicts() -> None:

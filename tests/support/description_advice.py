@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,15 +99,17 @@ class DescriptionOpenRouter:
 
 
 def select_openrouter_description(
-    repository, runner, model: str = DESCRIPTION_MODEL
+    repository, runner, model: str = DESCRIPTION_MODEL, clock=time.time
 ) -> ReviewerAccessOperations:
     """Reviewer access with OpenRouter selected for descriptions, whose
-    requests ``runner`` answers; the store binds the composed identity."""
+    requests ``runner`` answers, on ``clock`` (the day each request is
+    counted on, #2773); the store binds the composed identity."""
     access = ReviewerAccessOperations(
         repository.reviewer_access_store(),
         openrouter_factory=lambda _key, selected: DescriptionOpenRouter(
             selected, runner
         ),
+        clock=clock,
     )
     access.configure_openrouter(
         expected_revision=access.read().revision,

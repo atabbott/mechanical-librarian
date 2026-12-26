@@ -717,3 +717,165 @@ def test_a_reviewer_request_is_counted_in_its_own_short_write() -> None:
     ):
         store.count_reviewer_request("description_rewrite")
     assert not connection.in_transaction
+
+
+def _holds(store: ReviewerAccessStore) -> list[tuple[str, str, int, int]]:
+    return [
+        (hold.engine, hold.reason, hold.refusals, hold.next_check_at)
+        for hold in store.holds()
+    ]
+
+
+def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
+    tmp_path: Path,
+) -> None:
+    """A refusal pauses its service at the live revision; the checked
+    question's refusals pace it 1, 2, 4, 8, 16 hours, then daily; it outlives
+    a reopen of the database and is no pause once any save moves the revision
+    (#2279)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    store = repository.reviewer_access_store()
+    store.replace(_document(2), 1, secret=("openrouter", "key-openrouter"))
+    # A refusal at an older revision pauses nothing.
+    store.record_refusal("openrouter", "quota_exhausted", 1, 100, checked=False)
+    assert store.holds() == ()
+    store.record_refusal("openrouter", "quota_exhausted", 2, 100, checked=False)
+    assert _holds(store) == [("openrouter", "quota_exhausted", 1, 3_700)]
+    # A refusal of a question already in flight changes nothing.
+    store.record_refusal("openrouter", "spend_limit_reached", 2, 200, checked=False)
+    assert _holds(store) == [("openrouter", "quota_exhausted", 1, 3_700)]
+    # Nothing goes through before the check is due, and one question at most.
+    assert store.claim_hold("openrouter", 2, 3_699) is False
+    assert store.claim_hold("anthropic", 2, 3_700) is False
+    assert store.claim_hold("openrouter", 1, 3_700) is False
+    assert store.claim_hold("openrouter", 2, 3_700) is True
+    assert store.claim_hold("openrouter", 2, 3_700) is False
+    paces = []
+    now = 3_700
+    for _ in range(7):
+        store.record_refusal("openrouter", "spend_limit_reached", 2, now, checked=True)
+        [(_engine, reason, refusals, next_check_at)] = _holds(store)
+        assert reason == "spend_limit_reached"
+        paces.append(next_check_at - now)
+        now = next_check_at
+        repository.close()
+        repository = open_repository(path, create=False)
+        store = repository.reviewer_access_store()
+        assert store.claim_hold("openrouter", 2, now) is True
+    assert paces == [7_200, 14_400, 28_800, 57_600, 86_400, 86_400, 86_400]
+    assert refusals == 8
+    # An answer at an older revision ends nothing.
+    assert store.release_hold("openrouter", 1, now) is False
+    assert len(store.holds()) == 1
+    store.replace(_document(3), 2)
+    assert store.holds() == ()
+    assert store.claim_hold("openrouter", 2, now + 86_400) is False
+    # A refusal at the new revision starts a new pause from the first pace.
+    store.record_refusal("openrouter", "quota_exhausted", 3, now, checked=True)
+    assert _holds(store) == [("openrouter", "quota_exhausted", 1, now + 3_600)]
+    assert store.release_hold("openrouter", 3, now) is True
+    assert store.release_hold("openrouter", 3, now) is False
+    assert store.holds() == ()
+    repository.close()
+
+
+def _counts(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
+    return store._connection.execute(
+        "SELECT task,day,requests,stopped,reached_at,resumed_at "
+        "FROM reviewer_task_requests ORDER BY task,day"
+    ).fetchall()
+
+
+def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
+    tmp_path: Path,
+) -> None:
+    """Each limited task counts per UTC day in the ledger beside the taste
+    profile's, so a reopen keeps it; at the limit nothing is counted and the
+    first refusal's time is kept; reading the limit counts nothing (#2773)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    store = repository.reviewer_access_store()
+    day = 5 * 86_400
+    assert store.count_request("cover_observation", day + 10, 2) is True
+    repository.close()
+    repository = open_repository(path, create=False)
+    store = repository.reviewer_access_store()
+    assert store.at_limit("cover_observation", day + 20, 2) is False
+    assert store.count_request("cover_observation", day + 30, 2) is True
+    assert store.count_request("cover_observation", day + 40, 2) is False
+    assert store.at_limit("cover_observation", day + 50, 2) is True
+    assert store.count_request("description_rewrite", day + 60, 1) is True
+    assert store.count_request("cover_observation", day + 86_400, 2) is True
+    assert _counts(store) == [
+        ("cover_observation", 5, 2, None, day + 40, None),
+        ("cover_observation", 6, 1, None, None, None),
+        ("description_rewrite", 5, 1, None, None, None),
+    ]
+    assert [
+        (value.task, value.requests, value.reached_at)
+        for value in store.limits_reached(day + 100)
+    ] == [("cover_observation", 2, day + 40)]
+    assert store.limits_reached(day + 86_400) == ()
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    ("task", "now", "limit"),
+    [
+        ("cover_taste_judge", 1, 1),
+        ("cover_observation", -1, 1),
+        ("cover_observation", True, 1),
+        ("cover_observation", 1, 0),
+    ],
+)
+def test_a_count_outside_its_contract_is_refused(
+    tmp_path: Path, task: str, now: object, limit: int
+) -> None:
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    with pytest.raises(ReviewerAccessStoreError, match="invalid"):
+        store.count_request(cast("Any", task), cast("Any", now), limit)
+    assert _counts(store) == []
+    repository.close()
+
+
+def test_a_limited_description_day_is_resumed_once_after_its_midnight(
+    tmp_path: Path,
+) -> None:
+    """A description day at its limit is resumed once, and only after its
+    UTC midnight; a day that refused nothing, a cover day and a taste day
+    are never resumed (#2773)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    day = 5 * 86_400
+    store.count_request("description_rewrite", day, 1)
+    store.count_request("description_rewrite", day + 10, 1)
+    store.count_request("description_rewrite", day + 86_400, 9)
+    store.count_request("cover_observation", day, 1)
+    store.count_request("cover_observation", day + 10, 1)
+    assert store.resume_limited_descriptions(day + 86_399) is False
+    assert store.resume_limited_descriptions(day + 86_400) is True
+    assert store.resume_limited_descriptions(day + 2 * 86_400) is False
+    assert [row[0:2] + row[4:] for row in _counts(store)] == [
+        ("cover_observation", 5, day + 10, None),
+        ("description_rewrite", 5, day + 10, day + 86_400),
+        ("description_rewrite", 6, None, None),
+    ]
+    repository.close()

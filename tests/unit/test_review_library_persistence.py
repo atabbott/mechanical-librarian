@@ -11,7 +11,8 @@ import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock, patch
 
 import pytest
@@ -55,6 +56,7 @@ from mechanical_librarian.application.review_web import (
     _TERMINAL_PREPARATION_GUIDANCE,
     BrowseReviewLibrary,
     InspectCurrentReviewCase,
+    LibraryLabels,
     RecordHumanDecision,
     _library_item,
     _provider_comparison_notices,
@@ -406,6 +408,106 @@ def test_fifty_mixed_packages_and_failures_share_one_bounded_browse_window() -> 
     assert len(set(rows)) == 50
 
 
+def _failed_row_recovery(directory: Path, library_labels: LibraryLabels | None) -> str:
+    """The next step the Library row of one failed "fiction" work gives."""
+    from mechanical_librarian.application.catalogue import CatalogueEntry
+
+    repository = open_repository(directory / "review.sqlite")
+    repository.request_review_scan("primary", "fiction", "lib-1", "f" * 64, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery,
+        1,
+        "a" * 64,
+        (
+            CatalogueEntry(
+                "primary",
+                "fiction",
+                "lib-1",
+                "item-1",
+                1,
+                "Synthetic title",
+                (),
+                True,
+                False,
+                "singular-supported",
+                "b" * 64,
+                "/synthetic.epub",
+                "epub",
+                "/media",
+            ),
+        ),
+        12,
+    )
+    extraction = repository.claim_review_pipeline_action(13)
+    assert extraction is not None
+    repository.advance_review_pipeline_action(extraction, None, 14)
+    provider = repository.claim_review_pipeline_action(15)
+    assert provider is not None
+    repository.fail_review_pipeline_action(
+        provider, "authentication", False, 16, "hardcover-main"
+    )
+    page = BrowseReviewLibrary(repository).library(
+        lens="preparation_failed",
+        search=None,
+        limit=10,
+        cursor=None,
+        library_labels=library_labels,
+    )
+    repository.close()
+    items = cast("list[dict[str, Any]]", page["items"])
+    assert [item["library"] for item in items] == ["fiction"]
+    return cast("str", items[0]["preparation"]["recovery"])
+
+
+def test_a_removed_librarys_failed_work_is_not_told_to_scan_that_library_again(
+    tmp_path: Path,
+) -> None:
+    """A removed library has no Scan now, and its failed works wait for no
+    scan (#2208), so its row says how to try it again instead (#2603)."""
+    # The owner removed "fiction": the settings now name only "history".
+    recovery = _failed_row_recovery(tmp_path, (("primary", "history", "History"),))
+    assert "scan this library again" not in recovery, recovery
+    assert recovery == (
+        "Its library is not in Settings → Libraries, so it is not tried again. "
+        "Add the library there to retry it."
+    )
+
+
+def test_every_library_removed_still_reads_the_failed_work_as_removed(
+    tmp_path: Path,
+) -> None:
+    """Settings that name no library at all are known and empty, so the row
+    is not told to scan its library again (#2603)."""
+    recovery = _failed_row_recovery(tmp_path, ())
+    assert recovery == (
+        "Its library is not in Settings → Libraries, so it is not tried again. "
+        "Add the library there to retry it."
+    )
+
+
+def test_a_caller_that_names_no_settings_keeps_the_scan_again_step(
+    tmp_path: Path,
+) -> None:
+    recovery = _failed_row_recovery(tmp_path, None)
+    assert recovery == (
+        "Check it in Settings → Metadata sources, then scan this library again."
+    )
+
+
+def test_a_configured_librarys_failed_work_is_still_told_to_scan_it_again(
+    tmp_path: Path,
+) -> None:
+    recovery = _failed_row_recovery(
+        tmp_path,
+        (("primary", "fiction", "Fiction"), ("primary", "history", "History")),
+    )
+    assert recovery == (
+        "Check it in Settings → Metadata sources, then scan this library again."
+    )
+
+
 def test_terminal_failed_work_is_library_only_and_safe() -> None:
     with tempfile.TemporaryDirectory() as directory:
         repository = open_repository(Path(directory) / "review.sqlite")
@@ -653,7 +755,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "stale",
-            "The book changed while it was being prepared.",
+            "This work changed while it was being prepared.",
             "Mechanical Librarian will prepare its current version automatically.",
         ),
         ("transient", "Preparation stopped after three tries.", _SCAN_AGAIN),
@@ -670,7 +772,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "persistence",
-            "Mechanical Librarian could not save its progress on this book.",
+            "Mechanical Librarian could not save its progress on this work.",
             _SCAN_AGAIN,
         ),
         (
@@ -680,7 +782,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "unreadable_media",
-            "A file of this book could not be read.",
+            "One of this work’s files could not be read.",
             "Replace it with a readable copy, then scan this library again.",
         ),
         (
@@ -690,17 +792,22 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "multi_file_budget_exceeded",
-            "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+            "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
             "Use fewer or smaller files, or shorten their tags, then scan this library again.",
         ),
         (
+            "multi_file_time_exceeded",
+            "Mechanical Librarian could not read this audiobook’s files within ten minutes.",
+            "Check the storage they are on and how busy the machine running Mechanical Librarian is, then scan this library again.",
+        ),
+        (
             "missing_required_input",
-            "Something this book needs for preparation is missing.",
-            "Check the book’s files in Audiobookshelf, then scan this library again.",
+            "Something this work needs for preparation is missing.",
+            "Check this work’s files in Audiobookshelf, then scan this library again.",
         ),
         (
             "malformed_retained_data",
-            "Saved preparation data for this book could not be read.",
+            "Saved preparation data for this work could not be read.",
             _NO_LIBRARY_STEP,
         ),
         (
@@ -775,34 +882,31 @@ def test_a_composed_item_names_the_track_that_refused_it() -> None:
     assert isinstance(preparation, dict)
     assert isinstance(summary, dict)
     assert preparation["reason"] == (
-        "A file of this book could not be read. It is track 3 of its audio files."
+        "One of this work’s files could not be read. It is track 3 of its audio files."
     )
     assert preparation["provider"] == "provider"
     assert summary["reason"] == preparation["reason"]
 
 
-def test_an_oversized_audiobook_names_no_track() -> None:
-    """The track an oversized audiobook stopped on is not why it stopped.
+@pytest.mark.parametrize(
+    "status", ("multi_file_budget_exceeded", "multi_file_time_exceeded")
+)
+def test_an_audiobook_stopped_as_a_whole_names_no_track(status: str) -> None:
+    """The track such an audiobook stopped on is not why it stopped.
 
-    The whole book is too large, so its recorded track root adds no sentence,
-    and the provider field still names no provider.
+    The whole book is too large or too slow to read, so its recorded track root
+    adds no sentence, and the provider field still names no provider.
     """
-    item = _library_item(
-        None, _terminal_document("multi_file_budget_exceeded", "track_3"), ()
-    )
+    item = _library_item(None, _terminal_document(status, "track_3"), ())
 
     preparation = item["preparation"]
     summary = item["summary"]
     assert isinstance(preparation, dict)
     assert isinstance(summary, dict)
-    assert preparation["reason"] == (
-        "This audiobook has more files, audio or tag text than Mechanical "
-        "Librarian reads as one book."
-    )
-    assert preparation["recovery"] == (
-        "Use fewer or smaller files, or shorten their tags, then scan this "
-        "library again."
-    )
+    assert (
+        preparation["reason"],
+        preparation["recovery"],
+    ) == _TERMINAL_PREPARATION_GUIDANCE[status]
     assert preparation["provider"] == "provider"
     assert summary["reason"] == preparation["reason"]
 
@@ -813,7 +917,7 @@ def test_a_terminal_without_a_recorded_track_reads_exactly_as_before() -> None:
 
     preparation = item["preparation"]
     assert isinstance(preparation, dict)
-    assert preparation["reason"] == "A file of this book could not be read."
+    assert preparation["reason"] == "One of this work’s files could not be read."
     assert preparation["provider"] == "provider"
 
 
@@ -955,7 +1059,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
     service.current.return_value = None
     service.existing.return_value = None
     service.latest_id.return_value = None
-    service.prepare_observation.return_value = object()
+    service.prepare_observation.return_value = SimpleNamespace(dispatching=False)
     expected = {"consideration_id": "cover_consideration_" + "f" * 64}
     service.ensure.return_value = expected
 
@@ -974,7 +1078,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
         thread.start()
         thread.join(5)
         assert [True] == acquired
-        return object()
+        return SimpleNamespace(observation_document=None)
 
     service.observe.side_effect = observe
     application._cover_considerations = service
@@ -1009,8 +1113,12 @@ def test_cover_retry_allows_a_successor_after_stale_retirement() -> None:
     )
     successor = {"consideration_id": "cover_consideration_" + "b" * 64}
     application._cover_considerations.ensure.return_value = successor
-    application._cover_considerations.prepare_observation.return_value = object()
-    application._cover_considerations.observe.return_value = object()
+    application._cover_considerations.prepare_observation.return_value = (
+        SimpleNamespace(dispatching=False)
+    )
+    application._cover_considerations.observe.return_value = SimpleNamespace(
+        observation_document=None
+    )
     # A deliberate patch of the bound method on a bare instance.
     application.serialized = lambda call: call()  # type: ignore[method-assign]  # reason: deliberate per-test monkeypatch of a bound method
 
@@ -1781,7 +1889,7 @@ def test_sqlite_library_groups_attention_by_current_provider_completeness() -> N
             repository.publish_proposal(proposal)
             repository.admit_review_case(proposal)
         # Caseless works whose providers matched nothing are not matched,
-        # not clear: they leave No attention needed for their own lens.
+        # not clear: they leave Settled for their own lens.
         assert not repository.list_current_review_case_documents(
             "no attention", 20, 0, "no_attention_needed"
         )
@@ -2932,14 +3040,18 @@ def test_retained_component_ask_agrees_across_detail_library_and_attention(
     repository.close()
 
 
+# Subtitle on Ignore leaves the subtitle unoffered whatever Title and subtitle
+# is (#2722), and with Subtitle on Ask me the split the title holds is not
+# made automatically, so the subtitle asks even with Title and subtitle on
+# Automatic (#2729: a split needs both on Automatic).
 @pytest.mark.parametrize(
     ("title_layout", "subtitle", "expected"),
     (
         ("ask", "ask", True),
         ("ignore", "ask", True),
-        ("ask", "ignore", True),
+        ("ask", "ignore", False),
         ("ask", "automatic", False),
-        ("automatic", "ask", False),
+        ("automatic", "ask", True),
         ("unsupported", "unsupported", False),
         ("ignore", "ignore", False),
     ),
@@ -3121,10 +3233,7 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
         if mode == "absent":
             assert reasons == {}
         elif mode == "admission_only":
-            assert (
-                reasons["series"]
-                == "No recorded automatic evaluation is available for this field."
-            )
+            assert reasons["series"] == "Automatic has no record for this field."
             assert all(value == reasons["series"] for value in reasons.values())
         else:
             assert "series" not in reasons
@@ -3134,10 +3243,9 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
             )
         assert all(isinstance(reason, str) and reason for reason in reasons.values())
         if mode == "human":
-            assert (
-                reasons["title"]
-                == "No value was chosen for you, and no more specific reason is known."
-            )
+            # Not settled with its other details, so the title keeps its own
+            # words and opens with no line (#2326).
+            assert "title" not in reasons
     repository.close()
 
 
@@ -4202,7 +4310,7 @@ def test_a_failed_preparation_leaves_an_open_decision_in_needs_attention(
     """A retained case's later failure moves it only once nothing is open (#1413).
 
     Both works hold a case and then fail their latest preparation. The one with
-    a decision still open stays in Needs attention; the settled one is counted
+    a decision still open stays in Needs you; the settled one is counted
     as failed. Every item reads the lens it is listed under, and the counts
     partition All.
     """

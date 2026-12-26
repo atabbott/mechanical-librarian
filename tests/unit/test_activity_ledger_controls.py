@@ -158,7 +158,7 @@ def test_search_narrows_on_the_work_the_field_and_the_status(
     assert by_field
     assert {str(row["destination"]) for row in by_field} == {"isbn"}
 
-    by_status = _all_rows(ledger, search="item changed")
+    by_status = _all_rows(ledger, search="work changed")
     assert by_status
     assert {str(row["state"]) for row in by_status} == {"stale"}
 
@@ -215,6 +215,8 @@ def test_search_uses_the_same_automatic_and_policy_words_the_owner_reads(
     assert all(
         "a later automatic choice" in str(row["change"]).casefold() for row in automatic
     )
+    # A typed search takes the form the stored words have (#2556).
+    assert _all_rows(ledger, search="A LATER AUTOMAT\u0130C CHOICE") == automatic
 
     policy = _all_rows(ledger, search="Ask me")
     assert policy
@@ -284,7 +286,7 @@ def test_paging_forward_and_back_lands_on_the_same_window(
 def test_a_filter_and_a_search_narrow_together_rather_than_replacing_each_other(
     ledger: ContinuousGuardedApplication,
 ) -> None:
-    combined = _all_rows(ledger, event_type="safety", search="item changed")
+    combined = _all_rows(ledger, event_type="safety", search="work changed")
     assert combined
     assert {str(row["category"]) for row in combined} == {"recovery"}
     assert {str(row["state"]) for row in combined} == {"stale"}

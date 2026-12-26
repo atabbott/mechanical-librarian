@@ -17,6 +17,7 @@ place (ADR-0064).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -31,6 +32,7 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     narrator_cast_disjoint,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.metadata_report import (
     ALTERNATIVE_ADMISSION_BASES,
     AUDIO_DISCOVERY_TITLE_BASES,
@@ -60,6 +62,8 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFacts,
     TargetFieldState,
+    TargetSeries,
+    _provider_candidate_has_work_identity_veto,
     alternative_lane_identity,
     candidate_admission_basis,
     candidate_asins,
@@ -71,6 +75,7 @@ from mechanical_librarian.domain.metadata_report import (
     duration_milliseconds,
     echoed_target_values,
     field_evidence_providers,
+    listed_translation_local_authors,
     local_identifier_asins,
     owner_link_lanes,
     plan_alternative_discovery_title,
@@ -78,10 +83,13 @@ from mechanical_librarian.domain.metadata_report import (
     provider_candidate_identity_title_claims,
     recording_corroboration,
     recording_variant_conflict,
+    searched_name,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
-    comparison_author,
+    WorkTitleTransformationFamily,
+    band_stripped_series,
+    closed_author_multiset_equal,
     work_title_extends,
     work_title_related,
 )
@@ -1062,9 +1070,11 @@ __all__ = [
     "verified_carried_asin",
     "AdmissionSearched",
     "RecordingAdmissionBasis",
+    "RecordingMatchBasis",
     "asin_lane_admission_basis_replays",
     "lane_queried_asin",
     "recording_admission_basis",
+    "recording_match_basis",
 ]
 
 
@@ -1207,7 +1217,7 @@ def _stated_runtime_admitted(report: MetadataReport) -> bool:
     return stated_runtime_admission(
         field_evidence_providers(report),
         report.local_claims,
-        report.target.current_title or "",
+        report.target.work_title,
         report.library_languages,
         _echoed_languages(report),
     )
@@ -1267,15 +1277,13 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     fields = {field.destination: field for field in report.target.fields}
     authors_value = fields[TargetDestination.AUTHORS].value
     authors = (
-        tuple(
-            comparison_author(value) for value in cast("tuple[str, ...]", authors_value)
-        )
+        tuple(searched_name(value) for value in cast("tuple[str, ...]", authors_value))
         if type(authors_value) is tuple
         else ()
     )
     # Every route below needs exact work admission against the target's title,
     # so a target with none has no chapter basis (#1468).
-    if not report.target.current_title:
+    if not report.target.work_title:
         return None
     support: list[tuple[str, str, str]] = []
     vetoed: set[str] = set()
@@ -1288,7 +1296,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
         ):
             if not provider_candidate_exact_work_identity_admission(
                 candidate,
-                report.target.current_title or "",
+                report.target.work_title,
                 authors,
                 audiobook=report.audio is not None,
             ).admitted:
@@ -1315,7 +1323,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
                     candidate,
                     audio,
                     report.local_claims,
-                    report.target.current_title,
+                    report.target.work_title,
                     authors,
                     asin,
                     report.library_languages,
@@ -1372,7 +1380,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
                 candidate,
                 audio,
                 report.local_claims,
-                report.target.current_title,
+                report.target.work_title,
                 authors,
                 asin,
                 report.library_languages,
@@ -1566,7 +1574,11 @@ _SEQUENCE_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
 def _series_key(value: str) -> str:
-    folded = re.sub(r"[^\w\s]|_", " ", value.casefold())
+    folded = re.sub(
+        r"[^\w\s]|_",
+        " ",
+        unicodedata.normalize("NFC", without_spelling_marks(value)).casefold(),
+    )
     return " ".join(token for token in folded.split() if token not in _SERIES_NOISE)
 
 
@@ -1673,10 +1685,15 @@ def _corroborated_distance(
     library_languages: tuple[str, ...],
     echoed_languages: tuple[str, ...] = (),
 ) -> int | None:
-    """The tight-band distance of one product the rule admits, or ``None``."""
+    """The tight-band distance of one product the rule admits, or ``None``.
+
+    A translator the source listed among the authors is read as one more
+    author here, as before #1878, and nothing else reads it: the rule admits
+    exactly the product it admitted before.
+    """
     local = local_claim_runtime_seconds(local_claims)
     stated = candidate_runtime_seconds(candidate)
-    claims = provider_candidate_identity_title_claims(candidate)
+    claims = provider_candidate_identity_title_claims(candidate, as_listed=True)
     if (
         local is None
         or not stated
@@ -1753,6 +1770,10 @@ def corroborated_recording_candidate(
     each must state a narrator and share narrators with every other, or none
     is admitted; of those that do, the closest runtime wins, then the
     identity.
+
+    A translator a source listed among a product's authors does not veto it
+    (#1878). The rule reads that translator as one more author, as it did
+    before, so it admits exactly what it admitted before.
     """
     if (
         type(candidates) is not tuple
@@ -1844,6 +1865,67 @@ def band_first_candidate(
     ):
         return None
     return tight[0]
+
+
+def listed_translation_admissible(
+    candidate: ProviderCandidate,
+    local_title: str,
+    local_authors: tuple[str, ...],
+    local_claims: tuple[LocalClaim, ...],
+    narrators: tuple[str, ...] = (),
+    library_languages: tuple[str, ...] = (),
+    echoed_languages: tuple[str, ...] = (),
+) -> bool:
+    """Whether a translator the source listed may stand beside the work (#1878).
+
+    The one predicate that lifts the translation veto (ADR-0018 as amended):
+    only for a translator Audible or Audnexus listed inside a product's
+    authors, and only when every one of these holds. The product lists at
+    least one such translator and carries no other veto; at least one valid
+    author remains, every work creator is an author, and the remaining
+    authors are exactly the complete local set under the closed relation;
+    its stated runtime is inside the tight band; it has no recording
+    conflict, so where both sides state a language they agree; and both
+    sides state narrators that are not disjoint. `narrators` are the target's
+    own, read beside the recording's narrator credits. A local credit naming
+    a translator the product lists, with a translator suffix, is left out of
+    the local set (`listed_translation_local_authors`).
+    """
+    if type(candidate) is not ProviderCandidate:
+        raise CorroborationValueError("corroboration input is invalid")
+    local_authors = listed_translation_local_authors(candidate, local_authors)
+    creators = tuple(
+        claim
+        for claim in candidate.claims
+        if claim.scope is ClaimScope.WORK and claim.kind is ClaimKind.CREATOR
+    )
+    local = local_claim_runtime_seconds(local_claims)
+    return (
+        any(claim.listed_credit is not None for claim in candidate.claims)
+        and not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        and bool(creators)
+        and all(
+            claim.role == "author"
+            and claim.state is FieldState.VALID
+            and claim.value is not None
+            for claim in creators
+        )
+        and bool(local_authors)
+        and closed_author_multiset_equal(
+            local_authors, tuple(cast("str", claim.value) for claim in creators)
+        )
+        and local is not None
+        and stated_runtime_agreement(local, candidate).outcome
+        is CorroborationOutcome.CORROBORATED
+        and recording_variant_conflict(
+            candidate, local_claims, local_title, library_languages, echoed_languages
+        )
+        is None
+        and _narrator_signal(
+            (*narrators, *_recording_narrators(local_claims)), candidate
+        )
+        is _Signal.AGREE
+    )
 
 
 def carried_asin_claim(local_claims: tuple[LocalClaim, ...]) -> LocalClaim | None:
@@ -2687,3 +2769,179 @@ def recording_admission_basis(
         "provider": observation.provider,
         "candidate": candidate.identity,
     }
+
+
+# The productions whose rung removed a series decoration from the title, so
+# the case names the series the product's own membership corroborated (#1300).
+_SERIES_TITLE_PRODUCTIONS: Final = frozenset(
+    {
+        f"band_{WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME.value}",
+        f"band_{WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX.value}",
+    }
+)
+
+
+class RecordingMatchBasis(TypedDict):
+    """Why a stated runtime admitted this recording, as the case states it (#1300)."""
+
+    provider: str
+    candidate: str
+    authority: str
+    file_seconds: int
+    provider_seconds: int
+    band_seconds: int
+    # The two agree inside the band only once the provider's whole minute is
+    # read as up to 59 seconds longer (#1307).
+    whole_minutes: bool
+    # The admitting production of a WORK lane on the target's own identity,
+    # or `None` for an exact title or where no lane retains one.
+    title_match: str | None
+    series_name: str | None
+    # The rung removed the series' number with its name: always for an
+    # inverted prefix, and for a parenthetical ending in one.
+    series_numbered: bool
+    # The target's own Series already names it, so choosing the plain title
+    # loses nothing from the series.
+    series_kept: bool
+
+
+def _title_production(
+    report: MetadataReport,
+    observation: ProviderObservation,
+    candidate: ProviderCandidate,
+) -> str | None:
+    """The one production that admitted this product on the target's identity.
+
+    Only a WORK lane retains a lineage; an ASIN lane retains none, so a product
+    kept only by one says nothing here. A lane that admitted it with no
+    production admitted it exactly, which outranks any other lane, and two
+    lanes naming different productions name none.
+    """
+    if observation.lanes:
+        lineages = tuple(
+            lane.transformation_lineage
+            for lane in observation.lanes
+            if lane.kind is ProviderQueryKind.WORK
+            and any(
+                member.edition_identity == candidate.identity
+                and member.admission_basis == TARGET_ADMISSION_BASIS
+                for member in lane.candidates
+            )
+        )
+    elif observation.query_kind is ProviderQueryKind.WORK:
+        lineages = (observation.transformation_lineage,)
+    else:
+        lineages = ()
+    if not lineages or any(value is None for value in lineages):
+        return None
+    productions = {value.production for value in lineages if value is not None}
+    return productions.pop() if len(productions) == 1 else None
+
+
+def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
+    """Say why the sources admitted this recording: runtime and title (#1300).
+
+    It reads only where a stated runtime admitted a recording and the owner's
+    band (#2220) keeps none, over the products `recording_admission_basis`
+    reads. Where an alternative route found the recording, it is that note's
+    product and no title rule is named: that note says how it was found.
+    Otherwise it is the first product in report order a production admitted,
+    or the first product. Every value is one the report already keeps.
+    """
+    if type(report) is not MetadataReport:
+        raise CorroborationValueError("provider observation is invalid")
+    local = local_claim_runtime_seconds(report.local_claims)
+    if (
+        report.audio is None
+        or local is None
+        or not _stated_runtime_admitted(report)
+        or owner_band_recordings(report)
+    ):
+        return None
+    withheld = carried_asin_precedence(report)
+    selected = tuple(
+        (observation, candidate)
+        for observation, candidate in _admitted_candidates(report)
+        if (observation.provider, candidate.identity) not in withheld
+    )
+    if not selected:
+        return None
+    admission = recording_admission_basis(report)
+    title_match: str | None = None
+    if admission is not None:
+        found = next(
+            (
+                (observation, candidate)
+                for observation, candidate in selected
+                if (observation.provider, candidate.identity)
+                == (admission["provider"], admission["candidate"])
+            ),
+            None,
+        )
+        # A note about a product this projection does not read is not this
+        # basis's to time; it says nothing rather than time another product.
+        if found is None:
+            return None
+        observation, candidate = found
+    else:
+        matched = tuple(
+            (observation, candidate, production)
+            for observation, candidate in selected
+            if (production := _title_production(report, observation, candidate))
+            is not None
+        )
+        if matched:
+            observation, candidate, title_match = matched[0]
+        else:
+            observation, candidate = selected[0]
+    stated = candidate_runtime_seconds(candidate)
+    if stated is None or observation.authority is None:
+        return None
+    series_name: str | None = None
+    series_numbered = False
+    series_kept = False
+    if title_match in _SERIES_TITLE_PRODUCTIONS:
+        # The title as discovery searched it, which reads any width of space as
+        # one; the series grammar knows only ASCII spaces (#2746).
+        stripped = band_stripped_series(
+            WorkTitleTransformationFamily(title_match.removeprefix("band_")),
+            report.target.work_title,
+        )
+        if stripped is None:
+            return None
+        series_name, position = stripped
+        series_numbered = position is not None
+        series_kept = _target_series_named(report.target, series_name)
+    return {
+        "provider": observation.provider,
+        "candidate": candidate.identity,
+        "authority": observation.authority,
+        "file_seconds": local,
+        "provider_seconds": stated,
+        "band_seconds": RUNTIME_BAND_TIGHT_SECONDS,
+        "whole_minutes": runtime_agreement(local, stated).outcome
+        is not CorroborationOutcome.CORROBORATED,
+        "title_match": title_match,
+        "series_name": series_name,
+        "series_numbered": series_numbered,
+        "series_kept": series_kept,
+    }
+
+
+def _target_series_named(target: TargetFacts, name: str) -> bool:
+    """Whether the target's current Series has this name, case and spacing aside."""
+    wanted = " ".join(name.casefold().split())
+    value = next(
+        (
+            field.value
+            for field in target.fields
+            if field.destination is TargetDestination.SERIES
+            and field.state is TargetFieldState.VALUE
+        ),
+        None,
+    )
+    return type(value) is tuple and any(
+        type(series) is TargetSeries
+        and " ".join(series.name.casefold().split()) == wanted
+        for series in value
+    )

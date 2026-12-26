@@ -4,17 +4,26 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Collection
 from threading import RLock
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
+    retry_description_preparations,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
     ReviewerRequestCounting,
 )
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    paused_service_check,
+)
 from mechanical_librarian.application.reviewer_access import (
+    CreditRefusal,
+    LimitedTask,
     ReviewerAccessRepositoryError,
+    ReviewerDailyLimit,
+    ReviewerHold,
 )
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
@@ -37,6 +46,14 @@ _TASKS = (
     "cover_taste_judge",
 )
 ReviewerKeys = dict[ReviewerEngine, str]
+# The live access revision; a pause at any other is no pause (#2279).
+_LIVE_REVISION = "COALESCE((SELECT revision FROM reviewer_access WHERE singleton=1),1)"
+
+
+def _hold_pace(refusals: int) -> int:
+    """Seconds until a paused service's next question: 1, 2, 4, 8 and 16
+    hours after successive refusals, then a day (#2279)."""
+    return 86_400 if refusals > 5 else 3_600 << (refusals - 1)
 
 
 class ReviewerAccessStoreError(ReviewerAccessRepositoryError):
@@ -176,6 +193,293 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         except BaseException as error:
             transaction.rollback()
             raise error from None
+
+    def holds(self) -> tuple[ReviewerHold, ...]:
+        """Each paused service at the live access revision (#2279)."""
+
+        def read() -> tuple[ReviewerHold, ...]:
+            rows = self._paused(
+                "SELECT engine,reason,refusals,next_check_at "
+                "FROM reviewer_service_holds WHERE access_revision="
+                + _LIVE_REVISION
+                + " ORDER BY engine",
+                (),
+            ).fetchall()
+            return tuple(ReviewerHold(*row) for row in rows)
+
+        return self._serialized(read)
+
+    def cover_check_waits(
+        self,
+        revision: int,
+        engine: ReviewerEngine,
+        now: int,
+        libraries: Collection[tuple[str, str]] | None,
+    ) -> bool:
+        """Whether a failed cover answer a projection will reach, in one of
+        ``libraries`` when given, waits on the cover service ``engine``,
+        paused at ``revision``: that answer is its check (#2279)."""
+
+        def read() -> bool:
+            try:
+                check = paused_service_check(
+                    self._connection, (revision, engine), now, libraries
+                )
+            except sqlite3.Error as error:
+                raise ReviewerAccessStoreError(
+                    "reviewer access is unavailable"
+                ) from error
+            return check is not None
+
+        return self._serialized(read)
+
+    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
+        """Take the paused service's one due question, moving its next check
+        on by its pace, so no other question goes through meanwhile."""
+
+        def claim() -> bool:
+            transaction = self._transaction("claim_reviewer_hold")
+            try:
+                transaction.begin()
+                row = self._paused(
+                    "SELECT refusals FROM reviewer_service_holds WHERE engine=? "
+                    "AND access_revision=? AND access_revision="
+                    + _LIVE_REVISION
+                    + " AND next_check_at<=?",
+                    (engine, revision, now),
+                ).fetchone()
+                if row is not None:
+                    self._paused(
+                        "UPDATE reviewer_service_holds SET next_check_at=? "
+                        "WHERE engine=?",
+                        (now + _hold_pace(row[0]), engine),
+                    )
+                transaction.commit()
+                return row is not None
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(claim)
+
+    def record_refusal(
+        self,
+        engine: ReviewerEngine,
+        reason: CreditRefusal,
+        revision: int,
+        now: int,
+        *,
+        checked: bool,
+    ) -> None:
+        """Pause the service at ``revision``, or, for the checked question,
+        count one more refusal. A refusal at an older revision, or of a
+        question sent before the pause began, changes nothing."""
+
+        def record() -> None:
+            transaction = self._transaction("record_reviewer_refusal")
+            try:
+                transaction.begin()
+                live = self._paused("SELECT " + _LIVE_REVISION, ()).fetchone()[0]
+                row = self._paused(
+                    "SELECT access_revision,refusals FROM reviewer_service_holds "
+                    "WHERE engine=?",
+                    (engine,),
+                ).fetchone()
+                paused = row is not None and row[0] == live
+                if revision == live and (not paused or checked):
+                    refusals = row[1] + 1 if paused else 1
+                    self._paused(
+                        "INSERT INTO reviewer_service_holds(engine,reason,"
+                        "access_revision,refusals,next_check_at) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(engine) DO UPDATE SET reason=excluded.reason,"
+                        "access_revision=excluded.access_revision,"
+                        "refusals=excluded.refusals,"
+                        "next_check_at=excluded.next_check_at",
+                        (
+                            engine,
+                            reason,
+                            revision,
+                            refusals,
+                            now + _hold_pace(refusals),
+                        ),
+                    )
+                transaction.commit()
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        self._serialized(record)
+
+    def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
+        """End the service's pause after an answer at ``revision``, and ask
+        once more each current case whose description failed on it (#2279);
+        whether a pause ended."""
+
+        def release() -> bool:
+            transaction = self._transaction("release_reviewer_hold")
+            try:
+                transaction.begin()
+                released = (
+                    self._paused(
+                        "DELETE FROM reviewer_service_holds WHERE engine=? "
+                        "AND access_revision=? AND access_revision=" + _LIVE_REVISION,
+                        (engine, revision),
+                    ).rowcount
+                    == 1
+                )
+                failed = (
+                    self._paused(
+                        "SELECT p.review_case_id FROM current_description_advice p "
+                        "JOIN description_advice_attempts a "
+                        "ON a.attempt_id=p.attempt_id WHERE a.engine=? "
+                        "AND a.state='failed' AND a.failure='unavailable' "
+                        "ORDER BY p.review_case_id",
+                        (engine,),
+                    ).fetchall()
+                    if released
+                    else []
+                )
+                retry_description_preparations(
+                    self._connection, now, (case_id for (case_id,) in failed)
+                )
+                transaction.commit()
+                return released
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(release)
+
+    # --- Daily limits (#2773) ---------------------------------------------------
+
+    def count_request(self, task: LimitedTask, now: int, limit: int) -> bool:
+        """Count one request of ``task`` on the UTC day of ``now``, in its own
+        committed transaction, just before it is sent; whether it may be sent.
+        At ``limit`` nothing is counted, and the day records when a request
+        was first refused."""
+        return self._limited(task, now, limit, count=True)
+
+    def at_limit(self, task: LimitedTask, now: int, limit: int) -> bool:
+        """Whether ``task`` is at ``limit`` today, recording the refusal of a
+        question that will not be sent; nothing is counted."""
+        return not self._limited(task, now, limit, count=False)
+
+    def _limited(self, task: LimitedTask, now: int, limit: int, *, count: bool) -> bool:
+        if (
+            task not in ("cover_observation", "description_rewrite")
+            or type(now) is not int
+            or now < 0
+            or type(limit) is not int
+            or limit < 1
+        ):
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+
+        def limited() -> bool:
+            # A count inside a caller's transaction would be lost with it.
+            if self._connection.in_transaction:
+                raise ReviewerAccessStoreError("reviewer access is unavailable")
+            transaction = self._transaction("count_reviewer_request")
+            try:
+                transaction.begin()
+                day = now // 86_400
+                row = self._paused(
+                    "SELECT requests FROM reviewer_task_requests "
+                    "WHERE task=? AND day=?",
+                    (task, day),
+                ).fetchone()
+                allowed = (0 if row is None else row[0]) < limit
+                if allowed and count:
+                    self._paused(
+                        "INSERT INTO reviewer_task_requests(task,day,requests) "
+                        "VALUES(?,?,1) "
+                        "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
+                        (task, day),
+                    )
+                elif not allowed:
+                    self._paused(
+                        "UPDATE reviewer_task_requests SET "
+                        "reached_at=COALESCE(reached_at,?) WHERE task=? AND day=?",
+                        (now, task, day),
+                    )
+                transaction.commit()
+                return allowed
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(limited)
+
+    def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]:
+        """Each limited task that refused a request on the UTC day of
+        ``now``: its count and when it was first refused."""
+
+        def read() -> tuple[ReviewerDailyLimit, ...]:
+            rows = self._paused(
+                "SELECT task,requests,reached_at FROM reviewer_task_requests "
+                "WHERE day=? AND reached_at IS NOT NULL ORDER BY task",
+                (now // 86_400,),
+            ).fetchall()
+            return tuple(ReviewerDailyLimit(*row) for row in rows)
+
+        return self._serialized(read)
+
+    def resume_limited_descriptions(self, now: int) -> bool:
+        """After the UTC midnight that ends a day the description limit
+        refused requests on, ask once more each current case whose
+        description was started that day and failed unavailable from when a
+        request was first refused, and record the day as resumed; whether a
+        day was. One refused before midnight may be recorded after it, so a
+        day waits until every attempt started by then has ended, and an hour
+        at most: a fault can leave one running until the next start."""
+
+        def resume() -> bool:
+            transaction = self._transaction("resume_limited_descriptions")
+            try:
+                transaction.begin()
+                days = self._paused(
+                    "SELECT day,reached_at FROM reviewer_task_requests "
+                    "WHERE task='description_rewrite' AND day<? "
+                    "AND reached_at IS NOT NULL AND resumed_at IS NULL "
+                    "AND (?>=(day+1)*86400+3600 OR NOT EXISTS ("
+                    "SELECT 1 FROM description_advice_attempts a "
+                    "WHERE a.state IN ('requested','running') "
+                    "AND a.created_at<(day+1)*86400)) ORDER BY day",
+                    (now // 86_400, now),
+                ).fetchall()
+                cases: set[str] = set()
+                for day, reached_at in days:
+                    cases.update(
+                        case_id
+                        for (case_id,) in self._paused(
+                            "SELECT p.review_case_id FROM current_description_advice p "
+                            "JOIN description_advice_attempts a "
+                            "ON a.attempt_id=p.attempt_id "
+                            "WHERE a.state='failed' AND a.failure='unavailable' "
+                            "AND a.updated_at>=? AND a.created_at<?",
+                            (reached_at, (day + 1) * 86_400),
+                        )
+                    )
+                    self._paused(
+                        "UPDATE reviewer_task_requests SET resumed_at=? "
+                        "WHERE task='description_rewrite' AND day=?",
+                        (max(now, reached_at), day),
+                    )
+                retry_description_preparations(self._connection, now, sorted(cases))
+                transaction.commit()
+                return bool(days)
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(resume)
+
+    def _paused(
+        self, statement: str, parameters: tuple[object, ...] | dict[str, object]
+    ) -> sqlite3.Cursor:
+        try:
+            return self._connection.execute(statement, parameters)
+        except sqlite3.Error as error:
+            raise ReviewerAccessStoreError("reviewer access is unavailable") from error
 
     def _snapshot(self) -> tuple[ReviewerAccessDocument, ReviewerKeys]:
         """Read the document and every key row from one SQLite statement."""

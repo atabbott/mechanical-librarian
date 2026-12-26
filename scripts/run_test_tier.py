@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -112,9 +113,9 @@ _PYTEST_ARGUMENTS = (
 )
 # The tiers `--workers` may divide. The others either already run as bounded
 # partitions of their own or execute through the installed distribution.
-_PARALLEL_TIERS = ("fast", "browser")
+_PARALLEL_TIERS = ("fast", "browser", "shipped-sqlite")
 # The tiers `--test-timeout-seconds` may bound with a per-test deadline.
-_DEADLINE_TIERS = ("fast", "browser")
+_DEADLINE_TIERS = ("fast", "browser", "other-engines")
 # Each fast-tier file's recorded wall time, which `--shard` balances on.
 _FAST_TIMINGS = Path(__file__).with_name("fast_tier_timings.json")
 # The recorded seconds fast shard 1 starts with before any file is dealt. In
@@ -165,6 +166,9 @@ COHORTS = {
     "browser": TestCohort(
         discoveries=(("tests/browser", "test_*.py"),), parallel_unit="function"
     ),
+    # The main journeys in Firefox and WebKit. They stay out of `browser`, whose
+    # required check names and records one Chromium payload.
+    "other-engines": TestCohort(discoveries=(("tests/engines", "test_*.py"),)),
     "slow": TestCohort(discoveries=(("tests/slow", "test_*.py"),)),
     # The hosted `container-image` job runs exactly the probe cases against
     # the binary extracted from the image it just built (#929). The file stays
@@ -182,12 +186,15 @@ COHORTS = {
             ("tests/unit", "test_cover_taste_judge_persistence.py"),
             ("tests/unit", "test_cover_taste_persistence.py"),
             ("tests/unit", "test_cover_taste_suggestions.py"),
+            ("tests/unit", "test_library_edit_plans.py"),
             ("tests/unit", "test_pending_field_effect_lookup.py"),
             ("tests/unit", "test_preparation_presentation.py"),
             ("tests/unit", "test_preparation_scan_takeover.py"),
             ("tests/unit", "test_provider_recovery.py"),
             ("tests/unit", "test_provider_response_store.py"),
+            ("tests/unit", "test_question_check_chain.py"),
             ("tests/unit", "test_review_attention_facts.py"),
+            ("tests/unit", "test_review_covers.py"),
             ("tests/unit", "test_review_pipeline.py"),
             ("tests/unit", "test_review_read_indexes.py"),
             ("tests/unit", "test_reviewer_answer_store.py"),
@@ -1161,16 +1168,23 @@ def _shard_units(
     is estimated from its size at the recorded files' rate. The record only
     balances the shards: a stale one makes them uneven, never incomplete.
     Shard 1 starts `_FAST_SHARD_ONE_HEAD_START` ahead, so it is dealt less,
-    unless that would leave it no file.
+    unless that would leave it no file. A file `slow` owns comes first: the
+    table never holds one, and its size says nothing about its cost.
     """
 
     recorded = _recorded_seconds(root)
+    slow = root / "tests" / "slow"
     sizes = {target: Path(target).stat().st_size for unit in units for target in unit}
     known = [target for target in sizes if target in recorded]
     known_bytes = sum(sizes[target] for target in known)
     rate = sum(recorded[target] for target in known) / known_bytes if known_bytes else 1
     expected = {
-        unit: sum(recorded.get(target, sizes[target] * rate) for target in unit)
+        unit: sum(
+            math.inf
+            if Path(target).parent == slow
+            else recorded.get(target, sizes[target] * rate)
+            for target in unit
+        )
         for unit in units
     }
     # The allowance is sized for the gate's four shards. Where it would leave
@@ -1777,7 +1791,8 @@ def main(argv: list[str] | None = None) -> int:
         arguments.workers < 2 or arguments.tier not in _PARALLEL_TIERS or arguments.list
     ):
         parser.error(
-            "--workers requires fast or browser execution and at least two workers"
+            "--workers requires fast, browser or shipped-sqlite execution and at "
+            "least two workers"
         )
     # `fast` divides between worker processes before it shards; `browser`
     # shards and records serially, one Chromium at a time.
@@ -1820,8 +1835,8 @@ def main(argv: list[str] | None = None) -> int:
         or arguments.list
     ):
         parser.error(
-            "--test-timeout-seconds requires fast or browser execution and a "
-            "positive integer"
+            "--test-timeout-seconds requires fast, browser or other-engines "
+            "execution and a positive integer"
         )
     if arguments.slow_part is not None and (arguments.tier != "slow" or arguments.list):
         parser.error("--slow-part requires slow execution")

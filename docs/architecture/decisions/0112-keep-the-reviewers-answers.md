@@ -8,6 +8,9 @@
   ADR-0108 (the taste judge after a regeneration)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0113](0113-keep-downloaded-covers.md) (accepted 2026-12-13:
+  decision 11); [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted
+  2026-12-16: a file of another schema is set aside)
 
 ## Context
 
@@ -63,7 +66,10 @@ whenever the owner saves any reviewer setting or presses Refresh.
    and replace the kept answer. Retry visual review asks and keeps nothing.
 7. **Not a paid request.** A kept taste answer is stored as a judgement
    without being counted against the day's limit. A day that has reached the
-   limit, or stopped, uses no kept answers either until it ends.
+   limit, or stopped, uses no kept answers either until it ends. Cover
+   comparisons and descriptions use their kept answers on a day at their own
+   limits
+   ([ADR-0109, #2773](0109-direct-lab-reviewer-access.md#amendment-a-daily-limit-on-cover-and-description-requests-2773)).
 8. **Store.** `/data/private/reviewer-answers.sqlite`, beside ADR-0101's
    store and under the same rules: created owner-only when absent, the exact
    schema accepted and anything else refused unchanged, each row checked
@@ -170,3 +176,11 @@ starts empty
 Decision 10 still holds for a damaged or unsafe file, except that a move that
 cannot finish shows the waiting page. Decision 11 also admits a private
 `set-aside/` folder beside `private/`, and a `private/` that move left empty.
+
+## Amendment note: a deferred item edited in place (2026-12-14)
+
+This note records history and changes nothing. #2185 edited one item under
+"Neutral or deferred". It said the upgrade notice's line about reviewer work
+"comes with #2155"; it now says what the notice counts and when it appears. No
+decision was edited. #2185 says the owner approved the notice's wording before
+it was pushed; no owner decision for this item itself was found on record.

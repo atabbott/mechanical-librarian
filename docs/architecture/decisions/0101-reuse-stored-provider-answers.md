@@ -6,6 +6,13 @@
 - Issues: #1064
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0102](0102-search-every-finished-book-again.md) (accepted
+  2026-12-07: decision 5, a scheduled search asks live);
+  [ADR-0112](0112-keep-the-reviewers-answers.md) (accepted 2026-12-12: decision
+  10 and the reviewer observations); [ADR-0113](0113-keep-downloaded-covers.md)
+  (accepted 2026-12-13: the cover image bytes and decision 10);
+  [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted 2026-12-16: a
+  file of another schema is set aside)
 
 ## Context
 

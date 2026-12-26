@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -27,6 +27,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _CASE_AUTHORS_SQL,
     _CASE_TITLE_SQL,
     _authored_description_sql,
+    library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -60,8 +61,10 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     case_target_part,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.validation import shows_visible_character
 
 # Whether the case's description field offers the owner a choice: the same
 # fact, read from the current offer, that makes the field editable and offers
@@ -87,7 +90,9 @@ _OWNER_KEEPS_ADVICE_OUT_SQL = (
     + resumed_ordinal_sql("authored", "'description'")
     + ",0) UNION ALL "
     + case_record_sql(":case", "'description'")
-    + " AND record.pin_fingerprint IS NOT NULL LIMIT 1"
+    + " AND record.pin_fingerprint IS NOT NULL UNION ALL SELECT 1 WHERE "
+    + library_edit_hold_sql(":case", "'description'")
+    + " LIMIT 1"
 )
 
 
@@ -556,10 +561,20 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         posture = self._connection.execute(
             "SELECT posture FROM metadata_policy_state WHERE singleton=1"
         ).fetchone()
+        # An AZW3 or MOBI work is outside the qualified automatic matrix
+        # until the owner has run its qualification (#751, #1482).
+        file_format = self._connection.execute(
+            "SELECT json_extract(m.document,'$.file.format') FROM review_cases c "
+            "JOIN metadata_reports m ON m.report_id=c.report_id "
+            "WHERE c.review_case_id=?",
+            (case_id,),
+        ).fetchone()
         return (
-            not self.current_settings().automatic_application
+            file_format is None
+            or automatic_excluded_format(file_format[0])
+            or not self.current_settings().automatic_application
             or candidate.output.disposition != "ready"
-            or not automatic_description_floor_met(candidate.output.description)
+            or not automatic_floor_met(candidate.output.description)
             or self._connection.execute(
                 _OWNER_KEEPS_ADVICE_OUT_SQL, {"case": case_id}
             ).fetchone()
@@ -835,7 +850,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if (
                 not self.current_settings().automatic_application
                 or candidate.output.disposition != "ready"
-                or not automatic_description_floor_met(candidate.output.description)
+                or not automatic_floor_met(candidate.output.description)
                 or owner_final is not None
                 or not choosable
                 or not linked
@@ -1296,6 +1311,24 @@ def advised_description(text: str) -> tuple[str, str | None] | None:
     return (shown, formatted) if type(shown) is str else None
 
 
+def automatic_floor_met(text: str) -> bool:
+    """Whether Automatic may admit or write an adviser's text: the
+    description floor, and the text it writes, once the description reader
+    has read it, still shows a character (#2347). A reply whose encoded
+    markup renders away would otherwise pass the floor and write nothing
+    visible. Below this the text stays a choice for the owner. Text whose
+    character references cannot be read at all, once or after a second
+    decoding the reader checks for, fails here rather than raising.
+    """
+    if not automatic_description_floor_met(text):
+        return False
+    try:
+        advised = advised_description(text)
+    except ValueError:
+        return False
+    return advised is not None and shows_visible_character(advised[0])
+
+
 def _written_value(
     candidate: DescriptionAdviceCandidate,
 ) -> tuple[dict[str, object], str | None]:
@@ -1357,10 +1390,45 @@ def request_description_preparation(
     preserve_pending: bool = False,
 ) -> None:
     """Record intent and request only existing scans in the caller's transaction."""
-    from mechanical_librarian.adapters.persistence.review_scans import (
-        SQLiteReviewScanRepository,
+    _request_description_scans(
+        connection,
+        now,
+        _record_description_preparation(
+            connection,
+            now,
+            review_case_id=review_case_id,
+            retry=retry,
+            preserve_pending=preserve_pending,
+        ),
     )
 
+
+def retry_description_preparations(
+    connection: sqlite3.Connection, now: int, review_case_ids: Iterable[str]
+) -> None:
+    """Ask again the description of each case in the caller's transaction, and
+    each library's scan once, whatever the number of its cases."""
+    scans: set[_DescriptionScan] = set()
+    for review_case_id in review_case_ids:
+        scans |= _record_description_preparation(
+            connection, now, review_case_id=review_case_id, retry=True
+        )
+    _request_description_scans(connection, now, scans)
+
+
+# Connection, library name, library identity and producer fingerprint.
+type _DescriptionScan = tuple[str, str, str, str]
+
+
+def _record_description_preparation(
+    connection: sqlite3.Connection,
+    now: int,
+    *,
+    review_case_id: str | None,
+    retry: bool,
+    preserve_pending: bool = False,
+) -> set[_DescriptionScan]:
+    """Record that each case's description is wanted; the scans that write it."""
     # Only each library's latest scan row is asked again: an older row keeps
     # the producer it ran under, and asking under it while the latest runs
     # under another raises (#2080).
@@ -1384,7 +1452,7 @@ def request_description_preparation(
         "WHERE w.stage='projection' AND w.state='running' AND w.review_case_id=?",
         (review_case_id, review_case_id, review_case_id),
     ).fetchall()
-    scans = set()
+    scans: set[_DescriptionScan] = set()
     for case_id, target, library, library_id, producer in rows:
         connection.execute(
             "INSERT INTO description_preparation_pending VALUES(?,?,?) "
@@ -1397,6 +1465,16 @@ def request_description_preparation(
         )
         if library_id is not None and producer is not None:
             scans.add((target, library, library_id, producer))
+    return scans
+
+
+def _request_description_scans(
+    connection: sqlite3.Connection, now: int, scans: set[_DescriptionScan]
+) -> None:
+    from mechanical_librarian.adapters.persistence.review_scans import (
+        SQLiteReviewScanRepository,
+    )
+
     if connection.execute(
         "SELECT paused FROM review_preparation_owner_control WHERE singleton=1"
     ).fetchone() == (1,):

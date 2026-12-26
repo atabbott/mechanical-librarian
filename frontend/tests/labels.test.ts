@@ -32,6 +32,8 @@ import {
   coverSourceLabels,
   destinationLabel,
   destinationPhrase,
+  inSentence,
+  sidecarSetAsideSentence,
   writeHoldSubject,
   fieldStateLabels,
   fieldObservationText,
@@ -120,6 +122,12 @@ describe('owner labels (#1286)', () => {
     )
   })
 
+  it("names a Kindle file and its header in the owner's words (#751)", () => {
+    expect(mediaKindLabels.azw3).toBe('Ebook (AZW3)')
+    expect(mediaKindLabels.mobi).toBe('Ebook (MOBI)')
+    expect(claimBasisLabels.kindle_header).toBe('Kindle file metadata')
+  })
+
   it('fails the type check for a map that misses a code', () => {
     const missing = {
       title: 'Title',
@@ -150,6 +158,49 @@ describe('owner labels (#1286)', () => {
     expect(destinationPhrase('publishedDate')).toBe('publication date')
     expect(`Which ${destinationPhrase('isbn')} should this work use?`).toBe(
       'Which ISBN should this work use?',
+    )
+  })
+
+  it('keeps an acronym label in capitals inside a sentence', () => {
+    expect(inSentence('ASIN')).toBe('ASIN')
+    expect(inSentence('Series position')).toBe('series position')
+  })
+
+  it('says which field files beside the audio disagreed on, and how many lost it (#1795)', () => {
+    const disagree = (field: string, count: number) =>
+      sidecarSetAsideSentence(
+        {
+          code: 'sidecars_disagree',
+          field: field as never,
+          files: Array.from({ length: count }, (_, index) => `${String(index)}.opf`),
+        },
+        count,
+      )
+    expect(
+      [
+        'asin',
+        'contributor',
+        'series',
+        'series_sequence',
+        'performance_type',
+        'language',
+        'description',
+      ].map((field) => disagree(field, 2)),
+    ).toEqual(
+      [
+        'ASIN',
+        'narrators',
+        'series',
+        'series position',
+        'performance',
+        'language',
+        'description',
+      ].map(
+        (phrase) => `The two files disagree on the ${phrase}, so neither file’s value was used.`,
+      ),
+    )
+    expect(disagree('series', 3)).toBe(
+      'These files disagree on the series, so no file’s value was used.',
     )
   })
 

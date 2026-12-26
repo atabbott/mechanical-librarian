@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
+import ssl
 import tempfile
 import threading
 from collections.abc import Callable
@@ -14,6 +16,8 @@ import pytest
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
     AudiobookshelfCatalogueReader,
     _get,
+    _item_path,
+    included_audio_records,
 )
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
     _entry as catalogue_entry,
@@ -45,8 +49,16 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationPipeline,
 )
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
-from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
+from mechanical_librarian.domain.audio_inspection import (
+    MAX_AUDIO_FILE_RECORDS,
+    MAX_AUDIO_TRACKS,
+)
 from mechanical_librarian.domain.metadata_report import ProviderStatus, canonical_json
+from mechanical_librarian.infrastructure.security.credentials import (
+    target_client_token,
+)
+from tests.support.loopback import answering
+from tests.support.tls import synthetic_tls_identity
 
 
 def _library(
@@ -241,8 +253,8 @@ def test_untrimmed_title_is_retained_as_attention_without_hiding_valid_sibling()
     assert [
         (entry.item_id, entry.title, entry.classification) for entry in entries
     ] == [
-        ("invalid", "Untitled item requiring attention", "needs-attention"),
-        ("surrogate", "Untitled item requiring attention", "needs-attention"),
+        ("invalid", "Untitled work", "needs-attention"),
+        ("surrogate", "Untitled work", "needs-attention"),
         ("untrimmed", "Needs attention", "needs-attention"),
         ("valid", "Title", "singular-supported"),
     ]
@@ -325,6 +337,55 @@ def test_transport_connection_classifications_are_preserved(
     with pytest.raises(TargetConnectionError) as raised:
         reader.read_library("primary", _library(), 10)
     assert raised.value.code == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    (
+        # A certificate no authority signed, and a server that speaks no TLS:
+        # time fixes neither, so both wait for the owner (ADR-0055).
+        ("untrusted", "tls"),
+        ("no-tls", "tls"),
+        # A connection dropped in the handshake, as a restarting proxy does,
+        # is a dropped connection and is checked again by itself.
+        ("dropped", "unavailable"),
+    ),
+)
+def test_a_real_handshake_failure_names_its_connection_condition(
+    tmp_path: Path, answer: str, code: str
+) -> None:
+    """The HTTP client re-raises a certificate error without a cause, so a
+    declared cause in a test hid that a refused certificate read as no answer
+    (#2716)."""
+
+    def untrusted(connection: socket.socket) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(*synthetic_tls_identity(tmp_path))
+        context.wrap_socket(connection, server_side=True).close()
+
+    def no_tls(connection: socket.socket) -> None:
+        connection.recv(16_384)
+        connection.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+    def dropped(connection: socket.socket) -> None:
+        connection.recv(16_384)
+
+    answers = {"untrusted": untrusted, "no-tls": no_tls, "dropped": dropped}
+    with answering(answers[answer]) as port:
+        reader = AudiobookshelfCatalogueReader(
+            client_factory=lambda _: target_client_token(
+                f"https://127.0.0.1:{port}", "secret-value", 5
+            ),
+            mounts={},
+            maximum_bytes=65_536,
+            timeout_seconds=5,
+        )
+        with pytest.raises(TargetConnectionError) as probed:
+            reader.probe_connection("primary", (_library(),))
+        with pytest.raises(TargetConnectionError) as read:
+            reader.read_library("primary", _library(), 10)
+    assert (probed.value.code, read.value.code) == (code, code)
 
 
 def test_malformed_top_level_catalogue_remains_a_catalogue_failure() -> None:
@@ -594,6 +655,36 @@ def test_strict_stream_json_rejects_duplicates_nonfinite_and_depth(body: bytes) 
         _get(client, "/api/libraries", 65_536, 1)
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    (
+        pytest.param(
+            rb'{"title":"A \"[quoted\" part","path":"C:\\"}',
+            {"title": 'A "[quoted" part', "path": "C:\\"},
+            id="brackets_and_escapes_in_text",
+        ),
+        pytest.param(
+            b'{"a":' + b"[" * 99 + b"]" * 99 + b"}",
+            {"a": json.loads("[" * 99 + "]" * 99)},
+            id="deepest",
+        ),
+    ),
+)
+def test_a_whole_answer_at_the_byte_limit_is_read(
+    body: bytes, expected: dict[str, object]
+) -> None:
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, headers={"content-type": "application/json"}, content=body
+            )
+        ),
+        base_url="https://abs.invalid",
+    )
+    with client:
+        assert _get(client, "/api/libraries", len(body), 1) == expected
+
+
 def _page_reader(
     details: dict[str, object],
     *,
@@ -633,6 +724,41 @@ def _page_reader(
         maximum_bytes=maximum_bytes,
         timeout_seconds=1,
     )
+
+
+def test_every_catalogue_request_is_bounded_and_asks_for_plain_answers() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/libraries":
+            return httpx.Response(
+                200, json={"libraries": [{"id": "library-1", "mediaType": "book"}]}
+            )
+        if request.url.path.endswith("/items"):
+            row = {"id": "item/1", "libraryId": "library-1", "updatedAt": 1}
+            return httpx.Response(200, json={"total": 1, "results": [row]})
+        return httpx.Response(200, json=_item("item/1"))
+
+    (entry,) = AudiobookshelfCatalogueReader(
+        client_factory=lambda _: httpx.Client(
+            transport=httpx.MockTransport(handler), base_url="https://abs.invalid"
+        ),
+        mounts={},
+        maximum_bytes=65_536,
+        timeout_seconds=7,
+    ).read_library("primary", _library(), 10)
+
+    assert entry.unread is None
+    # The expanded item is the one form that states every file's own record.
+    assert requests[-1].url.raw_path == b"/api/items/item%2F1?expanded=1"
+    assert [
+        (
+            request.headers["accept-encoding"],
+            set(request.extensions["timeout"].values()),
+        )
+        for request in requests
+    ] == [("identity", {7})] * 3
 
 
 def test_missing_items_and_one_element_plural_remain_unusable() -> None:
@@ -695,6 +821,12 @@ def _with(identifier: str, **fields: object) -> dict[str, object]:
     return {**_item(identifier), **fields}
 
 
+def _ebook_media(**metadata: object) -> dict[str, object]:
+    media = cast(dict[str, object], _item()["media"])
+    stated = cast(dict[str, object], media["metadata"])
+    return {**media, "metadata": {**stated, **metadata}}
+
+
 @pytest.mark.parametrize(
     ("detail", "code"),
     (
@@ -741,6 +873,11 @@ def _with(identifier: str, **fields: object) -> dict[str, object]:
             _with("item-1", media={"metadata": {"authors": ["Ada"] * 33}}),
             "unreadable",
             id="author_count",
+        ),
+        pytest.param(
+            _with("item-1", media={"metadata": {"authors": [7]}}),
+            "unreadable",
+            id="author_shape",
         ),
     ),
 )
@@ -796,6 +933,33 @@ def test_item_conditions_keep_their_precedence(detail: object, code: str) -> Non
     assert entry.unread == code
 
 
+def test_an_item_only_the_listing_marks_invalid_has_no_media() -> None:
+    listed = {
+        "id": "item-1",
+        "libraryId": "library-1",
+        "updatedAt": 1,
+        "isInvalid": True,
+    }
+    (entry,) = _page_reader({"item-1": _item()}, summaries=[listed]).read_library(
+        "primary", _library(), 10
+    )
+    assert entry.unread == "no_media"
+
+
+@pytest.mark.parametrize(
+    ("author", "name"),
+    (
+        pytest.param({"name": "Q"}, "Q", id="one_character"),
+        pytest.param({"name": "a" * 256}, "a" * 256, id="longest"),
+        pytest.param("Ada", "Ada", id="plain_text"),
+    ),
+)
+def test_a_usable_author_name_is_kept(author: object, name: str) -> None:
+    detail = _with("item-1", media=_ebook_media(authors=[author]))
+    (entry,) = _page_reader({"item-1": detail}).read_library("primary", _library(), 10)
+    assert (entry.authors, entry.unread) == ((name,), None)
+
+
 def test_an_unread_item_is_named_from_the_detail_then_the_listing() -> None:
     from_detail = _with("detail", isMissing=True, updatedAt=4)
     from_detail["media"] = {
@@ -820,7 +984,7 @@ def test_an_unread_item_is_named_from_the_detail_then_the_listing() -> None:
     ] == [
         ("detail", "Detail title", ("Ada",), 4, "no_media"),
         ("listing", "Listing title", (), 0, "changed"),
-        ("unnamed", "Untitled item requiring attention", (), 1, "changed"),
+        ("unnamed", "Untitled work", (), 1, "changed"),
     ]
 
 
@@ -906,6 +1070,11 @@ def test_a_404_for_the_library_list_is_still_connection_wide() -> None:
     (
         pytest.param({"libraries": []}, "library_unavailable", id="unavailable"),
         pytest.param({"libraries": "books"}, "response_unreadable", id="libraries"),
+        pytest.param(
+            {"libraries": [{"id": "library-1", "mediaType": "podcast"}]},
+            "library_unavailable",
+            id="podcasts",
+        ),
         pytest.param({"total": 11, "results": []}, "library_too_large", id="cap"),
         pytest.param({"total": 1, "results": "x"}, "response_unreadable", id="rows"),
         pytest.param({"total": "1", "results": []}, "response_unreadable", id="total"),
@@ -945,6 +1114,95 @@ def test_library_conditions_are_named_for_the_whole_library(
     with pytest.raises(CatalogueLibraryError) as raised:
         reader.read_library("primary", _library(), 10)
     assert raised.value.code == code
+
+
+def _paged_reader(
+    listed: list[str], total: int
+) -> tuple[AudiobookshelfCatalogueReader, list[int]]:
+    """A reader over a library that lists `listed` and counts `total`."""
+    pages: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/libraries":
+            return httpx.Response(
+                200, json={"libraries": [{"id": "library-1", "mediaType": "book"}]}
+            )
+        if request.url.path.endswith("/items"):
+            page = int(request.url.params["page"])
+            limit = int(request.url.params["limit"])
+            pages.append(page)
+            return httpx.Response(
+                200,
+                json={
+                    "total": total,
+                    "results": [
+                        {"id": value, "libraryId": "library-1", "updatedAt": 1}
+                        for value in listed[page * limit : (page + 1) * limit]
+                    ],
+                },
+            )
+        return httpx.Response(200, json=_item(request.url.path.rsplit("/", 1)[1]))
+
+    return (
+        AudiobookshelfCatalogueReader(
+            client_factory=lambda _: httpx.Client(
+                transport=httpx.MockTransport(handler), base_url="https://abs.invalid"
+            ),
+            mounts={},
+            maximum_bytes=65_536,
+            timeout_seconds=1,
+        ),
+        pages,
+    )
+
+
+@pytest.mark.parametrize(
+    ("listed", "total", "pages"),
+    (
+        (18, 17, [0]),
+        (18, 0, [0]),
+        (100, 99, [0, 1]),
+        (101, 100, [0, 1]),
+        (205, 100, [0, 1, 2]),
+        (100, 100, [0, 1]),
+        (0, 0, [0]),
+    ),
+)
+def test_a_count_at_or_below_the_list_reads_every_listed_book(
+    listed: int, total: int, pages: list[int]
+) -> None:
+    names = [f"item-{value}" for value in range(listed)]
+    reader, asked = _paged_reader(names, total)
+
+    entries = reader.read_library("primary", _library(), 10_000)
+
+    assert names == [entry.item_id for entry in entries]
+    assert pages == asked
+
+
+@pytest.mark.parametrize(
+    ("listed", "total", "remaining", "code"),
+    (
+        ([f"item-{value}" for value in range(17)], 18, 10_000, "response_unreadable"),
+        ([f"item-{value}" for value in range(100)], 101, 10_000, "response_unreadable"),
+        ([f"item-{value}" for value in range(18)], 17, 17, "library_too_large"),
+        (
+            [*(f"item-{value}" for value in range(100)), "item-99"],
+            101,
+            10_000,
+            "response_unreadable",
+        ),
+    ),
+    ids=("short_list", "short_second_page", "over_capacity", "repeated_book"),
+)
+def test_an_incomplete_or_repeated_list_is_refused_whole(
+    listed: list[str], total: int, remaining: int, code: str
+) -> None:
+    reader, _ = _paged_reader(listed, total)
+
+    with pytest.raises(CatalogueLibraryError) as raised:
+        reader.read_library("primary", _library(), remaining)
+    assert code == raised.value.code
 
 
 def test_path_only_mapping_matches_item_identity_and_enforces_relative_bounds() -> None:
@@ -1097,6 +1355,26 @@ def test_invalid_material_revision_retains_item_revision_fallback(
     assert first.source_fingerprint != second.source_fingerprint
 
 
+@pytest.mark.parametrize(
+    "revision",
+    (
+        pytest.param({"mtimeMs": 0}, id="earliest_time"),
+        pytest.param({"modifiedAt": 5}, id="modified_at"),
+        pytest.param({"mtime": "5"}, id="one_character"),
+        pytest.param({"lastModified": "5" * 128}, id="longest_text"),
+    ),
+)
+def test_a_usable_file_revision_outranks_the_item_timestamp(
+    revision: dict[str, object],
+) -> None:
+    def fingerprint(updated_at: int) -> str | None:
+        record = _audio_record()
+        cast(dict[str, object], record["metadata"]).update(revision)
+        return _audio_fingerprint({**_audio_item([record]), "updatedAt": updated_at})
+
+    assert fingerprint(1) == fingerprint(2)
+
+
 def test_reviewed_field_presence_changes_source_fingerprint() -> None:
     summary = {"id": "item-1", "libraryId": "library-1", "updatedAt": 1}
     absent = _item()
@@ -1159,6 +1437,11 @@ def _apply_isbn(detail: dict[str, object]) -> None:
     detail["media"]["metadata"].update({"isbn": "9780000000002"})
 
 
+def _apply_tags(detail: dict[str, object]) -> None:
+    # Audiobookshelf states an item's tags beside its metadata, not inside it.
+    detail["media"].update({"tags": ["Favourites"]})
+
+
 def _apply_cover_path(detail: dict[str, object]) -> None:
     detail.update({"coverPath": "/cover/item-1"})
 
@@ -1172,6 +1455,7 @@ def _apply_material_revision(detail: dict[str, object]) -> None:
     (
         pytest.param(_apply_subtitle, id="subtitle"),
         pytest.param(_apply_isbn, id="isbn"),
+        pytest.param(_apply_tags, id="tags"),
         pytest.param(_apply_cover_path, id="cover_path"),
         pytest.param(_apply_material_revision, id="material_revision"),
     ),
@@ -1190,6 +1474,30 @@ def test_each_material_review_source_dimension_changes_fingerprint(
             "primary", _library(), None, summary, detail
         ).source_fingerprint
     )
+
+
+def test_tags_are_fingerprinted_where_preparation_reads_them() -> None:
+    """`media.tags` whenever it is stated, else the metadata's (#2374)."""
+
+    def fingerprint(beside: object = None, inside: object = None) -> str | None:
+        detail = _item()
+        detail["media"]["ebookFile"]["metadata"]["mtimeMs"] = 1
+        if beside is not None:
+            detail["media"]["tags"] = beside
+        if inside is not None:
+            detail["media"]["metadata"]["tags"] = inside
+        return catalogue_entry(
+            "primary",
+            _library(),
+            None,
+            {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+            detail,
+        ).source_fingerprint
+
+    stated = fingerprint(["Owned"])
+    assert fingerprint(["Owned"], ["Other"]) == stated
+    assert fingerprint(None, ["Owned"]) == stated
+    assert len({fingerprint(), fingerprint([]), stated, fingerprint("Owned")}) == 4
 
 
 def _audio_item(files: object) -> dict[str, object]:
@@ -1514,6 +1822,11 @@ def test_the_excluded_records_are_dropped_before_the_set_is_counted() -> None:
     )
 
 
+def test_a_list_past_the_record_bound_answers_as_any_set_too_wide() -> None:
+    records = [_audio_record()] * (MAX_AUDIO_FILE_RECORDS + 1)
+    assert included_audio_records(records) == included_audio_records(records[1:])
+
+
 def test_a_mounted_single_file_audiobook_is_singular_supported() -> None:
     entry = catalogue_entry(
         "primary",
@@ -1548,6 +1861,11 @@ def test_a_mounted_single_file_audiobook_is_singular_supported() -> None:
             MediaMountConfiguration("audiobooks", "/media", "/library", True),
             [_audio_record("book.wav", ".wav")],
             id="unsupported-format",
+        ),
+        pytest.param(
+            MediaMountConfiguration("audiobooks", "/media", "/library", True),
+            [_audio_record("part-1.m4b"), "not-a-record"],
+            id="not-a-record",
         ),
         pytest.param(
             MediaMountConfiguration("audiobooks", "/media", "/library", True),
@@ -1739,6 +2057,71 @@ def test_a_mixed_item_moves_with_its_epub_but_not_with_playback() -> None:
     assert baseline != _audio_fingerprint(_recorded_audio_item(1, 1))
 
 
+def _in_folder(detail: dict[str, object], folder: str) -> dict[str, object]:
+    """The item as Audiobookshelf states one that has a folder of its own.
+
+    Each file's `path` is absolute, and its `relPath` is within that folder.
+    """
+    media = cast(dict[str, list[dict[str, dict[str, object]]]], detail["media"])
+    for record in (*media["audioFiles"], media["ebookFile"]):
+        metadata = cast(dict[str, dict[str, object]], record)["metadata"]
+        metadata["path"] = f"/library/{folder}/{metadata['relPath']}"
+    return {**detail, "path": f"/library/{folder}", "relPath": folder, "isFile": False}
+
+
+def test_an_unmounted_item_holding_audio_and_an_epub_is_still_catalogued() -> None:
+    detail = _in_folder(_mixed_item(), "Ada/Recorded title")
+    entry = catalogue_entry(
+        "primary",
+        _library("audio"),
+        None,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+
+    assert (entry.classification, entry.has_audio, entry.has_ebook) == (
+        "none",
+        True,
+        True,
+    )
+
+
+def test_files_within_an_items_folder_are_located_from_the_library() -> None:
+    def item(epub_size: int) -> dict[str, object]:
+        detail = _mixed_item()
+        epub = cast(dict[str, dict[str, object]], detail["media"])["ebookFile"]
+        cast(dict[str, object], epub["metadata"])["size"] = epub_size
+        return _in_folder(detail, "Ada/Recorded title")
+
+    entry = catalogue_entry(
+        "primary",
+        _library("audio"),
+        _AUDIO_MOUNT,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        item(7),
+    )
+
+    assert (entry.eligible, entry.service_path) == (True, "Ada/Recorded title/book.m4b")
+    # The EPUB beside the recording is known by its own size and place too.
+    assert entry.source_fingerprint != _audio_fingerprint(item(8))
+
+
+def test_each_ebook_beside_the_audio_moves_a_mixed_item() -> None:
+    def item(second_revision: int, updated_at: int = 1) -> dict[str, object]:
+        detail = _mixed_item(updated_at=updated_at)
+        media = cast(dict[str, object], detail["media"])
+        first = cast(dict[str, object], media.pop("ebookFile"))
+        second = {"relPath": "two.epub", "size": 7, "mtimeMs": second_revision}
+        media["ebookFiles"] = [
+            first,
+            {"ebookFormat": "epub", "ino": "inode-two", "metadata": second},
+        ]
+        return detail
+
+    assert _audio_fingerprint(item(1)) != _audio_fingerprint(item(2))
+    assert _audio_fingerprint(item(1)) == _audio_fingerprint(item(1, updated_at=9))
+
+
 def test_single_medium_fingerprints_keep_their_exact_earlier_values() -> None:
     """Fingerprints of items that hold one medium are unchanged by #1319.
 
@@ -1758,10 +2141,58 @@ def test_single_medium_fingerprints_keep_their_exact_earlier_values() -> None:
 
 
 @pytest.mark.parametrize(
+    ("detail", "digest"),
+    (
+        pytest.param(
+            _audio_item(
+                [
+                    {**_audio_record("part-1.m4b"), "index": 1},
+                    {**_audio_record("part-2.m4b"), "index": 2},
+                ]
+            ),
+            "442879632157a9c6de57d20f71dcb8df4920c6a611495e8207c4c78f433b35f4",
+            id="several_tracks",
+        ),
+        pytest.param(
+            _mixed_item(),
+            "c80ea89017070ab1aa4548914caf09faf37cdeda7591607d33238740b10bb604",
+            id="audio_and_epub",
+        ),
+        pytest.param(
+            _with("item-1", media=_ebook_media(title="Half \ud83d")),
+            "41c2120d599a5c99dc62ade2a67ff43dac5c1255949d96c9c9a8e3956092ea1a",
+            id="half_character_title",
+        ),
+        pytest.param(
+            _with("item-1", coverPath="C:/covers/1.jpg"),
+            "fe4c5c1d5f90ba3a7ef416be29a866df9df1d7bb94ef50fd418589a6265fc72d",
+            id="windows_cover",
+        ),
+        pytest.param(
+            _with("item-1", media=_ebook_media() | {"coverPath": "C:/covers/1.jpg"}),
+            "551dc4d8ffa531356613c2d6dff02091bb9b6a07f36543a02ca53bf4b014c231",
+            id="nested_windows_cover",
+        ),
+        pytest.param(
+            _with("item-1", media=_ebook_media() | {"tags": ["Owned"]}),
+            "f05da000a51a76aefee8aef6561cc5279e154d674cce70e376c96d6416e46396",
+            id="tags_beside_the_metadata",
+        ),
+    ),
+)
+def test_a_fingerprint_keeps_its_exact_value_between_builds(
+    detail: dict[str, object], digest: str
+) -> None:
+    """An unchanged item is not prepared again because the build changed."""
+    assert _audio_fingerprint(detail) == digest
+
+
+@pytest.mark.parametrize(
     "audio_files",
     (
         pytest.param([], id="empty"),
         pytest.param([{**_audio_record(), "exclude": True}], id="all-excluded"),
+        pytest.param("not-a-list", id="not-a-list"),
     ),
 )
 def test_an_ebook_with_no_included_audio_has_no_audio(audio_files: object) -> None:
@@ -1855,3 +2286,22 @@ def test_an_item_at_the_mount_root_keeps_no_path_and_the_catalogue_publishes(
         assert repository.inspect("a" * 64) == (entry,)
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/library/Author/Book", "Author/Book"),
+        ("/library", None),
+        ("/library/Author/Book\n/library/Other", None),
+        ("/library/Author/\u202eBook", None),
+    ],
+    ids=["ordinary", "mount-root", "line-break", "direction-override"],
+)
+def test_an_item_path_that_does_not_read_plainly_is_unknown(
+    path: str, expected: str | None
+) -> None:
+    # An unknown path leaves the copy out of Duplicates, counted, and out of
+    # identifiers-file matching; it never changes how the item is classified.
+    mount = MediaMountConfiguration("media", "/media", "/library", True)
+    assert _item_path({"path": path, "isFile": False}, mount) == expected

@@ -87,6 +87,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
     COVER_SELECTION_AUTHORITY_SCHEMA,
+    OWNER_COVER_EVENT_KINDS,
     HumanDecision,
     HumanDecisionError,
     keeps_unread_cover,
@@ -94,6 +95,7 @@ from mechanical_librarian.domain.human_decision import (
     owner_cover_selection_kind,
     validate_cover_confirmation,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -681,6 +683,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         # every cover beside a recording only the owner's band keeps (#2220).
         if report.audio is not None and not recording_identity_decides(report):
             return None
+        # Nor does a cover of an AZW3 or MOBI work until the owner has run its
+        # qualification (#751, #1482).
+        if automatic_excluded_format(report.file.format):
+            return None
         if (
             report.report_id != case.report_id
             or report.report_id != value.get("report_id")
@@ -759,7 +765,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         """Record one automatic selection over the case's proposal alternative.
 
         Never over an owner's choice; a fill replaces an earlier automatic
-        choice only with a strictly better rank, while a replacement or a
+        choice only with a strictly better rank, unless that choice is an
+        unwritten one from an earlier comparison, while a replacement or a
         taste switch supersedes it. Returns whether it recorded one.
         """
         connection_name, library_name, item_id = lineage
@@ -805,9 +812,21 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         if prior is not None and prior["kind"] == "owner":
             on_owner()
             return False
+        # A fill not yet written that an earlier comparison chose is no
+        # prior: the new comparison decides again, as after a cover policy
+        # change (ADR-0093), and still supersedes it (#2329).
         if (
             prior is not None
             and qualification_identity not in RECORDED_IDENTITIES
+            and (
+                prior["consideration_id"] == value["consideration_id"]
+                or self._connection.execute(
+                    "SELECT 1 FROM automatic_cover_selections selection "
+                    "WHERE selection.decision_id=? " + _UNWRITTEN_SQL,
+                    (prior["decision_id"],),
+                ).fetchone()
+                is None
+            )
             and not strictly_better_cover_rank(
                 candidate["deterministic_rank_key"], prior.get("rank_key")
             )
@@ -1084,7 +1103,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             result = call()
             transaction.commit()
             return result
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -1187,11 +1206,24 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 consideration_id, review_case_id, preparation_kind, occurred_at
             )
             # The owner's request to ask a failed answer again is met by a
-            # comparison that asked, or that holds no failed answer, so a
+            # comparison that asked, that holds no failed answer, or whose
+            # failure came from an attempt of its own (a dispatch reviewer
+            # access refused, or the owner's Retry that failed live), so a
             # projection that fails after it commits does not ask again under
-            # the same request; one that copied a failure keeps it for the
-            # next projection (#2289).
-            if reviewer_asked or value.get("reviewer_failure") is None:
+            # the same request; one that copied a failure carries the attempt
+            # it copied and keeps the request for the next projection (#2289,
+            # #2292). Request accounting above is unchanged.
+            superseded = self._connection.execute(
+                "SELECT json_extract(document,'$.reviewer_attempt_id') "
+                "FROM cover_considerations WHERE consideration_id=?",
+                (supersedes_id,),
+            ).fetchone()
+            superseded_attempt = None if superseded is None else superseded[0]
+            if (
+                reviewer_asked
+                or value.get("reviewer_failure") is None
+                or value.get("reviewer_attempt_id") != superseded_attempt
+            ):
                 self._connection.execute(
                     "UPDATE review_preparation_work SET cover_reask=0 "
                     "WHERE review_case_id=? AND cover_reask=1",
@@ -1213,7 +1245,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("cover consideration is unavailable") from error
-        except MetadataReportError:
+        except BaseException:
             transaction.rollback()
             raise
         return document
@@ -1253,11 +1285,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             return
         if consideration_id is None:
             raise HumanDecisionError("stale")
-        kind = {
-            "accept": "selected",
-            "keep_current": "kept_incumbent",
-            "reject": "no_action",
-        }.get(decision.outcome)
+        kind = OWNER_COVER_EVENT_KINDS.get(decision.outcome)
         if kind is None:
             raise HumanDecisionError("invalid_choice")
         existing = self._connection.execute(

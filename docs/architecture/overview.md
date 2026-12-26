@@ -77,7 +77,9 @@ migrates the ledger. It then moves every other database of another schema to
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-three-stores-set-aside-on-start-2202)).
 When an upgrade or a move cannot go ahead, it serves only the waiting page on
 port 8443 and goes no further
-([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)).
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)),
+unless the owner password confirms a reset there
+([amendment](decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
 Otherwise it selects the first-boot mode (guided setup, resumed setup, store
 mode or file mode;
 [ADR-0058](decisions/0058-settings-authority-and-first-boot.md)) and starts
@@ -90,7 +92,9 @@ else exits 2 before anything is opened.
 The review server is one Uvicorn listener. Until setup completes it serves
 only the setup flow. After that each request runs against one runtime
 generation; a saved Settings change prepares a new generation and swaps it in
-for the next request, or keeps the old one if preparation fails.
+for the next request, or keeps the old one if preparation fails. The new
+generation's background lanes start, and recover interrupted work, only once
+the old one's have ended.
 
 Background work runs as threads in the same process:
 
@@ -104,8 +108,9 @@ Background work runs as threads in the same process:
   finishing preparation, makes it read that case's decisions alone; a
   restart such as a policy or consent change makes it read them all again,
   and it reads them all unprompted at most every ten minutes, only when the
-  database has changed.
-- **Activity projection.** A projector keeps the in-memory Activity facts
+  database has changed and, while no write permission is given, only when
+  something a waiting decision depends on has.
+- **Activity projection.** A projector keeps the Activity facts file
   current.
 
 Untrusted bytes are handled in short-lived child processes with fixed resource
@@ -124,14 +129,17 @@ batches are workbench scenarios, not installed commands.
 ### Serialisation and storage
 
 The web layer receives one composed `ReviewApplication`, never a repository.
-Its named operations (sessions, cases, decisions, Library, Attention, policy,
-preparation, field effects, recovery, Activity, support) pass through one
-admission gate that separates short foreground work from background work.
+Its named operations cover sessions, cases, decisions, Library, Attention,
+policy, preparation, field effects, recovery, Activity and support. Those that
+use the application database's shared connection pass through one admission
+gate that separates short foreground work from background work.
 SQLite is the only transaction owner. Network, media and filesystem work
 happens outside write transactions, so a slow provider never holds the
-writer lock. Library and Attention read through their own borrowed read
-connection; Activity reads its own projection
-([ADR-0077](decisions/0077-owned-responsive-review-reads.md)).
+writer lock. Library and Attention read through that shared connection, behind
+the gate. Activity reads its own projection on its own query-only connection,
+and sessions have their own database, so neither waits at that gate
+([ADR-0077](decisions/0077-owned-responsive-review-reads.md),
+[ADR-0060](decisions/0060-dedicated-review-session-database.md)).
 
 Library and Attention rows are built from bounded facts
 (`domain/review_browse.py`). Each row checks its documents' content addresses
@@ -140,10 +148,11 @@ shown value matches what the writer validated. A row does not re-check
 cross-field consistency or parts it does not show. Work detail and every write
 path parse the full document.
 
-Each store accepts only absence or its exact current schema; nothing is
-migrated or repaired
-([ADR-0013](decisions/0013-pre-release-clean-schema.md)). The databases, their
-file binding, transactions, crash recovery and caches are in
+Opening a store refuses any other schema than its current one, and migrates and
+repairs nothing ([ADR-0013](decisions/0013-pre-release-clean-schema.md)). The
+start's upgrade and `regenerate-derived` convert an application database from
+another build before the server opens it ([above](#the-container-process)). The
+databases, their file binding, transactions, crash recovery and caches are in
 [SQLite topology](sqlite-topology.md).
 
 ### Browser workspace

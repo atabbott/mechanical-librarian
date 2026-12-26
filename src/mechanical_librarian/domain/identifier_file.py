@@ -71,7 +71,7 @@ _COUNT_OF_REASON: Final = {
 
 # An ISBN as the owner may write it: digits with single hyphens between them,
 # ten (the last may be X) or thirteen. Any other character makes it invalid.
-_ISBN_SHAPE = re.compile(r"[0-9](?:-?[0-9]){8}-?[0-9X]|[0-9](?:-?[0-9]){12}")
+_ISBN_SHAPE = re.compile(r"[0-9](?:-?[0-9]){8}-?[0-9Xx]|[0-9](?:-?[0-9]){12}")
 _ASIN_SHAPE = re.compile(r"[0-9A-Za-z]{10}")
 # Unicode Cc (U+0000-001F, U+007F-009F) other than TAB, LF or the CR of a CRLF.
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
@@ -249,9 +249,10 @@ def _segments(path: str, separators: str) -> list[str]:
 def classify_identifier(medium: str, value: str) -> tuple[OwnerLinkScope, str] | str:
     """A row's identifier as its scope and canonical value, or its row reason (S5).
 
-    An ebook takes an ISBN, with single hyphens between digits allowed, and
-    keeps its ISBN-13; an audiobook takes ten letters and digits, upper-cased,
-    including an ISBN-10-shaped ASIN (ADR-0061). The value is never trimmed.
+    An ebook takes an ISBN, with single hyphens between digits allowed and a
+    final X in either case, and keeps its ISBN-13; an audiobook takes ten
+    letters and digits, upper-cased, including an ISBN-10-shaped ASIN
+    (ADR-0061). The value is never trimmed.
     """
     isbn = _isbn(value)
     if medium == "ebook":
@@ -267,11 +268,13 @@ def classify_identifier(medium: str, value: str) -> tuple[OwnerLinkScope, str] |
 
 
 def _isbn(value: str) -> str | None:
-    """`None` when not ISBN-shaped, `""` when its checksum fails, else ISBN-13."""
+    """`None` when not ISBN-shaped; `""` when its checksum fails or thirteen
+    digits start with neither 978 nor 979; else its ISBN-13."""
     if _ISBN_SHAPE.fullmatch(value) is None:
         return None
     try:
-        return owner_isbn(value.replace("-", ""))
+        # An ISBN-10's check character is X in either case (#2452).
+        return owner_isbn(value.replace("-", "").upper())
     except OwnerLinkError:
         return ""
 

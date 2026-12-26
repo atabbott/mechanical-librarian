@@ -7,19 +7,27 @@ admission carries a work's active hold to its successor case, and its
 Amendment 1 has every owner answer but a withdrawal set a hold.
 Issue #1370 amends consent across an owner's policy activation: see
 [Consent across policy activation](#consent-across-policy-activation).
-Issue #2184 amends consent across upgrades: see
+Issue #2184 amends consent across upgrades, and #2772 adds its item 5: see
 [Consent across upgrades](#consent-across-upgrades).
+Issue #2418 amends consent across a changed library: see
+[Consent across a changed library](#consent-across-a-changed-library).
 Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
 Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
-amends preparation.
+amends preparation. Issue #2566 reads back, rather than closes, such a plan
+whose request may have reached Audiobookshelf: see item 4 of
+[Consent across policy activation](#consent-across-policy-activation).
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
 Issue #2200 amends reconciliation for a write kept across an upgrade: see
 [Read-back across an upgrade](#read-back-across-an-upgrade).
 Issue #2245 amends writes that stopped: see
 [Writes that stopped](#writes-that-stopped).
+
+[ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26) amends what
+a regeneration does to authority and waiting plans: see its [Effect on other
+decisions](0108-ledger-and-derived-state.md#effect-on-other-decisions).
 
 ## Context
 
@@ -177,6 +185,13 @@ library's write permission and the product then showed writes as calm.
    Preparation closes the same way, in the transaction that admits or retires
    a work, every plan of that work still waiting on a case other than its
    current one, since such a case can return only as a new episode (#1658).
+   A plan among these whose history reached `applying`, so that its request
+   may have reached Audiobookshelf, is not closed unread: in the same
+   transaction it moves to `reconciling` (`restart_readback`) with its read
+   pending and its authority withdrawn, and is reconciled as
+   [Read-back across an upgrade](#read-back-across-an-upgrade) says. It is
+   never sent again, and no other plan writes the field until that read
+   settles (#2566).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
 
@@ -198,9 +213,54 @@ Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 4. Each ledger format records its destination set and envelope schema, and
    the ledger pin covers them, so a build that changes either ships a
    migration and therefore a run.
+5. A consent names one action, `apply_field`. It covers setting a field and
+   the owner clearing one ([ADR-0105](0105-going-back-after-a-write.md)). A
+   build that adds another kind of write to a destination, such as emptying
+   a field without the owner's own answer, asks the owner for consent to
+   that kind before its first write. An upgrade run never grants it, unlike
+   a destination the build adds (point 2). Writes already consented to go on
+   meanwhile. Accepted by the owner on 2026-12-25 (#2772).
 
 This replaces, for later builds, the lapse ADR-0071 describes when a
 destination is added.
+
+### Consent across a changed library
+
+Amended by #2418, because a consent followed a configured library to
+whichever Audiobookshelf library ID Settings later named for it.
+
+1. The authority scope a consent is given for includes the Audiobookshelf
+   library ID the library names when the consent is granted.
+2. While Settings or the configuration file names another library ID for
+   that library, on the same server or another, the consent reads as lapsed
+   with reason `library_changed`. Activity states the lapse and its reason,
+   and the applier neither plans nor claims under the consent.
+3. The endpoint is not part of the scope. The owner's answers and pins also
+   follow the library's items to a new address, and Audiobookshelf library
+   IDs are unique per library, so a new address for the same library ID
+   keeps the consent.
+4. An owner's grant binds the consent to the library ID named then and
+   retires the consent it replaces. Plans waiting under the retired consent
+   are superseded as under any replaced consent.
+5. Naming the original library ID again before a new grant makes the
+   earlier consent current again, since nothing was withdrawn.
+6. A consent kept from a build before this one has no binding. When the
+   process starts, the Settings it starts with, never a Settings change's
+   candidate, bind each such consent to the library ID they name, for
+   every configured library that holds a current consent. A current
+   consent for a library those Settings do not name is bound to no
+   library: nothing records the library it was given for, so it reads as
+   lapsed whichever library ID Settings later name for that library, even
+   the original one, until the owner grants again. A claim still binds an
+   unbound consent as a backstop, but it never replaces a binding,
+   including a binding to no library; only a grant does. Binding only at
+   the next claim
+   would let a library with nothing to write keep its permission after
+   Settings point it at another library. One case remains: a
+   configuration file edited while the product is stopped across the
+   upgrade binds the edited ID, since nothing records the earlier one.
+7. The binding is per connection and library, not per consent, so a policy
+   activation and an upgrade carry keep it.
 
 ### Server errors around a write
 
@@ -315,3 +375,17 @@ proof that cannot be induced safely or repeatably through the service.
 The database remains pre-release exact-current under ADR-0013. No migration,
 release, deployment, tag, package publication, or production-service authority
 is created by this decision.
+
+## Amendment: there is no `verifying` state (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This corrects "Startup recovers only claimed, applying, verifying, or
+reconciling work". No plan has ever had a `verifying` state. Startup recovers
+`claimed`, `applying` and `reconciling` plans, and their persisted actions and
+cleanup obligations.
+
+A plan is in one of nine states: `planned`, `claimed`, `applying`,
+`reconciling`, `retryable`, `verified`, `stale`, `superseded` or `abandoned`.
+The record changes because the word was a mistake and adding the state would
+serve nothing. No owner decision was found on record before 2026-12-24.

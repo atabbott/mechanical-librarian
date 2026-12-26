@@ -19,6 +19,7 @@ from mechanical_librarian.domain.field_outcomes import (
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
     canonical_text,
+    one_text_form,
     synopsis_missing,
     values_match,
 )
@@ -86,6 +87,10 @@ def _operations(destination: str, option: str) -> tuple[str, ...]:
         return ("fill", "preserve", "normalize", "add")
     if destination == "asin":
         return ("fill", "preserve", "normalize", "replace_invalid", "replace_recording")
+    if destination == "isbn":
+        # Replacing a current ISBN that is not valid is its own shape, which
+        # no record qualifies yet (#2429).
+        return ("fill", "preserve", "normalize", "replace", "replace_invalid")
     return (
         ("fill", "preserve", "normalize", "add", "replace")
         if destination in {"authors", "narrators", "series", "genres", "tags"}
@@ -192,7 +197,7 @@ def identity_for_effect(
         and type(current) in {list, tuple}
         and type(desired) in {list, tuple}
         and all(
-            member in cast(Sequence[object], desired)
+            one_text_form(member) in map(one_text_form, cast(Sequence[object], desired))
             for member in cast(Sequence[object], current)
         )
     ):
@@ -203,6 +208,10 @@ def identity_for_effect(
             if type(current) is not str or canonical_asin(current) is None
             else "replace_recording"
         )
+    elif destination == "isbn" and (
+        type(current) is not str or isbn_family(current) is None
+    ):
+        operation = "replace_invalid"
     else:
         operation = "replace"
     identity = _identity(destination, category, option, operation)

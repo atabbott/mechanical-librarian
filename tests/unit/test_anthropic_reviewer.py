@@ -23,9 +23,11 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.domain.description_advice import DESCRIPTION_OUTPUT_SCHEMA
 from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
+    CANARY,
     KEY,
     LabCase,
     build,
+    refusal_code,
     run_description,
     test_a_call_past_its_deadline_is_timed_out,
     test_a_question_is_counted_once_when_it_is_sent,
@@ -105,6 +107,74 @@ ANTHROPIC = LabCase(
 @pytest.fixture
 def lab() -> LabCase:
     return ANTHROPIC
+
+
+def _error(kind: str, message: str, code: str | None = None) -> dict[str, object]:
+    """Anthropic's documented error body (platform.claude.com/docs/en/api/errors)."""
+    error: dict[str, object] = {"type": kind, "message": message}
+    if code is not None:
+        error["details"] = {"error_code": code}
+    return {"type": "error", "error": error, "request_id": "req_synthetic"}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    (
+        # A prepaid balance at zero, as widely reported (#2279 evidence).
+        (
+            400,
+            _error(
+                "invalid_request_error",
+                "Your credit balance is too low to access the Anthropic API. " + CANARY,
+            ),
+            "quota_exhausted",
+        ),
+        (
+            400,
+            _error("invalid_request_error", CANARY, "credit_balance_too_low"),
+            "quota_exhausted",
+        ),
+        (402, _error("billing_error", CANARY), "quota_exhausted"),
+        (
+            429,
+            _error("rate_limit_error", CANARY, "enforced_spend_limit_reached"),
+            "spend_limit_reached",
+        ),
+        (429, _error("rate_limit_error", CANARY), "rate_limited"),
+        (429, _error("rate_limit_error", CANARY, "another_code"), "rate_limited"),
+        # An organisation or workspace spend limit's 400 has no documented
+        # body, so it is the service's own refusal (S12).
+        (400, _error("invalid_request_error", CANARY), "request_refused"),
+        (
+            400,
+            _error("invalid_request_error", CANARY, "credit_balance_too_low")
+            | {"error": "credit balance is too low"},
+            "request_refused",
+        ),
+        (529, _error("overloaded_error", CANARY), "transport"),
+        (
+            500,
+            _error("api_error", "credit balance is too low", "credit_balance_too_low"),
+            "transport",
+        ),
+    ),
+    ids=(
+        "credit-message",
+        "credit-code",
+        "billing",
+        "spend-limit",
+        "rate-limit",
+        "rate-limit-other-code",
+        "unknown-400",
+        "misshapen-error",
+        "overloaded",
+        "server-error",
+    ),
+)
+def test_anthropic_refusals_each_have_their_own_code_without_echo(
+    status: int, body: object, code: str
+) -> None:
+    assert refusal_code(ANTHROPIC, status, body) == code
 
 
 @pytest.mark.parametrize(

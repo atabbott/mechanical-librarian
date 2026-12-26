@@ -23,6 +23,7 @@ import { StatusPill } from '../components/StatusPill'
 import { tasteSectionHeadings } from '../tasteSections'
 import type { TasteSection } from '../tasteSections'
 import { SettingsPathText } from '../components/SettingsPathText'
+import { creditRefusal } from '../reviewerPauses'
 
 import {
   coverNames,
@@ -40,13 +41,13 @@ const coverPrepareFailureCopy = ({ action, error }: CoverPrepareFailure) =>
       ? 'No answer came back. Check whether the cover comparison was prepared before preparing it again.'
       : refusalCopy(error, 'The cover comparison could not be prepared. Nothing was changed.')
     : uncertainWriteOutcome(error)
-      ? 'No answer came back. Check whether the visual review restarted before retrying it.'
-      : refusalCopy(error, 'The visual review could not be retried. Nothing was changed.')
+      ? 'No answer came back. Check whether the cover review restarted before retrying it.'
+      : refusalCopy(error, 'The cover review could not be retried. Nothing was changed.')
 const reviewerUnavailableDetail = (reason: string | null) =>
   reason === 'profile contract requires memory_bytes=1073741824'
-    ? 'The reviewer profile must set memory_bytes to 1073741824. Generate a new profile, replace the configured one, then restart the service.'
+    ? 'The reviewer profile must set memory_bytes to 1073741824. Generate a new profile, replace the configured one, then restart Mechanical Librarian.'
     : reason === 'profile contract requires process_limit=32'
-      ? 'The reviewer profile must set process_limit to 32. Generate a new profile, replace the configured one, then restart the service.'
+      ? 'The reviewer profile must set process_limit to 32. Generate a new profile, replace the configured one, then restart Mechanical Librarian.'
       : null
 // Only keyboard focus reveals a card. Focus from a pointer arrives on
 // mousedown, so scrolling then moved the card from under the press and lost
@@ -154,14 +155,13 @@ function CoverObservationEvidence({
   // that a completed review has no result for it (#1765).
   if (observation === null)
     return reviewCompleted ? (
-      <section className="cover-observation is-unavailable" aria-label={`${label} visual checks`}>
-        <strong>Visual checks unavailable</strong>
-        <small>The visual review has no result for this cover.</small>
+      <section className="cover-observation is-unavailable" aria-label={`Cover review of ${label}`}>
+        <strong>No result for this cover</strong>
       </section>
     ) : null
   const expectedBranding = audioFileFormat(mediaKind)
     ? 'audiobook'
-    : mediaKind === 'epub' || mediaKind === 'ebook'
+    : ['epub', 'azw3', 'mobi', 'ebook'].includes(mediaKind)
       ? 'text_edition'
       : null
   const wrongFormatBranding =
@@ -200,16 +200,16 @@ function CoverObservationEvidence({
     ['Small-preview title', observation.thumbnailLegibility],
   ] as const
   return (
-    <section className="cover-observation" aria-label={`${label} visual checks`}>
+    <section className="cover-observation" aria-label={`Cover review of ${label}`}>
       <div
         className={`cover-defect-summary${defects.length ? ' has-defects' : uncertain.length ? ' is-uncertain' : ' is-clean'}`}
       >
         <strong>
           {defects.length
-            ? `${String(defects.length)} visual ${defects.length === 1 ? 'issue' : 'issues'} flagged`
+            ? `${String(defects.length)} ${defects.length === 1 ? 'issue' : 'issues'} flagged`
             : uncertain.length
-              ? 'Some visual checks are uncertain'
-              : 'No visual defects flagged'}
+              ? 'Some checks are uncertain'
+              : 'No issues flagged'}
         </strong>
         {defects.length || uncertain.length ? (
           <ul>
@@ -227,7 +227,7 @@ function CoverObservationEvidence({
         ) : null}
       </div>
       <details className="cover-observation-details">
-        <summary>Visual check details</summary>
+        <summary>Cover review details</summary>
         <div>
           <section aria-label="Defect checks">
             <strong>Defect checks</strong>
@@ -725,7 +725,7 @@ function CoverCard({
           className="choice-evidence-toggle"
           aria-controls={evidenceId}
           aria-expanded={open}
-          aria-label={`Evidence for ${label}`}
+          aria-label={`${open ? 'Hide evidence' : 'Evidence'} for ${label}`}
           onClick={() => revealEvidence(evidenceKey)}
         >
           {open ? 'Hide evidence' : 'Evidence'}
@@ -805,7 +805,9 @@ function UnavailableCurrentCard({
           className="choice-evidence-toggle"
           aria-controls="cover-evidence-current-unavailable"
           aria-expanded={expandedEvidence.has('cover:current-unavailable')}
-          aria-label="Evidence for Current cover"
+          aria-label={`${
+            expandedEvidence.has('cover:current-unavailable') ? 'Hide evidence' : 'Evidence'
+          } for Current cover`}
           onClick={() => revealEvidence('cover:current-unavailable')}
         >
           {expandedEvidence.has('cover:current-unavailable') ? 'Hide evidence' : 'Evidence'}
@@ -889,11 +891,21 @@ function CoverReviewStatus({
   consideration: CoverConsideration
   field: ReviewField
 }) {
+  // With no reviewer asked (no AI model connected, or an audiobook's covers,
+  // which are never reviewed visually) nothing is wrong, so the comparison is
+  // a manual one. A reviewer that was asked and could not answer, or whose
+  // profile is refused, still says so (#2320).
+  const noReviewerAsked =
+    consideration.reviewerStatus === 'unavailable' &&
+    consideration.reviewerEngine === null &&
+    consideration.reviewerUnavailableReason === null
   const reviewerLabel =
     consideration.reviewerStatus === 'completed'
-      ? 'Visual review complete'
-      : consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
-        ? 'Visual review is unavailable.'
+      ? 'Cover review complete'
+      : (consideration.reviewerStatus === 'failed' ||
+            consideration.reviewerStatus === 'unavailable') &&
+          !noReviewerAsked
+        ? 'Cover review is unavailable.'
         : 'Manual cover comparison'
   // A review that failed at chat time says what to change (#1330-#1332).
   const reviewerDetail = consideration.reviewerFailureCode
@@ -901,7 +913,14 @@ function CoverReviewStatus({
     : reviewerUnavailableDetail(consideration.reviewerUnavailableReason)
   return (
     <>
-      <p className="reviewer-unavailable-detail">{reviewerLabel}</p>
+      {/* A manual comparison is the plain state, not a notice (#2320). */}
+      <p
+        className={
+          reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
+        }
+      >
+        {reviewerLabel}
+      </p>
       {reviewerDetail ? (
         <p className="reviewer-unavailable-detail">
           <SettingsPathText text={reviewerDetail} />
@@ -914,7 +933,9 @@ function CoverReviewStatus({
         <p className="reviewer-unavailable-detail">
           {field.editable
             ? 'You can change your choice until it is written.'
-            : 'Your choice is being written and cannot be changed yet.'}
+            : field.coverChoiceWritten
+              ? 'Your choice was written and checked. It cannot be changed here.'
+              : 'Your choice is being written and cannot be changed yet.'}
         </p>
       ) : field.automaticDecision ? (
         <p className="reviewer-unavailable-detail">
@@ -1058,8 +1079,16 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
-  const reviewerUnavailable =
-    consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+  // An audiobook's covers are never reviewed visually, so a retry could
+  // never run a review (#2320). A comparison refused for credit is asked
+  // again once the service has it, and one refused at the daily limit once
+  // the limit resets, as their reasons say, so neither offers a retry of its
+  // own (#2279, #2773).
+  const reviewerRetryable =
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
+    !creditRefusal(consideration.reviewerFailureCode) &&
+    consideration.reviewerFailureCode !== 'daily_limit'
   return (
     <section
       ref={trackSection}
@@ -1081,14 +1110,14 @@ function LibraryCoverChoicesContent({
           Covers
         </Link>
       ) : null}
-      {reviewerUnavailable && canRetryReviewer && !calibration ? (
+      {reviewerRetryable && canRetryReviewer && !calibration ? (
         <Button
           className="secondary-action"
           type="button"
           disabled={disabled || cover.prepare.isPending}
           onClick={() => cover.prepare.mutate('retry')}
         >
-          Retry visual review
+          Retry cover review
         </Button>
       ) : null}
       {failure ? <p role="alert">{coverPrepareFailureCopy(failure)}</p> : null}

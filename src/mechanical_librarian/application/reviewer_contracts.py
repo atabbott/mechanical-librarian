@@ -33,7 +33,17 @@ OpenRouterPublicFailure = Literal[
     "timed_out",
     "data_policy_refused",
     "image_limit_exceeded",
+    # A spending limit the owner set on the account (#2279).
+    "spend_limit_reached",
+    # A refusal the adapter does not recognise; `transport` is a redirect,
+    # a server error or a protocol fault (#2279).
+    "request_refused",
 ]
+# The refusals that pause a service for every task until it answers again
+# (#2279, ADR-0109).
+CREDIT_REFUSALS: frozenset[OpenRouterPublicFailure] = frozenset(
+    {"quota_exhausted", "spend_limit_reached"}
+)
 ReviewerStatus = Literal[
     "usable",
     "unconfigured",
@@ -218,6 +228,7 @@ class ReviewerDispatch:
 
 
 __all__ = [
+    "CREDIT_REFUSALS",
     "OpenRouterAccountStatus",
     "OpenRouterFailure",
     "OpenRouterPublicFailure",

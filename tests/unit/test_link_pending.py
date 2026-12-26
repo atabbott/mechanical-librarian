@@ -254,3 +254,29 @@ def test_a_failed_preparation_alone_leaves_nothing_pending(tmp_path: Path) -> No
     store = OwnerStore(tmp_path, UNLINKED)
     _preparation(store, "failed", "provider")
     assert _pending(store) is None
+
+
+def test_a_removed_librarys_work_is_told_to_add_the_library_back(
+    tmp_path: Path,
+) -> None:
+    """The case gives the next step its Library row gives: a library the
+    settings no longer name has no Scan now, so it is not told to scan that
+    library again (#2603)."""
+    store = OwnerStore(tmp_path, UNLINKED)
+    _write(store, LINKED)
+    _preparation(store, "failed", "provider")
+    case_id = store.case.review_case_id
+    inspect = InspectCurrentReviewCase(store.repository)
+    removed = (
+        "Its library is not in Settings → Libraries, so it is not tried again. "
+        "Add the library there to retry it."
+    )
+    for configured in (frozenset(), frozenset({(ITEM.connection_name, "other")})):
+        pending = inspect.run(case_id, configured)["link_pending"]
+        assert isinstance(pending, dict)
+        assert pending["recovery"] == removed
+    # Its library still configured, or no settings to read, it scans again.
+    for kept in (frozenset({(ITEM.connection_name, ITEM.library_name)}), None):
+        pending = inspect.run(case_id, kept)["link_pending"]
+        assert isinstance(pending, dict)
+        assert pending["recovery"] == _TERMINAL_PREPARATION_GUIDANCE["provider"][1]

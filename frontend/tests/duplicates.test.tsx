@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { DuplicatesView, ReviewHttp } from '../src/api/http'
+import { searchFold } from '../src/duplicates'
 import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
 import {
   cartographer,
@@ -649,6 +650,36 @@ const many = Array.from({ length: 30 }, (_, i) => {
   })
 })
 
+describe('the form a search is compared in (#2794)', () => {
+  it.each([
+    ['Die Räuber', 'rauber'],
+    ['Das Schloß', 'SCHLOSS'],
+    ["L'Été", "l'ete"],
+    ['Œuvres', 'oeuvres'],
+    ['Smørrebrød', 'smorrebrod'],
+    ['Tháp đá', 'thap da'],
+    ['Łódź', 'lodz'],
+    ['Kızıl Şehir', 'KIZIL SEHIR'],
+    ['İstanbul', 'istanbul'],
+    ['ΣΊΣΥΦΟΣ', 'σισυφος'],
+    ['Полёт', 'полет'],
+    ['كَلِيلَة', 'كليلة'],
+    ['שִׁיר', 'שיר'],
+    ['Räu\u00adber', 'rauber'],
+  ])('finds %s by %s, in either Unicode form', (stored, typed) => {
+    for (const form of ['NFC', 'NFD'] as const)
+      expect(searchFold(stored.normalize(form))).toContain(searchFold(typed))
+  })
+
+  it('still tells apart a mark that makes another letter', () => {
+    expect(searchFold('ガラス')).not.toBe(searchFold('カラス'))
+    expect(searchFold('أمل')).not.toBe(searchFold('امل'))
+    expect(searchFold('की')).not.toBe(searchFold('क'))
+    expect(searchFold('돌')).not.toBe(searchFold('도'))
+    expect(searchFold('Räuber')).not.toBe(searchFold('Raeuber'))
+  })
+})
+
 describe('Library → Duplicates search, pages and selection (#2194)', () => {
   it('lists 25 works a page, keeps the page in the address, and opens a named group on its page', async () => {
     const user = userEvent.setup()
@@ -768,6 +799,33 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
     )
     expect(within(await list()).getAllByRole('checkbox')).toHaveLength(25)
+  })
+
+  it.each([
+    ['Die Räuber'.normalize('NFD'), 'räuber'.normalize('NFC')],
+    ['Die Räuber'.normalize('NFC'), 'RÄUBER'.normalize('NFD')],
+    ['İstanbul', 'istanbul'],
+    ['Kızıl', 'KIZIL'],
+  ])('finds %s by typing %s (#2556)', async (title, typed) => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          groups: [...many, group('typed', title, { members: [member('typed')] })],
+        }),
+      ),
+    )
+    const column = await side()
+    await user.type(
+      within(column).getByRole('searchbox', { name: 'Search title or author' }),
+      typed,
+    )
+    await waitFor(() =>
+      expect(within(column).getAllByRole('checkbox', { name: /^Select (?!this)/u })).toHaveLength(
+        1,
+      ),
+    )
+    expect(within(column).getByRole('checkbox', { name: `Select ${title}` })).toBeVisible()
   })
 
   it('keeps focus in the search box when a search hides the open group and lets it back', async () => {

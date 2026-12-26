@@ -40,6 +40,25 @@ _BODY_SENT = "http11.send_request_body.complete"
 # The reads that fail after a request was written, for a transport that
 # reports no trace events (httpx.MockTransport, #2189).
 _READ_AFTER_SEND = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
+# What a status means when no recogniser names the refusal; any other 4xx is
+# the service's own refusal, and anything else is a transport fault (#2279).
+_STATUS_FAILURES: dict[int, OpenRouterFailure] = {
+    401: "invalid_key",
+    403: "invalid_key",
+    402: "quota_exhausted",
+    404: "model_unavailable",
+    429: "rate_limited",
+}
+
+
+def error_object(body: bytes) -> dict[str, object] | None:
+    """The `error` object of a refusal body, or None when it has none."""
+    try:
+        value = json.loads(body.decode("utf-8", "strict"))
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+    error = value.get("error") if type(value) is dict else None
+    return error if type(error) is dict else None
 
 
 class BoundedTransport:
@@ -102,7 +121,7 @@ class BoundedTransport:
             if type(value) is not dict:
                 raise ValueError
             return value
-        except (UnicodeError, ValueError, json.JSONDecodeError) as error:
+        except (UnicodeError, ValueError, RecursionError) as error:
             raise OpenRouterReviewerError("malformed_response") from error
 
     def charged_request(
@@ -219,33 +238,8 @@ class BoundedTransport:
                     mark_sent()
                 if response.is_redirect:
                     raise OpenRouterReviewerError("transport")
-                if response.status_code in {401, 403}:
-                    raise OpenRouterReviewerError("invalid_key")
-                if response.status_code == 429:
-                    raise OpenRouterReviewerError("rate_limited")
-                if response.status_code in {402}:
-                    raise OpenRouterReviewerError("quota_exhausted")
                 if response.status_code != 200:
-                    refused: OpenRouterFailure | None = None
-                    if self._refusal is not None:
-                        limit, recognise = self._refusal
-                        try:
-                            error_body = b"".join(
-                                self._chunks(response, limit, until[0])
-                            )
-                        except OpenRouterReviewerError as error:
-                            if error.code != "response_too_large":
-                                raise
-                            error_body = b""
-                        refused = recognise(response.status_code, error_body)
-                    raise OpenRouterReviewerError(
-                        refused
-                        or (
-                            "model_unavailable"
-                            if response.status_code == 404
-                            else "transport"
-                        )
-                    )
+                    raise OpenRouterReviewerError(self._refused(response, until[0]))
                 if on_accepted is not None:
                     on_accepted()
                 for chunk in self._chunks(response, maximum, until[0]):
@@ -258,6 +252,28 @@ class BoundedTransport:
             raise OpenRouterReviewerError(
                 "timed_out" if self._monotonic() >= until[0] else "unreachable"
             ) from error
+        except (httpx.InvalidURL, UnicodeError) as error:
+            # A redirect that names no address, or a cookie the next request
+            # cannot carry (#2583): httpx keeps neither under `HTTPError`.
+            raise OpenRouterReviewerError("transport") from error
+
+    def _refused(self, response: httpx.Response, deadline: float) -> OpenRouterFailure:
+        """A non-200 answer's one code: the recogniser's, read from a body of
+        at most its bound (a body that cannot be read is empty), else the
+        status's."""
+        status = response.status_code
+        if self._refusal is not None:
+            limit, recognise = self._refusal
+            try:
+                body = b"".join(self._chunks(response, limit, deadline))
+            except (OpenRouterReviewerError, httpx.HTTPError):
+                body = b""
+            refused = recognise(status, body)
+            if refused is not None:
+                return refused
+        if status in _STATUS_FAILURES:
+            return _STATUS_FAILURES[status]
+        return "request_refused" if 400 <= status < 500 else "transport"
 
     def _chunks(
         self, response: httpx.Response, maximum: int | None, deadline: float
@@ -282,4 +298,4 @@ class BoundedTransport:
             raise OpenRouterReviewerError("timed_out")
 
 
-__all__ = ["BoundedTransport", "Refusal"]
+__all__ = ["BoundedTransport", "Refusal", "error_object"]

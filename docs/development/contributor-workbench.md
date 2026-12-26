@@ -119,26 +119,51 @@ the same identity and policy modules
 ([ADR-0049](../architecture/decisions/0049-owner-confirmed-cover-considerations.md)).
 
 - **`cover-identity-report`** classifies every retained candidate locally as
-  `verified_manifestation_match`, `verified_work_match`, `plausible_match`,
-  `unknown` or `conflict`. It sends no provider request and never treats image
-  content as identity evidence. `plausible_match` is not verified identity.
-  The rules are in ADR-0045.
+  `verified_manifestation_match`, `verified_work_match`,
+  `title_creator_work_match`, `owner_link_match`, `owner_link_anchor_match`,
+  `plausible_match`, `unknown` or `conflict`. It sends no provider request and
+  never treats image content as identity evidence. Only the two `verified_`
+  outcomes are verified identity. The rules are in
+  [ADR-0045](../architecture/decisions/0045-bind-report-cover-packets.md),
+  with the title-and-creator outcome in
+  [ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)
+  and the owner-link outcomes in
+  [ADR-0104](../architecture/decisions/0104-owner-identity-links.md).
 - **`cover-policy-report`** reopens the retained report and packet,
   recomputes the identity report from that evidence, and ranks only
   `verified_manifestation_match` and `verified_work_match` candidates
   deterministically
   ([ADR-0059](../architecture/decisions/0059-deterministic-cover-election.md)).
   The result is `recommended` or `abstained`, with one closed reason.
-  `plausible_match`, `unknown` and `conflict` candidates are never eligible. A
-  supplied observation report must bind to the exact packet and reviewer
-  profile and is retained, but neither the observations nor the three
-  advisory `cover-policy-v2` booleans (avoid promotional text, avoid tie-in branding,
+  Candidates with any other identity outcome are never eligible. A supplied
+  observation report must bind to the exact packet and reviewer profile and is
+  retained, but neither the observations nor the three advisory
+  `cover-policy-v2` booleans (avoid promotional text, avoid tie-in branding,
   prefer minimal composition) can admit, exclude or reorder a candidate. It
   never dispatches a reviewer.
 
 No scenario sends a reviewer request; the installed application owns cover
 observation. Packet content, provider metadata, images and visible text are
 hostile evidence.
+
+## Metadata report scenarios
+
+The `report-observe`, `report-inspect` and `cover-inspect` scenarios run the
+`GenerateMetadataReport` operation
+([metadata report](../operations/metadata-report.md)). Its `ReportRequest`
+actions are `observe` (build a report for a named connection, library and
+item), `inspect` (reopen one report by ID), `inspect-current` (reopen the
+current report for a known scope) and `cover` (a report-bound cover preview).
+
+The last three need no configuration, credentials, target access, provider or
+network. Success returns the exact persisted canonical JSON; failure returns
+one fixed, bounded diagnostic with no paths, credentials, target values,
+provider bodies or EPUB text. A report's cover evidence is a source outcome
+and a private artifact reference. The cover preview is a private
+digest-addressed artifact. Each decoded artifact records `measures`:
+perceptual, difference, colour and layout measures computed inside the
+constrained decoder from the oriented 320×480 preview, never from stated sizes
+or embedded metadata (#1363).
 
 ## Tests
 
