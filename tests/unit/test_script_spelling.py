@@ -26,6 +26,7 @@ from tests.support.audiobook_reports import audiobook_candidate
 from tests.support.decision_books import (
     Book,
     Connection,
+    FieldDecision,
     Record,
     decide,
     generated_book,
@@ -537,3 +538,39 @@ def test_a_family_first_listing_never_drops_a_mark_of_the_author(last: str) -> N
         authors = decide(replace(book, sources=sources)).fields["authors"]
         assert not authors.writes
         assert authors.reason == "candidate_strips_marks"
+
+
+@pytest.mark.parametrize("field", ("authors", "narrators"))
+def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None:
+    """Refusing one list never lets another remove a person it names (#2820)."""
+    first, second = "Haröld Finch Jr.", "Ada Marlöwe"
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (record,) = book.sources[0].records
+
+    def decided(held: tuple[str, ...], stated: tuple[str, ...]) -> FieldDecision:
+        lists = {"audible_catalog": ("Harold Finch Jr", "Ada Marlowe")}
+        lists["audnexus"] = stated
+        current = {**dict(book.current), field: held}
+        return decide(
+            replace(
+                book,
+                current=tuple(current.items()),
+                destinations=(("contributor_names", "automatic"),),
+                sources=tuple(
+                    Connection(
+                        name,
+                        name,
+                        (replace(record, number=number, **{field: names}),),
+                    )
+                    for number, (name, names) in enumerate(lists.items(), 11)
+                ),
+            )
+        ).fields[field]
+
+    without_second = decided((first, second), (first,))
+    assert not without_second.writes
+    assert without_second.reason == "candidate_strips_marks"
+    # Nobody is left out where only the capitals change, or where the refused
+    # list does not name the person either.
+    for held in ((first.upper(), second), (first, second, "Lucy Ng")):
+        assert decided(held, (first, second)).disposition == "candidate"

@@ -503,7 +503,8 @@ def table_for(version: str) -> Table | None:
     _candidate_is_eligible as it was.
     v31 widens the degraded refusal to titles and to marks no decomposition
     separates (#2555), and v32 to a title moved behind its article (#2796); the
-    mirror calls the engine's own refusal, so it reads the same.
+    mirror calls the engine's own refusal, so it reads the same. v33 refuses a
+    chosen name list, not a candidate (#2820).
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -513,7 +514,7 @@ def table_for(version: str) -> Table | None:
         return "v9"
     if number == 22:
         return "v22"
-    if 23 <= number <= 32:
+    if 23 <= number <= 33:
         return "v23"
     return None
 

@@ -207,11 +207,11 @@
       "category": "automatic",
       "change": "Kept Existing description.",
       "change_detail": "Kept Description as Existing description.",
-      "change_id": "automatic_decision_3b36edd3e4e6407a0b78649a8aee0012e2466d070cf5d63887ab385ca399804a",
+      "change_id": "automatic_decision_2fa04bd6e0ccf9b09a4a49387051e239dff0c6c409d284946ab4fd044f0af247",
       "check_group": "report_36ff60ba6a83d340bd407261cda0e17f6c44ca20ad382d62a6ba171fb139e851",
       "destination": "description",
       "diagnostic": null,
-      "event_id": "automatic_decision_3b36edd3e4e6407a0b78649a8aee0012e2466d070cf5d63887ab385ca399804a",
+      "event_id": "automatic_decision_2fa04bd6e0ccf9b09a4a49387051e239dff0c6c409d284946ab4fd044f0af247",
       "event_type": "metadata",
       "evidence": [
         {
