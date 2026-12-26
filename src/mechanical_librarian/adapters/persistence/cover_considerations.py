@@ -1212,7 +1212,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             # projection that fails after it commits does not ask again under
             # the same request; one that copied a failure carries the attempt
             # it copied and keeps the request for the next projection (#2289,
-            # #2292). Request accounting above is unchanged.
+            # #2292).
             superseded = self._connection.execute(
                 "SELECT json_extract(document,'$.reviewer_attempt_id') "
                 "FROM cover_considerations WHERE consideration_id=?",
