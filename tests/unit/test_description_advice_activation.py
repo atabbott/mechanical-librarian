@@ -3882,6 +3882,7 @@ def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
         pytest.param(0, -1, 3_599, True, id="recorded-long-after-midnight"),
         pytest.param(0, -1, None, False, id="left-running-by-a-fault"),
         pytest.param(0, 0, 0, False, id="started-the-next-day"),
+        pytest.param(0, 0, -1, False, id="failed-the-next-day-before-the-resume"),
     ],
 )
 def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
@@ -3982,7 +3983,15 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     assert limited.resume_after_daily_limits() is False
     assert pending() == []
     clock[0] = midnight
-    if started is not None:
+    if recorded == -1:
+        # Another day's failure is already recorded when this day resumes.
+        connection.execute(
+            "UPDATE description_advice_attempts SET state='failed',"
+            "failure='unavailable' WHERE state='running'"
+        )
+        assert limited.resume_after_daily_limits() is True
+        assert pending() == []
+    elif started is not None:
         # The day waits only for an attempt started on it.
         waits = started < 0
         assert limited.resume_after_daily_limits() is not waits
@@ -3991,7 +4000,7 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         if recorded is None:
             assert limited.resume_after_daily_limits() is False
             clock[0] += 1
-    if recorded is not None:
+    if recorded is not None and recorded >= 0:
         connection.execute(
             "UPDATE description_advice_attempts SET state='failed',"
             "failure='unavailable',updated_at=? WHERE state='running'",
