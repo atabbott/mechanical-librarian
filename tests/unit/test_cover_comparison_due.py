@@ -27,6 +27,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     _COVER_DUE_SQL,
     cover_answer_due,
     paused_service_check,
+    paused_service_next_check,
 )
 
 _REPLAY = "cover_replay_" + "a" * 64
@@ -732,4 +733,84 @@ def test_a_librarys_check_is_its_own_oldest_failed_answer() -> None:
     assert check(("primary", "comics")) is None
     assert cover_answer_due(
         connection, "listed-case", "listed-case", _REPLAY, (7, "openrouter"), 5_000
+    )
+
+
+def test_a_check_that_failed_unsent_waits_for_its_own_pace() -> None:
+    """A due check that failed before it was sent leaves the pause due; the
+    latest such failure is then the check, 1, 2, 4, 8 and 16 hours after one
+    to five in a row and a day after each later one, and no other answer is
+    asked meanwhile (#2831). One the owner's Scan now adds to another cover
+    is the latest in its turn.
+
+    Negative control: with the oldest answer always the check (main before
+    #2831), the first poll after the failure asks case-b."""
+    connection = _store()
+    _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
+    waiting = _fail(connection, 1_100, 7, code="quota_exhausted", case="case-b")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    ready = (7, "openrouter")
+    at = 5_000
+    for hours in (1, 2, 4, 8, 16, 24, 24):
+        unsent = _fail(connection, at, 7, code="unreachable", case="case-a")
+        due = at + hours * _HOUR
+        assert paused_service_next_check(connection, ready, at) == (unsent, due)
+        for now in (at, due - 1):
+            assert paused_service_check(connection, ready, now) is None
+            assert not _due(connection, unsent, now)
+            assert not _due(connection, waiting, now)
+        assert _due(connection, unsent, due)
+        assert not _due(connection, waiting, due)
+        at = due
+    latest = _fail(connection, at + 60, 7, code="unreachable", case="case-b")
+    assert paused_service_next_check(connection, ready, at + 60) == (
+        latest,
+        at + 60 + _HOUR,
+    )
+
+
+@pytest.mark.parametrize(
+    ("at", "revision", "code"),
+    [
+        (4_999, 7, "timed_out"),
+        (5_000, 6, "unreachable"),
+        (5_000, None, "unreachable"),
+        (5_000, 7, "quota_exhausted"),
+        (5_000, 7, "daily_limit"),
+    ],
+    ids=["before_due", "other_revision", "no_revision", "credit", "daily_limit"],
+)
+def test_an_answer_that_is_no_unsent_check_delays_no_check(
+    at: int, revision: int | None, code: str
+) -> None:
+    """Only a failure of the ready reviewer's own since the check fell due,
+    for no credit or daily limit, is a check that was never sent: after any
+    other, the oldest failed answer is still the check at once (#2831)."""
+    connection = _store()
+    oldest = _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
+    _fail(connection, at, revision, code=code, case="case-b")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    assert paused_service_next_check(connection, (7, "openrouter"), 5_000) == (
+        oldest,
+        5_000,
+    )
+
+
+def test_a_copied_or_kept_failure_is_no_unsent_check(_kept_cases: set[str]) -> None:
+    """A Book matching change that copies an older failure once the check is
+    due is no attempt of its own, and a kept case's unsent failure is asked
+    by nothing, so neither delays the check (#2831).
+
+    Negative controls: reading the copy's own time, or a kept case's answer,
+    the oldest answer is not the check at once."""
+    connection = _store()
+    oldest = _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
+    for at in (2_000, 5_100):
+        _fail(connection, at, 7, code="timed_out", case="case-b", attempt="one")
+    _fail(connection, 5_200, 7, code="unreachable", case="case-c")
+    _kept_cases.add("proposal-case-c")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    assert paused_service_next_check(connection, (7, "openrouter"), 5_300) == (
+        oldest,
+        5_000,
     )

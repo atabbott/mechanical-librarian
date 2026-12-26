@@ -1732,11 +1732,15 @@ class _CoverChecks(ReviewerAccessStore):
     checked = True
     asked: tuple[int, object] | None = None
 
-    def cover_check_waits(
+    def cover_check_at(
         self, revision: int, engine: Any, now: int, libraries: Any
-    ) -> bool:
+    ) -> int | None:
         self.asked = (now, libraries)
-        return self.checked
+        if not self.checked:
+            return None
+        return next(
+            hold.next_check_at for hold in self.holds() if hold.engine == engine
+        )
 
 
 def _paused_operations() -> tuple[
@@ -1867,7 +1871,7 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
     pause, on a lab and on OpenRouter (#2279).
 
     Negative control: showing the cover service's next check without
-    reading `cover_check_waits`, the pause with no cover to drive it shows
+    reading `cover_check_at`, the pause with no cover to drive it shows
     one."""
     operations, _calls, refusal, now = _paused_operations()
     refusal[0] = "quota_exhausted"
