@@ -417,7 +417,8 @@ def _entry(
                 item=detail,
             )
         except ValueError:
-            excluded = "files_not_located"
+            # With no media folder nothing is located, whatever the paths say.
+            excluded = None if mount is None else "files_not_located"
         else:
             # A PDF or another ebook format is not prepared, but the Duplicates
             # view still compares it by its format and size (#1342).

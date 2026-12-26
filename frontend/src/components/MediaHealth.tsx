@@ -29,11 +29,14 @@ const fileNames = (files: readonly string[]) =>
       </Fragment>
     ))
 
-/** Each observation as one list row, as every surface that lists them shows it. */
+/** Each observation as one list row. File health, a list of many works, leaves
+ * out the rule each broke, which would read the same on every row (#1519). */
 export function MediaHealthRows({
   observations,
+  rules = true,
 }: {
   observations: readonly MediaHealthObservationView[]
+  rules?: boolean
 }) {
   return observations.map((observation, index) => (
     <li key={`${observation.kind}:${String(index)}`}>
@@ -44,7 +47,7 @@ export function MediaHealthRows({
           {observation.expected ? ` · expected ${observation.expected}` : ''}
         </span>
       ) : null}
-      <p>{observation.bound}</p>
+      {rules ? <p>{observation.bound}</p> : null}
       <small>Read from {[...new Set(observation.cited.map(citation))].join(', ')}</small>
     </li>
   ))

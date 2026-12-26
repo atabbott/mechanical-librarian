@@ -100,8 +100,9 @@ An item whose details are read but which is not prepared keeps the reason in
 - `title_unreadable`: the title is empty, too long, untrimmed or holds control
   characters.
 
-The first unusable file decides the reason. An audiobook in a library with no
-media folder keeps none and needs no attention. The reason is not part of the
+The first unusable file decides the reason. In a library with no media folder
+an item's files keep no reason, and an audiobook with a readable title needs no
+attention. The reason is not part of the
 fingerprint. [File health](../product/file-health.md) lists these items; one
 with too many audio files is also enrolled in the scan and stops there.
 

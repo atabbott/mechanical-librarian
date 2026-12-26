@@ -2886,10 +2886,9 @@ def test_file_health_is_read_only_signed_in_and_closed(
                 "item-1",
                 "Synthetic work",
                 tuple(f"Author {index}" for index in range(40)),
-                None,
                 False,
                 None,
-                excluded=("format_not_prepared", "pdf"),
+                excluded=("format_not_prepared", "pdf", False),
             ),
         ),
     )
@@ -2908,7 +2907,11 @@ def test_file_health_is_read_only_signed_in_and_closed(
     )
     (item,) = body["items"]
     assert item["authors"] == [f"Author {index}" for index in range(32)]
-    assert item["excluded"] == {"reason": "format_not_prepared", "format": "pdf"}
+    assert item["excluded"] == {
+        "reason": "format_not_prepared",
+        "format": "pdf",
+        "audiobook": False,
+    }
     paged = web.client.get(route, params={"kind": "format_not_prepared", "page": "2"})
     assert (paged.status_code, paged.json()["page"]) == (200, 2)
     assert [read[1:] for read in web.repository.file_health_reads] == [

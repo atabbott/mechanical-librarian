@@ -771,7 +771,7 @@ database takes ledger format 10 through a step that changes no row: a saved
 interval is kept. Every report, proposal and decision version is unchanged.
 
 Issue #1343 moves the catalogue and what preparation rebuilds. `catalogue-v7`
-keeps the reason a mounted item is not prepared, so a `catalogue-v6` database is
+keeps the reason an item is not prepared, so a `catalogue-v6` database is
 refused, and the container moves it aside as it starts. The reason stays out of
 the source fingerprint. `metadata_report_media_health` holds the kinds of
 media-health observation each report supports, derived as the report is

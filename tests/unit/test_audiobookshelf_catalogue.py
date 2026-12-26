@@ -2081,6 +2081,24 @@ def test_an_item_not_prepared_states_its_one_reason_and_keeps_its_fingerprint(
     assert entry.source_fingerprint == digest
 
 
+@pytest.mark.parametrize(
+    "detail",
+    (_ebook("epub", "../outside"), _wide()),
+    ids=("ebook-not-located", "over-512"),
+)
+def test_an_item_with_no_media_folder_blames_no_file(detail: dict[str, object]) -> None:
+    """Its library has no mount, so nothing about its own files was judged."""
+    entry = catalogue_entry(
+        "primary",
+        _library("audio"),
+        None,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+
+    assert (entry.excluded, entry.file_identity) == (None, None)
+
+
 def test_an_item_the_service_could_not_give_has_no_other_reason() -> None:
     """Missing outranks a title and a shape that are also unusable (#2013)."""
     with pytest.raises(CatalogueError) as raised:

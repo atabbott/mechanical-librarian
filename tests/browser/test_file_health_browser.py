@@ -162,6 +162,13 @@ def test_a_phone_moves_to_the_works_of_the_kind_chosen(browser: Browser) -> None
         _kinds(page).last.click()
         heading = page.get_by_role("heading", name="Title unreadable", level=2)
         expect(heading).to_be_focused()
+        chosen = (
+            "nodes => nodes.map(node => getComputedStyle(node).boxShadow !== 'none')"
+        )
+        assert page.locator(".file-health-kinds li").evaluate_all(chosen) == [
+            *[False] * 8,
+            True,
+        ]
         expect(heading).to_be_in_viewport()
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
     finally:

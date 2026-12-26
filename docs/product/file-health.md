@@ -6,9 +6,9 @@ nothing is changed in Audiobookshelf or on disk.
 
 A work is listed for one of three causes.
 
-- Something unusual was read from an audiobook's files, such as tracks that
-  carry different tags or a file whose container does not match its
-  extension. These are the findings a work's Media health shows.
+- Something unusual was found in an audiobook, such as tracks that carry
+  different tags or a running time shorter than the edition's. A work's Media
+  health shows these findings with the rule each one broke.
 - Preparation stopped on a file problem, such as an EPUB protected by DRM or
   an audiobook of more than 512 audio files. A work whose preparation stopped
   lists only why it stopped, with the step that lets it be prepared.

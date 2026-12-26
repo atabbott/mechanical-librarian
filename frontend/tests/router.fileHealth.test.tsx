@@ -150,7 +150,6 @@ describe('Library → File health route (#1343)', () => {
       expect.stringContaining('work=review_work_'),
     )
     for (const text of [
-      'The track numbers run without a gap.',
       'This EPUB is protected by DRM.',
       'Replace it with an edition sold without DRM, then scan this library again.',
       'This audiobook has more than 512 audio files.',
@@ -159,6 +158,7 @@ describe('Library → File health route (#1343)', () => {
       'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
     ])
       expect(within(all).getByText(text)).toBeInTheDocument()
+    expect(within(all).queryByText('The track numbers run without a gap.')).toBeNull()
   })
 
   it('has a label for every kind, and the format’s name only when it is known', () => {

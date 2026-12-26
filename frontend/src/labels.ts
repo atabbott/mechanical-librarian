@@ -473,7 +473,7 @@ export const excludedGuidance = ({
         reason:
           'Mechanical Librarian could not tell where this work’s files are from the paths Audiobookshelf reports.',
         recovery:
-          'Check the library’s folder in Settings → Libraries and this work’s files in Audiobookshelf, then scan this library again.',
+          'Check the library’s media mount in Settings → Libraries and this work’s files in Audiobookshelf, then scan this library again.',
       }
     case 'ebook_shape_not_prepared':
       return {

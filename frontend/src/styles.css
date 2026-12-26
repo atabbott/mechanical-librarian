@@ -2625,6 +2625,8 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .names-list li + li, .names-forms li + li, .names-work-list > li + li { border-top:1px solid var(--line); }
 .names-list li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
 .names-list button, .names-forms button { display:grid; gap:.15rem; width:100%; min-height:2.9rem; padding:.5rem .7rem; font-size:.85rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
+/* The list's rounded box clips a ring drawn outside a row. */
+.names-list button:focus-visible, .names-forms button:focus-visible { outline-offset:-3px; }
 .names-row-forms { display:grid; gap:.1rem; }
 .names-row-form { font-weight:650; white-space:pre-wrap; }
 .names-row-more, .names-row-works, .names-form-works { color:var(--soft); font-size:.78rem; }
@@ -2662,7 +2664,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   /* A phone shows the works under the kinds. */
   .variant-m-workspace .library-workspace.file-health .library-works { min-height:0; }
   .variant-m-workspace .library-workspace.file-health .workspace-detail { display:block; min-height:0; }
-  .file-health-kinds li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+  .names-list.file-health-kinds li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
 }
 @media (min-width:761px) and (max-width:1024px) {
   .variant-m-workspace .library-workspace.names-compare:not(.names-compare-empty) { grid-template-columns:minmax(250px,.78fr) minmax(0,1.55fr); }

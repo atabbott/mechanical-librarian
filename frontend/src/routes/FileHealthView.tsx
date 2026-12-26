@@ -74,7 +74,7 @@ function Work({ work }: { work: FileHealthWork }) {
       </ul>
       <div className="library-work-media-health">
         <ul>
-          <MediaHealthRows observations={work.mediaHealth} />
+          <MediaHealthRows observations={work.mediaHealth} rules={false} />
           {preparation ? (
             <Stopped
               label={fileHealthLabels[preparation.status]}
