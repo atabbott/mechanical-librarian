@@ -3316,10 +3316,11 @@ def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
     (
         ("quota_exhausted", "quota_exhausted"),
         ("spend_limit_reached", "spend_limit_reached"),
+        ("daily_limit", "daily_limit"),
         ("not_configured", None),
         ("credential_unavailable", None),
     ),
-    ids=("out-of-credit", "spending-limit", "not-configured", "no-key"),
+    ids=("out-of-credit", "spending-limit", "daily-limit", "not-configured", "no-key"),
 )
 def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     case: _Case, code: str, exposed: str | None
@@ -3367,6 +3368,72 @@ def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     )
     historical = service.project_historical(canonical_packet_json(misshapen))
     assert historical["reviewer_failure_code"] is None
+
+
+@pytest.mark.parametrize(
+    ("code", "exposed"),
+    (("daily_limit", "daily_limit"), ("reviewer_access_invalid", None)),
+)
+def test_a_cover_its_runner_refuses_unsent_is_unavailable_and_not_asked(
+    case: _Case, code: str, exposed: str | None
+) -> None:
+    """Criterion 3: a question reviewer access refuses as it would be sent,
+    at its daily limit or when its count cannot be kept, is unavailable
+    with nothing asked, keeps the reviewer it was for, and names only the
+    daily limit (#2773).
+
+    Negative control: a reviewer's own failure is failed, and asked."""
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessApplicationError,
+    )
+    from mechanical_librarian.interfaces.web.app import _CoverConsiderationResponse
+
+    profile = b"reviewer-profile"
+    identity = (7, "anthropic", "claude-haiku-5-5", profile)
+    failures: list[Exception] = [ReviewerAccessApplicationError(cast("Any", code))]
+
+    def runner(*_args: object) -> str:
+        raise failures[0]
+
+    asked: list[object] = []
+    record = case.store.record_cover_consideration
+
+    def recording(document: str, **values: object) -> object:
+        asked.append(values["reviewer_asked"])
+        return record(document, **values)
+
+    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service hands the store's counter
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=lambda: ReviewerDispatch(
+            *identity, cast("ReviewRunner", runner)
+        ),
+        reviewer_identity=lambda: identity,
+        reviewer_revision_current=lambda revision: revision == 7,
+    )
+    projected = service.ensure(
+        "review_case_" + "q" * 64, case.report.to_json(), case.proposal
+    )
+    assert projected["reviewer_status"] == "unavailable"
+    assert (
+        projected["reviewer_engine"],
+        projected["reviewer_model"],
+        projected["reviewer_access_revision"],
+    ) == ("anthropic", "claude-haiku-5-5", 7)
+    assert projected["reviewer_failure_code"] == exposed
+    assert _CoverConsiderationResponse.model_validate(
+        projected
+    ).reviewer_failure_code == (exposed)
+    assert asked == [False]
+    failures[0] = RuntimeError("reviewer fault")
+    projected = service.ensure(
+        "review_case_" + "r" * 64, case.report.to_json(), case.proposal
+    )
+    assert projected["reviewer_status"] == "failed"
+    assert asked == [False, True]
 
 
 def test_no_provider_wording_from_a_credit_refusal_is_kept_shown_or_logged(

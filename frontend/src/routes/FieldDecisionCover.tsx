@@ -1081,12 +1081,14 @@ function LibraryCoverChoicesContent({
   )
   // An audiobook's covers are never reviewed visually, so a retry could
   // never run a review (#2320). A comparison refused for credit is asked
-  // again once the service has it, as its reason says, so it offers no retry
-  // of its own (#2279).
+  // again once the service has it, and one refused at the daily limit once
+  // the limit resets, as their reasons say, so neither offers a retry of its
+  // own (#2279, #2773).
   const reviewerRetryable =
     (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
     !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
-    !creditRefusal(consideration.reviewerFailureCode)
+    !creditRefusal(consideration.reviewerFailureCode) &&
+    consideration.reviewerFailureCode !== 'daily_limit'
   return (
     <section
       ref={trackSection}

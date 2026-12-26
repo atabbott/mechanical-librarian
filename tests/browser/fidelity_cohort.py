@@ -3213,6 +3213,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "answered": [],
             },
             "reviewer_pauses": [],
+            "reviewer_limits": [],
         }
     if path == "/api/v1/library":
         return _library(query)

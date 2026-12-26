@@ -56,6 +56,12 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
     assert len(rows) == (6 if kept else 0)
     assert volume.published() == first
     assert volume.counted() == first
+    # Each paid request is counted toward its task's daily limit (#2773).
+    assert daily == [
+        ("cover_observation", 2, None),
+        ("cover_taste_judge", 2, None),
+        ("description_rewrite", 2, None),
+    ]
 
     volume.regenerate()
     assert volume.counted() == dict.fromkeys(TASKS, 0)
@@ -71,11 +77,14 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
     assert volume.counted() == again
     if kept:
         assert again == dict.fromkeys(TASKS, 0)
-        # A kept taste answer is not a paid request: the day's count is the
-        # first read's.
+        # A kept answer is not a paid request, and the regeneration kept the
+        # ledger's count: each day's count is the first read's (#2773).
         assert volume.daily() == daily
     else:
         assert again == first
+        # The regeneration reset no day's count: the second read's requests
+        # are added to the first's.
+        assert volume.daily() == [(task, 4, stopped) for task, _, stopped in daily]
     assert volume.kept_rows() == rows
     assert "reviewer_answer_store" not in capsys.readouterr().err
 
@@ -223,7 +232,11 @@ def test_a_kept_answer_that_fails_admission_is_asked_again_with_one_event(
             assert connection.execute(
                 "SELECT count(*) FROM cover_taste_verdicts"
             ).fetchone() == (2,)
-        assert volume.daily() == [("cover_taste_judge", 3, None)]
+        assert volume.daily() == [
+            ("cover_observation", 2, None),
+            ("cover_taste_judge", 3, None),
+            ("description_rewrite", 2, None),
+        ]
 
 
 def test_a_refused_store_file_costs_requests_and_one_event(

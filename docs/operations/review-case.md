@@ -404,6 +404,14 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   without an answer is then asked again, and each description rewrite that
   failed on that service is asked again once. These refusals do not count
   toward the failed-answer pace above.
+- Cover comparisons and description rewrites each have a daily limit, 5,000
+  requests by default, counted per UTC day whatever the service. At the
+  limit nothing more is sent for that task until UTC midnight, books are
+  prepared without its advice, and Activity and Settings → Reviewer say so.
+  A comparison refused this way says so and offers no Retry, and no failed
+  comparison is asked again while the limit holds. After midnight each
+  comparison and description left out is asked once more. These refusals do
+  not count toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison. It is asked again unless the same picture is offered
   and Audiobookshelf still has the cover it was chosen over. It is also asked

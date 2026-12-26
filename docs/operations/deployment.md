@@ -495,6 +495,16 @@ then press **Check again** on its row in Settings → Reviewer. Once the service
 answers, what it left unanswered is asked again
 ([covers](review-case.md#covers)).
 
+**Daily limits.** Mechanical Librarian sends at most 5,000 cover comparisons
+and 5,000 description requests a day, counted per UTC day across every
+service, retries included. At a limit nothing more is sent for that task until
+UTC midnight, and books are prepared without its advice; Activity and
+Settings → Reviewer say when the limit was reached and when questions resume.
+After midnight each question left out is asked once more by itself. In file
+mode, `review.cover_observation_daily_requests` and
+`review.description_rewrite_daily_requests` set the limits
+([configuration](../reference/configuration.md#cover-advice)).
+
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose
 a model for it in Settings → Reviewer; advice and history Codex
@@ -522,7 +532,8 @@ accepted but has no effect.
    description and the **Description adviser**'s text. History records advice,
    selection and application. Stale advice stays visible but cannot be
    selected. Failed work needs an explicit retry and never spends again on its
-   own.
+   own; only a description left out while its service was paused or at its
+   daily limit is asked again by itself.
 
 Field limits and request contents are in
 [description advice](../reference/configuration.md#description-advice).

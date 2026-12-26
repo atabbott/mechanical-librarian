@@ -2674,6 +2674,8 @@ const reviewerAccess = () => ({
   taste_mapping: null,
   taste_metadata: null,
   taste_daily_requests: 8,
+  cover_daily_requests: 5_000,
+  description_daily_requests: 5_000,
   taste_recommendations: ['anthropic/claude-sonnet-5.5'],
   cover_metadata: null,
   cost_evidence: { models: [] },

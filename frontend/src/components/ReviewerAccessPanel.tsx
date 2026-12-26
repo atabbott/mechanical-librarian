@@ -24,6 +24,8 @@ import {
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
 import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
 import type { ReviewerPause } from '../reviewerPauses'
+import { dailyLimitParagraph, settingsLimitLine, useHoldingLimits } from '../reviewerLimits'
+import type { ReviewerLimit } from '../reviewerLimits'
 import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -431,12 +433,15 @@ function TaskRow({
   task,
   view,
   labView,
+  limit,
 }: {
   access: ReviewerAccessController
   http: ReviewHttp
   task: ReviewerTask
   view: ReviewerAccessView
   labView: ReviewerLabAccessView
+  /** The task's daily limit, while it holds (#2773). */
+  limit: ReviewerLimit | undefined
 }) {
   const { mutation, mutationFailure, inSync } = access
   const saved = savedChoice(view, labView, task)
@@ -458,7 +463,7 @@ function TaskRow({
     <div className="settings-field-row settings-reviewer-task">
       <div>
         <h4>{name}</h4>
-        <TaskWords task={task} view={view} />
+        <TaskWords task={task} view={view} limit={limit} />
       </div>
       <div className="settings-field-control">
         <label htmlFor={id}>Model</label>
@@ -547,13 +552,25 @@ function TaskRow({
 }
 
 // Each task's line, then what is sent and its limits (U7).
-function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessView }) {
+function TaskWords({
+  task,
+  view,
+  limit,
+}: {
+  task: ReviewerTask
+  view: ReviewerAccessView
+  limit: ReviewerLimit | undefined
+}) {
+  // A limit that holds says when it was reached and when questions resume (#2773).
+  const reached = limit === undefined ? null : <p>{dailyLimitParagraph(limit, new Date())}</p>
   if (task === 'cover_observation')
     return (
       <>
         <p>Looks at each work’s covers and tells you what it sees.</p>
         <p>One request per work, with every cover it compares.</p>
         <p>A new model or service compares your covers again.</p>
+        <p>{settingsLimitLine(task, view.cover_daily_requests)}</p>
+        {reached}
       </>
     )
   if (task === 'description_rewrite')
@@ -571,6 +588,8 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
           Advice is written to your library only with your write permission.{' '}
           <a href="/activity">Review write permissions in Activity</a>.
         </p>
+        <p>{settingsLimitLine(task, view.description_daily_requests)}</p>
+        {reached}
       </>
     )
   if (task === 'cover_taste_build')
@@ -611,7 +630,9 @@ export const ReviewerAccessPanel = ({
   onKeyReplaced?: () => void
 }) => {
   const access = useReviewerAccess(http, onKeyReplaced)
-  const pauses = usePreparation().data?.reviewer_pauses ?? []
+  const preparation = usePreparation().data
+  const pauses = preparation?.reviewer_pauses ?? []
+  const limits = useHoldingLimits(preparation?.reviewer_limits ?? [])
   const { query, labs: labsQuery, accessRetryTrigger } = access
   // Until both views are read, their loading line, failure and Reload share
   // one region, which holds focus while a Try again reads. Its key keeps
@@ -681,6 +702,7 @@ export const ReviewerAccessPanel = ({
             task={task}
             view={view}
             labView={labView}
+            limit={limits.find((limit) => limit.task === task)}
           />
         ))}
       </section>

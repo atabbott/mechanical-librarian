@@ -1274,6 +1274,18 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** A reviewer service out of credit or at
+  its spending limit is paused: books are prepared without its advice, and
+  Activity and Settings → Reviewer say so, with Check again. While a cover
+  comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
+  daily. Once the service answers, the covers and descriptions it left are
+  asked again. Any other refusal reads "refused the request" (#2279).
+- **Ledger migration.** Cover comparisons and description suggestions each
+  have a daily limit, `review.cover_observation_daily_requests` and
+  `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
+  nothing more is asked until UTC midnight, books are prepared without that
+  advice, and Activity and Settings → Reviewer say so. After midnight each
+  question left out is asked once more (#2773).
 - **Ledger migration.** Write permission now belongs to the Audiobookshelf
   library ID it was given for. If Settings names a different ID for a
   library, on the same server or another, nothing is written there until you

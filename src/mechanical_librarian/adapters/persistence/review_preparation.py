@@ -477,12 +477,24 @@ _CREDIT_FAILURE_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure.code') "
     "IN ('quota_exhausted','spend_limit_reached')"
 )
+# Whether a failed answer was refused unsent at the cover comparisons' daily
+# limit (#2773).
+_DAILY_LIMIT_FAILURE_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code') IS 'daily_limit'"
+)
+# Whether the cover comparisons' daily limit refused a question on the UTC day
+# of `:now` (#2773): no failed answer is asked again that day.
+_COVER_CAPPED_SQL = (
+    "EXISTS (SELECT 1 FROM reviewer_task_requests "
+    "WHERE task='cover_observation' AND day=:now/86400 AND reached_at IS NOT NULL)"
+)
 # Whether a failed answer is due by its pace: its comparison and up to four
 # before it, each superseding the last, all failed under the same reviewer
 # engine and model, and the hours since the current one reached 1, 2, 4, 8 or
 # 16 for one to five of them. A sixth failure in a row is asked again only by
 # a reviewer save or Scan now; a new reviewer starts its own count. A credit
-# refusal is no failure of the model, so it ends the run (#2279).
+# refusal or the daily limit's is no failure of the model, so it ends the run
+# (#2279, #2773).
 _FAILED_ANSWER_PACE_SQL = (
     "(WITH RECURSIVE failed(consideration_id,depth) AS ("
     "SELECT consideration.consideration_id,1 UNION ALL "
@@ -494,6 +506,7 @@ _FAILED_ANSWER_PACE_SQL = (
     "WHERE failed.depth<6 "
     "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _CREDIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
+    "AND NOT " + _DAILY_LIMIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND json_extract(earlier.document,'$.reviewer_engine') "
     "IS json_extract(consideration.document,'$.reviewer_engine') "
     "AND json_extract(earlier.document,'$.reviewer_model') "
@@ -516,14 +529,18 @@ _CHECKED_ANSWER_SQL = "consideration.consideration_id IS :check"
 # live `:replay` (another cover policy, observer, contract or Book matching
 # level), or, while a cover reviewer is ready at access revision `:ready`, its
 # answer failed and either was given at another recorded revision, was
-# refused for credit, or is due by its pace. A failure that recorded no
-# revision is due by its pace alone, so it cannot be asked again at every
-# discovery. While the ready reviewer's service is paused (#2279), no failed
+# refused for credit, was refused at the daily limit on an earlier UTC day,
+# or is due by its pace. A failure that recorded no revision is due by its
+# pace alone, so it cannot be asked again at every discovery. While the cover
+# comparisons' daily limit refuses questions today (#2773), no failed answer
+# is due. While the ready reviewer's service is paused (#2279), no failed
 # answer is due but its check (`:check`), once the pause lets one question
 # through. With no live reference or no ready reviewer that half is false.
 _FAILED_ANSWER_DUE_SQL = (
     "(:ready IS NOT NULL AND "
     + _FAILED_ANSWER_SQL
+    + " AND NOT "
+    + _COVER_CAPPED_SQL
     + " AND CASE WHEN "
     + _ANSWER_HOLD_SQL
     + " IS NOT NULL THEN ("
@@ -531,7 +548,15 @@ _FAILED_ANSWER_DUE_SQL = (
     + "<=:now AND "
     + _CHECKED_ANSWER_SQL
     + ") ELSE (json_extract(consideration.document,'$.reviewer_access_revision') "
-    "!= :ready OR " + _CREDIT_FAILURE_SQL + " OR " + _FAILED_ANSWER_PACE_SQL + ") END)"
+    "!= :ready OR "
+    + _CREDIT_FAILURE_SQL
+    + " OR ("
+    + _DAILY_LIMIT_FAILURE_SQL
+    + " AND consideration.occurred_at<:now/86400*86400) OR (NOT "
+    + _DAILY_LIMIT_FAILURE_SQL
+    + " AND "
+    + _FAILED_ANSWER_PACE_SQL
+    + ")) END)"
 )
 _COVER_DUE_SQL = (
     "((:replay IS NOT NULL AND "

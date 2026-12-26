@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkChanged,
@@ -855,7 +855,8 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
                 "",
             )
             + ";"
-            + schema._COVER_TASTE_TABLES["reviewer_task_requests"].replace(
+            # The cover and description daily limits came later (#2773).
+            + ledger_migrations._V10_REVIEWER_TASK_REQUESTS_SQL.replace(
                 "('cover_taste_build','cover_taste_judge')", "('cover_taste_build')"
             )
             + ";"

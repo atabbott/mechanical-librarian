@@ -203,7 +203,10 @@ CEILING = {
     # Settings a process starts with: one call and a keyword per generation.
     # Then +4 since #751 composes the Kindle header inspector beside the EPUB
     # one: one import and one keyword.
-    "composition.py": 3306,
+    # Then +6 since #2773 passes the two daily limits to reviewer access and
+    # wraps the background wake in application's resume: two keywords, one
+    # import, one call (wiring).
+    "composition.py": 3312,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -278,7 +281,9 @@ RESIDUAL: dict[str, int | None] = {
     # and passes it to the report composer: wiring. 272 since #2289 passes
     # the cover observer's readiness to the stages: one keyword. 273 since
     # #2432 passes each source's Retry-After hold to the stages: one keyword.
-    _C + "create_review_pipeline": 273,
+    # 276 since #2773 wraps the background wake in application's resume of
+    # the descriptions a daily limit left: one call (wiring).
+    _C + "create_review_pipeline": 276,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor. 97
     # since #2432 passes each source's Retry-After hold to the activation. 98
