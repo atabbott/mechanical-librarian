@@ -1111,8 +1111,10 @@ _REVIEW_FIELD_ATTENTION_SQL = (
     + _CURRENT_COVER_ATTENTION_AUTHORITY_SQL
     + _REVIEW_FIELD_ATTENTION_CLEAR_SQL
 )
+# Any ebook, AZW3 and MOBI included (#751). The name stays: the admission rule
+# ledger reads it from the source tree of each snapshot, older ones included.
 _EPUB_INAPPLICABLE_ATTENTION_SQL = (
-    " AND NOT (json_extract(mr.document,'$.file.format')='epub' "
+    " AND NOT (json_extract(mr.document,'$.file.format') IN ('epub','azw3','mobi') "
     "AND result.destination IN ('narrators','explicit'))"
 )
 # A work is in attention when any one of its fields is. `destination` is NOT
@@ -1393,7 +1395,7 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
         "COALESCE(NULLIF(e.title,''),'Preparation unavailable') AS display_title,"
         "COALESCE(e.authors,'[]') AS display_authors,"
         # Only a preparable entry's format is a media kind: an entry that is
-        # not keeps its own (a PDF, an AZW3) for Duplicates (#1342).
+        # not keeps its own (a PDF, a KFX) for Duplicates (#1342).
         "COALESCE(CASE WHEN e.classification='singular-supported' THEN e.format END,"
         "CASE WHEN e.has_audio=1 THEN 'audio' ELSE 'unknown' END) AS display_format "
         if catalogue_attached

@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -53,9 +53,11 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
 )
+from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFacts
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, ProposalValueError
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support import reviewer_answer_volume
 from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.reviewer_answer_volume import (
     ITEMS,
@@ -109,13 +111,14 @@ class _Library(_Volume):
         def client(_key: str, model: str) -> _Reviewer:
             if self.unreachable:
                 raise ConnectionError("synthetic unreachable reviewer")
-            reviewer = _HookedReviewer(model, self.counts)
+            reviewer = _HookedReviewer(model, self.counts, refusal=self.refusal)
             reviewer.answering = self._answering
             return reviewer
 
         operations = ReviewerAccessOperations(
             repository.reviewer_access_store(),
             openrouter_factory=cast("OpenRouterFactory", client),
+            clock=lambda: self.now,
         )
         dispatch = operations.dispatch_cover_observation
 
@@ -180,7 +183,7 @@ class _Library(_Volume):
         self._queued = None
         if saved:
             replay, ready = cast(
-                "tuple[str, int | None]",
+                "tuple[str, tuple[int, str] | None]",
                 cast(Any, supervisor)._pipeline._cover_comparison(repository),
             )
             self._queued = pipeline.request_cover_comparison(replay, ready)
@@ -1577,3 +1580,218 @@ def test_a_policy_retry_while_a_run_prepares_keeps_the_store(
     copy.parent.mkdir(mode=0o700)
     _copied_store(library, copy)
     open_repository(copy).close()
+
+
+def _held(library: _Library) -> list[tuple[str, str, int, int]]:
+    with sqlite3.connect(library.database) as connection:
+        return connection.execute(
+            "SELECT engine,reason,refusals,next_check_at FROM reviewer_service_holds"
+        ).fetchall()
+
+
+def _cover_failures(library: _Library) -> list[tuple[str, str | None]]:
+    """Each current comparison's status and stored failure code, by case."""
+    with sqlite3.connect(library.database) as connection:
+        return connection.execute(
+            "SELECT json_extract(c.document,'$.reviewer_status'),"
+            "json_extract(c.document,'$.reviewer_failure.code') "
+            "FROM current_cover_considerations pointer JOIN cover_considerations c "
+            "ON c.consideration_id=pointer.consideration_id "
+            "ORDER BY pointer.review_case_id"
+        ).fetchall()
+
+
+def _descriptions(library: _Library) -> list[tuple[str, str | None, str]]:
+    """Each current case's description attempt: state, failure and model."""
+    with sqlite3.connect(library.database) as connection:
+        return connection.execute(
+            "SELECT a.state,a.failure,a.model FROM current_description_advice p "
+            "JOIN description_advice_attempts a ON a.attempt_id=p.attempt_id "
+            "ORDER BY p.review_case_id"
+        ).fetchall()
+
+
+def test_a_reviewer_out_of_credit_is_asked_nothing_more_until_its_check_answers(
+    library: _Library,
+) -> None:
+    """#2279 criteria 2 and 4: the first credit refusal pauses the service,
+    so the other questions are never sent and the books still finish; no
+    question is sent before the check is due, Scan now's included, and then
+    only one, which reaches its projection unasked for by the owner; once the
+    check is answered, each refused cover and description is asked once.
+
+    Negative controls: with the pause gate (`_admit`) disabled, every
+    question of the first read is sent and refused; without the projecting
+    work among the check's candidates (`_PAUSED_ANSWERS_SQL`), the check is
+    never asked."""
+    for task in ("description_rewrite", "cover_observation"):
+        library.save(api_key=KEY, model=_OTHER_MODEL, task=task)
+    library.taken()
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    asked = library.taken()
+    assert sum(asked.values()) == 1, asked
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT DISTINCT stage,state FROM review_preparation_work"
+        ).fetchall() == [("complete", "complete")]
+    failures = _cover_failures(library)
+    assert {code for _status, code in failures} == {"quota_exhausted"}
+    assert sorted(status for status, _code in failures).count("unavailable") >= 1
+    assert {row[:2] for row in _descriptions(library)} == {("failed", "unavailable")}
+    [(engine, reason, refusals, check_at)] = _held(library)
+    assert (engine, reason, refusals) == ("openrouter", "quota_exhausted", 1)
+    refused_at = check_at - _HOUR
+
+    # Nothing is sent at the polls before the check is due.
+    library.now = refused_at + _HOUR - 60
+    library.read()
+    assert sum(library.taken().values()) == 0
+    # At the check, one cover question goes through, and is refused again.
+    library.now = check_at
+    library.read()
+    assert library.taken() == {
+        "description_rewrite": 0,
+        "cover_observation": 1,
+        "cover_taste_judge": 0,
+    }
+    [(_engine, _reason, refusals, check_at)] = _held(library)
+    assert (refusals, check_at) == (2, library.now + 2 * _HOUR)
+    # Scan now asks the refused questions again, but sends none before the
+    # next check is due.
+    library.now = check_at - 60
+    library.read(scan_now=True)
+    assert sum(library.taken().values()) == 0
+
+    # Credit is back: the next check is answered, which ends the pause; the
+    # refused questions are then asked once each.
+    library.refusal[0] = None
+    library.now = check_at
+    library.read()
+    assert _held(library) == []
+    for _poll in range(2):
+        library.now += 900
+        library.read()
+    asked = library.taken()
+    assert asked["cover_observation"] == 2, asked
+    assert asked["description_rewrite"] == 2, asked
+    assert [row[2:] for row in library.comparisons()][0][:2] == (
+        _OTHER_MODEL,
+        "completed",
+    )
+    assert {row[2:4] for row in library.comparisons()} == {(_OTHER_MODEL, "completed")}
+    assert {row[0] for row in _descriptions(library)} == {"succeeded"}
+    library.now += 100 * _HOUR
+    library.read()
+    assert sum(library.taken().values()) == 0
+
+
+def _pauses(library: _Library) -> tuple[dict[str, object], ...]:
+    """The paused services the preparation answer carries, read through real
+    reviewer access over the library's store."""
+    repository = open_repository(library.database)
+    try:
+        return library.access(repository).paused_services()
+    finally:
+        repository.close()
+
+
+def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2279: the cover service's next check is shown while a failed cover
+    answer a projection will reach waits on it; once each case is kept, with
+    nothing actionable, no cover drives the check and none is shown, so the
+    owner is not told a retry is due that never comes.
+
+    Negative control: with `paused_services` showing the cover service's
+    next check whatever `cover_check_waits` says, the kept library shows
+    one."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.taken()
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    [(_engine, _reason, _refusals, check_at)] = _held(library)
+    pause = {"service": "openrouter", "reason": "quota_exhausted"}
+    assert _pauses(library) == ({**pause, "next_check_at": check_at},)
+    for report in library.reports.values():
+        _kept(monkeypatch, report.report_id)
+    assert _pauses(library) == ({**pause, "next_check_at": None},)
+
+
+def test_a_removed_librarys_cover_never_holds_the_check_of_a_listed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2279: a library removed from Settings keeps its works and failed
+    covers in the store, and no discovery reaches them. While its cover is
+    the oldest refused, the listed library's cover is still the check of its
+    own discovery, so the pause ends without the owner once credit is back.
+
+    Negative control: with the oldest answer of the whole store the check,
+    ten daily reads send no question and the pause stays for good."""
+    pipeline = reviewer_answer_volume.ReviewPreparationPipeline
+    listed = [("primary", "ebooks", "lib-1", PRODUCER)]
+    libraries = [*listed, ("primary", "old", "lib-0", PRODUCER)]
+
+    def with_libraries(**kwargs: Any) -> Any:
+        """The volume's pipeline, with its first book in the library `old`."""
+        discover = kwargs["discover"]
+
+        def discovered(*args: Any) -> Any:
+            generation, fingerprint, entries = discover(*args)
+            return (
+                generation,
+                fingerprint,
+                tuple(
+                    replace(entry, library="old", library_id="lib-0")
+                    if entry.item_id == ITEMS[0]
+                    else entry
+                    for entry in entries
+                ),
+            )
+
+        kwargs.update(libraries=tuple(libraries), discover=discovered)
+        return pipeline(**kwargs)
+
+    class _TwoLibraries(_Library):
+        def _pipeline(self, repository: Any, supervisor: Any) -> Any:
+            built = super()._pipeline(repository, supervisor)
+            if len(libraries) == 2:
+                built.request("primary", "old")
+            return built
+
+    monkeypatch.setattr(
+        reviewer_answer_volume, "ReviewPreparationPipeline", with_libraries
+    )
+    library = prepared_volume(tmp_path, monkeypatch, _TwoLibraries)
+    report = library.reports[ITEMS[0]]
+    library.reports[ITEMS[0]] = MetadataReport.create(
+        target=TargetFacts("primary", "old", ITEMS[0], report.target.fields),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=report.cover_sources,
+    )
+    monkeypatch.setattr(
+        composition, "time", SimpleNamespace(time=lambda: float(library.now))
+    )
+    library.read()
+    assert library.asked() == 2
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.taken()
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    assert len(_held(library)) == 1
+    # The listed library's cover is refused again at the first check, so the
+    # removed library's is the older of the two from then on.
+    libraries[:] = listed
+    library.now += _HOUR
+    library.read()
+    assert [refusals for _engine, _reason, refusals, _at in _held(library)] == [2]
+    library.refusal[0] = None
+    library.taken()
+    library.now += 24 * _HOUR
+    library.read()
+    assert library.taken()["cover_observation"] == 1
+    assert _held(library) == []

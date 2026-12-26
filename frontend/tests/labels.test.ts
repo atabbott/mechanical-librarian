@@ -122,6 +122,12 @@ describe('owner labels (#1286)', () => {
     )
   })
 
+  it("names a Kindle file and its header in the owner's words (#751)", () => {
+    expect(mediaKindLabels.azw3).toBe('Ebook (AZW3)')
+    expect(mediaKindLabels.mobi).toBe('Ebook (MOBI)')
+    expect(claimBasisLabels.kindle_header).toBe('Kindle file metadata')
+  })
+
   it('fails the type check for a map that misses a code', () => {
     const missing = {
       title: 'Title',

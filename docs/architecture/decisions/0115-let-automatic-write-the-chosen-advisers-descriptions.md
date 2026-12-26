@@ -207,7 +207,7 @@ admission and at the write.
 proves that a decision the earlier build admitted is retired by the upgrade,
 through the command and through the container's start.
 
-The derived version moves to 46. It is a manual revision: the derived schema
+The derived version moves to 49. It is a manual revision: the derived schema
 digest is unchanged. The earlier build could leave such a decision waiting to
 be written, which kept the field out of Attention. The upgrade's regeneration
 retires it where it is not yet written, and the field asks again. Its

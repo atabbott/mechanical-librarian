@@ -457,6 +457,14 @@ to 128. These are ceilings, not reservations; the reasoning is recorded beside
 each setting in `compose.yaml`. Compose leaves Docker's default seccomp and
 AppArmor profiles in place.
 
+Mechanical Librarian needs at least 1 GiB of memory and half a processor core.
+2 GiB, the `compose.yaml` default, and one core are recommended. With 768 MiB
+it can fail to read an audiobook of 36 to 39 hours. With 512 MiB it fails to
+read more long audiobooks and does not finish the upgrade of a 10,000-work
+library. On half a core the first scan of a library takes about twice as long
+as on one. An audiobook in more than one file must be readable from its
+storage within ten minutes, so 1 GB of audio needs about 1.7 MB/s.
+
 ## Optional reviewers
 
 Reviewers are advisory. They never select or write anything themselves, and
@@ -474,8 +482,18 @@ OpenRouter recommends GPT-6 Luna (`openai/gpt-6-luna`) and accepts any other
 model ID. OpenRouter
 cover requests deny provider data collection but allow retention; read the
 provider's data policy before enabling it. A failed observation stays visible
-and needs an explicit retry. Changing the reviewer invalidates current advice
-but keeps its history.
+and is compared again by itself, after a reviewer change, or at Scan now
+([covers](review-case.md#covers)). Changing the reviewer invalidates current
+advice but keeps its history.
+
+**Out of credit.** A service that refuses for lack of credit, or at a spending
+limit set on its account, is paused for every task: nothing more is sent to
+it, and books are prepared without its advice. Activity and Settings →
+Reviewer say so. While a cover comparison is waiting for that service, they
+also give the time of the next automatic retry. Add credit or raise the limit,
+then press **Check again** on its row in Settings → Reviewer. Once the service
+answers, what it left unanswered is asked again
+([covers](review-case.md#covers)).
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose

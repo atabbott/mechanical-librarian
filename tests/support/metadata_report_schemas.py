@@ -299,7 +299,9 @@ def retained_report_as_current(document: str) -> MetadataReport:
     report's `owner_link`: null here, since a v49 item had no owner link
     (#1477). v83 added each description's `formatted` copy: null here, since
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
-    empty here, since a v49 report carried no matched record (#1353).
+    empty here, since a v49 report carried no matched record (#1353). v90
+    added a Kindle file's header section and its field source: null and
+    absent here, since a v49 report is an EPUB's (#751).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -312,6 +314,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
     data["owner_link"] = None
     data["carried_records"] = []
     data["local"]["cover_recovery"] = None
+    data["local"]["kindle"] = None
     for cover in data["covers"]:
         cover["final_host"] = (
             CoverFinalHost.COVERS_OPEN_LIBRARY.value
@@ -371,6 +374,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
                     "state": "absent" if result["kind"] == "asin" else "unsupported",
                 }
             )
+            result["sources"].append({"source": "kindle_header", "state": "absent"})
     data.pop("report_id")
     data["report_id"] = report_content_address(data)
     return MetadataReport.from_json(canonical_json(data))
@@ -449,9 +453,16 @@ assert (
 )
 
 
+# Every producer before #2597 gave an audiobook read too slowly the reason of
+# one too large.
+WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "'multi_file_time_exceeded',", ""
+).replace(",'multi_file_time_exceeded'", "")
+assert WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.count("multi_file_time_exceeded") == 0
+
 # Every producer before #2289 kept no owner's request to ask a failed cover
 # answer again.
-WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.replace(
     "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
 )
 assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0
@@ -980,6 +991,10 @@ _SUBTITLE_ASK_STEP = (
     "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')",
 )
 assert _SUBTITLE_ASK_STEP[0] in review_sql._POLICY_ASK_ATTENTION_SQL
+# Before #751 an AZW3 or MOBI was never prepared, so only an EPUB left
+# narrators and explicit out.
+_EBOOK_FORMAT_STEP = ("facts.format IN ('epub','azw3','mobi')", "facts.format='epub'")
+assert _EBOOK_FORMAT_STEP[0] in review_sql._ATTENTION_FACT_SOURCE_SQL
 
 
 def pre_2038_record_attention_sql(sql: str) -> str:
@@ -989,6 +1004,7 @@ def pre_2038_record_attention_sql(sql: str) -> str:
         _DESCRIPTION_GUARD_STEP,
         *_OFFER_RULE_GUARD_STEPS,
         _SUBTITLE_ASK_STEP,
+        _EBOOK_FORMAT_STEP,
     ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql

@@ -25,6 +25,9 @@ from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioSidecar,
     interpret,
 )
+from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
+    kindle_claims,
+)
 from mechanical_librarian.application import write_plan
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
@@ -107,6 +110,14 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
+from mechanical_librarian.domain.kindle_inspection import (
+    KindleEncryption,
+    KindleGeneration,
+    KindleHeaderFacts,
+    KindleHeaderSection,
+    KindleHeaderValue,
+    KindleRecord,
+)
 from mechanical_librarian.domain.metadata_report import (
     AudioFacts,
     ClaimKind,
@@ -1281,6 +1292,7 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
     }
@@ -3794,6 +3806,52 @@ def test_a_claim_rich_report_is_truncated_rather_than_refused(
         "Subject 0002",
         "Subject 0003",
     ]
+
+
+@pytest.mark.parametrize("file_format", ["azw3", "mobi"])
+def test_a_kindle_report_shows_its_header_as_the_files_own_evidence(
+    web: ReviewWebContext[FakeReviewRepository], file_format: str
+) -> None:
+    """An AZW3 or MOBI report crosses the detail route with its media kind and
+    every header claim under the `kindle_header` basis (#751)."""
+    claims, records = kindle_claims(
+        (
+            KindleHeaderValue(KindleRecord.LONG_TITLE, "Header Title"),
+            KindleHeaderValue(KindleRecord.AUTHOR, "Ada Example"),
+            KindleHeaderValue(KindleRecord.PUBLISHER, "Example Press"),
+        )
+    )
+    report = MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", "item-9", default_target_fields("Kindle work")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64, file_format),
+        local_claims=claims,
+        local_reasons=("kindle_header_title",),
+        providers=(),
+        kindle=KindleHeaderSection(
+            KindleHeaderFacts(KindleEncryption.NONE, KindleGeneration.KF8, False),
+            records,
+        ),
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-9"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["media_kind"] == file_format
+    assert [
+        (value["basis"], value["kind"], value["value"]) for value in body["evidence"]
+    ] == [
+        ("kindle_header", "title", "Header Title"),
+        ("kindle_header", "creator", "Ada Example"),
+        ("kindle_header", "publisher", "Example Press"),
+    ]
+    assert _ReportDetailResponse.model_validate(body).media_kind == file_format
 
 
 def test_an_item_id_holding_a_slash_is_reachable_at_the_address_it_advertises(

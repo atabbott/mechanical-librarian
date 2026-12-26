@@ -109,6 +109,8 @@ DERIVED_TABLES = frozenset(
         "review_preparation_work",
         # The upgrade notice's count of reviewer requests (#2155).
         "reviewer_requests",
+        # A reviewer service paused after a credit refusal (#2279).
+        "reviewer_service_holds",
         "shadow_decision_outcomes",
         "shadow_outcome_field_facts",
     }

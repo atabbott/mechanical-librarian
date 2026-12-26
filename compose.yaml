@@ -43,10 +43,11 @@ services:
     # above adds one deployed pid.
     #
     # The serving process is only part of the budget: `review_pipeline.py` runs
-    # two preparation lanes, and each may hold one evidence child, which
-    # `epub_child.py` caps at 384MiB of address space and `cover_child.py` at
-    # 256MiB. So the worst case the code itself admits, two EPUB children at
-    # once, is 167.8 + 2 x 384 = 935.8MiB. Reviewers run as HTTPS requests from the serving process and add
+    # two preparation lanes, and each may hold one evidence child. `probe_shim.py`
+    # caps ffprobe at 512MiB of address space, `epub_child.py` caps its child at
+    # 384MiB and `cover_child.py` at 256MiB. So the worst case the code itself
+    # admits, two ffprobe children at once, is 167.8 + 2 x 512 = 1191.8MiB.
+    # Reviewers run as HTTPS requests from the serving process and add
     # no process of their own. The connection that serves requests may also
     # hold a 64MiB SQLite page cache, and a sort on it as much again before it
     # spills to /tmp; after a Settings change each generation still draining

@@ -120,7 +120,7 @@ _FAILURE_REASONS = {
     "connection_exhausted": "Audiobookshelf could not be reached for this work, "
     "and this change "
     f"stopped after it was prepared again {CONNECTION_REPLAN_LIMIT} times",
-    "consent": "Write permission was not given",
+    "consent": "Write permission ended before this change was written",
     "consent_revoked": "Write permission was removed",
     "cover_recovery": "Mechanical Librarian could not read the current cover to "
     "keep a copy, so it left the cover unchanged",

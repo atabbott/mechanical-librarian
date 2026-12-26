@@ -1846,7 +1846,7 @@ def _settled_stage(
         ),
         report.target.item,
         (later.proposal.proposal_set_id, report.report_id, later.review_case_id),
-        (json.loads(document)["policy_reference"], replay, None),
+        (json.loads(document)["policy_reference"], replay, None, None),
         100,
     )
 

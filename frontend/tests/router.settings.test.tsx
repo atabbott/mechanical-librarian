@@ -28,6 +28,7 @@ import type {
   SettingsWrite,
 } from '../src/api/http'
 import { coverReviewerLabel } from '../src/labels'
+import { formatWhen } from '../src/dates'
 import {
   createHttp as createBaseHttp,
   idlePreparation,
@@ -1376,8 +1377,14 @@ describe('owner settings route', () => {
     [
       'OpenAI',
       new ApiError(429, 'quota_exhausted'),
-      'OpenAI credits are used up. Add credits, then check the key again.',
+      'OpenAI is out of credit. Add credit, then check the key again.',
     ],
+    [
+      'Anthropic',
+      new ApiError(422, 'spend_limit_reached'),
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    ['OpenAI', new ApiError(422, 'request_refused'), 'OpenAI refused the request. Retry later.'],
     [
       'OpenAI',
       new ApiError(503, 'unreachable'),
@@ -1400,6 +1407,169 @@ describe('owner settings route', () => {
     expect(await row.findByRole('alert')).toHaveTextContent(copy)
     // What was typed stays for the next press.
     expect(key).toHaveValue('sk-synthetic')
+  })
+
+  // A service paused for credit says so under Key saved, and Check again
+  // checks the saved key without asking for it (#2279).
+  it.each([
+    [
+      'Anthropic',
+      { service: 'anthropic', reason: 'quota_exhausted', later: true },
+      'Out of credit. Add credit to your Anthropic account, then press Check again. Next automatic retry {when}.',
+    ],
+    [
+      'OpenRouter',
+      { service: 'openrouter', reason: 'spend_limit_reached', later: false },
+      'Spending limit reached. Raise it on your OpenRouter account, or wait for it to reset, then press Check again. Retry due now.',
+    ],
+  ] as const)('says %s is paused and checks its saved key again', async (name, paused, copy) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const later = Math.floor(Date.now() / 1000) + 7_200
+    const pause = {
+      service: paused.service,
+      reason: paused.reason,
+      next_check_at: paused.later ? later : Math.floor(Date.now() / 1000) - 60,
+    }
+    let held = true
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: held ? [pause] : [],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => ({
+      ...reviewerView,
+      openrouter_key_configured: true,
+    }))
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: true } }),
+    )
+    // The check answers only when the test says, so its pending words show.
+    let answer!: () => void
+    const checked = new Promise<void>((resolve) => (answer = resolve))
+    http.configureLab = vi.fn(async () => {
+      await checked
+      held = false
+      return labsAt(4, { keys_configured: { anthropic: true, openai: false, openrouter: true } })
+    })
+    http.configureOpenRouter = vi.fn(async () => {
+      await checked
+      held = false
+      return { ...reviewerView, revision: 4, openrouter_key_configured: true }
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow(name))
+    expect(
+      await row.findByText(copy.replace('{when}', formatWhen(later, new Date()))),
+    ).toBeVisible()
+    await user.click(row.getByRole('button', { name: 'Check again' }))
+    expect(await row.findByRole('button', { name: 'Checking key…' })).toBeVisible()
+    if (paused.service === 'openrouter')
+      expect(http.configureOpenRouter).toHaveBeenCalledWith({ expected_revision: 3, api_key: '' })
+    else
+      expect(http.configureLab).toHaveBeenCalledWith('anthropic', {
+        expected_revision: 3,
+        api_key: '',
+      })
+    answer()
+    // The check answered, so the pause and its control are gone.
+    await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
+    await waitFor(() => expect(row.queryByText(/press Check again/u)).toBeNull())
+    expect(row.getByText('Key saved')).toBeVisible()
+  })
+
+  // A saved key's check refused for the reason the row's pause line gives adds
+  // no second sentence: the line already says it. Any other refusal, a spending
+  // limit included, is said with its own remedy, and so is every refusal of a
+  // replacement key, which the line is not about (#2279).
+  it.each([
+    ['quota_exhausted', 'Check again', null],
+    [
+      'quota_exhausted',
+      'Check and save',
+      'Anthropic is out of credit. Add credit, then check the key again.',
+    ],
+    [
+      'spend_limit_reached',
+      'Check again',
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    [
+      'spend_limit_reached',
+      'Check and save',
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    ['request_refused', 'Check again', 'Anthropic refused the request. Retry later.'],
+    [
+      'invalid_key',
+      'Check and save',
+      'Anthropic rejected this key. Paste another key, then check it again.',
+    ],
+  ] as const)('says a paused row’s failed check (%s, %s) once', async (code, press, alert) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.configureLab = vi.fn(async () => {
+      throw new ApiError(422, code)
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    const line = 'Out of credit. Add credit to your Anthropic account, then press Check again.'
+    expect(await row.findByText(line)).toBeVisible()
+    if (press === 'Check and save') {
+      await user.click(row.getByRole('button', { name: 'Replace key' }))
+      await user.type(row.getByLabelText('Anthropic API key'), 'sk-ant-synthetic')
+    }
+    await user.click(row.getByRole('button', { name: press }))
+    await waitFor(() => expect(http.configureLab).toHaveBeenCalledOnce())
+    // The check has settled: its control reads as before.
+    expect(await row.findByRole('button', { name: press })).toBeVisible()
+    expect(row.getByText(line)).toBeVisible()
+    if (alert === null) {
+      expect(row.queryByRole('alert')).toBeNull()
+      expect(row.queryByText(/out of credit|spending limit/u)).toBeNull()
+    } else expect(row.getByRole('alert')).toHaveTextContent(alert)
+  })
+
+  // An answer elsewhere, such as a cover's, can end the pause while the owner
+  // is on Check again: focus goes to Replace key, never to the page. Focus the
+  // owner put elsewhere stays there (#2279).
+  it.each([
+    ['Check again', 'Replace key'],
+    ['Remove', 'Remove'],
+  ] as const)('keeps focus when the pause ends by itself on %s', async (held, next) => {
+    const http = createHttp()
+    let paused = true
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: paused
+        ? [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }]
+        : [],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    const { queryClient } = renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await row.findByRole('button', { name: 'Check again' })
+    act(() => row.getByRole('button', { name: held }).focus())
+    paused = false
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
+    expect(row.getByRole('button', { name: next })).toHaveFocus()
   })
 
   it('replaces a key behind Replace key and returns focus when kept', async () => {

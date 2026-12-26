@@ -3652,6 +3652,7 @@ _WRITES_OFF_CONSENT = {
         {"connection": "primary", "library": "Household ebooks", "prepared": None}
     ],
     "lapsed_consents": [],
+    "paused": False,
     "capabilities": [
         {
             "connection": "primary",

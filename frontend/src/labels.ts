@@ -194,6 +194,8 @@ export const choiceRequestReasons: ReadonlySet<string> = new Set<MaterialCompari
 // A report's file format, as the owner calls the item.
 export const mediaKindLabels = {
   epub: 'Ebook (EPUB)',
+  azw3: 'Ebook (AZW3)',
+  mobi: 'Ebook (MOBI)',
   m4b: 'Audiobook (M4B)',
   m4a: 'Audiobook (M4A)',
   mp3: 'Audiobook (MP3)',
@@ -371,6 +373,7 @@ export const claimBasisLabels = {
   sidecar: 'Sidecar file',
   path: 'Folder and file name',
   prior_admission: 'Earlier matched edition',
+  kindle_header: 'Kindle file metadata',
 } satisfies Record<ClaimBasis, string>
 
 export const fieldStateLabels = {
@@ -414,6 +417,7 @@ export const preparationStatusLabels = {
   unreadable_media: 'Unreadable media',
   parser_refused: 'Media too complex to read',
   multi_file_budget_exceeded: 'Audiobook too large to read',
+  multi_file_time_exceeded: 'Audiobook took too long to read',
   missing_required_input: 'Required input missing',
   malformed_retained_data: 'Saved preparation data unreadable',
   internal_failure: 'Preparation stopped',
@@ -429,10 +433,11 @@ export const unreadItemStatuses: ReadonlySet<PreparationFailureStatus> = new Set
   'item_oversized',
 ])
 // These labels say what stopped on their own, so no stage phrase follows them.
-// An oversized audiobook is stopped by its whole size, not by one stage.
+// An audiobook too large or too slow to read is stopped as a whole, not by one stage.
 export const standaloneLabelStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
   ...unreadItemStatuses,
   'multi_file_budget_exceeded',
+  'multi_file_time_exceeded',
 ])
 export const preparationStageLabels = {
   extraction: 'while reading the file',
@@ -779,7 +784,7 @@ export const reviewerStateLabels = {
   usable: 'ready to use',
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
-  quota_exhausted: 'quota used up',
+  quota_exhausted: 'out of credit',
   rate_limited: 'limiting requests',
   model_unavailable: 'model unavailable',
   model_text_only: 'model reads text only',
@@ -789,12 +794,15 @@ export const reviewerStateLabels = {
   timed_out: 'timed out',
   data_policy_refused: 'refused by data policy',
   image_limit_exceeded: 'too many images',
+  spend_limit_reached: 'spending limit reached',
+  request_refused: 'request refused',
 } satisfies Record<ReviewerState | 'validating', string>
 // What a configured reviewer's failure asks the owner to change, wherever the
 // failure is shown: reviewer access in Settings and a failed cover review.
 export const reviewerFailureCopy = {
   invalid_key: 'The reviewer’s API key was refused. Replace it in Settings → Reviewer, then retry.',
-  quota_exhausted: 'The reviewer has no quota left. Add quota, then retry.',
+  quota_exhausted:
+    'The reviewer’s service is out of credit. This comparison is asked for again once the service has credit.',
   rate_limited: 'The reviewer’s service is limiting requests. Wait, then retry.',
   model_unavailable:
     'The reviewer model is unavailable. Choose another model in Settings → Reviewer.',
@@ -810,4 +818,8 @@ export const reviewerFailureCopy = {
     'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, or choose another model in Settings → Reviewer.',
   image_limit_exceeded:
     'The reviewer model accepts fewer images than this review sends. Choose another vision model in Settings → Reviewer.',
+  spend_limit_reached:
+    'The reviewer’s service reached the spending limit set on your account. This comparison is asked for again once the limit is raised or resets.',
+  request_refused:
+    'The reviewer’s service refused the request. Retry later, or choose another model in Settings → Reviewer.',
 } satisfies Record<ReviewerFailureCode, string>
