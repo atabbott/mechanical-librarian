@@ -1415,6 +1415,11 @@ brackets are GitHub issues.
   prepared. The name is kept as spelled, matched and searched without the mark,
   and shown so it cannot rearrange nearby text. EPUB titles keep these marks,
   bar the soft hyphen. Other invisible characters are refused (#2554, #2581).
+- A list of authors or narrators that holds a name with an invisible spelling
+  mark, such as the joiner in a Persian name, can now be changed: a name the
+  field already lists is taken as spelled, and earlier names with such a mark
+  are offered under "Use previous names". Two names that differ only by a mark
+  count as one. A mark in a name you type or change is still refused (#2802).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say

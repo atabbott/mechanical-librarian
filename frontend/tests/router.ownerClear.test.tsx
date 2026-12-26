@@ -405,6 +405,25 @@ describe('names entry', () => {
     await waitFor(() => expect(recorded).toHaveFocus())
   })
 
+  it.each([
+    ['soft hyphen', 'Don\u00ADau Writer'],
+    ['non-joiner', '\u0639\u0644\u06CC\u200C\u0631\u0636\u0627'],
+    // Blank space to a browser, but not to the store.
+    ['byte order mark', 'Ada\uFEFF Example\uFEFF'],
+    ['right-to-left mark', '\u05E1\u05E4\u05E8\u200F'],
+  ])('keeps a listed name’s %s when a name is added', async (_mark, listed) => {
+    const user = userEvent.setup()
+    const http = owner(field('authors', [listed], namesControl([listed], false)))
+    const panel = await open(http, 'authors')
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const names = within(panel).getByRole('textbox', { name: 'Your value for Authors' })
+    await user.type(names, '{Enter}Bo Writer')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(sent(http)[0]).toMatchObject({
+      selectedValue: { kind: 'list', value: [listed, 'Bo Writer'] },
+    })
+  })
+
   it('says one name in the singular', async () => {
     const user = userEvent.setup()
     const http = owner(field('narrators', ['Ada Reader'], namesControl(['Ada Reader'], true)))
@@ -419,6 +438,7 @@ describe('names entry', () => {
 
   it.each([
     ['Ada Example\nAda Example', 'Enter each name once.'],
+    ['Ada Example\nAda\u200D Example\u200E', 'Enter each name once.'],
     [`Ada Example\n${'n'.repeat(513)}`, 'Use up to 512 characters for each name.'],
     ['Ada Example', 'Those are already the current names.'],
   ])('refuses %j without sending it', async (text, copy) => {
