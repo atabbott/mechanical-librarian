@@ -80,6 +80,7 @@ production is valid:
 - `provider_associated_series_suffix`
 - `author_prefix_then_underscores`
 - `latin_combining_marks`
+- `script_spelling`
 - the four `band_` productions, which admit only inside the tight runtime
   band of an audiobook's asserted work lane
   ([work search ladder](../operations/metadata-report.md#work-search-ladder))

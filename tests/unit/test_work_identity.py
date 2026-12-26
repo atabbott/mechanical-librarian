@@ -286,6 +286,7 @@ def test_closed_rule_table_has_one_independent_row_per_family() -> None:
         WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
         WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
+        WorkTitleTransformationFamily.SCRIPT_SPELLING,
         WorkTitleTransformationFamily.INITIALS_FOLD,
         WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION,
     }
@@ -840,6 +841,7 @@ def test_constituent_families_stay_query_only_in_the_rule_table() -> None:
         WorkTitleTransformationFamily.LATIN_COMBINING_MARKS,
         WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME,
         WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX,
+        WorkTitleTransformationFamily.SCRIPT_SPELLING,
         WorkTitleTransformationFamily.INITIALS_FOLD,
         WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION,
     }

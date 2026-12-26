@@ -41,6 +41,9 @@ export const titleMatchSentences = {
   latin_combining_marks: () => [
     `${subject} and author names match this audiobook’s once accents are ignored.`,
   ],
+  script_spelling: () => [
+    `${subject} and author names match this audiobook’s once different spellings such as “ö” and “oe” are read as the same.`,
+  ],
 } as const satisfies Record<
   TitleMatch,
   (source: string, numbered: boolean) => readonly [string, string?]
