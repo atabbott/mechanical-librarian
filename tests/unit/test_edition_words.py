@@ -226,6 +226,16 @@ def test_only_an_abridged_label_marks_a_title_variant() -> None:
     assert work_title_has_variant_marker("The Tower: an adap\u200ctation")
 
 
+def test_a_mark_that_alone_separates_two_words_hides_neither() -> None:
+    for mark in sorted(SPELLING_MARKS - {"\u00ad"}):
+        assert work_title_has_variant_marker(f"The Tower{mark}Adapted")
+        assert _states_recording_format(f"Radio{mark}Play")
+        title = f"The Tower{mark}Abridged"
+        assert _states_recording_format(title)
+        assert not _admitted(title, title)
+    assert not work_title_has_variant_marker("The Tower (Un\u00adabridged)")
+
+
 @pytest.mark.parametrize(
     "title", ("Der Turm (Hörspiel)", "Der Turm: Hörspiel", "De Toren (Hoorspel)")
 )

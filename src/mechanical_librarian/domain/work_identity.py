@@ -22,6 +22,7 @@ from mechanical_librarian.domain.edition_words import (
 from mechanical_librarian.domain.evidence_bounds import (
     _FORBIDDEN_CODEPOINTS,
     EvidenceValueError,
+    spelling_marks_as_spaces,
     validate_projection_text,
     without_spelling_marks,
 )
@@ -631,10 +632,21 @@ _RECORDING_FORMAT = re.compile(
 )
 
 
+def _holds_word(pattern: re.Pattern[str], value: str) -> bool:
+    """Whether a pattern of whole words matches, whichever way a mark is read.
+
+    A spelling mark can sit inside a word or be all that separates two (#2819).
+    A soft hyphen only ever sits inside one.
+    """
+    apart = spelling_marks_as_spaces(value.replace("\u00ad", ""))
+    return any(
+        pattern.search(reading) is not None
+        for reading in (without_spelling_marks(value), apart)
+    )
+
+
 def _states_recording_format(title: str) -> bool:
-    return _RECORDING_FORMAT.search(
-        without_spelling_marks(title)
-    ) is not None or has_closing_edition_label(title)
+    return _holds_word(_RECORDING_FORMAT, title) or has_closing_edition_label(title)
 
 
 # A whitespace token of single letters, each followed by a full stop.
@@ -1584,10 +1596,7 @@ def work_title_has_variant_marker(value: str) -> bool:
     """Return whether the closed work-title variant vocabulary excludes a value."""
     if type(value) is not str:
         raise ValueError("work title is invalid")
-    return (
-        _VARIANT.search(without_spelling_marks(value)) is not None
-        or closing_edition_cut(value) == ABRIDGED
-    )
+    return _holds_word(_VARIANT, value) or closing_edition_cut(value) == ABRIDGED
 
 
 # The producers whose name at the end of a local credit says the recording is
@@ -1614,8 +1623,9 @@ def split_credit_suffix[T](
 
     The suffix follows the credit's last spaced hyphen, en dash or em dash and
     must equal a key of the caller's table once NFC-normalised,
-    whitespace-collapsed, case-folded and without spelling marks; a name must stand before it. The
-    table is the caller's, so each kind of credit suffix keeps its own.
+    whitespace-collapsed, case-folded and without spelling marks; a name must
+    stand before it. The table is the caller's, so each kind of credit suffix
+    keeps its own.
     """
     if type(value) is not str:
         raise ValueError("credit is invalid")
