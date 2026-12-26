@@ -499,6 +499,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 )
             ),
             consent_library_ids=lambda: self._consent_library_ids,
+            keep_authority_source=(
+                lambda decision, source, revision: (
+                    self._field_effect_activity.keep_authority_source(
+                        decision, source, revision
+                    )
+                )
+            ),
         )
         # Each injected callable resolves through this repository at call time,
         # so tests substituting a seam here still bite (review_preparation.py).

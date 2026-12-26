@@ -142,6 +142,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
+    database_revision,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
@@ -2462,6 +2463,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # The waiting decisions' keys a walk has still to page through (#2822).
         self._pending_keys: _PendingKeys | None = None
+        # What the no-change test read for a decision it left waiting, for the
+        # one read that follows it (#2829).
+        self._kept_authority: (
+            tuple[object, tuple[int, int], dict[str, object]] | None
+        ) = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
         # snapshot read to its parse, so it never serves a value a later
@@ -2494,7 +2500,21 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         | CoverAutomaticDecision
         | AuthoredDescriptionDecision,
     ) -> dict[str, object]:
-        """Resolve one exact persisted decision against its current case lineage."""
+        """Resolve one exact persisted decision against its current case lineage.
+
+        The read that follows the no-change test takes what that test read,
+        once: for the same decision object, outside any transaction, and only
+        while nothing has been committed since (#2829). Any other read
+        evaluates in full and drops it.
+        """
+        kept, self._kept_authority = self._kept_authority, None
+        if (
+            kept is not None
+            and kept[0] is decision
+            and not self._connection.in_transaction
+            and kept[1] == database_revision(self._connection)
+        ):
+            return kept[2]
         try:
             return self._authority_source(decision)
         except sqlite3.Error as error:
@@ -2508,6 +2528,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Every `FieldEffectError` raised below passes through untouched
             # because nothing but `sqlite3.Error` is caught here.
             raise FieldEffectError("persistence") from error
+
+    def keep_authority_source(
+        self,
+        decision: AutomaticDecision | AuthoredDescriptionDecision,
+        source: dict[str, object],
+        revision: tuple[int, int] | None,
+    ) -> None:
+        """Keep what one evaluation read at ``revision`` for the next read.
+
+        Only these two kinds: a cover's authority also stands on files and
+        provider state, which no revision shows, and an owner's decision has
+        no no-change test before it.
+        """
+        if revision is not None and type(decision) in (
+            AutomaticDecision,
+            AuthoredDescriptionDecision,
+        ):
+            self._kept_authority = (decision, revision, source)
 
     def _authority_source(
         self,
