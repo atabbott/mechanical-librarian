@@ -6,7 +6,9 @@ for each version, the digest of those and the issue whose CHANGELOG entry
 declared it. A change that moves the digest fails here until it takes a new
 `DERIVED_VERSION`, a new `PINNED` entry and a **Derived regeneration
 required** entry, so a start of the new build asks the owner to run
-`regenerate-derived`. A change of meaning that moves no digest is a manual
+`regenerate-derived`. The digest also covers the media-health kinds that a few
+fixed reports state, because a start compares each stored report's kinds with
+the rule's own (#1343). A change of meaning that moves no digest is a manual
 revision: a new version whose digest is unchanged. Review catches one that
 forgets it; no test can.
 
@@ -34,9 +36,16 @@ import sqlite3
 import pytest
 
 from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.domain import audio_health
+from mechanical_librarian.domain.audio_inspection import AudioChapter
 from tests.architecture.test_document_versions import PINS
 from tests.architecture.test_ledger_pin import declares, ledger_digest
 from tests.support import ledger_documents
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    asserted_asin_report,
+    numbered_audiobook_report,
+)
 from tests.support.plain_indexes import another_index_set
 
 # {derived version: (digest, issue whose CHANGELOG entry declares it)}
@@ -185,10 +194,13 @@ PINNED: dict[int, tuple[str, int]] = {
     # Each manifest track states its declared disc, and its sequence is the
     # declared track number, not the play position (#1343; metadata-report-v95).
     60: ("1249b24ff67559e135dc2803066c60259d9d7f46e1d1dee3beecae02ad9f1407", 1343),
+    # A source that names every current person counts against a list that leaves
+    # one out (#2824; shadow decision policy v36).
+    61: ("22f592817bc9ed410069d1d22e6c668cb646cf355918dd0a2c131ef78be70d11", 2824),
     # Each audiobook report states the kinds of file problem it supports, and a
     # failed preparation names an audiobook of too many files or an EPUB under
     # DRM (#1343).
-    61: ("3a625d45e45fe12684961d966de8bf94847ce88ba0f6490e9c10596ede3356de", 1343),
+    62: ("ad765b1198fe0d542ff462a7e38bbe487139e7f78cd98e641fcf82eb12edc025", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -303,6 +315,34 @@ def _value(module: str, constant: str) -> str:
     return str(getattr(current, "value", current))
 
 
+def _media_health() -> list[list[str]]:
+    """The kinds each fixed report states, at both sides of each rule's bound.
+
+    The recording runs 58,244.201 s. Its edition's two chapters run 29,100 s
+    each.
+    """
+    chapters = (
+        tuple(
+            AudioChapter(ordinal, start * 1000, end * 1000)
+            for ordinal, start, end in ((1, 0, first), (2, first, 2 * first))
+        )
+        for first in (29_102, 29_103)
+    )
+    return [
+        [value.kind.value for value in audio_health.derive_audio_health(report)]
+        for report in (
+            *(
+                asserted_asin_report(
+                    provider_duration=duration, local_asin="B0SYNE7P1K"
+                )
+                for duration in ("58334.000", "58335.000")
+            ),
+            *(admitted_audiobook_report(chapters=value) for value in chapters),
+            numbered_audiobook_report(library="audio", item="item-1"),
+        )
+    ]
+
+
 def derived_digest() -> str:
     """The digest of what this build's preparation rebuilds."""
     build = schema.build_partition()
@@ -328,6 +368,7 @@ def derived_digest() -> str:
         "evaluation": sorted(
             [module, constant, _value(module, constant)] for module, constant in DERIVED
         ),
+        "media_health": _media_health(),
     }
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
@@ -372,6 +413,32 @@ def test_the_pin_moves_with_an_evaluation_constant(
     before = derived_digest()
     module = importlib.import_module(_DOMAIN + "proposal_set")
     monkeypatch.setattr(module, "POLICY_VERSION", "fixed-conservative-v0")
+    assert derived_digest() != before
+
+
+def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
+    assert _media_health() == [
+        [],
+        ["runtime_short_of_provider"],
+        [],
+        ["chapter_structure_mismatch"],
+        ["container_unexpected", "track_sequence_disorder", "track_sequence_gap"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("module", "constant", "changed"),
+    (
+        ("audio_health", "derive_audio_health", lambda _report: ()),
+        ("audio_health", "RUNTIME_BAND_TIGHT_SECONDS", 91),
+        ("audiobook_corroboration", "CHAPTER_DURATION_TOLERANCE_SECONDS", 3),
+    ),
+)
+def test_the_pin_moves_with_a_media_health_rule(
+    monkeypatch: pytest.MonkeyPatch, module: str, constant: str, changed: object
+) -> None:
+    before = derived_digest()
+    monkeypatch.setattr(importlib.import_module(_DOMAIN + module), constant, changed)
     assert derived_digest() != before
 
 

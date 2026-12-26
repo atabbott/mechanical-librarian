@@ -27,12 +27,14 @@ from tests.support.audiobook_reports import (
     numbered_audiobook_report,
 )
 from tests.support.file_health_library import (
+    FINGERPRINT,
     FileHealthLibrary,
     audio_files,
     catalogued,
     ebook_file,
     over_512,
 )
+from tests.support.preparation_pipeline import PRODUCER
 from tests.support.signed_in_app import _signed_in
 
 ROUTE = "/api/v1/library/file-health"
@@ -194,6 +196,60 @@ def test_only_the_latest_preparation_counts(library: FileHealthLibrary) -> None:
             tuple(row.values()),
         )
     library.connection.commit()
+    assert _counts(_listed(library)) == {}
+
+
+def test_the_cause_moves_with_a_known_work_that_grows_past_512_files(
+    library: FileHealthLibrary,
+) -> None:
+    """The scan replaces the cause an earlier failure left on the same work."""
+    library.scan(catalogued("audiobooks", "work", "Work", audio_files(512)))
+    library.fail("audiobooks", "work", "parser_refused", "track_3")
+    library.scan(over_512("audiobooks", "work", "Work"))
+    (item,) = _listed(library)["items"]
+    assert (item["preparation"]["status"], item["preparation"]["reason"]) == (
+        "multi_file_budget_exceeded",
+        "This audiobook has more than 512 audio files.",
+    )
+    assert library.connection.execute(
+        "SELECT failure_code,failure_root FROM review_preparation_work"
+    ).fetchall() == [("multi_file_budget_exceeded", "file_count")]
+
+
+def test_a_work_that_left_the_library_is_not_listed(library: FileHealthLibrary) -> None:
+    """Its report and findings are kept, and two scans confirm that it is gone."""
+    report = numbered_audiobook_report(library="audiobooks", item="gone")
+    library.publish(report)
+    proposal = evaluate_report(report)
+    library.repository.publish_proposal(proposal)
+    library.repository.admit_review_case(proposal)
+    repository = library.repository
+    repository.request_review_scan(
+        "primary", "audiobooks", "audiobooks-id", PRODUCER, 10
+    )
+    # One empty catalogue may be a fault; the second confirms the absence.
+    for now, generation, listed in ((11, 1, ["gone"]), (14, 2, [])):
+        discovery = repository.claim_review_pipeline_action(now)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery, generation, FINGERPRINT, (), now + 1
+        )
+        assert repository.claim_review_pipeline_action(now + 2) is None
+        assert _items(_listed(library)) == listed
+    assert library.connection.execute(
+        "SELECT count(*) FROM metadata_report_media_health"
+    ).fetchone() == (3,)
+
+
+def test_a_catalogue_read_under_other_settings_gives_no_reason(
+    library: FileHealthLibrary,
+) -> None:
+    library.scan(catalogued("ebooks", "pdf", "Pdf work", ebook_file("pdf")))
+    assert _counts(_listed(library)) == {"format_not_prepared": 1}
+    bound = library.repository._library_catalogue
+    assert bound is not None
+    library.repository._library_catalogue = None
+    library.repository.bind_library_catalogue(library.catalogue, "b" * 64)
     assert _counts(_listed(library)) == {}
 
 

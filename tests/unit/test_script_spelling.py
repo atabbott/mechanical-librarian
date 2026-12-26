@@ -657,3 +657,90 @@ def test_a_full_width_name_never_replaces_the_ordinary_one(
         )
     ).fields[field]
     assert (None if decision.writes else decision.reason) == reason
+
+
+@pytest.mark.parametrize(
+    ("held", "whole", "chosen", "written"),
+    (
+        (("Harold Finch", "Ada Marlowe"), None, ("Harold Finch",), False),
+        (("H. Finch",), None, ("Harold Finch",), False),
+        # No source names everyone, or the chosen list only adds a person.
+        (("Harold Finch", "Ada Marlowe"), ("Harold Finch",), ("Harold Finch",), True),
+        (("Harold Finch",), None, ("Harold Finch", "Ada Marlowe"), True),
+        # A credit line is not a name, in the library or in a source.
+        (("Read by Ada Marlowe",), None, ("Ada Marlowe",), True),
+        (
+            ("Read by Ada Marlowe", "Harold Finch"),
+            None,
+            ("Ada Marlowe", "Harold Finch"),
+            True,
+        ),
+        (("Read by Ada Marlowe", "Harold Finch"), None, ("Lucy Ng",), False),
+    ),
+)
+def test_a_source_with_every_current_author_keeps_them(
+    held: tuple[str, ...],
+    whole: tuple[str, ...] | None,
+    chosen: tuple[str, ...],
+    written: bool,
+) -> None:
+    """The record tied to the recording does not outvote it (#2824)."""
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (tied,) = book.sources[0].records
+    tied = replace(tied, authors=chosen)
+    other = replace(
+        tied, number=11, asin="B0G8PHTH5X", minutes=1900, authors=whole or held
+    )
+    decision = decide(
+        replace(
+            book,
+            current=(("title", "Turm"), ("authors", held)),
+            destinations=(("contributor_names", "automatic"),),
+            sources=(
+                Connection("audible_catalog", "audible_catalog", (other,)),
+                Connection("audnexus", "audnexus", (tied,)),
+            ),
+        )
+    ).fields["authors"]
+    assert decision.writes is written
+    if not written:
+        assert decision.reason == "no_eligible_action"
+
+
+@pytest.mark.parametrize(
+    ("held", "whole", "chosen", "written"),
+    (
+        (("Narrated by Harold Finch",), None, ("Harold Finch",), True),
+        # The added credit line does not hide the names beside it.
+        (
+            ("Harold Finch", "Ada Marlowe"),
+            ("Harold Finch", "Ada Marlowe", "Narrated by Lucy Ng"),
+            ("Harold Finch",),
+            False,
+        ),
+    ),
+)
+def test_a_credit_line_is_not_a_narrators_name(
+    held: tuple[str, ...],
+    whole: tuple[str, ...] | None,
+    chosen: tuple[str, ...],
+    written: bool,
+) -> None:
+    """Two sources list one recording, and one adds a credit line (#2824)."""
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (tied,) = book.sources[0].records
+    lists = {"audible_catalog": whole or held, "audnexus": chosen}
+    decision = decide(
+        replace(
+            book,
+            current=(*book.current, ("narrators", held)),
+            destinations=(("contributor_names", "automatic"),),
+            sources=tuple(
+                Connection(name, name, (replace(tied, number=number, narrators=names),))
+                for number, (name, names) in enumerate(lists.items(), 11)
+            ),
+        )
+    ).fields["narrators"]
+    assert decision.writes is written
+    if not written:
+        assert decision.reason == "no_eligible_action"
