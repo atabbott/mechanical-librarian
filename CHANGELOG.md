@@ -295,10 +295,10 @@ brackets are GitHub issues.
   "Voyage à Paris", is no longer automatic, and you decide. It was held back
   only when it added no words (#2809).
 - **Derived regeneration required.** On an audiobook with Subtitle set to "Use
-  a confirmed split", Automatic now decides a title change alone when there is
-  nothing to split and the subtitle stays as it is. It decided nothing,
-  although Preview showed the change. A split still changes title and
-  subtitle together or not at all (#2810).
+  a confirmed split", Automatic now decides alone a title change that alters
+  only capitals, spacing or punctuation, such as "Winter's_Ledger" to "WINTER'S
+  LEDGER". It decided no title without a split to make, although Preview showed
+  the change. Other title changes are decided as before (#2810).
 
 ## 0.39.0 — Owner trust (in progress)
 
