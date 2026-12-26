@@ -375,7 +375,8 @@ On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
 accents is never automatic, and one that adds accents is a replacement. The
 letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
-replaces "Peter Weiß" automatically. A list withheld this way still counts:
+replaces "Peter Weiß" automatically. Nor does a form of a current name in
+full-width letters ("Ｐｅｔｅｒ"). A list withheld in either way still counts:
 when another list leaves out a current name that it has, or writes that name
 with other letters ("H. Finch" as "Harold Finch"), neither is chosen and you
 decide. A
