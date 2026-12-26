@@ -207,7 +207,15 @@ _SIGNS = _class_of("S", 0x80)
 _UNMARKED = re.compile(f"[{_MARKS}]+")
 _HOST_TRAIL = re.compile(rf"[.\-_{_MARKS}]*")
 _WORDS = re.compile(r"\S+")
-_RUNS = re.compile(rf"[\w.\-{_MARKS}{_SIGNS}]+")
+_RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
+_SIGN = re.compile(f"[{_SIGNS}]")
+# The same runs with the signs inside or before them, up to the last sign that
+# a name goes on from.
+_SIGNED_RUNS = re.compile(
+    rf"(?<![\w.\-{_MARKS}{_SIGNS}])"
+    rf"[\w.\-{_MARKS}]*+(?:[{_SIGNS}]++[\w.\-{_MARKS}]++)+"
+)
+_NAMED = re.compile(r"[^\W_]")
 # What may follow a host in a web address: a path, port, query or fragment.
 _ADDRESS_TAILS = frozenset("/:?#")
 # The characters of an email address's local part besides letters, digits and
@@ -240,7 +248,8 @@ _NO_SCHEME = re.compile(
 )
 # Some link finders read a name after `www.`, and an email address's domain,
 # whatever its last label is (`www.nas1/admin`, `jane@example.ab1`).
-_WWW = re.compile(r"(?<![^\W_])www\.[^.\-_]")
+_WWW = re.compile(r"www\.[^.\-_]")
+_SOURCE_WWW = re.compile(r"(?<![^\W_])www\.[^.\-_]")
 _MAILBOX = re.compile(
     r"(?<![a-z0-9.+_\-])[a-z0-9.+_\-]++@[a-z0-9_\-]++(?:\.[a-z0-9_\-]++)++"
 )
@@ -307,7 +316,7 @@ _UNSPACED_TOP_LEVELS = frozenset(
 _RUN_ON = re.compile(
     r"\.(?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])"
     rf"|(?<=[^\W_])\.(?:{'|'.join(sorted(_UNSPACED_TOP_LEVELS, reverse=True))})"
-    rf"(?=[\w{_MARKS}{_SIGNS}])"
+    rf"(?=[\w{_MARKS}])"
 )
 # What stands between a top-level domain and the next dot, and the label after
 # that dot, where there is one.
@@ -542,22 +551,58 @@ def _hosts(run: str) -> tuple[list[tuple[str, int, int]], bool]:
     return found, starts
 
 
-def _word_addresses(
-    word: str, found: set[str], *, as_source: bool = False
-) -> str | None:
-    """Add the addresses in one word to `found`, and return its web address,
-    whole, if it holds one: from its first scheme or host that a path, port,
-    query or fragment follows, whichever comes first, to the word's end."""
-    whole: int | None = None
-    scheme = (_SOURCE_SCHEMES if as_source else _SCHEMES).search(word)
-    if scheme is not None:
-        whole = scheme.start(1)
-    no_scheme = _NO_SCHEME.search(word)
-    if no_scheme is not None:
-        whole = no_scheme.end() if whole is None else min(whole, no_scheme.end())
-    for mailbox_match in _MAILBOX.finditer(word):
-        found.add(mailbox_match.group().rstrip(".-_"))
+def _name_runs(
+    word: str, *, as_source: bool
+) -> tuple[tuple[list[re.Match[str]], bool], ...]:
+    """The runs of `word` that may hold a name: those a sign ends, and those
+    it is part of, since link finders differ on both. A source's name with a
+    sign inside it, such as `a☃b.com`, does not hold the shorter one."""
     runs = list(_RUNS.finditer(word))
+    if not _SIGN.search(word):
+        return ((runs, False),)
+    signed = list(_SIGNED_RUNS.finditer(word))
+    if as_source:
+        inside: set[int] = set()
+        for match in signed:
+            named = [
+                part.start()
+                for part in _RUNS.finditer(word, match.start(), match.end())
+                if _NAMED.search(part.group())
+            ]
+            if len(named) > 1:
+                inside.update(named)
+        runs = [run for run in runs if run.start() not in inside]
+    return (runs, False), (signed, True)
+
+
+def _name_addresses(
+    word: str,
+    runs: list[re.Match[str]],
+    found: set[str],
+    *,
+    signed: bool,
+    as_source: bool,
+) -> int | None:
+    """Add the hosts and email addresses in a word's runs to `found`, and
+    return where its first host that a path, port, query or fragment follows
+    starts."""
+    whole: int | None = None
+
+    def read(match: re.Match[str]) -> tuple[list[tuple[str, int, int]], bool]:
+        hosts, starts = _hosts(match.group())
+        if signed and hosts:
+            first = hosts[0]
+            # A name before the sign is read by the other runs, and a source's
+            # name that goes on does not hold the shorter one.
+            hosts = [
+                host
+                for host in hosts
+                if _SIGN.search(host[0])
+                and (not as_source or _HOST_TRAIL.fullmatch(match.group(), host[2]))
+            ]
+            starts = starts and first in hosts
+        return hosts, starts
+
     # An email address is a name that starts right after an `@`, with the
     # local part read back from the `@` over atext; the `@` before it stops
     # the reading, so no character is read for two addresses. The names
@@ -567,7 +612,7 @@ def _word_addresses(
         at = match.start() - 1
         if at < 0 or word[at] != "@":
             continue
-        domains, starts = _hosts(match.group())
+        domains, starts = read(match)
         if not starts:
             continue
         local = at
@@ -590,9 +635,9 @@ def _word_addresses(
             span = next(spans, None)
         if span is not None and span[0] <= match.start():
             continue
-        hosts, _ = _hosts(match.group())
+        hosts, _ = read(match)
         found.update(host for host, _, _ in hosts)
-        www = _WWW.search(match.group())
+        www = (_SOURCE_WWW if as_source else _WWW).search(match.group())
         # Text that runs straight on from a domain is not part of the name.
         if www is not None and not _RUN_ON.search(match.group(), www.start()):
             found.add(match.group()[www.start() :].rstrip(".-_"))
@@ -607,6 +652,30 @@ def _word_addresses(
         _, start, end = hosts[-1]
         if _HOST_TRAIL.fullmatch(match.group(), end):
             start += match.start()
+            whole = start if whole is None else min(whole, start)
+    return whole
+
+
+def _word_addresses(word: str, found: set[str], *, as_source: bool = False) -> set[str]:
+    """Add the addresses in one word to `found`, and return its web address,
+    whole, if it holds one: from its first scheme or host that a path, port,
+    query or fragment follows, whichever comes first, to the word's end; and
+    from an earlier host with a sign in it, if there is one."""
+    whole: int | None = None
+    signed_whole: int | None = None
+    scheme = (_SOURCE_SCHEMES if as_source else _SCHEMES).search(word)
+    if scheme is not None:
+        whole = scheme.start(1)
+    no_scheme = _NO_SCHEME.search(word)
+    if no_scheme is not None:
+        whole = no_scheme.end() if whole is None else min(whole, no_scheme.end())
+    for mailbox_match in _MAILBOX.finditer(word):
+        found.add(mailbox_match.group().rstrip(".-_"))
+    for runs, signed in _name_runs(word, as_source=as_source):
+        start = _name_addresses(word, runs, found, signed=signed, as_source=as_source)
+        if signed:
+            signed_whole = start
+        elif start is not None:
             whole = start if whole is None else min(whole, start)
     for match in _IPV4.finditer(word):
         if any(int(number) > 255 for number in match[1].split(".")):
@@ -640,11 +709,13 @@ def _word_addresses(
         bare.rstrip(_DESTINATION_TRAIL) if bare.startswith("mailto:") else bare
         for bare in _BARE_SCHEMES.findall(word)
     )
-    if whole is None:
-        return None
-    address = word[whole:].rstrip(_DESTINATION_TRAIL)
-    found.add(address)
-    return address
+    addresses = {
+        word[start:].rstrip(_DESTINATION_TRAIL)
+        for start in (whole, signed_whole)
+        if start is not None
+    }
+    found.update(addresses)
+    return addresses
 
 
 def _source_forms(address: str) -> set[str]:
@@ -686,9 +757,10 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
     )
     for shown in shown_readings:
         for word in _WORDS.finditer(shown):
-            address = _word_addresses(word.group(), found, as_source=as_source)
-            if as_source and address is not None:
-                found.update(_source_forms(address))
+            addresses = _word_addresses(word.group(), found, as_source=as_source)
+            if as_source:
+                for address in addresses:
+                    found.update(_source_forms(address))
         for opening in _LINK_OPENINGS:
             at = shown.find(opening)
             while at != -1:
