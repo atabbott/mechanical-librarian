@@ -1945,7 +1945,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("Catalogue-only work", exact=True).wait_for()
         page.evaluate("() => { document.body.tabIndex = -1; document.body.focus(); }")
         assert page.evaluate("() => document.activeElement === document.body")
-        for _ in range(20):
+        for _ in range(21):
             page.keyboard.press("Tab")
             if page.evaluate("() => document.activeElement.matches('.lenses a')"):
                 break
@@ -2209,10 +2209,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
         # One toolbar in both states, the Library title's Works, Covers,
-        # Duplicates and Names switch (#1337, #1342, #1522) beside the
-        # Attention toggle and Keys; Back to works leads the workspace (#1284).
-        # The closed key list's button is not shown.
-        expect(page.locator(".library-header button:visible")).to_have_count(6)
+        # Duplicates, Names and File health switch (#1337, #1342, #1522, #1343)
+        # beside the Attention toggle and Keys; Back to works leads the workspace
+        # (#1284). The closed key list's button is not shown.
+        expect(page.locator(".library-header button:visible")).to_have_count(7)
         expect(
             page.locator(".library-header .library-title").get_by_role(
                 "heading", level=1, name="Library", exact=True
