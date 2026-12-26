@@ -308,7 +308,9 @@ def test_an_owner_decision_after_a_declined_one_reads_in_full(store: _Store) -> 
     assert snapshot.destination == owner.destination
 
 
-def test_an_authored_description_takes_its_own_read(tmp_path: Path) -> None:
+def test_an_authored_description_is_always_read_in_full(tmp_path: Path) -> None:
+    """Its evaluation also uses description settings and a reviewer profile held
+    in memory, which the database revision does not show."""
     repository, advice, binding, candidate, _ = _prepared(
         tmp_path, report_override=_preserved_description_report()
     )
@@ -320,10 +322,10 @@ def test_an_authored_description_takes_its_own_read(tmp_path: Path) -> None:
         assert type(decision) is AuthoredDescriptionDecision
         full = store.authority.resolve(decision)
         assert not repository.record_current_field_effect_no_change(decision, 12)
+        assert store.kept is None
         store.evaluated.clear()
         assert store.authority.resolve(decision) == full
-        assert store.evaluated == []
-        assert store.reads(lambda: store.authority.resolve(decision)) == 1
+        assert store.evaluated == [decision]
         # A reviewer changed between the two reads refuses, as it did.
         assert not repository.record_current_field_effect_no_change(decision, 13)
         store.other.execute(

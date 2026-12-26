@@ -2537,14 +2537,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> None:
         """Keep what one evaluation read at ``revision`` for the next read.
 
-        Only these two kinds: a cover's authority also stands on files and
-        provider state, which no revision shows, and an owner's decision has
-        no no-change test before it.
+        Only an automatic field decision: a cover's authority also stands on
+        files and provider state, and an authored description's on settings
+        and a reviewer profile held in memory, none of which a revision shows;
+        an owner's decision has no no-change test before it.
         """
-        if revision is not None and type(decision) in (
-            AutomaticDecision,
-            AuthoredDescriptionDecision,
-        ):
+        if revision is not None and type(decision) is AutomaticDecision:
             self._kept_authority = (decision, revision, source)
 
     def _authority_source(
