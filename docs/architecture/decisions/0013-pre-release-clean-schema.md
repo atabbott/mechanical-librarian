@@ -769,3 +769,11 @@ every item into a fresh one. The same issue moves the scan interval's default
 to 300 seconds, which the owner settings schema names, so the application
 database takes ledger format 10 through a step that changes no row: a saved
 interval is kept. Every report, proposal and decision version is unchanged.
+
+Issue #1343 moves the catalogue and what preparation rebuilds. `catalogue-v7`
+keeps the reason an item is not prepared, so a `catalogue-v6` database is
+refused, and the container moves it aside as it starts. The reason stays out of
+the source fingerprint. `metadata_report_media_health` holds the kinds of
+media-health observation each report supports, derived as the report is
+inserted, and a failed preparation may name the file count or an encrypted EPUB
+as its cause. An upgrade regenerates both; no ledger table changes.

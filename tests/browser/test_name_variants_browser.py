@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, expect, sync_playwright
 
-from tests.browser.test_react_platform_artifact import _serve_cohort
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"
@@ -329,7 +329,7 @@ def test_every_control_answers_the_keyboard(browser: Browser) -> None:
         page = _open(context)
         expect(_list(page)).to_be_visible()
         page.get_by_role("group", name="Library views").get_by_role(
-            "button", name="Names"
+            "button", name="File health"
         ).focus()
         page.keyboard.press("Tab")
         expect(page.get_by_role("combobox", name="Library")).to_be_focused()

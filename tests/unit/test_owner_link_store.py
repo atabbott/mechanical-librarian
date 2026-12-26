@@ -846,13 +846,19 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE reviewer_access;"
             # A reviewer service's pause for credit came later (#2279).
             "DROP TABLE reviewer_service_holds;"
-            # Nor did it derive name forms (#1522).
+            # Nor did it derive name forms (#1522) or media health (#1343).
             "DROP TRIGGER metadata_reports_project_browse_facts;"
             "DROP TABLE metadata_report_name_forms;"
+            "DROP TABLE metadata_report_media_health;"
             + schema._REPORT_BROWSE_FACTS_INSERT_SQL.replace(
                 "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
                 "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
                 + schema._report_name_form_values_sql("", "NEW.document"),
+                "",
+            ).replace(
+                "; INSERT INTO metadata_report_media_health(report_id,kind) "
+                "SELECT NEW.report_id,"
+                + schema._report_media_health_values_sql("", "NEW.document"),
                 "",
             )
             + ";"

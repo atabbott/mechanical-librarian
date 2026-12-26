@@ -714,6 +714,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("metadata_report_browse_authors",),
             ("metadata_report_browse_facts",),
             ("metadata_report_cover_references",),
+            ("metadata_report_media_health",),
             ("metadata_report_name_forms",),
             ("metadata_report_value_flags",),
             ("metadata_reports",),
@@ -1051,6 +1052,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP TABLE metadata_report_browse_authors;"
                 "DROP TABLE metadata_report_value_flags;"
                 "DROP TABLE metadata_report_name_forms;"
+                "DROP TABLE metadata_report_media_health;"
                 "DROP TABLE metadata_report_browse_facts;"
                 "DROP TRIGGER proposal_sets_project_browse_facts;"
                 "DROP TABLE proposal_set_browse_facts;"
@@ -2879,6 +2881,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE metadata_report_browse_authors;"
                     "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_name_forms;"
+                    "DROP TABLE metadata_report_media_health;"
                     "DROP TABLE metadata_report_browse_facts;"
                     "DROP TRIGGER proposal_sets_project_browse_facts;"
                     "DROP TABLE proposal_set_browse_facts;"
@@ -2918,6 +2921,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE identifier_imports;"
                     "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_name_forms;"
+                    "DROP TABLE metadata_report_media_health;"
                     "ALTER TABLE browse_fact_identity DROP COLUMN value_flag_rules;"
                     "DROP TABLE retained_cover_listings;"
                     "DROP TABLE retained_cover_removals;"

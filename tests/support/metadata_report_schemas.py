@@ -457,9 +457,17 @@ assert (
 )
 
 
+# Every producer before #1343 recorded no cause beside a media failure's code.
+WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    " OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count')"
+    " OR (failure_code='unsupported_media' AND failure_root='encrypted')",
+    "",
+)
+assert WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL.count("file_count") == 0
+
 # Every producer before #2597 gave an audiobook read too slowly the reason of
 # one too large.
-WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL.replace(
     "'multi_file_time_exceeded',", ""
 ).replace(",'multi_file_time_exceeded'", "")
 assert WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.count("multi_file_time_exceeded") == 0
@@ -1552,9 +1560,17 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_name_form_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1343's media-health kinds.
+    .replace(
+        "; INSERT INTO metadata_report_media_health(report_id,kind) "
+        "SELECT NEW.report_id,"
+        + persistence_schema._report_media_health_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_media_health" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
@@ -1562,8 +1578,10 @@ _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
     """The open-time fact comparison those producers' stores answer: none of
-    them had #1522's name forms, the last pair."""
-    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    them had #1522's name forms or #1343's media-health kinds, the last pairs."""
+    (derived, stored), *unchanged, _name_forms, _media_health = (
+        _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    )
     return (
         (
             _without_match_state(derived, "mr.document")

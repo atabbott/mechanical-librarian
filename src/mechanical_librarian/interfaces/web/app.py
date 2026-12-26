@@ -84,6 +84,12 @@ from mechanical_librarian.application.duplicate_works import (
     ReviewDuplicatesSchemaVersion,
 )
 from mechanical_librarian.application.field_effects import GuardedApplicationError
+from mechanical_librarian.application.file_health import (
+    FILE_HEALTH_KINDS,
+    FILE_HEALTH_PAGE_SIZE,
+    MAX_FILE_HEALTH_AUTHORS,
+    ReviewFileHealthSchemaVersion,
+)
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
     LiveUpdateSubscription,
@@ -1862,6 +1868,23 @@ class _ReviewCounts(_ClosedModel):
     preparation_failed: _Count
 
 
+_MediaHealthKind: TypeAlias = Literal[
+    "runtime_short_of_provider",
+    "chapter_structure_mismatch",
+    "track_sequence_gap",
+    "track_sequence_disorder",
+    "track_duration_unavailable",
+    "chapter_atoms_partial",
+    "tag_disagrees_across_tracks",
+    "asin_disagrees_across_tracks",
+    "container_unexpected",
+    "codec_unexpected",
+    "duration_unstated",
+    "stream_encrypted",
+    "media_unreadable",
+]
+
+
 class _MediaHealthObservation(_ClosedModel):
     """One typed statement about an item's media, with its citation and bound.
 
@@ -1883,21 +1906,7 @@ class _MediaHealthObservation(_ClosedModel):
     # validates strictly, which would demand enum members where the projection
     # hands it strings; `tests/unit/test_review_web_read_models.py` pins this
     # set equal to the domain's so the two cannot drift.
-    kind: Literal[
-        "runtime_short_of_provider",
-        "chapter_structure_mismatch",
-        "track_sequence_gap",
-        "track_sequence_disorder",
-        "track_duration_unavailable",
-        "chapter_atoms_partial",
-        "tag_disagrees_across_tracks",
-        "asin_disagrees_across_tracks",
-        "container_unexpected",
-        "codec_unexpected",
-        "duration_unstated",
-        "stream_encrypted",
-        "media_unreadable",
-    ]
+    kind: _MediaHealthKind
     observed: str | None = Field(default=None, max_length=256)
     tracks: list[_Count] = Field(max_length=512)
 
@@ -2481,6 +2490,87 @@ class _DuplicatesResponse(_ClosedModel):
     pairs: list[_DuplicatePair] = Field(max_length=5_000)
     resolved: list[_DuplicateResolved] = Field(max_length=5_000)
     schema_version: ReviewDuplicatesSchemaVersion
+
+
+# The failures and the catalogue reasons File health lists, transcribed as
+# `_MediaHealthKind` is; `tests/unit/test_file_health.py` pins them to the
+# listing's own.
+_StoppedFileKind: TypeAlias = Literal[
+    "unsupported_media",
+    "unreadable_media",
+    "parser_refused",
+    "multi_file_budget_exceeded",
+    "item_no_media",
+]
+_ExcludedFileKind: TypeAlias = Literal[
+    "format_not_prepared",
+    "files_not_located",
+    "ebook_shape_not_prepared",
+    "title_unreadable",
+]
+_FileHealthKind: TypeAlias = Literal[
+    _MediaHealthKind, _StoppedFileKind, _ExcludedFileKind
+]
+
+
+class _FileHealthCount(_ClosedModel):
+    kind: _FileHealthKind
+    works: int = Field(ge=1)
+
+
+class _FileHealthLink(_ClosedModel):
+    """The Works search parameter that opens the work, and its value."""
+
+    key: Literal["preview", "work"]
+    value: str = Field(min_length=1, max_length=512)
+
+
+class _FileHealthPreparation(_ClosedModel):
+    status: _StoppedFileKind
+    reason: str
+    recovery: str
+
+
+class _FileHealthExcluded(_ClosedModel):
+    reason: _ExcludedFileKind
+    # The catalogue's file type for the item, null where it states none.
+    format: str | None = Field(max_length=16)
+    # Whether the item is an audiobook.
+    audiobook: bool
+
+
+class _FileHealthWork(_ClosedModel):
+    """One work: its media-health statements, the failure that stopped it, or
+    why the catalogue leaves it unprepared. No path or file name."""
+
+    authors: list[Annotated[str, Field(max_length=512)]] = Field(
+        max_length=MAX_FILE_HEALTH_AUTHORS
+    )
+    connection: str = Field(max_length=512)
+    excluded: _FileHealthExcluded | None
+    item: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+    library_display_name: str = Field(max_length=512)
+    # Null for a work Library has no row for.
+    link: _FileHealthLink | None
+    media_health: list[_MediaHealthObservation] = Field(
+        max_length=MAX_HEALTH_OBSERVATIONS
+    )
+    preparation: _FileHealthPreparation | None
+    title: str = Field(max_length=512)
+
+
+class _FileHealthResponse(_ClosedModel):
+    """Works with something wrong with their files, read on each request (#1343)."""
+
+    # Every kind some listed work has, whatever the filter.
+    counts: list[_FileHealthCount] = Field(max_length=len(FILE_HEALTH_KINDS))
+    items: list[_FileHealthWork] = Field(max_length=FILE_HEALTH_PAGE_SIZE)
+    page: int = Field(ge=1)
+    schema_version: ReviewFileHealthSchemaVersion
+    # The works the filter keeps.
+    total: int = Field(ge=0)
+    works: int = Field(ge=0)
 
 
 _NameText = Annotated[str, Field(min_length=1, max_length=512)]
@@ -6885,6 +6975,31 @@ def _register_browse_and_preparation_routes(
                 _query_call(
                     lambda: application.duplicates(
                         WorkIdentityLevel(match), check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/file-health",
+        response_model=_FileHealthResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_file_health(
+        request: Request,
+        kind: Annotated[_FileHealthKind | None, Query()] = None,
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _FileHealthResponse | Response:
+        """Read-only: works with something wrong with their files (#1343)."""
+
+        def read(check_active: Callable[[], None]) -> _FileHealthResponse:
+            _require_session(sessions, ml_session)
+            return _FileHealthResponse.model_validate(
+                _query_call(
+                    lambda: application.file_health(
+                        kind, page, check_active=check_active
                     )
                 )
             )

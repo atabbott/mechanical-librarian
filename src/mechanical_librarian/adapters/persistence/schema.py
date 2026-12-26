@@ -115,6 +115,10 @@ from mechanical_librarian.application.metadata_report import (
     LedgerRebuildRequired,
     MetadataReportError,
 )
+from mechanical_librarian.domain.audio_health import (
+    AudioHealthKind,
+    document_audio_health,
+)
 from mechanical_librarian.domain.automatic_decision import (
     AUTOMATIC_POSTURE,
     AutomaticDecisionError,
@@ -238,6 +242,17 @@ _REPORT_NAME_FORMS_SQL = (
     "form TEXT NOT NULL, form_key TEXT NOT NULL, "
     "form_digest TEXT NOT NULL CHECK(length(form_digest)=64 AND form_digest NOT GLOB '*[^0-9a-f]*'), "
     "PRIMARY KEY(report_id,destination,form)) WITHOUT ROWID"
+)
+# #1343: each kind of media-health observation an audiobook's report supports,
+# one row per kind, derived at insert by `document_audio_health`, so File
+# health counts and filters in SQL. Reports never state `media_unreadable`; the
+# CHECK holds the domain's whole vocabulary.
+_REPORT_MEDIA_HEALTH_SQL = (
+    "CREATE TABLE metadata_report_media_health ("
+    "report_id TEXT NOT NULL REFERENCES metadata_reports(report_id), "
+    "kind TEXT NOT NULL CHECK(kind IN ("
+    + ",".join(f"'{kind.value}'" for kind in AudioHealthKind)
+    + ")), PRIMARY KEY(report_id,kind)) WITHOUT ROWID"
 )
 
 
@@ -392,6 +407,22 @@ def _report_name_form_values_sql(source: str, document: str) -> str:
     )
 
 
+def _report_media_health_values_sql(source: str, document: str) -> str:
+    """A report's media-health kinds, from the three parts of its document the
+    derivation reads (#1343)."""
+    return (
+        "health.value FROM "
+        + source
+        + "json_each(ml_media_health(json_extract("
+        + document
+        + ",'$.audio'),json_extract("
+        + document
+        + ",'$.local.claims'),json_extract("
+        + document
+        + ",'$.providers'))) health"
+    )
+
+
 _REPORT_BROWSE_FACTS_INSERT_SQL = (
     "CREATE TRIGGER metadata_reports_project_browse_facts AFTER INSERT ON metadata_reports "
     "BEGIN INSERT INTO metadata_report_browse_facts("
@@ -407,6 +438,9 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
     + "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
     "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
     + _report_name_form_values_sql("", "NEW.document")
+    + "; INSERT INTO metadata_report_media_health(report_id,kind) "
+    "SELECT NEW.report_id,"
+    + _report_media_health_values_sql("", "NEW.document")
     + "; END"
 )
 
@@ -443,6 +477,25 @@ def _review_value_flags(target: object, providers: object) -> str:
             list(flag)
             for flag in value_flags(fields, report_source_titles(json.loads(providers)))
         ]
+    )
+
+
+def _review_media_health(audio: object, claims: object, providers: object) -> str:
+    """A report's distinct media-health kinds as a sorted JSON list, empty for
+    a report with no audio."""
+    if (
+        (audio is not None and type(audio) is not str)
+        or type(claims) is not str
+        or type(providers) is not str
+    ):
+        raise ValueError("review media health input is invalid")
+    return json.dumps(
+        sorted(
+            {
+                value.kind.value
+                for value in document_audio_health(audio, claims, providers)
+            }
+        )
     )
 
 
@@ -507,15 +560,18 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
 
     Every connection that inserts a report fires the browse-fact trigger, and
     every connection that validates facts recomputes them, through the fold
-    and the value flags (#1334) and the name form key and token (#1522). Every
-    connection that writes an input of the attention facts reads a pin's
-    fingerprint (ADR-0108), and every one that derives a case's field facts
-    reads its offer rule (#2252). One that lacks them fails with `no such
-    function` and writes or accepts nothing.
+    and the value flags (#1334), the name form key and token (#1522) and the
+    media-health kinds (#1343). Every connection that writes an input of the
+    attention facts reads a pin's fingerprint (ADR-0108), and every one that
+    derives a case's field facts reads its offer rule (#2252). One that lacks
+    them fails with `no such function` and writes or accepts nothing.
     """
     connection.create_function("ml_casefold", 1, _review_casefold, deterministic=True)
     connection.create_function(
         "ml_value_flags", 2, _review_value_flags, deterministic=True
+    )
+    connection.create_function(
+        "ml_media_health", 3, _review_media_health, deterministic=True
     )
     connection.create_function(
         "ml_name_form_key", 1, _name_form_key, deterministic=True
@@ -1100,7 +1156,7 @@ _REVIEW_WORK_SQL = (
     "report_id TEXT REFERENCES metadata_reports(report_id), recovery_source_report_id TEXT REFERENCES metadata_reports(report_id), proposal_set_id TEXT REFERENCES proposal_sets(proposal_set_id), review_case_id TEXT REFERENCES review_cases(review_case_id), "
     "outcome TEXT CHECK(outcome IS NULL OR outcome IN ('case','no_case','evidence_only')), "
     "failure_code TEXT CHECK(failure_code IS NULL OR failure_code IN ('provider','configuration','authentication','stale','transient','projection','failed','currentness','persistence','unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded','missing_required_input','malformed_retained_data','internal_failure','item_no_media','item_unreadable','item_oversized','unknown')), "
-    "failure_root TEXT CHECK(failure_root IS NULL OR (typeof(failure_root)='text' AND length(CAST(failure_root AS BLOB)) BETWEEN 1 AND 64 AND ((failure_code='authentication' AND failure_root NOT GLOB '*[^a-z0-9_-]*' AND substr(failure_root,1,1) GLOB '[a-z]') OR (failure_code IN ('unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded') AND (failure_root GLOB 'track_[1-9]' OR failure_root GLOB 'track_[1-9][0-9]' OR failure_root GLOB 'track_[1-9][0-9][0-9]'))))), "
+    "failure_root TEXT CHECK(failure_root IS NULL OR (typeof(failure_root)='text' AND length(CAST(failure_root AS BLOB)) BETWEEN 1 AND 64 AND ((failure_code='authentication' AND failure_root NOT GLOB '*[^a-z0-9_-]*' AND substr(failure_root,1,1) GLOB '[a-z]') OR (failure_code IN ('unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded') AND (failure_root GLOB 'track_[1-9]' OR failure_root GLOB 'track_[1-9][0-9]' OR failure_root GLOB 'track_[1-9][0-9][0-9]')) OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count') OR (failure_code='unsupported_media' AND failure_root='encrypted')))), "
     "presentation_recovery_cycle_id TEXT CHECK(presentation_recovery_cycle_id IS NULL OR (presentation_recovery_cycle_id GLOB 'preparation_cycle_[0-9a-f]*' AND length(presentation_recovery_cycle_id)=82)), "
     "presentation_recovery_stage TEXT CHECK(presentation_recovery_stage IS NULL OR presentation_recovery_stage IN ('extraction','provider','proposal','admission','projection')), "
     "presentation_recovery_outcome TEXT CHECK(presentation_recovery_outcome IS NULL OR presentation_recovery_outcome IN ('ready','failed')), "
@@ -2689,7 +2745,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 61
+DERIVED_VERSION = 62
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2844,6 +2900,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REPORT_BROWSE_AUTHORS_SQL)
     connection.execute(_REPORT_VALUE_FLAGS_SQL)
     connection.execute(_REPORT_NAME_FORMS_SQL)
+    connection.execute(_REPORT_MEDIA_HEALTH_SQL)
     connection.execute(_REPORT_BROWSE_FACTS_INSERT_SQL)
     connection.execute(_CURRENT_SQL)
     connection.execute(_CURRENT_LINEAGE_SQL)
@@ -3440,6 +3497,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "metadata_report_browse_authors", _REPORT_BROWSE_AUTHORS_SQL),
         ("table", "metadata_report_value_flags", _REPORT_VALUE_FLAGS_SQL),
         ("table", "metadata_report_name_forms", _REPORT_NAME_FORMS_SQL),
+        ("table", "metadata_report_media_health", _REPORT_MEDIA_HEALTH_SQL),
         ("table", "metadata_policy_drafts", _METADATA_POLICY_DRAFTS_SQL),
         ("table", "metadata_policy_resolutions", _METADATA_POLICY_RESOLUTIONS_SQL),
         ("table", "metadata_policy_state", _METADATA_POLICY_STATE_SQL),
@@ -4867,16 +4925,21 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         (
             (review_expected, review_actual),
             (shadow_expected, shadow_actual),
-            *_report_browse_fact_pairs(" IN (SELECT id FROM participating_reports)"),
             _proposal_browse_fact_pair(" IN (SELECT id FROM participating_proposals)"),
         ),
         participating,
     )
+    _require_equal_facts(
+        connection,
+        _report_browse_fact_pairs(" IN (SELECT id FROM participating_reports)"),
+        participating,
+        materialized=True,
+    )
 
 
 def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """A report's fact, author, flag and name form pairs, both sides restricted
-    by `key`."""
+    """A report's fact, author, flag, name form and media-health pairs, both
+    sides restricted by `key`."""
     return (
         (
             "SELECT mr.report_id,"
@@ -4911,6 +4974,14 @@ def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
             "SELECT report_id,destination,form,form_key,form_digest FROM "
             "metadata_report_name_forms WHERE report_id" + key,
         ),
+        (
+            "SELECT mr.report_id,"
+            + _report_media_health_values_sql("metadata_reports mr,", "mr.document")
+            + " WHERE mr.report_id"
+            + key,
+            "SELECT report_id,kind FROM metadata_report_media_health "
+            "WHERE report_id" + key,
+        ),
     )
 
 
@@ -4931,15 +5002,29 @@ def _require_equal_facts(
     pairs: tuple[tuple[str, str], ...],
     prefix: str = "",
     parameters: dict[str, str] | None = None,
+    *,
+    materialized: bool = False,
 ) -> None:
     """Refuse unless each pair's two sides hold exactly the same rows.
 
     Open runs it over every participating row; publication and admission run
-    it over the one report or proposal they make current again (#1199).
+    it over the one report or proposal they make current again (#1199). With
+    `materialized`, the expected side is read into a temporary table once
+    rather than once for each direction: the report pairs derive their rows
+    through Python and keep them small (#1343).
     """
     for expected, actual in pairs:
+        tables = prefix
+        if materialized:
+            tables = (
+                (prefix + "," if prefix else "WITH ")
+                + "expected_facts AS MATERIALIZED ("
+                + expected
+                + ") "
+            )
+            expected = "SELECT * FROM expected_facts"
         mismatch = connection.execute(
-            prefix + "SELECT 1 FROM (" + expected + " EXCEPT " + actual + ") "
+            tables + "SELECT 1 FROM (" + expected + " EXCEPT " + actual + ") "
             "UNION ALL SELECT 1 FROM (" + actual + " EXCEPT " + expected + ") LIMIT 1",
             parameters or {},
         ).fetchone()

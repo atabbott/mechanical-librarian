@@ -88,6 +88,7 @@ DERIVED_TABLES = frozenset(
         "metadata_report_browse_authors",
         "metadata_report_browse_facts",
         "metadata_report_cover_references",
+        "metadata_report_media_health",
         "metadata_report_name_forms",
         "metadata_report_value_flags",
         "metadata_reports",

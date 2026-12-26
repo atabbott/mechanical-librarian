@@ -58,6 +58,7 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
 from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
 )
+from mechanical_librarian.adapters.persistence.file_health import read_file_health
 from mechanical_librarian.adapters.persistence.identifier_imports import (
     identifier_import_by_preview,
     identifier_import_by_request,
@@ -185,6 +186,7 @@ from mechanical_librarian.application.cover_consideration import (
     cover_currentness_from_facts,
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+from mechanical_librarian.application.file_health import FileHealthPage
 from mechanical_librarian.application.identifier_import import (
     IdentifierImportRecord,
     IdentifierImportRefused,
@@ -232,6 +234,7 @@ from mechanical_librarian.application.review_web import (
     ValidatedDocumentCache,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audio_health import AudioHealthError
 from mechanical_librarian.domain.automatic_decision import (
     AUTOMATIC_POSTURE,
     AutomaticDecision,
@@ -2063,6 +2066,38 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     self._connection, self._library_catalogue.fingerprint
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage:
+        """A page of the works with something wrong with their files (#1343),
+        over the catalogue attached as `read_review_library` attaches it."""
+        try:
+            with (
+                self.browse_observation(),
+                (
+                    self._library_catalogue.attach(self._connection)
+                    if self._library_catalogue is not None
+                    else nullcontext()
+                ),
+            ):
+                return read_file_health(
+                    self._connection,
+                    self._library_catalogue.fingerprint
+                    if self._library_catalogue is not None
+                    and self._library_catalogue.active
+                    else None,
+                    libraries,
+                    kind,
+                    limit,
+                    offset,
+                )
+        except (AudioHealthError, CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:

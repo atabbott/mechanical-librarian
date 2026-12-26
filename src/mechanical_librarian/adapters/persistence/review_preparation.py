@@ -1220,13 +1220,16 @@ _FAILURE_CODES = frozenset(
         "unknown",
     )
 )
-# How discovery records an item the service listed but could not give usably
-# (#2013): a failed or stale work at extraction, keyed by its reason.
-_UNREAD_WORK = {
-    "no_media": ("failed", "item_no_media"),
-    "unreadable": ("failed", "item_unreadable"),
-    "oversized": ("failed", "item_oversized"),
-    "changed": ("stale", "stale"),
+# How discovery records an item it names but cannot prepare: a failed or stale
+# work at extraction with its state, failure code and root, keyed by why the
+# service could not give the item usably (#2013) or by an audiobook with more
+# files than this build composes (#2430).
+_UNREAD_WORK: dict[str | None, tuple[str, str, str | None]] = {
+    "no_media": ("failed", "item_no_media", None),
+    "unreadable": ("failed", "item_unreadable", None),
+    "oversized": ("failed", "item_oversized", None),
+    "changed": ("stale", "stale", None),
+    "too_many_audio_files": ("failed", "multi_file_budget_exceeded", "file_count"),
 }
 # The failure codes a track ordinal is evidence for: exactly the media
 # terminals one file of a composed audiobook can end a whole item on. A root
@@ -1244,16 +1247,29 @@ _TRACK_ROOT_CODES = frozenset(
 # The value-free track grammar the CHECK in `schema.py` admits beside it: an
 # ordinal, never a name, so nothing about the media itself is persisted here.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
+# The causes a media terminal's own code is too broad to say (#1343), which the
+# same CHECK admits: an audiobook of too many files, and an EPUB under DRM.
+_CAUSE_ROOTS = frozenset(
+    (
+        ("multi_file_budget_exceeded", "file_count"),
+        ("unsupported_media", "encrypted"),
+    )
+)
 
 
-def _admits_track_root(code: str, value: object) -> bool:
-    """Say whether one refusing track's ordinal belongs on this failure.
+def _admits_media_root(code: str, value: object) -> bool:
+    """Say whether one refusing track's ordinal, or a named cause, belongs on
+    this failure.
 
     The ordinal is admitted only for a track the composition bound could have
     produced, so a value past `MAX_AUDIO_TRACKS` is a defect in the caller
     rather than evidence and is dropped instead of persisted.
     """
-    if code not in _TRACK_ROOT_CODES or type(value) is not str:
+    if type(value) is not str:
+        return False
+    if (code, value) in _CAUSE_ROOTS:
+        return True
+    if code not in _TRACK_ROOT_CODES:
         return False
     matched = _TRACK_ROOT.fullmatch(value)
     return matched is not None and int(matched.group(1)) <= MAX_AUDIO_TRACKS
@@ -1266,7 +1282,8 @@ def preparation_work_id(connection_name: str, library: str, item_id: str) -> str
 
 
 def _unread_item_identity(connection_name: str, library: str, item_id: str) -> str:
-    """The stand-in file identity of an item discovery could not read (#2013).
+    """The stand-in file identity of an item discovery names but cannot prepare:
+    one it could not read (#2013), or an audiobook of too many files (#2430).
 
     The work row needs one, and this one is domain-separated, so it matches
     no report and no file: any action on it is stale before it starts.
@@ -1986,7 +2003,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         unread = tuple(
             sorted(
-                (entry for entry in selected if entry.unread is not None),
+                (
+                    entry
+                    for entry in selected
+                    if (entry.unread or entry.excluded) in _UNREAD_WORK
+                ),
                 key=lambda value: value.item_id,
             )
         )
@@ -1994,6 +2015,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         eligible_items = {entry.item_id for entry in eligible}
         # An item the service listed but could not give is present: it is
         # neither absent nor ineligible, so its case is never retired (#2013).
+        # Nor is an audiobook that has too many files to prepare (#2430).
         kept_items = eligible_items | {entry.item_id for entry in unread}
         transaction = self._transaction("complete_review_discovery")
         try:
@@ -2144,8 +2166,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         unread: tuple[CatalogueEntry, ...],
         completed_at: int,
     ) -> None:
-        """Enrol each item the service could not give as a work that could not
-        finish, named and with its reason (#2013).
+        """Enrol each item the service could not give (#2013), and each
+        audiobook of too many files (#2430), as a work that could not finish,
+        named and with its reason.
 
         A changed item is the existing stale outcome and asks for the bounded
         rediscovery; the others fail until the owner changes the item. Runs
@@ -2153,7 +2176,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         update has counted this discovery.
         """
         for ordinal, entry in enumerate(unread, first_ordinal):
-            state, code = _UNREAD_WORK[cast(str, entry.unread)]
+            state, code, root = _UNREAD_WORK[entry.unread or entry.excluded]
             work_id = preparation_work_id(
                 action.connection, action.library, entry.item_id
             )
@@ -2163,8 +2186,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "work_id,scan_id,ordinal,connection_name,library_name,library_id,"
                 "item_id,file_identity,source_revision,source_fingerprint,"
                 "producer_fingerprint,catalogue_generation,catalogue_fingerprint,"
-                "stage,state,failure_code,updated_at"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extraction',?,?,?) "
+                "stage,state,failure_code,failure_root,updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extraction',?,?,?,?) "
                 "ON CONFLICT(work_id) DO UPDATE SET scan_id=excluded.scan_id,"
                 "ordinal=excluded.ordinal,"
                 "library_id=excluded.library_id,file_identity=excluded.file_identity,"
@@ -2177,7 +2200,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "recovery_attempt=0,retry_not_before=0,report_id=NULL,"
                 "recovery_source_report_id=NULL,proposal_set_id=NULL,"
                 "review_case_id=NULL,outcome=NULL,research_not_before=NULL,"
-                "failure_code=excluded.failure_code,failure_root=NULL,"
+                "failure_code=excluded.failure_code,"
+                "failure_root=excluded.failure_root,"
                 "updated_at=excluded.updated_at",
                 (
                     work_id,
@@ -2197,6 +2221,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     fingerprint,
                     state,
                     code,
+                    root,
                     completed_at,
                 ),
             )
@@ -3449,7 +3474,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 ):
                     code = "failed"
                     failure_root = None
-            elif not _admits_track_root(code, failure_root):
+            elif not _admits_media_root(code, failure_root):
                 # Under every other code the root is detail rather than the
                 # failure itself, so a root this vocabulary does not admit is
                 # dropped and the code the pipeline chose still reaches the

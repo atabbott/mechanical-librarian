@@ -49,6 +49,28 @@ export type NameFold = NameGroup['folds'][number]
 export type NameRole = NameGroupsView['role']
 export type NameWorksView = ResponseSchema<'_NameWorksResponse'>
 export type NameWork = NameWorksView['works'][number]
+// File health (#1343): the works with a finding about their files.
+type FileHealthDto = ResponseSchema<'_FileHealthResponse'>
+export type FileHealthKind = FileHealthDto['counts'][number]['kind']
+export interface FileHealthWork {
+  /** The work's connection, library and item, as one list key. */
+  key: string
+  title: string
+  authors: readonly string[]
+  libraryName: string
+  /** The Works search that opens the work; null when Library has no row for it. */
+  link: FileHealthDto['items'][number]['link']
+  mediaHealth: readonly MediaHealthObservationView[]
+  preparation: FileHealthDto['items'][number]['preparation']
+  excluded: FileHealthDto['items'][number]['excluded']
+}
+export interface FileHealthView {
+  counts: FileHealthDto['counts']
+  /** Every listed work, and those of the chosen kind. */
+  works: number
+  total: number
+  items: readonly FileHealthWork[]
+}
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
 // Taste profile is a Covers tab with no page of books (#1372). Picks is the
@@ -257,12 +279,14 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers (#1633), Duplicates (#1342) or Names (#1522) view; absent is Works. */
-  view?: 'covers' | 'duplicates' | 'names'
+  /** Library's Covers (#1633), Duplicates (#1342), Names (#1522) or File health (#1343) view; absent is Works. */
+  view?: 'covers' | 'duplicates' | 'names' | 'file_health'
+  /** File health: the chosen kind of finding; absent is every kind. */
+  kind?: FileHealthKind
   /** Duplicates: the open group's key; Names: the open group's token. */
   group?: string
   match?: DuplicatesMatch
-  /** Duplicates: the list page after the first; Works and Covers page by `cursor`.
+  /** Duplicates and File health: the list page after the first; Works and Covers page by `cursor`.
    * Names pages by `cursor` and shows `page` beside it. */
   page?: number
   /** Names: narrators when not authors, the library's name when there are
@@ -1655,6 +1679,13 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<NameWorksView>
+  /** Library → File health: a page of the works of one kind, or of every kind. */
+  getFileHealth(
+    kind: FileHealthKind | undefined,
+    page: number,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<FileHealthView>
   /** Covers → picks: up to 25 works whose cover the owner can pick now. */
   getCoverCalibration(
     signal?: AbortSignal,
@@ -2260,6 +2291,15 @@ export class ReviewApiClient implements ReviewHttp {
     })
     if (at.cursor) p.set('cursor', at.cursor)
     return await this.read(`/api/v1/library/names/works?${p}`, signal, workClass)
+  }
+  async getFileHealth(
+    kind: FileHealthKind | undefined,
+    page: number,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ ...(kind ? { kind } : {}), page: String(page) })
+    return mapFileHealth(await this.read(`/api/v1/library/file-health?${p}`, signal, workClass))
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)
@@ -3286,6 +3326,22 @@ const mapMediaHealth = (value: readonly MediaHealthDto[]): MediaHealthObservatio
     observed,
     tracks,
   }))
+
+const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
+  counts: value.counts,
+  works: value.works,
+  total: value.total,
+  items: value.items.map((work) => ({
+    key: JSON.stringify([work.connection, work.library, work.item]),
+    title: work.title,
+    authors: work.authors,
+    libraryName: work.library_display_name,
+    link: work.link,
+    mediaHealth: mapMediaHealth(work.media_health),
+    preparation: work.preparation,
+    excluded: work.excluded,
+  })),
+})
 
 const mapProviderOutcome = (value: ProviderOutcomeDto): ProviderOutcomeView => ({
   companionIsbn: value.companion_isbn,

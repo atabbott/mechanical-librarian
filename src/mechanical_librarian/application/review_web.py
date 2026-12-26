@@ -271,6 +271,7 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.file_health import FileHealthPage
     from mechanical_librarian.application.name_variants import (
         NameGroupsPage,
         NameRole,
@@ -478,9 +479,11 @@ class CurrentReviewCaseSnapshot:
     # running, as Policy's count of works that could not be checked reads it.
     check_given_up: bool = False
     # Set when no preparation has read the work's current book link state:
-    # the current link, or None once withdrawn, and the failure code of the
-    # work's latest preparation if it could not finish (#2219).
-    link_pending: tuple[OwnerLinkTarget | None, str | None] | None = None
+    # the current link, or None once withdrawn, and the failure code and root
+    # of the work's latest preparation if it could not finish (#2219).
+    link_pending: (
+        tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None
+    ) = None
     # Whether the library is in Preview, so a held field says turning on
     # Automatic leaves it as it is.
     preview: bool = False
@@ -873,6 +876,13 @@ class ReviewLibraryStore(Protocol):
     ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage: ...
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
     def read_name_groups(
         self, connection: str, library: str, role: NameRole, limit: int, offset: int
@@ -5652,9 +5662,21 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         _SCAN_AGAIN,
     ),
 }
+# A failure whose recorded root names its cause gives that cause and its own
+# next step instead of the pair its status gives (#1343, #2430).
+_CAUSE_PREPARATION_GUIDANCE: dict[tuple[str, str | None], tuple[str, str]] = {
+    ("multi_file_budget_exceeded", "file_count"): (
+        f"This audiobook has more than {MAX_AUDIO_TRACKS} audio files.",
+        "Split its files into smaller works, then scan this library again.",
+    ),
+    ("unsupported_media", "encrypted"): (
+        "This EPUB is protected by DRM.",
+        "Replace it with an edition sold without DRM, then scan this library again.",
+    ),
+}
 # The terminal statuses one file of a composed audiobook can end a whole item
-# on. Their recorded root is a track ordinal rather than a provider name, so it
-# is read into the owner's reason and never into the provider field.
+# on. Their recorded root is a track ordinal or a cause rather than a provider
+# name, so it is read into the owner's reason and never into the provider field.
 _TRACK_ROOT_STATUSES = frozenset(
     (
         "unsupported_media",
@@ -5698,6 +5720,19 @@ def _refusing_track_sentence(status: str, root: str | None) -> str:
     if matched is None:
         return ""
     return f" It is track {matched.group(1)} of its audio files."
+
+
+def _failure_guidance(status: str, root: str | None) -> tuple[str, str] | None:
+    """The reason a failed work gives and its next step, or None for a status
+    this build does not know."""
+    cause = _CAUSE_PREPARATION_GUIDANCE.get((status, root))
+    if cause is not None:
+        return cause
+    guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+    if guidance is None:
+        return None
+    reason, recovery = guidance
+    return reason + _refusing_track_sentence(status, root), recovery
 
 
 def _terminal_media_health(status: str, root: str | None) -> list[dict[str, object]]:
@@ -5758,11 +5793,10 @@ def _terminal_library_item(
                 or (root is not None and type(root) is not str)
             ):
                 raise ValueError
-            guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+            guidance = _failure_guidance(status, root)
             if guidance is None:
                 raise ValueError
             reason, recovery = guidance
-            reason += _refusing_track_sentence(status, root)
             recovery = _configured_recovery(
                 recovery, terminal.get("connection"), terminal["library"], configured
             )
@@ -5974,7 +6008,7 @@ def _link_identifier(target: OwnerLinkTarget) -> str | None:
 
 
 def _link_pending(
-    pending: tuple[OwnerLinkTarget | None, str | None] | None,
+    pending: tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None,
 ) -> dict[str, object] | None:
     """A case's `link_pending`: the link no preparation has read, null where
     it was withdrawn, and the next step its Library row gives when the latest
@@ -5984,7 +6018,7 @@ def _link_pending(
     if pending is None:
         return None
     target, failure = pending
-    guidance = None if failure is None else _TERMINAL_PREPARATION_GUIDANCE.get(failure)
+    guidance = None if failure is None else _failure_guidance(*failure)
     if failure is not None and guidance is None:
         raise ReviewWebError("unavailable")
     return {

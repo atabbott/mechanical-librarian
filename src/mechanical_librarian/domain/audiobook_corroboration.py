@@ -878,14 +878,19 @@ def _claim_runtime_seconds(claim: LocalClaim) -> int | None:
 
 
 def candidate_runtime_seconds(candidate: ProviderCandidate) -> int | None:
-    """Read the one running time a candidate states, or nothing at all.
+    """Read the one running time a candidate states, or nothing at all."""
+    return provider_claim_runtime_seconds(candidate.claims)
+
+
+def provider_claim_runtime_seconds(claims: tuple[ProviderClaim, ...]) -> int | None:
+    """Read the one running time a candidate's claims state, or nothing at all.
 
     Two `DURATION` claims on one candidate is two answers to a question that
     has one, so a candidate that states more than one states none here.
     """
     values = {
         seconds
-        for claim in candidate.claims
+        for claim in claims
         if _valid_provider_duration_claim(claim)
         and (seconds := _provider_claim_runtime_seconds(claim)) is not None
     }
@@ -1041,6 +1046,7 @@ __all__ = [
     "close_recording_runtime",
     "needs_owner_band",
     "owner_band_recordings",
+    "provider_claim_runtime_seconds",
     "recording_identity_decides",
     "recording_runtime_refused",
     "loose_band_near_miss",

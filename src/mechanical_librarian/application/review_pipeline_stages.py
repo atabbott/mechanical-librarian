@@ -389,7 +389,10 @@ class ReviewPipelineStages:
         except ItemInspectionError as error:
             if type(error.outcome) is EpubInspectionOutcome:
                 raise ReviewPipelineError(
-                    inspection_failure_code(error.outcome)
+                    inspection_failure_code(error.outcome),
+                    root="encrypted"
+                    if error.outcome is EpubInspectionOutcome.ENCRYPTED
+                    else None,
                 ) from error
             if type(error.outcome) is KindleInspectionOutcome:
                 raise ReviewPipelineError(
