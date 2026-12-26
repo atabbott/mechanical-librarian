@@ -332,3 +332,17 @@ the item. A changed `index` alone no longer moves it.
 `AWAITING_OWNER_QUALIFICATION` (`domain/audio_health.py`) holds both kinds out
 of a work's Media health until the owner-run qualification on a real library
 passes. `derive_audio_health` still states them.
+
+### Audiobooks that are not prepared (#1343, #2430)
+
+- Status: proposed
+
+Clause 7 keeps a set of more than 512 files unprepared. In a mounted library it
+is now also enrolled in the scan, where it stops as `multi_file_budget_exceeded`
+before any file is opened. It counts in the scan's total and Library lists it
+under Could not finish, with the cause and what to do about it.
+
+A mounted audiobook with a file whose format is not admitted, or whose files
+cannot be placed from the paths the service reports, is `needs-attention` in
+the catalogue with that reason. It was `none`, which nothing listed. It is
+still not prepared, and File health lists it.

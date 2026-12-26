@@ -184,7 +184,8 @@ decision, plan, write or deletion.
 - **Failures.** An item that fails before a package exists appears in Library
   only, with recovery guidance. An unread item is enrolled as such a failure:
   `item_no_media`, `item_unreadable` or `item_oversized`, or `stale` for a
-  changed one, which rediscovers. A failed item does not stop its library:
+  changed one, which rediscovers. An audiobook of more than 512 audio files is
+  enrolled too, as `multi_file_budget_exceeded`. A failed item does not stop its library:
   the scan completes and keeps polling, and Background activity still says
   the library needs attention. An unchanged failed item is tried again 1 hour
   after it failed, then 2, 4, 8 and 16 hours after each later failure, then

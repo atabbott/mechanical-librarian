@@ -1,0 +1,269 @@
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { ReviewApiClient } from '../src/api/http'
+import type { FileHealthKind, FileHealthView, FileHealthWork, ReviewHttp } from '../src/api/http'
+import { excludedGuidance, fileHealthLabels } from '../src/labels'
+import { invalidationKeys } from '../src/liveInvalidation'
+import { normalizeLibrarySearch } from '../src/router'
+import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
+import capture from './wire/get-library-file-health.200.json'
+
+beforeAll(loadRouteModules)
+afterEach(cleanup)
+afterEach(() => vi.unstubAllGlobals())
+
+const entry = '/library?lens=all&view=file_health'
+const library = {
+  blocked: 0,
+  recorded: 0,
+  not_matched: 0,
+  checked: 0,
+  connection: 'primary',
+  library: 'books',
+  library_id: 'books',
+  ready: 0,
+  rescan_requested: false,
+  discovery_failure: null,
+  next_scan_at: null,
+  scan_id: null,
+  state: 'idle' as const,
+  total: 0,
+  stages: [],
+}
+/** The captured response, through the client that reads it. */
+const captured = () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(capture.body))
+  return {
+    fetch,
+    client: new ReviewApiClient({
+      csrf: { current: () => 'token', renew: async () => 'token' },
+      fetch,
+    }),
+  }
+}
+const work = (n: number): FileHealthWork => ({
+  key: String(n),
+  title: `Work ${String(n)}`,
+  authors: ['Ada Example'],
+  libraryName: 'Books',
+  link: null,
+  mediaHealth: [],
+  preparation: null,
+  excluded: { reason: 'files_not_located', format: null, audiobook: false },
+})
+const paged =
+  (works: number): ReviewHttp['getFileHealth'] =>
+  async (kind, page) => {
+    const total = kind === undefined || kind === 'files_not_located' ? works : 0
+    const first = (page - 1) * 50
+    return {
+      counts: works ? [{ kind: 'files_not_located', works }] : [],
+      works,
+      total,
+      page,
+      items: Array.from({ length: Math.max(0, Math.min(50, total - first)) }, (_, i) =>
+        work(first + i + 1),
+      ),
+    }
+  }
+const fileHealthHttp = (read: ReviewHttp['getFileHealth'], libraries = [library]) => ({
+  ...createHttp(),
+  getPreparation: vi.fn<ReviewHttp['getPreparation']>(async () => ({
+    ...idlePreparation,
+    libraries,
+  })),
+  getFileHealth: vi.fn<ReviewHttp['getFileHealth']>(read),
+})
+const kinds = () => screen.findByRole('list', { name: 'Findings' })
+const works = (name: string) => screen.findByRole('region', { name })
+
+describe('Library → File health route (#1343)', () => {
+  it('keeps a known kind and a page after the first, and no other view’s state', () => {
+    expect(
+      normalizeLibrarySearch({
+        lens: 'all',
+        view: 'file_health',
+        kind: 'track_sequence_gap',
+        page: '3',
+        q: 'a title',
+        group: 'x',
+        preview: 'case-1',
+      }),
+    ).toEqual({ lens: 'all', view: 'file_health', kind: 'track_sequence_gap', page: 3 })
+    for (const kind of ['toString', 'provider', '', 3])
+      expect(normalizeLibrarySearch({ lens: 'all', view: 'file_health', kind, page: 1 })).toEqual({
+        lens: 'all',
+        view: 'file_health',
+      })
+  })
+
+  it('asks for one kind and page with closed parameters', async () => {
+    const { fetch, client } = captured()
+    await client.getFileHealth(undefined, 1)
+    await client.getFileHealth('format_not_prepared', 2)
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/v1/library/file-health?page=1',
+      '/api/v1/library/file-health?kind=format_not_prepared&page=2',
+    ])
+  })
+
+  it('lists each kind with its works, and each work with what was found and what to do', async () => {
+    const { client } = captured()
+    const answer = await client.getFileHealth(undefined, 1)
+    renderRoute(
+      entry,
+      fileHealthHttp(async () => answer),
+    )
+    const list = await kinds()
+    expect(
+      within(list)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual([
+      'All 5 works',
+      'A track is missing from the sequence 1 work',
+      'Tracks are out of order 1 work',
+      'Unexpected file container 1 work',
+      'Unsupported media 1 work',
+      'Audiobook too large to read 1 work',
+      'Format not read 2 works',
+    ])
+    expect(within(list).getByRole('button', { name: /^All/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    const all = await works('All')
+    // A work Library has no row for is not a link.
+    expect(
+      within(all)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Ember Tide Protocol', 'Synthetic locked work', 'Synthetic wide work'])
+    expect(within(all).getByRole('link', { name: 'Ember Tide Protocol' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('preview=review_case_'),
+    )
+    expect(within(all).getByRole('link', { name: 'Synthetic wide work' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('work=review_work_'),
+    )
+    for (const text of [
+      'The track numbers run without a gap.',
+      'This EPUB is protected by DRM.',
+      'Replace it with an edition sold without DRM, then scan this library again.',
+      'This audiobook has more than 512 audio files.',
+      'Split its files into smaller works, then scan this library again.',
+      'This ebook is in PDF format, which Mechanical Librarian does not read.',
+      'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
+    ])
+      expect(within(all).getByText(text)).toBeInTheDocument()
+  })
+
+  it('has a label for every kind, and the format’s name only when it is known', () => {
+    expect(Object.values(fileHealthLabels).every(Boolean)).toBe(true)
+    expect(
+      excludedGuidance({ reason: 'format_not_prepared', format: null, audiobook: false }).reason,
+    ).toBe('This ebook is in a format Mechanical Librarian does not read.')
+    expect(
+      excludedGuidance({ reason: 'ebook_shape_not_prepared', format: null, audiobook: false })
+        .reason,
+    ).toBe('Audiobookshelf does not name one ebook file for this work.')
+    expect(
+      excludedGuidance({ reason: 'title_unreadable', format: null, audiobook: true }).recovery,
+    ).toBe('Correct the title in Audiobookshelf, then scan this library again.')
+  })
+
+  it('links the Settings section a next step names', async () => {
+    renderRoute(entry, fileHealthHttp(paged(1)))
+    expect(
+      within(await works('All')).getByRole('link', { name: 'Settings → Libraries' }),
+    ).toHaveAttribute('href', expect.stringContaining('group=libraries'))
+  })
+
+  it('turns pages, and a new choice starts at the first', async () => {
+    const user = userEvent.setup()
+    const http = fileHealthHttp(paged(120))
+    const { router } = renderRoute(`${entry}&page=2`, http)
+    expect(await screen.findByText('Page 2')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Next/ }))
+    expect(await screen.findByText('Page 3')).toBeInTheDocument()
+    expect(screen.getByText('Work 120')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Next/ })).toBeNull()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'All' })).toHaveFocus())
+    await user.click(within(await kinds()).getByRole('button', { name: /^File paths disagree/ }))
+    await works('File paths disagree')
+    expect(router.state.location.search).toEqual({
+      lens: 'all',
+      view: 'file_health',
+      kind: 'files_not_located',
+    })
+    expect(http.getFileHealth.mock.lastCall?.slice(0, 2)).toEqual(['files_not_located', 1])
+  })
+
+  it('opens the last page when the address names one past it', async () => {
+    const { router } = renderRoute(`${entry}&page=9`, fileHealthHttp(paged(60)))
+    expect(await screen.findByText('Page 2')).toBeInTheDocument()
+    expect(router.state.location.search).toMatchObject({ page: 2 })
+  })
+
+  it('says so when the chosen kind has no work any more, and keeps it chosen', async () => {
+    renderRoute(`${entry}&kind=stream_encrypted`, fileHealthHttp(paged(3)))
+    expect(await screen.findByText('No work has this finding any more.')).toBeInTheDocument()
+    expect(
+      within(await kinds()).getByRole('button', { name: 'Audio is encrypted 0 works' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps the last works under their own kind while another kind reads', async () => {
+    const user = userEvent.setup()
+    let finish: (value: FileHealthView) => void = () => undefined
+    const held = new Promise<FileHealthView>((resolve) => {
+      finish = resolve
+    })
+    const read = paged(3)
+    renderRoute(
+      entry,
+      fileHealthHttp((kind: FileHealthKind | undefined, page) => (kind ? held : read(kind, page))),
+    )
+    await user.click(within(await kinds()).getByRole('button', { name: /^File paths disagree/ }))
+    expect(await works('All')).toHaveAttribute('aria-busy', 'true')
+    finish(await read('files_not_located', 1))
+    expect(await works('File paths disagree')).not.toHaveAttribute('aria-busy')
+  })
+
+  it('says when nothing is found', async () => {
+    renderRoute(entry, fileHealthHttp(paged(0)))
+    expect(await screen.findByText('No work has a finding.')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Findings' })).toBeNull()
+  })
+
+  it('names the next step when no library is connected', async () => {
+    renderRoute(entry, fileHealthHttp(paged(0), []))
+    expect(await screen.findByText(/No works yet\. Add a library in/)).toBeInTheDocument()
+  })
+
+  it('offers Reload when the read fails', async () => {
+    const user = userEvent.setup()
+    let fail = true
+    renderRoute(
+      entry,
+      fileHealthHttp(async (kind, page) => {
+        if (fail) throw new Error('synthetic')
+        return await paged(1)(kind, page)
+      }),
+    )
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    fail = false
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(await screen.findByText('Work 1')).toBeInTheDocument()
+  })
+
+  it('is read again when the library changes', () => {
+    for (const topic of ['library', 'resync'] as const)
+      expect(invalidationKeys({ sequence: 0, subject: null, topic })).toContainEqual([
+        'file-health',
+      ])
+  })
+})

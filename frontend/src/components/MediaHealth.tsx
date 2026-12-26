@@ -29,6 +29,27 @@ const fileNames = (files: readonly string[]) =>
       </Fragment>
     ))
 
+/** Each observation as one list row, as every surface that lists them shows it. */
+export function MediaHealthRows({
+  observations,
+}: {
+  observations: readonly MediaHealthObservationView[]
+}) {
+  return observations.map((observation, index) => (
+    <li key={`${observation.kind}:${String(index)}`}>
+      <strong>{mediaHealthLabels[observation.kind]}</strong>
+      {observation.observed ? (
+        <span>
+          {observation.observed}
+          {observation.expected ? ` · expected ${observation.expected}` : ''}
+        </span>
+      ) : null}
+      <p>{observation.bound}</p>
+      <small>Read from {[...new Set(observation.cited.map(citation))].join(', ')}</small>
+    </li>
+  ))
+}
+
 // What is wrong with the media itself, distinct from what the evidence says
 // about the work. Every observation names the rule it broke and what it was
 // read from, so the section reads as evidence an owner can check rather than
@@ -48,19 +69,7 @@ export function MediaHealth({
     <section className="library-work-media-health" aria-labelledby={heading}>
       <h4 id={heading}>Media health</h4>
       <ul>
-        {observations.map((observation, index) => (
-          <li key={`${observation.kind}:${String(index)}`}>
-            <strong>{mediaHealthLabels[observation.kind]}</strong>
-            {observation.observed ? (
-              <span>
-                {observation.observed}
-                {observation.expected ? ` · expected ${observation.expected}` : ''}
-              </span>
-            ) : null}
-            <p>{observation.bound}</p>
-            <small>Read from {[...new Set(observation.cited.map(citation))].join(', ')}</small>
-          </li>
-        ))}
+        <MediaHealthRows observations={observations} />
         {setAside.map((entry) => (
           <li key={`${entry.code}:${entry.field ?? ''}`}>
             <strong>{fileNames(entry.files)}</strong>

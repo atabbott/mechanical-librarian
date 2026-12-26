@@ -262,7 +262,7 @@ def test_a_named_cause_gives_the_next_step_its_library_row_gives(
     pending = _pending(store)
     assert isinstance(pending, dict)
     assert pending["recovery"] == (
-        "Replace it with a copy that has no DRM, then scan this library again."
+        "Replace it with an edition sold without DRM, then scan this library again."
     )
 
 

@@ -15134,8 +15134,7 @@ def test_an_audiobook_over_512_files_is_a_named_work_that_could_not_finish(
         "status": "multi_file_budget_exceeded",
         "reason": "This audiobook has more than 512 audio files.",
         "recovery": (
-            "Split it into smaller works in Audiobookshelf, then scan this library "
-            "again."
+            "Split its files into smaller works, then scan this library again."
         ),
     }
 

@@ -25,6 +25,7 @@ from mechanical_librarian.domain.value_flags import value_flags
 from mechanical_librarian.interfaces.web.app import (
     _CoversResponse,
     _DuplicatesResponse,
+    _FileHealthResponse,
     _LibraryProgressResponse,
     _LibraryResponse,
     _NameGroupsResponse,
@@ -537,6 +538,29 @@ def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
                 "audiobook" if member.running_seconds is not None else "ebook"
                 for member in group.members
             } == {group.kind}
+
+
+def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
+    """The File health view's read passes its wire model (#1343): two pages,
+    every source of a finding, and a work under each of its two kinds."""
+    first = _FileHealthResponse.model_validate(
+        rich_payload("/api/v1/library/file-health")
+    )
+    second = _FileHealthResponse.model_validate(
+        rich_payload("/api/v1/library/file-health?page=2")
+    )
+    assert first.total == first.works == len(first.items) + len(second.items)
+    assert second.items
+    assert sum(count.works for count in first.counts) == first.works + 1
+    sources = {
+        (bool(work.media_health), work.preparation is None, work.excluded is None)
+        for work in first.items
+    }
+    assert len(sources) == 3
+    gone = _FileHealthResponse.model_validate(
+        rich_payload("/api/v1/library/file-health?kind=stream_encrypted")
+    )
+    assert (gone.total, gone.items, gone.works) == (0, [], first.works)
 
 
 def test_the_cohort_names_are_ones_the_server_could_answer() -> None:

@@ -731,6 +731,13 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- Library has a fifth view, File health: every work whose files have a finding,
+  with the number of works for each kind. An audiobook of more than 512 audio
+  files is now a work that could not finish, and it counts in a scan's total. A
+  work in a format that is not read, or not prepared for another file reason,
+  is shown with the reason. A DRM-protected EPUB says so. **Derived
+  regeneration required**; the catalogue starts fresh and the next scan fills
+  it (#1343, #2430).
 - **Derived regeneration required.** The audiobook part-number check now reads
   the disc and track numbers Audiobookshelf parsed from each file's tags and
   name, and compares them within each disc. It used to read the play position,

@@ -102,18 +102,12 @@ def test_every_source_of_a_file_problem_is_listed_and_counted(
         "status": "multi_file_budget_exceeded",
         "reason": "This audiobook has more than 512 audio files.",
         "recovery": (
-            "Split it into smaller works in Audiobookshelf, then scan this library "
-            "again."
+            "Split its files into smaller works, then scan this library again."
         ),
     }
     assert [items[item]["excluded"] for item in ("pdf", "flac")] == [
-        {"reason": "format_not_prepared", "format": "pdf"},
-        {"reason": "format_not_prepared", "format": "flac"},
-    ]
-    assert [items[item]["media_kind"] for item in ("numbered", "wide", "pdf")] == [
-        "m4b",
-        "audio",
-        None,
+        {"reason": "format_not_prepared", "format": "pdf", "audiobook": False},
+        {"reason": "format_not_prepared", "format": "flac", "audiobook": True},
     ]
 
 
@@ -133,7 +127,11 @@ def test_a_work_is_listed_for_its_newest_reading_only(
     body = _listed(library)
     assert (_counts(body), body["works"]) == ({"format_not_prepared": 1}, 1)
     (item,) = body["items"]
-    assert item["excluded"] == {"reason": "format_not_prepared", "format": "flac"}
+    assert item["excluded"] == {
+        "reason": "format_not_prepared",
+        "format": "flac",
+        "audiobook": True,
+    }
     assert (item["media_health"], item["preparation"]) == ([], None)
     # Library still shows the report, so the row reads as Library's does.
     assert (item["title"], item["authors"]) == (
@@ -307,7 +305,7 @@ def test_an_encrypted_epub_says_so(library: FileHealthLibrary) -> None:
         "status": "unsupported_media",
         "reason": "This EPUB is protected by DRM.",
         "recovery": (
-            "Replace it with a copy that has no DRM, then scan this library again."
+            "Replace it with an edition sold without DRM, then scan this library again."
         ),
     }
 

@@ -8176,6 +8176,10 @@
       "_FileHealthExcluded": {
         "additionalProperties": false,
         "properties": {
+          "audiobook": {
+            "title": "Audiobook",
+            "type": "boolean"
+          },
           "format": {
             "anyOf": [
               {
@@ -8201,7 +8205,8 @@
         },
         "required": [
           "reason",
-          "format"
+          "format",
+          "audiobook"
         ],
         "title": "_FileHealthExcluded",
         "type": "object"
@@ -8376,27 +8381,6 @@
             "title": "Media Health",
             "type": "array"
           },
-          "media_kind": {
-            "anyOf": [
-              {
-                "enum": [
-                  "epub",
-                  "azw3",
-                  "mobi",
-                  "m4b",
-                  "m4a",
-                  "mp3",
-                  "audio",
-                  "unknown"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Media Kind"
-          },
           "preparation": {
             "anyOf": [
               {
@@ -8422,7 +8406,6 @@
           "library_display_name",
           "link",
           "media_health",
-          "media_kind",
           "preparation",
           "title"
         ],

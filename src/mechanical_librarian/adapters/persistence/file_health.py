@@ -85,7 +85,7 @@ _NO_EXCLUDED_SQL = (
 )
 _NO_ENTRY_JOIN_SQL = (
     " LEFT JOIN (SELECT NULL AS title,NULL AS authors,NULL AS format,"
-    "NULL AS classification,NULL AS has_audio) e ON 1"
+    "NULL AS has_audio) e ON 1"
 )
 
 
@@ -119,10 +119,7 @@ def _file_health_sql(attached: bool) -> str:
         "page AS MATERIALIZED (SELECT works.*,reported.report_id AS report_id,"
         "reported.review_case_id AS review_case_id,"
         "COALESCE(NULLIF(e.title,''),'Preparation unavailable') AS title,"
-        "e.authors AS authors,e.format AS format,"
-        # Only a preparable entry's format is a media kind, as Library reads it.
-        "CASE WHEN e.classification='singular-supported' AND e.format IS NOT NULL "
-        "THEN e.format WHEN e.has_audio=1 THEN 'audio' END AS media_kind,"
+        "e.authors AS authors,e.format AS format,e.has_audio AS has_audio,"
         "COALESCE(NULLIF(reported.title_key,''),ml_casefold(COALESCE("
         "NULLIF(e.title,''),'Preparation unavailable'))) AS title_order "
         "FROM works LEFT JOIN reported ON "
@@ -135,10 +132,9 @@ def _file_health_sql(attached: bool) -> str:
         + _REPORT_TITLE_VALUE_SQL
         + ",page.title),CASE WHEN page.report_id IS NULL THEN page.authors ELSE "
         + _REPORT_AUTHORS_VALUE_SQL
-        + " END,CASE WHEN page.report_id IS NULL THEN page.media_kind "
-        "ELSE json_extract(report.document,'$.file.format') END,"
-        "page.report_id IS NOT NULL,page.review_case_id,"
+        + " END,page.report_id IS NOT NULL,page.review_case_id,"
         "stopped.work_id,stopped.kind,stopped.root,excluded.kind,page.format,"
+        "page.has_audio,"
         "CASE WHEN page.source='reported' THEN "
         "json_extract(report.document,'$.audio') END,"
         "CASE WHEN page.source='reported' THEN "
@@ -163,14 +159,13 @@ def _work(row: tuple[Any, ...]) -> FileHealthWork:
         row[2],
         row[4],
         tuple(json.loads(row[5] or "[]")),
-        row[6],
-        bool(row[7]),
-        row[8],
+        bool(row[6]),
+        row[7],
         document_audio_health(row[14], row[15], row[16])
         if source == "reported"
         else (),
-        (row[9], row[10], row[11]) if source == "stopped" else None,
-        (row[12], row[13]) if source == "excluded" else None,
+        (row[8], row[9], row[10]) if source == "stopped" else None,
+        (row[11], row[12], bool(row[13])) if source == "excluded" else None,
     )
 
 

@@ -172,6 +172,7 @@ limits. The reset runs only while the ledger still matches the digest.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
 - Names routes refuse unlisted parameters.
+- File health answers with no path or file name.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest

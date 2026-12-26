@@ -64,7 +64,6 @@
             "tracks": [1]
           }
         ],
-        "media_kind": "m4b",
         "preparation": null,
         "title": "Ember Tide Protocol"
       },
@@ -72,6 +71,7 @@
         "authors": ["Ada Example"],
         "connection": "primary",
         "excluded": {
+          "audiobook": true,
           "format": "flac",
           "reason": "format_not_prepared"
         },
@@ -80,7 +80,6 @@
         "library_display_name": "audiobooks",
         "link": null,
         "media_health": [],
-        "media_kind": "audio",
         "preparation": null,
         "title": "Synthetic flac work"
       },
@@ -96,10 +95,9 @@
           "value": "review_work_2aff4f99bb6267ab1bba5287dd13f52a3bf07a9f4d847603d183ea2c903a25bf"
         },
         "media_health": [],
-        "media_kind": "epub",
         "preparation": {
           "reason": "This EPUB is protected by DRM.",
-          "recovery": "Replace it with a copy that has no DRM, then scan this library again.",
+          "recovery": "Replace it with an edition sold without DRM, then scan this library again.",
           "status": "unsupported_media"
         },
         "title": "Synthetic locked work"
@@ -108,6 +106,7 @@
         "authors": ["Ada Example"],
         "connection": "primary",
         "excluded": {
+          "audiobook": false,
           "format": "pdf",
           "reason": "format_not_prepared"
         },
@@ -116,7 +115,6 @@
         "library_display_name": "Synthetic Shelf",
         "link": null,
         "media_health": [],
-        "media_kind": null,
         "preparation": null,
         "title": "Synthetic pdf work"
       },
@@ -132,10 +130,9 @@
           "value": "review_work_97e9ca058801c7949736015355c56c6ca1866b5290dddab42ad28b53e5160050"
         },
         "media_health": [],
-        "media_kind": "audio",
         "preparation": {
           "reason": "This audiobook has more than 512 audio files.",
-          "recovery": "Split it into smaller works in Audiobookshelf, then scan this library again.",
+          "recovery": "Split its files into smaller works, then scan this library again.",
           "status": "multi_file_budget_exceeded"
         },
         "title": "Synthetic wide work"

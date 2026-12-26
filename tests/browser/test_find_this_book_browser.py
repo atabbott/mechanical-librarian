@@ -34,8 +34,8 @@ from mechanical_librarian.application.review_web import (
     OWNER_LINK_VIEW_SCHEMA,
     REVIEW_REPORT_DETAIL_SCHEMA,
 )
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.fidelity_cohort import rich_payload, synthetic_preview
-from tests.browser.test_react_platform_artifact import _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"

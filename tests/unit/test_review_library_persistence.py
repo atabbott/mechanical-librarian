@@ -918,15 +918,14 @@ def test_an_audiobook_stopped_as_a_whole_names_no_track(status: str) -> None:
             "multi_file_budget_exceeded",
             "file_count",
             "This audiobook has more than 512 audio files.",
-            "Split it into smaller works in Audiobookshelf, then scan this library "
-            "again.",
+            "Split its files into smaller works, then scan this library again.",
             id="too-many-files",
         ),
         pytest.param(
             "unsupported_media",
             "encrypted",
             "This EPUB is protected by DRM.",
-            "Replace it with a copy that has no DRM, then scan this library again.",
+            "Replace it with an edition sold without DRM, then scan this library again.",
             id="drm",
         ),
     ),

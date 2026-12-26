@@ -5667,11 +5667,11 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
 _CAUSE_PREPARATION_GUIDANCE: dict[tuple[str, str | None], tuple[str, str]] = {
     ("multi_file_budget_exceeded", "file_count"): (
         f"This audiobook has more than {MAX_AUDIO_TRACKS} audio files.",
-        "Split it into smaller works in Audiobookshelf, then scan this library again.",
+        "Split its files into smaller works, then scan this library again.",
     ),
     ("unsupported_media", "encrypted"): (
         "This EPUB is protected by DRM.",
-        "Replace it with a copy that has no DRM, then scan this library again.",
+        "Replace it with an edition sold without DRM, then scan this library again.",
     ),
 }
 # The terminal statuses one file of a composed audiobook can end a whole item

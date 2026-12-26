@@ -68,16 +68,15 @@ class FileHealthWork:
     item_id: str
     title: str
     authors: tuple[str, ...]
-    # None for media of a kind no report or preparable entry states.
-    media_kind: str | None
     # Whether Library lists a report for the work, and its case when it has one.
     reported: bool
     review_case_id: str | None
     observations: tuple[AudioHealthObservation, ...] = ()
     # The failed preparation's work id, status and cause.
     stopped: tuple[str, str, str | None] | None = None
-    # The catalogue's reason, and the item's format where the entry states one.
-    excluded: tuple[str, str | None] | None = None
+    # The catalogue's reason, the item's format where the entry states one, and
+    # whether it is an audiobook.
+    excluded: tuple[str, str | None, bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,13 +167,16 @@ def read_file_health(
                 "item": work.item_id,
                 "title": work.title,
                 "authors": list(work.authors[:MAX_FILE_HEALTH_AUTHORS]),
-                "media_kind": work.media_kind,
                 "link": _link(work),
                 "media_health": [value.to_data() for value in work.observations],
                 "preparation": _preparation(work, configured),
                 "excluded": None
                 if work.excluded is None
-                else {"reason": work.excluded[0], "format": work.excluded[1]},
+                else {
+                    "reason": work.excluded[0],
+                    "format": work.excluded[1],
+                    "audiobook": work.excluded[2],
+                },
             }
             for work in read.items
         ],

@@ -44,8 +44,8 @@ against disposable state.
   Audiobookshelf's exclusions.
 
 Any other target fails before inspection, credentials, network traffic or
-publication. A mounted item over 512 audio files is `needs-attention` in the
-catalogue and never prepared.
+publication. The [catalogue](catalogue.md#items-that-are-not-prepared) says why
+an item is not prepared.
 
 ## What the report records
 

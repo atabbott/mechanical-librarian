@@ -233,3 +233,13 @@ Library and Attention had it first (#1091). Covers (#1809), library progress
 The record changes because these are the same kind
 of read and the rule saves each of them the same wasted work. No owner
 decision was found on record before 2026-12-24.
+
+## Amendment: the File health read (#1343)
+
+- Status: proposed
+
+`GET /api/v1/library/file-health` joins the routes above, which become ten. It
+is the same kind of read: a Library view's collection read, run through the
+shared browse response. If its caller leaves before the read has the
+connection, no projection runs and the answer is 204 with no body; a read that
+has started finishes.

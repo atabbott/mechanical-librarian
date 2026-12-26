@@ -2535,6 +2535,8 @@ class _FileHealthExcluded(_ClosedModel):
     reason: _ExcludedFileKind
     # The catalogue's file type for the item, null where it states none.
     format: str | None = Field(max_length=16)
+    # Whether the item is an audiobook.
+    audiobook: bool
 
 
 class _FileHealthWork(_ClosedModel):
@@ -2554,7 +2556,6 @@ class _FileHealthWork(_ClosedModel):
     media_health: list[_MediaHealthObservation] = Field(
         max_length=MAX_HEALTH_OBSERVATIONS
     )
-    media_kind: _MediaKind | None
     preparation: _FileHealthPreparation | None
     title: str = Field(max_length=512)
 
