@@ -452,5 +452,4 @@ not seen when:
 
 Until the next full check, writes can then go out on a damaged database. That
 check finds the damage, at most 15 minutes later: no write goes out on a check
-that is 15 minutes old. The owner was told of the first case on 2026-12-25,
-after choosing, and was asked on 2026-12-26 to accept this wording.
+that is 15 minutes old. The owner accepted this wording on 2026-12-26.
