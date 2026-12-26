@@ -53,6 +53,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionAdviceSettings,
     DescriptionPreferences,
+    DescriptionRetry,
     automatic_description_floor_met,
     description_digest,
     description_document,
@@ -889,12 +890,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None:
+    ) -> tuple[str, DescriptionAdviceCandidate | None, DescriptionRetry | None] | None:
         """Persist before dispatch; an ambiguous predecessor never implies retry.
 
-        The third element says whether the new attempt is a retry, the
-        owner's pending one included, so its preparation asks the reviewer
-        rather than reuse a kept answer (ADR-0112).
+        The third element says whether the new attempt is a retry, and whose,
+        so its preparation asks the reviewer rather than reuse a kept answer
+        (ADR-0112). An explicit `retry` is the owner's; a pending one is the
+        owner's or the product's, as it was recorded (#2833).
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
@@ -909,8 +911,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ):
                 transaction.commit()
                 return None
+            asked_again: DescriptionRetry | None = "owner" if retry else None
             if reuse_only:
-                retry = False
+                asked_again = None
                 if self._connection.execute(
                     "SELECT 1 FROM description_preparation_pending WHERE review_case_id=?",
                     (binding.review_case_id,),
@@ -922,14 +925,14 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         preserve_pending=True,
                     )
             else:
-                retry = retry or self.pending_retry(binding.review_case_id)
+                asked_again = asked_again or self.pending_retry(binding.review_case_id)
                 self.consume_pending(binding.review_case_id)
             prior = self._connection.execute(
                 "SELECT attempt_id,state,binding_document FROM description_advice_attempts WHERE request_identity=? ORDER BY rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
             if prior is not None and (
-                (not retry and prior[1] != "succeeded")
+                (asked_again is None and prior[1] != "succeeded")
                 or prior[1] in {"requested", "running"}
             ):
                 self._bind(binding, prior[0], None)
@@ -950,11 +953,11 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 "WHERE c.request_identity=? AND a.state='succeeded' ORDER BY a.rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
-            if candidate_row is not None and not retry:
+            if candidate_row is not None and asked_again is None:
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)
                 transaction.commit()
-                return candidate_row[0], candidate, False
+                return candidate_row[0], candidate, None
             if reuse_only:
                 transaction.commit()
                 return None
@@ -973,7 +976,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             )
             self._bind(binding, attempt_id, None)
             transaction.commit()
-            return attempt_id, None, retry
+            return attempt_id, None, asked_again
         except BaseException:
             transaction.rollback()
             raise
@@ -1188,12 +1191,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             raise
 
     @local_operation
-    def pending_retry(self, review_case_id: str) -> bool:
+    def pending_retry(self, review_case_id: str) -> DescriptionRetry | None:
         row = self._connection.execute(
             "SELECT retry FROM description_preparation_pending WHERE review_case_id=?",
             (review_case_id,),
         ).fetchone()
-        return bool(row == (1,))
+        return _PENDING_RETRY.get(row[0]) if row is not None else None
 
     @local_operation
     def consume_pending(self, review_case_id: str) -> None:
@@ -1403,7 +1406,9 @@ def request_description_preparation(
     retry: bool = False,
     preserve_pending: bool = False,
 ) -> None:
-    """Record intent and request only existing scans in the caller's transaction."""
+    """Record intent and request only existing scans in the caller's transaction.
+
+    A `retry` is the owner's Try again (#2833)."""
     _request_description_scans(
         connection,
         now,
@@ -1411,7 +1416,7 @@ def request_description_preparation(
             connection,
             now,
             review_case_id=review_case_id,
-            retry=retry,
+            retry="owner" if retry else None,
             preserve_pending=preserve_pending,
         ),
     )
@@ -1421,14 +1426,22 @@ def retry_description_preparations(
     connection: sqlite3.Connection, now: int, review_case_ids: Iterable[str]
 ) -> None:
     """Ask again the description of each case in the caller's transaction, and
-    each library's scan once, whatever the number of its cases."""
+    each library's scan once, whatever the number of its cases.
+
+    The product asks these again itself, as a service pause or daily limit
+    ends, so their questions count for the upgrade notice (#2833)."""
     scans: set[_DescriptionScan] = set()
     for review_case_id in review_case_ids:
         scans |= _record_description_preparation(
-            connection, now, review_case_id=review_case_id, retry=True
+            connection, now, review_case_id=review_case_id, retry="product"
         )
     _request_description_scans(connection, now, scans)
 
+
+# The pending row's `retry`: 0 for none, 1 for the product's and 2 for the
+# owner's, so the owner's wins when both wait (#2833).
+_RETRY_CODES: dict[DescriptionRetry | None, int] = {None: 0, "product": 1, "owner": 2}
+_PENDING_RETRY: dict[int, DescriptionRetry] = {1: "product", 2: "owner"}
 
 # Connection, library name, library identity and producer fingerprint.
 type _DescriptionScan = tuple[str, str, str, str]
@@ -1439,7 +1452,7 @@ def _record_description_preparation(
     now: int,
     *,
     review_case_id: str | None,
-    retry: bool,
+    retry: DescriptionRetry | None,
     preserve_pending: bool = False,
 ) -> set[_DescriptionScan]:
     """Record that each case's description is wanted; the scans that write it."""
@@ -1475,7 +1488,7 @@ def _record_description_preparation(
                 if preserve_pending
                 else "ON CONFLICT(review_case_id) DO UPDATE SET retry=max(retry,excluded.retry),requested_at=excluded.requested_at"
             ),
-            (case_id, int(retry), now),
+            (case_id, _RETRY_CODES[retry], now),
         )
         if library_id is not None and producer is not None:
             scans.add((target, library, library_id, producer))

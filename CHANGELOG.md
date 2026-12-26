@@ -1331,6 +1331,12 @@ brackets are GitHub issues.
   as one stopped by a failed key or model check, is no longer counted. Your
   Retry and Try again are still not counted, nor is a kept answer. No
   choice, write or kept answer changes (#2189).
+- **Derived regeneration required.** The upgrade notice now counts a
+  description question the app asks the reviewer again by itself, after a
+  pause for credit or a daily limit ends. These were sent but left out; covers
+  asked again this way were already counted. Only your Retry and Try again
+  stay uncounted. The container rebuilds its derived data by itself when it
+  starts. No question, answer, choice or write changes (#2833).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
