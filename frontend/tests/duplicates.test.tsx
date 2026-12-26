@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { DuplicatesView, ReviewHttp } from '../src/api/http'
+import { searchFold } from '../src/duplicates'
 import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
 import {
   cartographer,
@@ -646,6 +647,36 @@ const many = Array.from({ length: 30 }, (_, i) => {
   return group(`m${n}`, `Volume ${n}`, {
     authors: [i % 2 ? 'Odd Writer' : 'Even Writer'],
     members: [member(`m${n}a`), member(`m${n}b`, { path: `/books/extra/${n}` })],
+  })
+})
+
+describe('the form a search is compared in (#2794)', () => {
+  it.each([
+    ['Die Räuber', 'rauber'],
+    ['Das Schloß', 'SCHLOSS'],
+    ["L'Été", "l'ete"],
+    ['Œuvres', 'oeuvres'],
+    ['Smørrebrød', 'smorrebrod'],
+    ['Tháp đá', 'thap da'],
+    ['Łódź', 'lodz'],
+    ['Kızıl Şehir', 'KIZIL SEHIR'],
+    ['İstanbul', 'istanbul'],
+    ['ΣΊΣΥΦΟΣ', 'σισυφος'],
+    ['Полёт', 'полет'],
+    ['كَلِيلَة', 'كليلة'],
+    ['שִׁיר', 'שיר'],
+    ['Räu\u00adber', 'rauber'],
+  ])('finds %s by %s, in either Unicode form', (stored, typed) => {
+    for (const form of ['NFC', 'NFD'] as const)
+      expect(searchFold(stored.normalize(form))).toContain(searchFold(typed))
+  })
+
+  it('still tells apart a mark that makes another letter', () => {
+    expect(searchFold('ガラス')).not.toBe(searchFold('カラス'))
+    expect(searchFold('أمل')).not.toBe(searchFold('امل'))
+    expect(searchFold('की')).not.toBe(searchFold('क'))
+    expect(searchFold('돌')).not.toBe(searchFold('도'))
+    expect(searchFold('Räuber')).not.toBe(searchFold('Raeuber'))
   })
 })
 

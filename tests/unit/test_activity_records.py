@@ -1833,7 +1833,7 @@ def test_the_searched_words_take_the_form_a_typed_search_takes(
         None,
     )
     assert search_fold("RÄUBER") in searched
-    assert "rauber" not in searched
+    assert search_fold("Rauber") in searched  # an accent may be left out (#2794)
 
 
 def test_a_value_with_no_copy_or_another_field_carries_none() -> None:

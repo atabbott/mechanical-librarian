@@ -147,7 +147,7 @@ from mechanical_librarian.domain.provider_value_language import (
     established_work_languages,
     open_library_value_exclusion,
 )
-from mechanical_librarian.domain.script_spelling import standard_width
+from mechanical_librarian.domain.script_spelling import PLAIN_LETTERS, standard_width
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
@@ -1563,21 +1563,6 @@ _STRAIGHT_QUOTES = str.maketrans(
 )
 
 
-# Letters that carry a mark no decomposition separates: each reads as its
-# plain letter with itself as the mark, so "Chlopi" drops a mark "Chłopi"
-# carries, and "Weiss" one "Weiß" carries (#2555).
-_UNDECOMPOSED_MARKS: Final = {
-    "ł": "l",
-    "ø": "o",
-    "đ": "d",
-    "ı": "i",
-    "ħ": "h",
-    "ŧ": "t",
-    "ß": "ss",
-    "ẞ": "ss",
-    "æ": "ae",
-    "œ": "oe",
-}
 # An umlaut may also be dropped by spelling it out ("Raeuber" for "Räuber"):
 # read with the "e" after it, both have the same letters (#2790).
 _UMLAUTS_WITH_E: Final = str.maketrans({letter: f"{letter}e" for letter in "äöüÄÖÜ"})
@@ -1598,8 +1583,10 @@ def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     for character in unicodedata.normalize("NFD", unmarked):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
-            plain = _UNDECOMPOSED_MARKS.get(lower)
+            plain = PLAIN_LETTERS.get(lower)
             if plain is not None:
+                # The letter is its own mark, so "Chlopi" drops one that
+                # "Chłopi" carries, and "Weiss" one "Weiß" carries (#2555).
                 clusters.append((plain[0], [lower]))
                 clusters.extend((letter, []) for letter in plain[1:])
                 continue

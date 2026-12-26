@@ -148,6 +148,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # fixed-conservative-v59). A title is never moved behind its article
     # automatically (#2796; decision policy v32).
     49: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2790),
+    # A manual revision: the stored search and sort keys fold accents (#2794),
+    # and the volume rule also reads a spelling mark as a space (#2768).
+    50: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2794),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

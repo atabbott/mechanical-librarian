@@ -234,8 +234,8 @@ Rows show title, authors, library and format, never internal keys. Long titles
 wrap within two lines. A work whose report recorded its library's cover shows
 it, and others show a spine of initials. Search covers title, authors,
 library, Audiobookshelf item ID and format, and takes wildcards literally. It
-finds text in either case and either Unicode form of its letters, and reads
-Turkish `İ` and `ı` as `i`; other accents count. A
+finds text in either case, with or without accents or Arabic and Hebrew vowel
+marks. Titles sort by base letter: `Ä` with `A`. A
 work without a case opens a summary with no decision controls. Could not
 finish rows with no report do not open. A prepared audiobook with no case
 counts as recorded, and its summary shows its evidence
