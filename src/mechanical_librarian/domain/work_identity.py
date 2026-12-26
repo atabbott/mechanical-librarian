@@ -1600,6 +1600,13 @@ PRODUCER_CREDIT_SUFFIXES: Mapping[str, AudioPerformanceType] = MappingProxyType(
 )
 
 
+_CREDIT_DASH = re.compile(
+    r"(?P<name>.*) [\u00ad\u061c\u200c-\u200f\u2060\ufeff]*[-–—]"
+    r"[\u00ad\u061c\u200c-\u200f\u2060\ufeff]* (?P<suffix>.*)",
+    re.DOTALL,
+)
+
+
 def split_credit_suffix[T](
     value: str, suffixes: Mapping[str, T]
 ) -> tuple[str, T] | None:
@@ -1612,11 +1619,12 @@ def split_credit_suffix[T](
     """
     if type(value) is not str:
         raise ValueError("credit is invalid")
-    index = max(value.rfind(separator) for separator in _SPACED_DASHES)
-    if index < 0:
+    # The last spaced dash, which may hold spelling marks beside it.
+    split = _CREDIT_DASH.fullmatch(value)
+    if split is None:
         return None
-    name = value[:index].strip()
-    suffix = without_spelling_marks(value[index + 3 :])
+    name = split["name"].strip()
+    suffix = without_spelling_marks(split["suffix"])
     suffix = " ".join(unicodedata.normalize("NFC", suffix).split())
     meaning = suffixes.get(suffix.casefold())
     # Spelling marks alone are no name (#2554).

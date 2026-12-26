@@ -9,10 +9,12 @@ import pytest
 from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     _performance_type,
 )
+from mechanical_librarian.domain.audio_inspection import AudioPerformanceType
 from mechanical_librarian.domain.edition_words import (
     closing_edition_cut,
     has_closing_edition_label,
 )
+from mechanical_librarian.domain.evidence_bounds import SPELLING_MARKS
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
 )
@@ -31,8 +33,10 @@ from mechanical_librarian.domain.metadata_report import (
     target_performance_claims,
 )
 from mechanical_librarian.domain.work_identity import (
+    PRODUCER_CREDIT_SUFFIXES,
     _states_recording_format,
     admit_provider_work_identity,
+    split_credit_suffix,
     without_unabridged_suffix,
     work_title_has_variant_marker,
 )
@@ -309,6 +313,24 @@ def test_a_marked_drama_genre_or_producer_credit_is_a_dramatisation() -> None:
         "Ada Example - Graphic\u00adAudio\u200f",
         "Radio\u00ad Drama",
     ]
+
+
+@pytest.mark.parametrize("mark", sorted(SPELLING_MARKS))
+def test_a_mark_beside_the_dash_hides_no_producer_credit(mark: str) -> None:
+    for credit in (
+        f"Ada {mark}- Graphic Audio",
+        f"Ada -{mark} Graphic Audio",
+        f"Ada {mark}\u2014{mark}{mark} Graphic Audio",
+    ):
+        split = split_credit_suffix(credit, PRODUCER_CREDIT_SUFFIXES)
+        assert split == ("Ada", AudioPerformanceType.DRAMATIZED)
+    # The name keeps its own marks, and the last spaced dash still splits.
+    assert split_credit_suffix(
+        f"A{mark}da - B {mark}- Graphic Audio", PRODUCER_CREDIT_SUFFIXES
+    ) == (f"A{mark}da - B", AudioPerformanceType.DRAMATIZED)
+    assert split_credit_suffix(
+        f"Ada{mark}-Graphic Audio", PRODUCER_CREDIT_SUFFIXES
+    ) is (None)
 
 
 def test_a_marked_format_word_is_still_no_genre() -> None:
