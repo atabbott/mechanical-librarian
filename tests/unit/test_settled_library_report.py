@@ -1232,7 +1232,7 @@ def _fail_cover_answers(
                 "replay_digest,document_digest,consideration_id,?,"
                 "currentness_document,json_set(document,'$.reviewer_failure',"
                 "json(?),'$.reviewer_engine','openrouter','$.reviewer_model',"
-                "'synthetic/reviewer','$.reviewer_access_revision',7) "
+                "'synthetic/reviewer','$.reviewer_access_revision',1) "
                 "FROM cover_considerations WHERE consideration_id=?",
                 (
                     later,
@@ -1252,7 +1252,9 @@ def _fail_cover_answers(
 
 def _asked_again_by_its_pace(database: Path) -> bool:
     """Whether discovery's own test asks the current failed answer again at
-    some time under a ready reviewer at the answer's revision."""
+    some time under a ready reviewer at the answer's revision. That is the
+    live access revision, which is 1 with no reviewer access saved: one that
+    moved is due by its own save, not by the pace (#2292)."""
     connection = sqlite3.connect(database)
     try:
         (due,) = connection.execute(
@@ -1260,7 +1262,7 @@ def _asked_again_by_its_pace(database: Path) -> bool:
             "pointer JOIN cover_considerations consideration "
             "ON consideration.consideration_id=pointer.consideration_id",
             {
-                "ready": 7,
+                "ready": 1,
                 "cover_engine": "openrouter",
                 "now": 1_000_000_000,
                 "check": None,

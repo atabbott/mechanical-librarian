@@ -97,8 +97,8 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.shadow_outcome import OWNER_LINK_WOULD_ADMIT_RULE
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
-CoverConsiderationSchemaVersion = Literal["cover-consideration-v11"]
-SCHEMA_VERSION: Final[CoverConsiderationSchemaVersion] = "cover-consideration-v11"
+CoverConsiderationSchemaVersion = Literal["cover-consideration-v12"]
+SCHEMA_VERSION: Final[CoverConsiderationSchemaVersion] = "cover-consideration-v12"
 _IDENTITY_ELIGIBLE = frozenset({"verified_manifestation_match", "verified_work_match"})
 CoverConsiderationCurrentness = Literal["current", "refresh_required", "inactive"]
 _CONSIDERATION_FIELDS = frozenset(
@@ -123,6 +123,7 @@ _CONSIDERATION_FIELDS = frozenset(
         "report_id",
         "review_case_id",
         "reviewer_access_revision",
+        "reviewer_attempt_id",
         "reviewer_engine",
         "reviewer_failure",
         "reviewer_model",
@@ -402,6 +403,26 @@ def _retained_binding(candidate: Mapping[str, object]) -> tuple[str, str, str] |
     return cast(str, digest), cast(str, plan_id), cast(str, decision_id)
 
 
+def _reviewer_attempt_id(
+    review_case_id: str, supersedes_id: str | None, replay_digest: str
+) -> str:
+    """A fresh reviewer attempt's id (#2292). Each comparison of a case
+    supersedes another, so its attempt is told from every other in the chain
+    without the clock, and a comparison stays named by its content alone."""
+    return (
+        "cover_reviewer_attempt_"
+        + hashlib.sha256(
+            canonical_packet_json(
+                {
+                    "replay_digest": replay_digest,
+                    "review_case_id": review_case_id,
+                    "supersedes_id": supersedes_id,
+                }
+            ).encode()
+        ).hexdigest()
+    )
+
+
 def _validated_cover_consideration(
     document: str,
     parse_report: Callable[[str], MetadataReport] | None = None,
@@ -461,6 +482,17 @@ def _validated_cover_consideration(
         or (
             value.get("reviewer_access_revision") is not None
             and type(value.get("reviewer_access_revision")) is not int
+        )
+        or (
+            value.get("reviewer_attempt_id") is not None
+            and (
+                type(value.get("reviewer_attempt_id")) is not str
+                or re.fullmatch(
+                    r"cover_reviewer_attempt_[0-9a-f]{64}",
+                    cast(str, value.get("reviewer_attempt_id")),
+                )
+                is None
+            )
         )
         or (
             value.get("supersedes_id") is not None
@@ -1148,6 +1180,12 @@ class _ReviewerEvidence:
     replay_reference: str | None = None
     # The reviewer was sent this question live: no kept answer was used.
     asked: bool = False
+    # A reviewer attempt was made for this comparison (#2292): a dispatch,
+    # live or answered by a kept answer, or one that was refused or raised.
+    # Its comparison gets a fresh attempt id; evidence copied from an earlier
+    # comparison carries that comparison's ``attempt_id`` instead.
+    attempted: bool = False
+    attempt_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1165,6 +1203,12 @@ class _ObservationRequest:
     # Stored observer output reused because only the Book matching level
     # changed (#1355): ``observe`` returns it without a reviewer request.
     reused: _ReviewerEvidence | None = None
+
+    @property
+    def dispatching(self) -> bool:
+        """Whether observing this request reaches the reviewer's dispatch: a
+        packet is to be sent and no stored output is reused (#2292)."""
+        return self.reused is None and self.packet_payload is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1544,6 +1588,7 @@ class CoverConsiderationService:
                 request.reviewer_profile,
                 reviewer_access_revision=request.reviewer_access_revision,
                 replay_reference=request.replay_reference,
+                attempted=True,
             )
         return self._observe_payloads(
             request.replay_digest,
@@ -1619,6 +1664,8 @@ class CoverConsiderationService:
             # refused by the fence.
             None if dynamic_identity is None else dynamic_identity[0],
             replay_reference,
+            # A copy asks nothing: it carries the attempt it copies (#2292).
+            attempt_id=cast("str | None", value["reviewer_attempt_id"]),
         )
 
     def _observe_packet(
@@ -1684,6 +1731,7 @@ class CoverConsiderationService:
                         if identity is None
                         else self._replay_reference(identity, self._policy, self._level)
                     ),
+                    attempted=True,
                 )
         if profile is None or reviewer is None:
             return _ReviewerEvidence(replay_digest, None, "unavailable", None)
@@ -1744,6 +1792,7 @@ class CoverConsiderationService:
                 access_revision,
                 replay_reference,
                 asked=dispatched,
+                attempted=True,
             )
         except Exception as error:
             if (
@@ -1810,6 +1859,7 @@ class CoverConsiderationService:
                 access_revision,
                 replay_reference,
                 asked=dispatched,
+                attempted=True,
             )
         finally:
             if binding is not None:
@@ -2007,6 +2057,13 @@ class CoverConsiderationService:
             "reviewer_model": None if evidence is None else evidence.reviewer_model,
             "reviewer_access_revision": (
                 None if evidence is None else evidence.reviewer_access_revision
+            ),
+            "reviewer_attempt_id": (
+                None
+                if evidence is None
+                else _reviewer_attempt_id(review_case_id, supersedes_id, replay_digest)
+                if evidence.attempted
+                else evidence.attempt_id
             ),
             "reviewer_status": reviewer_status,
             "schema_version": SCHEMA_VERSION,

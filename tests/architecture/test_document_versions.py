@@ -74,7 +74,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_consideration",
         "SCHEMA_VERSION",
-        "cover-consideration-v11",
+        "cover-consideration-v12",
     ),
     (
         "mechanical_librarian.domain.cover_taste",

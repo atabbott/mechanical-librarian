@@ -2685,7 +2685,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 52
+DERIVED_VERSION = 53
 
 
 def _whole(column: str, minimum: int) -> str:
