@@ -62,9 +62,8 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   held more than once and the copy to keep.
 - 0.35.0 Library health findings. Mechanical Librarian reports unreadable
   files and files the library never indexed. It changes none of them. The
-  first piece is done: the audiobook part-number check now detects a missing
-  or repeated part. It shows no findings until a check on a real library
-  passes.
+  audiobook part-number check now detects a missing or repeated part, and
+  shows no findings until a check on a real library passes.
 - 0.36.0 Standing owner instructions. You can stop new proposals for one field
   of one work. You can also keep a genre list for each library, and Mechanical
   Librarian maps each source's genres onto it.
