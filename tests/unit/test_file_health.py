@@ -114,10 +114,7 @@ def test_every_source_of_a_file_problem_is_listed_and_counted(
     ]
 
 
-def test_a_running_time_far_from_every_edition_is_listed(
-    library: FileHealthLibrary,
-) -> None:
-    """Both directions, though a work's own Media health holds them back (#1343)."""
+def _publish_running_times_far_from_every_edition(library: FileHealthLibrary) -> None:
     for item, provider in (("short", "72000.000"), ("long", "36000.000")):
         library.publish(
             asserted_asin_report(
@@ -128,12 +125,22 @@ def test_a_running_time_far_from_every_edition_is_listed(
             )
         )
 
+
+def test_running_times_far_from_every_edition_are_counted(
+    library: FileHealthLibrary,
+) -> None:
+    """Both directions, though a work's own Media health holds them back (#1343)."""
+    _publish_running_times_far_from_every_edition(library)
     assert _counts(_listed(library)) == {
         "runtime_short_of_provider": 1,
         "runtime_short_of_every_edition": 1,
         "runtime_longer_than_every_edition": 1,
     }
-    for kind, item, observed, expected in (
+
+
+@pytest.mark.parametrize(
+    ("kind", "item", "observed", "expected"),
+    (
         (
             "runtime_short_of_every_edition",
             "short",
@@ -146,14 +153,20 @@ def test_a_running_time_far_from_every_edition_is_listed(
             "16 h 11 min of local audio, 6 h 11 min longer than the edition",
             "10 h stated by the only edition compared",
         ),
-    ):
-        (listed,) = _listed(library, kind)["items"]
-        assert listed["item"] == item
-        assert [
-            (value["observed"], value["expected"])
-            for value in listed["media_health"]
-            if value["kind"] == kind
-        ] == [(observed, expected)]
+    ),
+    ids=("short", "long"),
+)
+def test_a_running_time_far_from_every_edition_is_listed(
+    library: FileHealthLibrary, kind: str, item: str, observed: str, expected: str
+) -> None:
+    _publish_running_times_far_from_every_edition(library)
+    (listed,) = _listed(library, kind)["items"]
+    assert listed["item"] == item
+    assert [
+        (value["observed"], value["expected"])
+        for value in listed["media_health"]
+        if value["kind"] == kind
+    ] == [(observed, expected)]
 
 
 def test_a_work_is_listed_for_its_newest_reading_only(
