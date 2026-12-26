@@ -22,7 +22,11 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import field_effects, metadata_policy
+from mechanical_librarian.adapters.persistence import (
+    field_effect_activity,
+    field_effects,
+    metadata_policy,
+)
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _ACTIVE_GENERATION_DESCRIPTION_SQL,
     _AUTOMATIC_POSTURE_SQL,
@@ -202,8 +206,28 @@ def _statements(connection: sqlite3.Connection) -> dict[str, str]:
             for traced in _traced_selects(connection, call)
             if "field_effects" in traced
         )
-        statements[name] = statement
+        statements[name] = _before_2822(statement) if name == "cursor" else statement
     return statements
+
+
+def _before_2822(statement: str) -> str:
+    """The page read after a key, from the read of its following keys (#2822).
+
+    A read inside an open transaction is the page read itself."""
+    if "pending.arm" not in statement:
+        return statement
+    for now, then in (
+        (
+            "SELECT pending.occurred_at,pending.decision_id,pending.arm,"
+            "typeof(pending.document) FROM (",
+            "SELECT pending.document FROM (",
+        ),
+        *((f",{arm} arm FROM ", " FROM ") for arm in range(5)),
+        ("LIMIT 10000", "LIMIT 3"),
+    ):
+        assert statement.count(now) == 1, now
+        statement = statement.replace(now, then)
+    return statement
 
 
 def _original(statement: str) -> str:
@@ -2990,3 +3014,478 @@ def test_the_waiting_stamp_claims_nothing_once_a_permission_is_given_or_unread(
     connection.commit()
     assert repository.field_effect_waiting_stamp() is None
     assert not connection.in_transaction
+
+
+# The page read after a key keeps the keys that follow it (#2822). The oracle is
+# the whole read, whose text `test_lineage_membership_restores_the_1204_text`
+# pins, over the same store at the same moment.
+def _answered(read: Callable[[], object]) -> object:
+    try:
+        return read()
+    except FieldEffectError as error:
+        return f"refused: {error}: {error.__cause__}"
+
+
+def _whole(
+    repository: SQLiteMetadataReportRepository,
+    limit: int,
+    after: tuple[int, str] | None,
+) -> object:
+    activity = repository._field_effect_activity
+    return _answered(
+        lambda: tuple(
+            row[0] for row in activity._pending_field_effect_decision_rows(limit, after)
+        )
+    )
+
+
+def _page(
+    repository: SQLiteMetadataReportRepository,
+    limit: int,
+    after: tuple[int, str] | None,
+) -> object:
+    return _answered(
+        lambda: repository.pending_field_effect_decision_documents(limit, after)
+    )
+
+
+def _keys(connection: sqlite3.Connection) -> list[tuple[int, str]]:
+    """Every pending decision's place in the walk, in its order."""
+    activity = SQLiteMetadataReportRepository(connection)._field_effect_activity
+    return [
+        (row[0], row[1])
+        for row in activity._pending_field_effect_decision_rows(100, None, keys=True)
+    ]
+
+
+def _read_page(
+    repository: SQLiteMetadataReportRepository,
+    limit: int,
+    after: tuple[int, str] | None,
+) -> tuple[object, int]:
+    """A page and how many of its statements scan anything."""
+    connection = repository._connection
+    pages: list[object] = []
+    traced = _traced_selects(
+        connection, lambda: pages.append(_page(repository, limit, after))
+    )
+    return pages[0], sum(
+        any("SCAN" in step for step in _plan(connection, statement, ()))
+        for statement in traced
+    )
+
+
+def _unguarded(connection: sqlite3.Connection) -> None:
+    """Let a test write rows as a damaged file would hold them."""
+    connection.commit()
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    for (name,) in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger'"
+    ).fetchall():
+        connection.execute(f"DROP TRIGGER {name}")
+    connection.commit()
+
+
+@pytest.fixture
+def walked(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connection]]:
+    """The store with a decision pending in each of the five arms, and a second
+    connection to it. One case with a description is current for two works, so
+    its description is listed twice."""
+    connection, _ = store
+    _unguarded(connection)
+    owner, automatic, cover = (
+        row[0]
+        for row in connection.execute(
+            "SELECT review_case_id FROM cover_considerations WHERE review_case_id IN "
+            "(SELECT review_case_id FROM current_review_packages) ORDER BY 1 LIMIT 3"
+        )
+    )
+    for index, (case, table) in enumerate(
+        (
+            (owner, "owner_authored_descriptions"),
+            (automatic, "automatic_description_decisions"),
+        )
+    ):
+        kind = "human" if case == owner else "automatic"
+        decision_id = f"{kind}_decision_" + _digest(f"arm-{index}")
+        document = {
+            "decision_id": decision_id,
+            "occurred_at": 5 + index,
+            "binding": {
+                "policy_generation": connection.execute(
+                    "SELECT generation FROM metadata_policy_state"
+                ).fetchone()[0]
+            },
+        }
+        columns = "decision_id,review_case_id,candidate_id,idempotency_digest,document"
+        values = [
+            decision_id,
+            case,
+            "candidate",
+            _digest(decision_id),
+            json.dumps(document),
+        ]
+        if case == owner:
+            columns += (
+                ",connection_name,library_name,item_id,candidate_document,ordinal,"
+                "episode"
+            )
+            values += ["primary", "books", "described", "{}", "900", "0"]
+            connection.execute(
+                "INSERT INTO owner_field_answers(connection_name,library_name,item_id,"
+                "destination,source,answer_id,ordinal,outcome,value_document,"
+                "recorded_at,review_case_id,episode,carry_eligible) VALUES('primary',"
+                "'books','described','description','authored_description',?,900,"
+                "'accept','null',5,?,0,1)",
+                (decision_id, case),
+            )
+        connection.execute(
+            f"INSERT INTO {table}({columns}) VALUES({','.join('?' * len(values))})",
+            values,
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO current_description_decisions VALUES(?,?)",
+            (case, decision_id),
+        )
+    lineage = _lineage_row(connection, owner)
+    connection.execute(
+        "INSERT INTO current_review_case_lineages VALUES(?,?,?,?,?,?,?,?,?)",
+        (*lineage[:2], "second-item", *lineage[3:]),
+    )
+    consideration, *item = connection.execute(
+        "SELECT consideration.consideration_id,lineage.connection_name,"
+        "lineage.library_name,lineage.item_id FROM current_cover_considerations "
+        "consideration JOIN current_review_case_lineages lineage "
+        "USING(review_case_id) WHERE review_case_id=?",
+        (cover,),
+    ).fetchone()
+    cover_id = "automatic_decision_" + _digest("arm-cover")
+    present = {
+        row[1]: "''"
+        for row in connection.execute("PRAGMA table_info(automatic_cover_selections)")
+        if row[3]
+    }
+    present |= {
+        "selection_id": "'cover_selection_arm'",
+        "decision_id": f"'{cover_id}'",
+        "consideration_id": f"'{consideration}'",
+        "occurred_at": "7",
+        "connection_name": f"'{item[0]}'",
+        "library_name": f"'{item[1]}'",
+        "item_id": f"'{item[2]}'",
+        "document": "json_object('decision_document',json_object("
+        f"'decision_id','{cover_id}','occurred_at',7))",
+    }
+    connection.execute(
+        f"INSERT INTO automatic_cover_selections({','.join(present)}) "
+        f"VALUES({','.join(present.values())})"
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO automatic_cover_pointers(connection_name,"
+        "library_name,item_id,selection_id) VALUES(?,?,?,'cover_selection_arm')",
+        item,
+    )
+    connection.commit()
+    (database,) = (
+        row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"
+    )
+    other = sqlite3.connect(database)
+    other.execute("PRAGMA foreign_keys=OFF")
+    other.execute("PRAGMA ignore_check_constraints=ON")
+    try:
+        yield connection, other
+    finally:
+        other.close()
+
+
+def test_the_key_read_is_the_page_read_but_for_its_columns(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+) -> None:
+    """So every assertion this module makes on the page read's text and plan
+    holds of the read that lists the keys."""
+    connection, _ = walked
+    cursor = _calls(SQLiteMetadataReportRepository(connection))["cursor"]
+    (keys,) = (
+        statement
+        for statement in _traced_selects(connection, cursor)
+        if "field_effects" in statement
+    )
+    connection.execute("BEGIN")
+    (page,) = _traced_selects(connection, cursor)
+    connection.rollback()
+    assert keys != page
+    assert _before_2822(keys) == page
+    assert _plan(connection, keys, ()) == _plan(connection, page, ())
+    repository = SQLiteMetadataReportRepository(connection)
+    listed = repository._field_effect_activity._pending_field_effect_decision_rows(
+        100, None, keys=True
+    )
+    assert {row[2] for row in listed} == set(range(5))
+    assert {row[3] for row in listed} == {"text"}
+
+
+@pytest.mark.parametrize("limit", [1, 3, 4])
+def test_a_walk_reads_the_library_for_its_first_two_pages_only(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection], limit: int
+) -> None:
+    connection, _ = walked
+    keys = _keys(connection)
+    assert len(keys) > 12 and len(set(keys)) == len(keys) - 1
+    repository = SQLiteMetadataReportRepository(connection)
+    after: tuple[int, str] | None = None
+    pages: list[object] = []
+    reads = []
+    while pages[-1:] != [()]:
+        page, scans = _read_page(repository, limit, after)
+        pages.append(page)
+        reads.append(scans)
+        assert page == _whole(repository, limit, after)
+        assert isinstance(page, tuple)
+        if page:
+            decision_id = json.loads(page[-1])["decision_id"]
+            (after,) = {key for key in keys if key[1] == decision_id}
+    assert reads == [1, 1] + [0] * (len(pages) - 2)
+    assert len(pages) > 4
+
+
+def test_a_page_is_the_whole_reads_from_any_cursor(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+) -> None:
+    """A page read again, a cursor inside a page, a walk that restarts, and a
+    cursor the kept keys do not hold, before, among or after them."""
+    connection, _ = walked
+    keys = _keys(connection)
+    repository = SQLiteMetadataReportRepository(connection)
+    between = (keys[8][0], keys[8][1] + "x")
+    for after, scans in (
+        (None, 1),
+        (keys[5], 1),
+        (keys[5], 0),
+        (keys[7], 0),
+        (None, 1),
+        (keys[8], 0),
+        (keys[1], 1),
+        (keys[6], 0),
+        (between, 1),
+        (keys[9], 0),
+        ((keys[-1][0] + 1, "x"), 1),
+        ((keys[-1][0] + 1, "x"), 0),
+    ):
+        assert _read_page(repository, 3, after) == (
+            _whole(repository, 3, after),
+            scans,
+        ), after
+    # A cursor SQLite cannot hold is refused, never read as the walk's end.
+    assert _page(repository, 3, keys[-1]) == ()
+    with pytest.raises(OverflowError):
+        repository.pending_field_effect_decision_documents(3, (2**70, "x"))
+
+
+@pytest.mark.parametrize("writer", ["own", "other"])
+def test_a_commit_by_either_connection_drops_the_kept_keys(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection], writer: str
+) -> None:
+    connection, other = walked
+    keys = _keys(connection)
+    repository = SQLiteMetadataReportRepository(connection)
+    _page(repository, 3, keys[0])
+    kept = _page(repository, 3, keys[3])
+    source = connection if writer == "own" else other
+    _effect(source, "settled", keys[5][1], "{}")
+    source.commit()
+    page = _page(repository, 3, keys[3])
+    assert page == _whole(repository, 3, keys[3])
+    assert page != kept
+    # A decision that becomes pending ahead of the walk is visited in it.
+    source.execute("DELETE FROM field_effects")
+    source.commit()
+    assert _page(repository, 3, keys[3]) == kept
+
+
+def test_no_keys_are_kept_from_a_transaction_that_is_undone(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+) -> None:
+    connection, _ = walked
+    keys = _keys(connection)
+    repository = SQLiteMetadataReportRepository(connection)
+    connection.execute("BEGIN")
+    _effect(connection, "undone", keys[5][1], "{}")
+    inside = _page(repository, 3, keys[3])
+    assert inside == _whole(repository, 3, keys[3])
+    revision = repository.field_effect_revision()
+    connection.rollback()
+    # A rollback moves neither number the revision holds.
+    assert repository.field_effect_revision() == revision
+    after = _page(repository, 3, keys[3])
+    assert after == _whole(repository, 3, keys[3])
+    assert after != inside
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["key-read", "kept"])
+def test_a_commit_while_a_page_is_read_leaves_it_to_the_whole_read(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection], kept: bool
+) -> None:
+    """The keys come from before the commit and the documents from after it: a
+    page of both is one no single read gives."""
+    connection, other = walked
+    keys = _keys(connection)
+    owned = {
+        row[0] for row in connection.execute("SELECT decision_id FROM human_decisions")
+    }
+    human = [key for key in keys if key[1] in owned][:2]
+    first = keys.index(human[0])
+    repository = SQLiteMetadataReportRepository(connection)
+    if kept:
+        _page(repository, 3, (0, "a"))
+    after = keys[first - 1] if first else (0, "a")
+    committed: list[str] = []
+
+    def commit(statement: str) -> None:
+        if statement.startswith("SELECT document") and not committed:
+            committed.append(statement)
+            _effect(other, "during", human[0][1], "{}")
+            other.execute(
+                "UPDATE human_decisions SET document='{\"changed\":1}' "
+                "WHERE decision_id=?",
+                (human[1][1],),
+            )
+            other.commit()
+
+    connection.set_trace_callback(commit)
+    page = _page(repository, 100, after)
+    connection.set_trace_callback(None)
+    assert committed
+    assert page == _whole(repository, 100, after)
+    assert isinstance(page, tuple) and '{"changed":1}' in page
+    # The keys read before the commit serve no later page.
+    assert _page(repository, 1, after) == _whole(repository, 1, after)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"), [("occurred_at", 1.5), ("decision_id", b"human")]
+)
+def test_keys_of_another_type_are_not_kept(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection], column: str, value: object
+) -> None:
+    """Python and SQLite order only the integers and texts of a sound store
+    alike."""
+    connection, _ = walked
+    keys = _keys(connection)
+    connection.execute(
+        f"UPDATE human_decisions SET {column}=? WHERE decision_id=?",
+        (
+            value,
+            next(key[1] for key in reversed(keys) if key[1].startswith("human_")),
+        ),
+    )
+    connection.execute(
+        "UPDATE owner_field_answers SET answer_id=? WHERE answer_id NOT IN "
+        "(SELECT decision_id FROM human_decisions) AND source='human'",
+        (value,),
+    )
+    connection.commit()
+    repository = SQLiteMetadataReportRepository(connection)
+    listed = repository._field_effect_activity._pending_field_effect_decision_rows(
+        100, (0, "a"), keys=True
+    )
+    assert value in {part for row in listed for part in row[:2]}
+    for _ in range(2):
+        page = _read_page(repository, 3, (0, "a"))
+        assert page == (_whole(repository, 3, (0, "a")), 2)
+
+
+def test_keys_exhausted_at_their_bound_are_read_again(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection, _ = walked
+    keys = _keys(connection)
+    monkeypatch.setattr(field_effect_activity, "_PENDING_KEYS_AHEAD", 4)
+    repository = SQLiteMetadataReportRepository(connection)
+    for index in range(0, len(keys), 3):
+        assert _page(repository, 3, keys[index]) == _whole(repository, 3, keys[index])
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    ["SELECT document FROM human_decisions WHERE decision_id=?||'x'", "SELECT nothing"],
+    ids=["no-row", "refused"],
+)
+def test_a_key_that_finds_no_document_leaves_the_page_to_the_whole_read(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+    monkeypatch: pytest.MonkeyPatch,
+    lookup: str,
+) -> None:
+    connection, _ = walked
+    monkeypatch.setattr(
+        field_effect_activity, "_PENDING_ARM_DOCUMENT_SQL", (lookup,) * 5
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    page = _page(repository, 3, (0, "a"))
+    assert page == _whole(repository, 3, (0, "a"))
+    assert isinstance(page, tuple) and len(page) == 3
+
+
+def test_a_revision_that_cannot_be_read_leaves_the_page_to_the_whole_read(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection, _ = walked
+    repository = SQLiteMetadataReportRepository(connection)
+
+    def unread() -> tuple[int, int]:
+        raise FieldEffectError("unread")
+
+    monkeypatch.setattr(
+        repository._field_effect_activity, "_activity_projection_revision", unread
+    )
+    assert _page(repository, 3, (0, "a")) == _whole(repository, 3, (0, "a"))
+
+
+def test_a_damaged_description_refuses_only_the_reads_that_follow_a_key(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection],
+) -> None:
+    """With a cursor SQLite reads a description's time before it asks whether
+    the record names it, so the first page answers where the second refuses:
+    keys listed by the first would serve pages the whole read refuses."""
+    connection, _ = walked
+    keys = _keys(connection)
+    connection.execute("UPDATE owner_authored_descriptions SET document='{not'")
+    connection.execute(
+        "DELETE FROM owner_field_answers WHERE destination='description'"
+    )
+    connection.commit()
+    repository = SQLiteMetadataReportRepository(connection)
+    first = _page(repository, 3, None)
+    assert first == _whole(repository, 3, None)
+    assert isinstance(first, tuple) and len(first) == 3
+    for _ in range(2):
+        second = _page(repository, 3, keys[2])
+        assert second == _whole(repository, 3, keys[2])
+        assert second == "refused: persistence: malformed JSON"
+
+
+def test_kept_keys_belong_to_one_repository(
+    walked: tuple[sqlite3.Connection, sqlite3.Connection], tmp_path: Path
+) -> None:
+    """Two stores can stand at the same revision numbers."""
+    connection, _ = walked
+    keys = _keys(connection)
+    with sqlite3.connect(tmp_path / "copy.sqlite3") as copy:
+        connection.backup(copy)
+        copy.execute("DELETE FROM human_decisions WHERE decision_id=?", (keys[9][1],))
+        copy.execute("DELETE FROM automatic_decisions")
+    copy.close()
+    reopened = []
+    for path in ("application.sqlite3", "copy.sqlite3"):
+        reader = sqlite3.connect(tmp_path / path)
+        repository = SQLiteMetadataReportRepository(reader)
+        assert repository.field_effect_revision()[1] == 0
+        for after in keys[:9:2]:
+            assert _page(repository, 3, after) == _whole(repository, 3, after)
+        reopened.append(reader)
+    for reader in reopened:
+        reader.close()

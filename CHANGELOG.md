@@ -2464,6 +2464,12 @@ brackets are GitHub issues.
   off. The masthead no longer asks for you over a book that is tried again by
   itself (#2803). Status no longer lists a write that could not be confirmed
   after a restart as planned work (#2608).
+- On a large library, listing the waiting changes takes less work. Each page of
+  100 read the whole library; one read now lists up to 10,000, and is used
+  until something is saved. On a synthetic library, listing 10,000 took about 1
+  second of processor time instead of 26. Checking each change takes as long as
+  before, so a whole pass fell only from 166 to 154 seconds, and a pass that
+  itself saves gains nothing (#2822).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

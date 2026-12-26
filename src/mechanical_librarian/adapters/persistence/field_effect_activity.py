@@ -46,7 +46,7 @@ import stat
 import sys
 import time
 from array import array
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
@@ -2311,6 +2311,42 @@ def _activity_events(*, scoped: bool = False, guarded: bool = False) -> str:
     )
 
 
+# How many keys one page read of the waiting decisions keeps ahead of itself,
+# and where a key's document is read: the table of the arm that listed it
+# (#2822).
+_PENDING_KEYS_AHEAD: Final = 10_000
+_PENDING_ARM_DOCUMENT_SQL: Final = (
+    "SELECT document FROM human_decisions WHERE decision_id=?",
+    "SELECT document FROM automatic_decisions WHERE decision_id=?",
+    "SELECT json_extract(document,'$.decision_document') "
+    "FROM automatic_cover_selections WHERE decision_id=?",
+    "SELECT document FROM owner_authored_descriptions WHERE decision_id=?",
+    "SELECT document FROM automatic_description_decisions WHERE decision_id=?",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingKeys:
+    """The ordered keys that follow ``after`` at one database revision."""
+
+    revision: tuple[int, int]
+    after: tuple[int, str]
+    # (occurred at, decision id, arm)
+    keys: list[tuple[int, str, int]]
+
+    def page(self, limit: int, after: tuple[int, str]) -> int | None:
+        """Where the page that follows ``after`` starts; ``None`` when this
+        list does not hold that cursor or cannot fill the page."""
+        start = bisect_right(
+            self.keys, (after[0], after[1], len(_PENDING_ARM_DOCUMENT_SQL))
+        )
+        if after != (self.keys[start - 1][:2] if start else self.after) or (
+            len(self.keys) == _PENDING_KEYS_AHEAD and start + limit > len(self.keys)
+        ):
+            return None
+        return start
+
+
 @dataclass(frozen=True, slots=True)
 class _PlanReuse:
     """Read-scoped, bounded reuse of what one write-plan read validates."""
@@ -2418,6 +2454,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # A configured reader's pending counts, readiness example and Activity
         # status, each with the stamp it was read at (#1223, #2440).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
+        # The waiting decisions' keys a walk has still to page through (#2822).
+        self._pending_keys: _PendingKeys | None = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
         # snapshot read to its parse, so it never serves a value a later
@@ -3992,6 +4030,77 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or not after[1]
         ):
             raise FieldEffectError("invalid_limit")
+        # A read without a cursor keeps nothing: SQLite refuses less of a
+        # damaged store in it than in the reads that follow a key.
+        if after is not None:
+            documents = self._kept_pending_documents(limit, after)
+            if documents is not None:
+                return documents
+        rows = self._pending_field_effect_decision_rows(
+            limit, after, review_case_id=review_case_id
+        )
+        return tuple(row[0] for row in rows)
+
+    def _kept_pending_documents(
+        self, limit: int, after: tuple[int, str]
+    ) -> tuple[str, ...] | None:
+        """The page after a key, from the keys kept since the last commit.
+
+        No index holds the order, so each page of a walk reads the whole
+        library. One such read lists the keys of many pages, and while the
+        revision stands each page is looked up by key (#2822). ``None`` leaves
+        the page to the whole read: any doubt costs that read, never another
+        page. A rollback moves no revision, so nothing read inside an open
+        transaction is kept.
+        """
+        if self._connection.in_transaction:
+            return None
+        kept, self._pending_keys = self._pending_keys, None
+        try:
+            revision = self._activity_projection_revision()
+            start = (
+                kept.page(limit, after)
+                if kept is not None and kept.revision == revision
+                else None
+            )
+            if kept is None or start is None:
+                rows = self._pending_field_effect_decision_rows(
+                    _PENDING_KEYS_AHEAD, after, keys=True
+                )
+                if any(
+                    type(row[0]) is not int or type(row[1]) is not str for row in rows
+                ):
+                    return None
+                kept = _PendingKeys(revision, after, [row[:3] for row in rows])
+                start = 0
+            documents = []
+            for _, decision_id, arm in kept.keys[start : start + limit]:
+                row = self._connection.execute(
+                    _PENDING_ARM_DOCUMENT_SQL[arm], (decision_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                documents.append(row[0])
+            if self._activity_projection_revision() != revision:
+                return None
+        except Exception:
+            # The whole read answers or refuses in its own words.
+            return None
+        self._pending_keys = kept
+        return tuple(documents)
+
+    def _pending_field_effect_decision_rows(
+        self,
+        limit: int,
+        after: tuple[int, str] | None,
+        *,
+        review_case_id: str | None = None,
+        keys: bool = False,
+    ) -> list[Any]:
+        """The first ``limit`` pending decisions after a key: their documents,
+        or with ``keys`` each one's order, id, arm and document type. Naming
+        the type forms every document, so both refuse the same damage."""
+        arms = [f",{arm} arm" if keys else "" for arm in range(5)]
         try:
             cursor = ""
             parameters: tuple[object, ...] = ()
@@ -4036,10 +4145,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # current lineage, so a malformed one would no longer be refused.
             # The arm still extracts its outcome before testing membership for
             # the same reason.
-            rows = self._connection.execute(
-                "SELECT pending.document FROM ("
-                "SELECT human.decision_id,human.occurred_at,human.document "
-                "FROM human_decisions human WHERE "
+            return self._connection.execute(
+                "SELECT "
+                + (
+                    "pending.occurred_at,pending.decision_id,pending.arm,"
+                    "typeof(pending.document)"
+                    if keys
+                    else "pending.document"
+                )
+                + " FROM ("
+                "SELECT human.decision_id,human.occurred_at,human.document"
+                + arms[0]
+                + " FROM human_decisions human WHERE "
                 + human
                 + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
                 "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
@@ -4067,8 +4184,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _RECORD_NAMES_HUMAN_SQL
                 + " UNION ALL "
-                "SELECT automatic.decision_id,automatic.occurred_at,automatic.document "
-                "FROM automatic_decisions automatic WHERE "
+                "SELECT automatic.decision_id,automatic.occurred_at,automatic.document"
+                + arms[1]
+                + " FROM automatic_decisions automatic WHERE "
                 + automatic
                 + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
                 "json_extract(automatic.document,'$.outcome') IN ('candidate','keep_current') AND "
@@ -4082,8 +4200,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _AUTOMATIC_POSTURE_SQL
                 + " UNION ALL SELECT selection.decision_id,selection.occurred_at,"
-                "json_extract(selection.document,'$.decision_document') "
-                "FROM automatic_cover_pointers current "
+                "json_extract(selection.document,'$.decision_document')"
+                + arms[2]
+                + " FROM automatic_cover_pointers current "
                 "JOIN automatic_cover_selections selection "
                 "ON selection.selection_id=current.selection_id "
                 "JOIN cover_considerations consideration "
@@ -4101,13 +4220,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 # automatic one under the record's answer waits for Resume
                 # (ADR-0085, ADR-0108), and outside the Automatic posture waits
                 # for Automatic again.
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document"
+                + arms[3]
+                + " FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
                 + _CARRIED_DESCRIPTION_PUBLISHED_SQL
                 + _DESCRIPTION_NOT_SETTLED_SQL
                 + _RECORD_NAMES_AUTHORED_SQL
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document"
+                + arms[4]
+                + " FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
                 + _DESCRIPTION_UNANSWERED_SQL
@@ -4126,7 +4249,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + "ORDER BY pending.occurred_at,pending.decision_id LIMIT ?",
                 (*parameters, limit),
             ).fetchall()
-            return tuple(row[0] for row in rows)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
