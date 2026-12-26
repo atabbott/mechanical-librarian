@@ -40,6 +40,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+from mechanical_librarian.application.file_health import FileHealthPage
 from mechanical_librarian.application.identifier_import import IdentifierImportRefused
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
@@ -269,6 +270,8 @@ class FakeReviewRepository:
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
         self.duplicate_candidates = DuplicateCandidates((), (), ())
+        self.file_health = FileHealthPage({}, 0, 0, ())
+        self.file_health_reads: list[tuple[object, ...]] = []
         self.name_variant_counts: tuple[NameVariantCount, ...] = ()
         self.name_groups = NameGroupsPage(0, 0, ())
         self.name_works = NameWorksPage(None, 0, ())
@@ -1282,6 +1285,17 @@ class FakeReviewRepository:
     def read_duplicate_candidates(self) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates
+
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage:
+        # The page a test sets; a fresh double holds none (#1343).
+        self.file_health_reads.append((libraries, kind, limit, offset))
+        return self.file_health
 
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
         # The counts a test sets; a fresh double holds none (#1522).

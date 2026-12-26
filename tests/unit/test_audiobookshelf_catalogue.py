@@ -1819,7 +1819,9 @@ def test_a_set_too_wide_to_prepare_still_states_its_format_and_size(
 ) -> None:
     """The Duplicates view compares it by both (#1342)."""
     dropped = {**_audio_record("extra.m4b"), "exclude": True}
-    records = [_audio_record(f"part-{index}.m4b") for index in range(1, count + 1)]
+    records: list[object] = [
+        _audio_record(f"part-{index}.m4b") for index in range(1, count + 1)
+    ]
     if stated:
         records.insert(0, dropped)
     entry = _audio_entry(records)

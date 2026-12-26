@@ -81,6 +81,7 @@ from mechanical_librarian.domain.owner_settings import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.integration.test_regeneration_notice import _confirmed_start
+from tests.support.audiobook_reports import numbered_audiobook_report
 from tests.support.close_recordings import (
     _own_cover_beside,
     cover_library,
@@ -91,6 +92,13 @@ from tests.support.description_advice import _prepared, _preserved_description_r
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
+from tests.support.file_health_library import (
+    FileHealthLibrary,
+    audio_files,
+    catalogued,
+    ebook_file,
+    over_512,
+)
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.review_cases import _report
@@ -809,9 +817,36 @@ def test_library_duplicates(tmp_path: Path) -> None:
     _expect_wire("get-library-duplicates", capture, {})
 
 
-def test_library_names(tmp_path: Path) -> None:
-    """#1522: each library's counts, an author group and one form's works."""
-    settings = OwnerSettingsOperations(
+def test_library_file_health(tmp_path: Path) -> None:
+    """#1343: a work of each source, with and without a row Library opens."""
+    library = FileHealthLibrary(tmp_path)
+    try:
+        cased = numbered_audiobook_report(library="audiobooks", item="numbered")
+        library.publish(cased)
+        proposal = evaluate_report(cased)
+        library.repository.publish_proposal(proposal)
+        library.repository.admit_review_case(proposal)
+        library.scan(
+            over_512("audiobooks", "wide", "Synthetic wide work"),
+            catalogued(
+                "audiobooks", "flac", "Synthetic flac work", audio_files(2, "flac")
+            ),
+            catalogued("ebooks", "pdf", "Synthetic pdf work", ebook_file("pdf")),
+            catalogued("ebooks", "locked", "Synthetic locked work", ebook_file("epub")),
+        )
+        library.fail("ebooks", "locked", "unsupported_media", "encrypted")
+        with _signed_in(
+            tmp_path, library.repository, settings=_shelf_settings()
+        ) as live:
+            capture = live.call("GET", "/api/v1/library/file-health")
+    finally:
+        library.close()
+    _expect_wire("get-library-file-health", capture, {})
+
+
+def _shelf_settings() -> OwnerSettingsOperations:
+    """An audiobook library, and an ebook one shown under its own name."""
+    return OwnerSettingsOperations(
         FileOwnerSettingsRepository(
             OwnerSettingsDocument.model_validate(
                 {
@@ -842,6 +877,10 @@ def test_library_names(tmp_path: Path) -> None:
             )
         )
     )
+
+
+def test_library_names(tmp_path: Path) -> None:
+    """#1522: each library's counts, an author group and one form's works."""
     repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
     try:
         authors = ("Given O'Family", "Given O\u2019Family", "O'Family, Given")
@@ -859,7 +898,7 @@ def test_library_names(tmp_path: Path) -> None:
                 ),
                 lambda: True,
             )
-        with _signed_in(tmp_path, repository, settings=settings) as live:
+        with _signed_in(tmp_path, repository, settings=_shelf_settings()) as live:
             summary = live.call("GET", "/api/v1/library/names")
             groups = live.call(
                 "GET",

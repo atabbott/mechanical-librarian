@@ -1,0 +1,152 @@
+{
+  "body": {
+    "counts": [
+      {
+        "kind": "track_sequence_gap",
+        "works": 1
+      },
+      {
+        "kind": "track_sequence_disorder",
+        "works": 1
+      },
+      {
+        "kind": "container_unexpected",
+        "works": 1
+      },
+      {
+        "kind": "unsupported_media",
+        "works": 1
+      },
+      {
+        "kind": "multi_file_budget_exceeded",
+        "works": 1
+      },
+      {
+        "kind": "format_not_prepared",
+        "works": 2
+      }
+    ],
+    "items": [
+      {
+        "authors": ["Corin Halloway"],
+        "connection": "primary",
+        "excluded": null,
+        "item": "numbered",
+        "library": "audiobooks",
+        "library_display_name": "audiobooks",
+        "link": {
+          "key": "preview",
+          "value": "review_case_a900a21992d1d45d55f502fa557fab07d325c36a7b09db25de96283c9021cf30"
+        },
+        "media_health": [
+          {
+            "bound": "Each file’s container matches its file extension.",
+            "cited": ["track 2 declares sequence 2"],
+            "expected": null,
+            "kind": "container_unexpected",
+            "observed": null,
+            "tracks": [2]
+          },
+          {
+            "bound": "The track numbers rise in file order.",
+            "cited": ["track 2 declares sequence 2"],
+            "expected": null,
+            "kind": "track_sequence_disorder",
+            "observed": null,
+            "tracks": [2]
+          },
+          {
+            "bound": "The track numbers run without a gap.",
+            "cited": ["track 1 declares sequence 2"],
+            "expected": null,
+            "kind": "track_sequence_gap",
+            "observed": null,
+            "tracks": [1]
+          }
+        ],
+        "media_kind": "m4b",
+        "preparation": null,
+        "title": "Ember Tide Protocol"
+      },
+      {
+        "authors": ["Ada Example"],
+        "connection": "primary",
+        "excluded": {
+          "format": "flac",
+          "reason": "format_not_prepared"
+        },
+        "item": "flac",
+        "library": "audiobooks",
+        "library_display_name": "audiobooks",
+        "link": null,
+        "media_health": [],
+        "media_kind": "audio",
+        "preparation": null,
+        "title": "Synthetic flac work"
+      },
+      {
+        "authors": ["Ada Example"],
+        "connection": "primary",
+        "excluded": null,
+        "item": "locked",
+        "library": "ebooks",
+        "library_display_name": "Synthetic Shelf",
+        "link": {
+          "key": "work",
+          "value": "review_work_2aff4f99bb6267ab1bba5287dd13f52a3bf07a9f4d847603d183ea2c903a25bf"
+        },
+        "media_health": [],
+        "media_kind": "epub",
+        "preparation": {
+          "reason": "This EPUB is protected by DRM.",
+          "recovery": "Replace it with a copy that has no DRM, then scan this library again.",
+          "status": "unsupported_media"
+        },
+        "title": "Synthetic locked work"
+      },
+      {
+        "authors": ["Ada Example"],
+        "connection": "primary",
+        "excluded": {
+          "format": "pdf",
+          "reason": "format_not_prepared"
+        },
+        "item": "pdf",
+        "library": "ebooks",
+        "library_display_name": "Synthetic Shelf",
+        "link": null,
+        "media_health": [],
+        "media_kind": null,
+        "preparation": null,
+        "title": "Synthetic pdf work"
+      },
+      {
+        "authors": ["Ada Example"],
+        "connection": "primary",
+        "excluded": null,
+        "item": "wide",
+        "library": "audiobooks",
+        "library_display_name": "audiobooks",
+        "link": {
+          "key": "work",
+          "value": "review_work_97e9ca058801c7949736015355c56c6ca1866b5290dddab42ad28b53e5160050"
+        },
+        "media_health": [],
+        "media_kind": "audio",
+        "preparation": {
+          "reason": "This audiobook has more than 512 audio files.",
+          "recovery": "Split it into smaller works in Audiobookshelf, then scan this library again.",
+          "status": "multi_file_budget_exceeded"
+        },
+        "title": "Synthetic wide work"
+      }
+    ],
+    "page": 1,
+    "schema_version": "review-file-health-v1",
+    "total": 5,
+    "works": 5
+  },
+  "method": "GET",
+  "path": "/api/v1/library/file-health",
+  "status": 200
+}

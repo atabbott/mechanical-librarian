@@ -271,6 +271,7 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.file_health import FileHealthPage
     from mechanical_librarian.application.name_variants import (
         NameGroupsPage,
         NameRole,
@@ -875,6 +876,13 @@ class ReviewLibraryStore(Protocol):
     ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage: ...
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
     def read_name_groups(
         self, connection: str, library: str, role: NameRole, limit: int, offset: int

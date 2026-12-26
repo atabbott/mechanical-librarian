@@ -33,6 +33,10 @@ from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
+from mechanical_librarian.application.file_health import (
+    FileHealthStore,
+    read_file_health,
+)
 from mechanical_librarian.application.identifier_import import (
     IMPORT_SCHEMA,
     WITHDRAWAL_SCHEMA,
@@ -780,6 +784,7 @@ class ReviewApplication:
         duplicates: DuplicateWorks | None = None,
         restore_point_lapse: RestorePointLapse | None = None,
         name_variants: NameVariants | None = None,
+        file_health: FileHealthStore | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -831,6 +836,7 @@ class ReviewApplication:
         self._duplicates = duplicates
         self._restore_point_lapse = restore_point_lapse
         self._name_variants = name_variants
+        self._file_health = file_health
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1889,6 +1895,27 @@ class ReviewApplication:
             raise ReviewApplicationError("unavailable")
         return self._browse_serialized(
             lambda: duplicates.read(match, self._library_labels()),
+            check_active,
+        )
+
+    def file_health(
+        self,
+        kind: str | None,
+        page: int,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        """Works with something wrong with their files, read-only (#1343)."""
+        store = self._file_health
+        if store is None:
+            raise ReviewApplicationError("unavailable")
+        return self._browse_serialized(
+            lambda: read_file_health(
+                store,
+                None if self._settings is None else self._library_labels(),
+                kind,
+                page,
+            ),
             check_active,
         )
 
@@ -3189,6 +3216,7 @@ def compose_review_application(
         # names it (#1342).
         duplicates=DuplicateWorks(library_store, mount_paths or {}),
         name_variants=NameVariants(library_store),
+        file_health=library_store,
         identifier_import=None
         if owner_search is None
         else IdentifierImportService(

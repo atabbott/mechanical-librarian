@@ -43,7 +43,7 @@ def catalogued(
         identity,
         {
             **identity,
-            "path": f"/library/{item}",
+            "path": f"/library/folder-{item}",
             "isFile": False,
             "media": {
                 "metadata": {"title": title, "authors": [{"name": "Ada Example"}]},
@@ -91,6 +91,7 @@ class FileHealthLibrary:
         self.repository: SQLiteMetadataReportRepository = open_repository(
             root / "application.sqlite3", cross_thread=True
         )
+        self._bound = False
         self._now = 10
 
     @property
@@ -101,15 +102,22 @@ class FileHealthLibrary:
         for report in reports:
             self.repository.publish(report, lambda: True)
 
-    def scan(self, *entries: CatalogueEntry) -> None:
-        """Publish one generation and run each library's discovery over it."""
+    def refresh(self, *entries: CatalogueEntry) -> int:
+        """Publish one catalogue generation that no discovery has read yet."""
         catalogue = open_catalogue(self.catalogue, create=True)
         try:
             catalogue.acquire_refresh()
             generation = catalogue.publish(FINGERPRINT, entries)
         finally:
             catalogue.close()
-        self.repository.bind_library_catalogue(self.catalogue, FINGERPRINT)
+        if not self._bound:
+            self.repository.bind_library_catalogue(self.catalogue, FINGERPRINT)
+            self._bound = True
+        return generation
+
+    def scan(self, *entries: CatalogueEntry) -> None:
+        """Refresh the catalogue and run each library's discovery over it."""
+        generation = self.refresh(*entries)
         for library in sorted({value.library for value in entries}):
             self._now += 10
             self.repository.request_review_scan(
@@ -137,10 +145,15 @@ class FileHealthLibrary:
         self.connection.commit()
 
     def _settle(self, library: str) -> None:
-        """Leave no queued work, so the next library's discovery is claimed next."""
+        """Leave nothing queued and the scan closed, so the next one is claimed next."""
         self.connection.execute(
             "UPDATE review_preparation_work SET state='stale',failure_code='stale' "
             "WHERE library_name=? AND state='queued'",
+            (library,),
+        )
+        self.connection.execute(
+            "UPDATE review_preparation_scans SET state='completed_with_failures' "
+            "WHERE library_name=?",
             (library,),
         )
         self.connection.commit()

@@ -8129,6 +8129,306 @@
         "title": "_FieldPin",
         "type": "object"
       },
+      "_FileHealthCount": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "runtime_short_of_provider",
+              "chapter_structure_mismatch",
+              "track_sequence_gap",
+              "track_sequence_disorder",
+              "track_duration_unavailable",
+              "chapter_atoms_partial",
+              "tag_disagrees_across_tracks",
+              "asin_disagrees_across_tracks",
+              "container_unexpected",
+              "codec_unexpected",
+              "duration_unstated",
+              "stream_encrypted",
+              "media_unreadable",
+              "unsupported_media",
+              "unreadable_media",
+              "parser_refused",
+              "multi_file_budget_exceeded",
+              "item_no_media",
+              "format_not_prepared",
+              "files_not_located",
+              "ebook_shape_not_prepared",
+              "title_unreadable"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "works"
+        ],
+        "title": "_FileHealthCount",
+        "type": "object"
+      },
+      "_FileHealthExcluded": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
+          },
+          "reason": {
+            "enum": [
+              "format_not_prepared",
+              "files_not_located",
+              "ebook_shape_not_prepared",
+              "title_unreadable"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "format"
+        ],
+        "title": "_FileHealthExcluded",
+        "type": "object"
+      },
+      "_FileHealthLink": {
+        "additionalProperties": false,
+        "description": "The Works search parameter that opens the work, and its value.",
+        "properties": {
+          "key": {
+            "enum": [
+              "preview",
+              "work"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "_FileHealthLink",
+        "type": "object"
+      },
+      "_FileHealthPreparation": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "recovery": {
+            "title": "Recovery",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unsupported_media",
+              "unreadable_media",
+              "parser_refused",
+              "multi_file_budget_exceeded",
+              "item_no_media"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "recovery"
+        ],
+        "title": "_FileHealthPreparation",
+        "type": "object"
+      },
+      "_FileHealthResponse": {
+        "additionalProperties": false,
+        "description": "Works with something wrong with their files, read on each request (#1343).",
+        "properties": {
+          "counts": {
+            "items": {
+              "$ref": "#/components/schemas/_FileHealthCount"
+            },
+            "maxItems": 22,
+            "title": "Counts",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/_FileHealthWork"
+            },
+            "maxItems": 50,
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-file-health-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counts",
+          "items",
+          "page",
+          "schema_version",
+          "total",
+          "works"
+        ],
+        "title": "_FileHealthResponse",
+        "type": "object"
+      },
+      "_FileHealthWork": {
+        "additionalProperties": false,
+        "description": "One work: its media-health statements, the failure that stopped it, or\nwhy the catalogue leaves it unprepared. No path or file name.",
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
+          },
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "excluded": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_FileHealthExcluded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item": {
+            "maxLength": 512,
+            "title": "Item",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "library_display_name": {
+            "maxLength": 512,
+            "title": "Library Display Name",
+            "type": "string"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_FileHealthLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "media_health": {
+            "items": {
+              "$ref": "#/components/schemas/_MediaHealthObservation"
+            },
+            "maxItems": 6656,
+            "title": "Media Health",
+            "type": "array"
+          },
+          "media_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "epub",
+                  "azw3",
+                  "mobi",
+                  "m4b",
+                  "m4a",
+                  "mp3",
+                  "audio",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Kind"
+          },
+          "preparation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_FileHealthPreparation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "maxLength": 512,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "connection",
+          "excluded",
+          "item",
+          "library",
+          "library_display_name",
+          "link",
+          "media_health",
+          "media_kind",
+          "preparation",
+          "title"
+        ],
+        "title": "_FileHealthWork",
+        "type": "object"
+      },
       "_GenresQualification": {
         "additionalProperties": false,
         "properties": {
@@ -21491,6 +21791,124 @@
           }
         ],
         "summary": "Library Duplicates"
+      }
+    },
+    "/api/v1/library/file-health": {
+      "get": {
+        "description": "Read-only: works with something wrong with their files (#1343).",
+        "operationId": "library_file_health_api_v1_library_file_health_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "runtime_short_of_provider",
+                    "chapter_structure_mismatch",
+                    "track_sequence_gap",
+                    "track_sequence_disorder",
+                    "track_duration_unavailable",
+                    "chapter_atoms_partial",
+                    "tag_disagrees_across_tracks",
+                    "asin_disagrees_across_tracks",
+                    "container_unexpected",
+                    "codec_unexpected",
+                    "duration_unstated",
+                    "stream_encrypted",
+                    "media_unreadable",
+                    "unsupported_media",
+                    "unreadable_media",
+                    "parser_refused",
+                    "multi_file_budget_exceeded",
+                    "item_no_media",
+                    "format_not_prepared",
+                    "files_not_located",
+                    "ebook_shape_not_prepared",
+                    "title_unreadable"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_FileHealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library File Health"
       }
     },
     "/api/v1/library/find/searches": {
