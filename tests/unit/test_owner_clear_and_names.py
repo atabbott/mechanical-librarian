@@ -226,6 +226,26 @@ def test_previous_names_are_offered_once_the_field_moved_on(store: OwnerStore) -
     assert names["previous"] == ["Ada Example"]
 
 
+def test_previous_names_the_owner_cannot_enter_are_not_offered(tmp_path: Path) -> None:
+    """The form takes each name once, and a mark nobody sees tells none apart."""
+    twice = ("Ada\u200d Example", "Ada Example")
+    store = OwnerStore(
+        tmp_path, rewritten(genre_report(current=("Drama",)), authors=twice)
+    )
+    try:
+        store.write(
+            store.decide("owner_entered", _names("Bo Writer"), destination="authors")
+        )
+        store.publish(
+            rewritten(genre_report(current=("Drama",)), authors=("Bo Writer",))
+        )
+        control = _field(store, "authors")["owner_control"]
+        assert control["current"] == ["Bo Writer"]
+        assert control["names"]["previous"] is None
+    finally:
+        store.close()
+
+
 def _insert(store: OwnerStore, outcome: str, selected: str) -> None:
     store.repository._connection.execute(
         HUMAN_DECISION_INSERT_SQL,

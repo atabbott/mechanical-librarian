@@ -66,15 +66,24 @@ def with_library_spelling(
     if destination not in _APOSTROPHE_FOLDED:
         return candidate
     if type(candidate) is tuple and type(current) is tuple:
-        names = tuple(name for name in current if type(name) is str)
-        return tuple(
-            next(
-                (held for held in names if _spelled_alike(held, name, name=True)), name
+        # Each held name stands for one stated name, its exact match first.
+        free = [name for name in current if type(name) is str and name not in candidate]
+        kept: list[object] = []
+        for name in candidate:
+            held = next(
+                (
+                    held
+                    for held in free
+                    if type(name) is str
+                    and name not in current
+                    and _spelled_alike(held, name, name=True)
+                ),
+                None,
             )
-            if type(name) is str and name not in names
-            else name
-            for name in candidate
-        )
+            if held is not None:
+                free.remove(held)
+            kept.append(name if held is None else held)
+        return tuple(kept)
     if (
         type(candidate) is str
         and type(current) is str

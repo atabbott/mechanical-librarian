@@ -4470,15 +4470,21 @@ def observe_work_ladder(
                 )
         # Only once the walk as main made it admitted nothing is the lane
         # read again with the lift, from the same pages: every exact pass,
-        # then the rule's (#1878).
+        # then the rule's (#1878). A product spelled another way waits until
+        # no page admits another product (#2790).
+        spelled: QualifiedLaneObservation | None = None
         for ruling in (False, True):
             for index, physical in refused_pages:
                 lifted = _lifted_answer(physical, lookup, corroborate=ruling)
-                if lifted is not None:
-                    return _refused_page_admission(
-                        lifted, index, tight, exhausted, lookup
-                    )
-        return None
+                if lifted is None:
+                    continue
+                answer = _refused_page_admission(
+                    lifted, index, tight, exhausted, lookup
+                )
+                if not spelled_another_way(lifted.transformation_lineage):
+                    return answer
+                spelled = spelled or answer
+        return spelled
 
     return QualifiedLaneObservation(
         observation,

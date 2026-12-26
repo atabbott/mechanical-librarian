@@ -2453,10 +2453,10 @@ def _open_library_view(page: Page, view: str) -> None:
 def _opened(address: str) -> re.Pattern[str]:
     """`address`, with or without the search its page writes into it.
 
-    The workspace adds its defaults, such as `?lens=all`, to the address once
-    it starts, so an exact address holds only until then.
+    The workspace adds its defaults to the address once it starts, so an exact
+    address holds only until then. Any other search opens another view.
     """
-    return re.compile(f"^{re.escape(address)}(\\?.*)?$")
+    return re.compile(f"^{re.escape(address)}(\\?lens=all(&subview=evidence)?)?$")
 
 
 def _login(page: Page, origin: str) -> None:

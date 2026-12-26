@@ -439,6 +439,17 @@ def owner_name(value: object) -> bool:
     return owner_text(_canonical_text(plain))
 
 
+def owner_names(value: object) -> bool:
+    """A whole list of names an owner may enter, each name once: names that
+    differ only by case, composition or an invisible mark are one (#1523)."""
+    return (
+        list_of(owner_name, OWNER_NAMES_MAXIMUM)(value)
+        and bool(value)
+        and len({_name_key(item) for item in cast("list[str]", value)})
+        == len(cast("list[str]", value))
+    )
+
+
 def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
     """Whether the field's proposal is withheld only because its policy
     setting is Ignore: it offers nothing, yet a choice the owner made before
@@ -575,13 +586,7 @@ def _validate_owner_command(
             and len(set(items)) == len(items)
         )
     elif destination in OWNER_NAMES_DESTINATIONS:
-        valid = (
-            list_of(owner_name, OWNER_NAMES_MAXIMUM)(value)
-            and bool(value)
-            # Names that differ only by case, composition or an invisible
-            # mark are one (#1523).
-            and len({_name_key(item) for item in items}) == len(items)
-        )
+        valid = owner_names(value)
     else:
         valid = owner_text(value)
     try:
