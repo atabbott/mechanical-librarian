@@ -508,7 +508,8 @@ def table_for(version: str) -> Table | None:
     refusal the mirror calls (#2823), and v35 the accents of one-letter words
     beside added ones (#2809). A source older than a widening is read by the
     wider refusal, and mirror_disagreements counts each candidate that this
-    changes. v36 again refuses a chosen name list only (#2824).
+    changes. v36 again refuses a chosen name list only (#2824),
+    and v37 moves how a title and its subtitle are decided together (#2838).
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -518,7 +519,7 @@ def table_for(version: str) -> Table | None:
         return "v9"
     if number == 22:
         return "v22"
-    if 23 <= number <= 36:
+    if 23 <= number <= 37:
         return "v23"
     return None
 

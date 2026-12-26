@@ -34,6 +34,7 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     human_review_destinations,
 )
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
@@ -272,6 +273,7 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
     assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
 
 
+@pytest.mark.parametrize("stored", (None, "Another Subtitle"))
 @pytest.mark.parametrize("subtitle", SETTINGS)
 @pytest.mark.parametrize("layout", ("preserve", "title_and_subtitle"))
 @pytest.mark.parametrize(
@@ -319,10 +321,15 @@ def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
     source_subtitle: str | None,
     layout: str,
     subtitle: str,
+    stored: str | None,
 ) -> None:
-    """Half a split is never decided for a book without a subtitle (#2810)."""
+    """Half a split is never decided, whatever Subtitle is set to (#2810), nor
+    beside a stored subtitle that says something else (#2838)."""
     report = synthetic_audiobook_bibliographic_report(
-        title=current, source_title=source_title, source_subtitle=source_subtitle
+        title=current,
+        source_title=source_title,
+        source_subtitle=source_subtitle,
+        target_subtitle=stored,
     )
     repository = open_repository(tmp_path / "state.sqlite3")
     case_id, _ = publish_audiobook_preview(
@@ -344,3 +351,52 @@ def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
 
     assert title.disposition == "candidate"
     assert decided in (set(), {"title", "subtitle"})
+
+
+@pytest.mark.parametrize("stored", ("Another Subtitle", "A Tale of Courage"))
+def test_a_respelled_title_beside_an_ignored_subtitle_is_decided(
+    tmp_path: Path, stored: str
+) -> None:
+    """A change of case, spacing or punctuation loses no word (#2838)."""
+    report = synthetic_audiobook_bibliographic_report(
+        title="Synthetic's_Journey",
+        source_title="Synthetics Journey",
+        source_subtitle=None,
+        target_subtitle=stored,
+    )
+    assert _decided_beside_a_split(tmp_path, report, "ignore") == {"title"}
+
+
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("stored", ("A Tale of Courage", "a tale of courage!"))
+def test_a_title_that_repeats_an_ignored_subtitle_is_decided_alone(
+    tmp_path: Path, stored: str, subtitle: str
+) -> None:
+    """Leaving out what the ignored subtitle already says loses nothing (#2838);
+    the other settings decide the pair, so they still hold the title."""
+    report = synthetic_audiobook_bibliographic_report(target_subtitle=stored)
+    decided = _decided_beside_a_split(tmp_path, report, subtitle)
+    assert decided == ({"title"} if subtitle == "ignore" else set())
+
+
+def _decided_beside_a_split(
+    tmp_path: Path, report: MetadataReport, subtitle: str
+) -> set[str]:
+    """What Automatic decides with "Use a confirmed split" and this setting."""
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, _ = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={"subtitle": "corroborated_split"},
+        selected_destinations={"subtitle": subtitle},
+    )
+    repository.persist_shadow_outcome(case_id, 4)
+    decided = {
+        decision.destination
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+    return decided

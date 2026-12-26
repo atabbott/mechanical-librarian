@@ -188,6 +188,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A source that names every current person counts against a list that leaves
     # one out (#2824; shadow decision policy v36).
     61: ("22f592817bc9ed410069d1d22e6c668cb646cf355918dd0a2c131ef78be70d11", 2824),
+    # The title half of a split is held beside a stored subtitle that says
+    # something else (#2838; shadow decision policy v37).
+    62: ("eda5a9eefda64c4aa0572053fbe8eebf0b7b328f61db1b340df739882cc171e2", 2838),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

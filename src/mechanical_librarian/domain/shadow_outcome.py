@@ -1238,19 +1238,26 @@ def _title_letters(title: object) -> str:
 
 
 def _title_may_be_split(
-    title: ShadowFieldOutcome | None, current: object, proposal: ProposalSet
+    title: ShadowFieldOutcome | None,
+    current: object,
+    proposal: ProposalSet,
+    *,
+    stored_subtitle: object,
 ) -> bool:
     """Whether the elected title changes the current one's letters or digits, so
     it may be the title half of a split and lose the subtitle (#2810). Only a
-    change of case, spacing or punctuation certainly loses nothing."""
+    change of case, spacing or punctuation certainly loses nothing, or one that
+    leaves out exactly what the stored subtitle says (#2838)."""
     if title is None or title.candidate_id is None:
         return False
+    whole, stored = _title_letters(current), _title_letters(stored_subtitle)
     return any(
-        _title_letters(alternative.value.to_data()["value"]) != _title_letters(current)
+        whole not in {elected, elected + stored}
         for result in proposal.results
         if result.destination.value == "title"
         for alternative in result.alternatives
         if alternative.alternative_id == title.candidate_id
+        for elected in (_title_letters(alternative.value.to_data()["value"]),)
     )
 
 
@@ -1299,7 +1306,10 @@ def _rich_and_subtitle_outcomes(
     # the destination: the bundled identity authority already covers it.
     # Otherwise, when the owner routed the subtitle category to Automatic,
     # the independently qualified subtitle fill owns the destination.
-    if (media_kind == "audiobook" and options["subtitle"] == "corroborated_split") or (
+    audiobook_split = (
+        media_kind == "audiobook" and options["subtitle"] == "corroborated_split"
+    )
+    if audiobook_split or (
         destinations["subtitle"] == "automatic"
         and (
             title_layout_subtitle is None
@@ -1307,7 +1317,11 @@ def _rich_and_subtitle_outcomes(
         )
     ):
         subtitle_destination, subtitle_option = rich_routes["subtitle"]
-        if subtitle_option == _SPLIT_LEAVES_SUBTITLE and title_may_be_split:
+        if title_may_be_split and (
+            subtitle_option == _SPLIT_LEAVES_SUBTITLE
+            # A stored subtitle on Ignore has no option of its own (#2838).
+            or (audiobook_split and subtitle_option is None)
+        ):
             # The subtitle keeps its value because it is ignored or the split is
             # not confirmed, not because there is nothing to split. The option
             # names the fill the title needs, and so holds the title back.
@@ -1477,6 +1491,11 @@ class ShadowOutcomeSet:
                     ),
                     current_values["title"],
                     proposal,
+                    # Automatic and Ask me decide the pair, so only a subtitle
+                    # with no effect of its own may already hold the words.
+                    stored_subtitle=current_values["subtitle"]
+                    if routing.rich_routes["subtitle"][1] is None
+                    else None,
                 ),
             )
         )
