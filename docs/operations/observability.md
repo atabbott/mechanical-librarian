@@ -27,7 +27,7 @@ permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for
 no more tries, a description whose formatting
-can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field or write that is tried
+can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field, write or cleanup that is tried
 again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers
@@ -54,7 +54,9 @@ clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
 retried, it is `write_stopped`, which needs you (#2245). A write closed for any other
 cause, such as one that could not be confirmed after a restart, is history and
-is not listed (#2608). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
+is not listed (#2608). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A cleanup that has failed three times and is tried again once a day is
+automatic recovery with cause `cleanup_retry`: one runtime incident whose
+count is how many are waiting, up to 64 (#2211). A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.

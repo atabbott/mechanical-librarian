@@ -153,6 +153,10 @@ FIELD_EFFECT_HISTORY_LIMIT = 100
 # again, automatically or at the owner's word, only while its history has room
 # for that; one that has none waits for the field to be chosen again (#2245).
 FIELD_EFFECT_ROUND_EVENTS = 15
+# A cleanup, a write's own or a retained original's removal, that failed on
+# each of its three attempts is tried again once this long after its last
+# failure, for as long as it fails; a restart does not try it sooner (#2211).
+CLEANUP_RETRY_SECONDS = 86_400
 # A cover is never tried again (its recovery and cleanup rest on one send): a
 # cover stopped on one of these waits to be chosen again, and counts at once
 # as waiting on the owner (#2245). Not `authority`: a cover's authority fails

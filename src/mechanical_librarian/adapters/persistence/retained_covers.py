@@ -29,6 +29,7 @@ from mechanical_librarian.adapters.retained_covers import (
     MAXIMUM_STORED_ENTRIES,
 )
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FieldEffectError,
     FieldEffectOperation,
 )
@@ -41,10 +42,6 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 # and 2 GiB, however large the covers are (#1363, ADR-0093, #1418).
 MAXIMUM_LISTED_SWITCHES = 1000
 MAXIMUM_LISTED_BYTES = 3 * MAXIMUM_RETAINED_BYTES // 4
-# A removal that failed on each of its three attempts is tried again once
-# this long after its last failure, so a passing fault does not hold its
-# place in the store for good (#1418).
-STUCK_REMOVAL_RETRY_SECONDS = 24 * 60 * 60
 # Another binding of the same digest that has no removal still needs the file,
 # whether its write is pending or verified.
 _SHARED_SQL = (
@@ -333,8 +330,8 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
         shares it, but for the originals a kept restore point's list names,
         and none while a held copy has no readable list, so the copy and the
         retained originals stay a pair (ADR-0108, #2187). One that ran out of
-        attempts is due again `STUCK_REMOVAL_RETRY_SECONDS` after its last
-        failure (#1418)."""
+        attempts is due again `CLEANUP_RETRY_SECONDS` after its last
+        failure (#1418, #2211)."""
         if (
             type(limit) is not int
             or not 1 <= limit <= 100
@@ -360,7 +357,7 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
                 "OR removal.updated_at<=?) "
                 "AND binding.original_digest NOT IN (SELECT value FROM json_each(?)) "
                 "ORDER BY removal.updated_at,removal.plan_id LIMIT ?",
-                (now - STUCK_REMOVAL_RETRY_SECONDS, json.dumps(listed), limit),
+                (now - CLEANUP_RETRY_SECONDS, json.dumps(listed), limit),
             ).fetchall()
         )
 
@@ -405,7 +402,6 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
 __all__ = [
     "MAXIMUM_LISTED_BYTES",
     "MAXIMUM_LISTED_SWITCHES",
-    "STUCK_REMOVAL_RETRY_SECONDS",
     "live_retained_cover",
     "SQLiteRetainedCoverRepository",
     "release_put_back_retained_cover",

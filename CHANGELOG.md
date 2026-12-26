@@ -1639,6 +1639,12 @@ brackets are GitHub issues.
   put back, and a released original it holds takes no room. Put back reaches
   the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
   removal that failed three times is tried again once a day (#1418).
+- Removing a cover recovery file (the private copy kept while a cover
+  write is checked) is now tried again once a day too after it fails
+  three times. Signed-in status lists every cleanup waiting for its
+  daily retry as automatic recovery, cause `cleanup_retry`, with a
+  count. `/health/owner` does not count it and Activity does not show
+  it. A restart does not try it sooner (#2211).
 - A screen reader now hears a Library row's library and format, such as
   "Household ebooks · Ebook (EPUB)", in the row's name, and its link label,
   such as "Linked, preparing", as its description. The Activity filters are
