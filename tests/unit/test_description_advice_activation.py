@@ -3875,11 +3875,17 @@ def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
 
 
 @pytest.mark.parametrize(
-    ("reached_later", "recorded_after_midnight", "again"),
-    [(0, None, True), (1, None, False), (0, 59, True), (0, 60, False)],
+    ("reached_later", "started", "recorded", "again"),
+    [
+        pytest.param(0, None, None, True, id="refused"),
+        pytest.param(1, None, None, False, id="failed-before-the-limit"),
+        pytest.param(0, -1, 3_599, True, id="recorded-long-after-midnight"),
+        pytest.param(0, -1, None, False, id="left-running-by-a-fault"),
+        pytest.param(0, 0, 0, False, id="started-the-next-day"),
+    ],
 )
 def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
-    tmp_path, reached_later, recorded_after_midnight, again
+    tmp_path, reached_later, started, recorded, again
 ):
     """Criteria 3 and 4 (#2773): at the description limit the question is
     refused unsent, the case finishes with no advice, and it is not counted
@@ -3887,10 +3893,11 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     that failed from the first refusal on is asked again once, as a retry.
 
     DP1: the limit and the attempt read one clock here, as in production.
-    One refused at the very end of the day may be recorded just after
-    midnight, so the day resumes a minute later and that one is asked too.
-    Negative controls: an attempt that failed before the first refusal, or a
-    minute into the next day, is not asked again."""
+    One refused at the very end of the day may be recorded after midnight,
+    however late: the day waits for it to end, and it is asked again too.
+    Negative controls: an attempt that failed before the first refusal, or
+    that started the next day, is not asked again; and one a fault left
+    running holds the day for an hour at most."""
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
@@ -3956,10 +3963,13 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     connection.execute(
         "UPDATE reviewer_task_requests SET reached_at=?", (now + reached_later,)
     )
-    if recorded_after_midnight is not None:
+    midnight = (day + 1) * 86_400
+    if started is not None:
+        # Still under way at midnight.
         connection.execute(
-            "UPDATE description_advice_attempts SET updated_at=? WHERE state='failed'",
-            ((day + 1) * 86_400 + recorded_after_midnight,),
+            "UPDATE description_advice_attempts SET state='running',failure=NULL,"
+            "created_at=?,updated_at=? WHERE state='failed'",
+            (midnight + started, midnight + started),
         )
 
     def pending() -> list[tuple[str, int]]:
@@ -3968,11 +3978,26 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         ).fetchall()
 
     connection.execute("DELETE FROM description_preparation_pending")
-    clock[0] = (day + 1) * 86_400 + 59
+    clock[0] = midnight - 1
     assert limited.resume_after_daily_limits() is False
     assert pending() == []
-    clock[0] = (day + 1) * 86_400 + 60
-    assert limited.resume_after_daily_limits() is True
+    clock[0] = midnight
+    if started is not None:
+        # The day waits only for an attempt started on it.
+        waits = started < 0
+        assert limited.resume_after_daily_limits() is not waits
+        assert pending() == []
+        clock[0] = midnight + (3_599 if recorded is None else recorded)
+        if recorded is None:
+            assert limited.resume_after_daily_limits() is False
+            clock[0] += 1
+    if recorded is not None:
+        connection.execute(
+            "UPDATE description_advice_attempts SET state='failed',"
+            "failure='unavailable',updated_at=? WHERE state='running'",
+            (clock[0],),
+        )
+    assert limited.resume_after_daily_limits() is (started != 0)
     assert pending() == ([(fresh.review_case_id, 1)] if again else [])
     connection.execute("DELETE FROM description_preparation_pending")
     clock[0] = (day + 2) * 86_400

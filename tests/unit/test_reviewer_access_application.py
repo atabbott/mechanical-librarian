@@ -2307,7 +2307,7 @@ def test_the_background_wake_resumes_limited_descriptions_first(
     def fault(_now: int) -> bool:
         raise ReviewerAccessStoreError("reviewer access is unavailable")
 
-    now[0] = 4 * _DAY + 60
+    now[0] = 4 * _DAY
     store.resume_limited_descriptions = fault
     assert resuming(7, lambda: changed.append("library")) is False
     assert (woken, changed) == ([7], [])

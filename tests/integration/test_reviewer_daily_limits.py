@@ -128,7 +128,7 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
     assert _read(volume) == {"cover_observation": 0, "description_rewrite": 0}
     # Criterion 4: after midnight the comparison left out is asked at once,
     # and the description once the background lane has asked for it again.
-    volume.now = (day + 1) * _DAY + 70
+    volume.now = (day + 1) * _DAY + 10
     assert _read(volume) == {"cover_observation": 1, "description_rewrite": 0}
     assert _read(volume) == {"cover_observation": 0, "description_rewrite": 1}
     assert _covers(volume)[1] == ("item-2", "completed", None)
@@ -139,7 +139,7 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
     assert _limited(volume) == [
         ("cover_observation", day, 1, reached, None),
         ("cover_observation", day + 1, 1, None, None),
-        ("description_rewrite", day, 1, reached, (day + 1) * _DAY + 70),
+        ("description_rewrite", day, 1, reached, (day + 1) * _DAY + 10),
         ("description_rewrite", day + 1, 1, None, None),
     ]
     assert _settled(volume) == [

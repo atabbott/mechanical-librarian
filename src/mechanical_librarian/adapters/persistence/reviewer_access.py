@@ -421,12 +421,13 @@ class ReviewerAccessStore(ConnectionScoped):
         return self._serialized(read)
 
     def resume_limited_descriptions(self, now: int) -> bool:
-        """A minute after the UTC midnight that ends a day the description
-        limit refused requests on, ask once more each current case whose
-        description failed unavailable from when it was first refused to that
-        minute, and record the day as resumed; whether a day was. An attempt
-        is recorded just after its refusal, so one refused at the end of the
-        day may be recorded in the minute after it."""
+        """After the UTC midnight that ends a day the description limit
+        refused requests on, ask once more each current case whose
+        description was started that day and failed unavailable from when a
+        request was first refused, and record the day as resumed; whether a
+        day was. One refused before midnight may be recorded after it, so a
+        day waits until every attempt started by then has ended, and an hour
+        at most: a fault can leave one running until the next start."""
 
         def resume() -> bool:
             transaction = self._transaction("resume_limited_descriptions")
@@ -435,8 +436,12 @@ class ReviewerAccessStore(ConnectionScoped):
                 days = self._paused(
                     "SELECT day,reached_at FROM reviewer_task_requests "
                     "WHERE task='description_rewrite' AND day<? "
-                    "AND reached_at IS NOT NULL AND resumed_at IS NULL ORDER BY day",
-                    ((now - 60) // 86_400,),
+                    "AND reached_at IS NOT NULL AND resumed_at IS NULL "
+                    "AND (?>=(day+1)*86400+3600 OR NOT EXISTS ("
+                    "SELECT 1 FROM description_advice_attempts a "
+                    "WHERE a.state IN ('requested','running') "
+                    "AND a.created_at<(day+1)*86400)) ORDER BY day",
+                    (now // 86_400, now),
                 ).fetchall()
                 cases: set[str] = set()
                 for day, reached_at in days:
@@ -447,8 +452,8 @@ class ReviewerAccessStore(ConnectionScoped):
                             "JOIN description_advice_attempts a "
                             "ON a.attempt_id=p.attempt_id "
                             "WHERE a.state='failed' AND a.failure='unavailable' "
-                            "AND a.updated_at>=? AND a.updated_at<?",
-                            (reached_at, (day + 1) * 86_400 + 60),
+                            "AND a.updated_at>=? AND a.created_at<?",
+                            (reached_at, (day + 1) * 86_400),
                         )
                     )
                     self._paused(
