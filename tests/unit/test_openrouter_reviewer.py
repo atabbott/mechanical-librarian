@@ -1771,6 +1771,74 @@ def test_a_slow_count_never_turns_an_answer_into_a_timeout() -> None:
     assert (response, sent) == ({"answer": "kept"}, [1])
 
 
+def test_a_slow_count_still_reads_the_refusal_it_was_sent() -> None:
+    """The refusal's body is read against the deadline the count extended, so
+    a count longer than the whole budget still lets it name the refusal."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def count() -> None:
+        now[0] += 60.0
+        sent.append(1)
+
+    transport = BoundedTransport(
+        "https://openrouter.ai",
+        {},
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(400, content=b"named")
+        ),
+        timeout_seconds=30.0,
+        refusal=(
+            64,
+            lambda _status, body: "model_unavailable" if body == b"named" else None,
+        ),
+        monotonic=lambda: now[0],
+    )
+    try:
+        with pytest.raises(OpenRouterReviewerError, match="^model_unavailable$"):
+            transport.json_request(
+                "POST",
+                "/api/v1/chat/completions",
+                1024,
+                transport.deadline(),
+                json_body={"question": 1},
+                on_sent=count,
+            )
+    finally:
+        transport.close()
+    assert sent == [1]
+
+
+def test_a_slow_count_never_turns_a_lost_answer_into_a_timeout() -> None:
+    """A read that fails after the question was sent is named against the
+    deadline the count extended: the connection was lost, it did not run
+    out of time."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def count() -> None:
+        now[0] += 60.0
+        sent.append(1)
+
+    def drop(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("dropped", request=request)
+
+    transport = _bounded(drop, monotonic=lambda: now[0])
+    try:
+        with pytest.raises(OpenRouterReviewerError, match="^unreachable$"):
+            transport.json_request(
+                "POST",
+                "/api/v1/chat/completions",
+                1024,
+                transport.deadline(),
+                json_body={"question": 1},
+                on_sent=count,
+            )
+    finally:
+        transport.close()
+    assert sent == [1]
+
+
 def test_a_slow_count_at_the_written_body_keeps_the_answer() -> None:
     """On a real socket the count comes when the body is written, before the
     server answers; a count longer than the whole budget still keeps it."""

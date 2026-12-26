@@ -174,6 +174,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # Automatic, so one admitted under Ask me before the upgrade is retired
     # (#2354).
     57: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2354),
+    # A description waiting to be asked again says whether the product or the
+    # owner asked, so only the owner's is left out of the upgrade notice's
+    # count (#2833).
+    58: ("cea09377f3b15082462ab556cf200c7a56c772e504d444cb9b87fa29ecc8433b", 2833),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

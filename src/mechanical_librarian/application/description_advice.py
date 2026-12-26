@@ -36,6 +36,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionAdviceOutput,
     DescriptionAdviceSettings,
+    DescriptionRetry,
     description_digest,
     description_document,
 )
@@ -69,7 +70,9 @@ class DescriptionAdviceRepository(Protocol):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None: ...
+    ) -> (
+        tuple[str, DescriptionAdviceCandidate | None, DescriptionRetry | None] | None
+    ): ...
 
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
@@ -290,14 +293,15 @@ class DescriptionAdviceService:
                 try:
                     # A question with no kept answer is counted for the
                     # upgrade notice once it is sent, whatever then becomes
-                    # of this attempt; the owner's Try again is not (#2189).
+                    # of this attempt; the owner's Try again is not (#2189),
+                    # though one the product asks again itself is (#2833).
                     document = dispatch.runner(
                         profile,
                         request.instruction.encode(),
                         request.input_document.encode(),
                         request.output_schema.encode(),
                         (),
-                        sent=None if retried else dispatch.count,
+                        sent=None if retried == "owner" else dispatch.count,
                     )
                 finally:
                     dispatch.close()

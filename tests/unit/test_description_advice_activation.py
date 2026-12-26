@@ -778,7 +778,7 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
             assert repository._connection.execute(
                 "SELECT retry FROM description_preparation_pending WHERE review_case_id=?",
                 (deterministic.review_case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             interval = supervisor._polling_interval_seconds
             assert interval is not None
             supervisor._clock = lambda: 40 + interval
@@ -902,7 +902,7 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
             assert connection.execute(
                 "SELECT retry FROM description_preparation_pending WHERE review_case_id=?",
                 (deterministic.review_case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             triggers = connection.execute(trigger_sql).fetchone()
             attempts = connection.execute(
                 "SELECT count(*) FROM description_advice_attempts"
@@ -1195,7 +1195,7 @@ def test_interrupted_explicit_attempt_does_not_fall_back_to_older_success_or_ret
         retry=True,
     )
     assert retry is not None and retry[0] != interrupted[0] and retry[1] is None
-    assert retry[2] is True
+    assert retry[2] == "owner"
     assert reopened._connection.execute(
         "SELECT count(*) FROM description_advice_attempts"
     ).fetchone() == (3,)
@@ -3886,6 +3886,73 @@ def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
     repository._connection.execute("DELETE FROM description_preparation_pending")
     assert access.release_hold("openrouter", 2, 30) is False
     assert pending() == []
+    repository.close()
+
+
+def test_a_description_the_product_asks_again_is_counted_and_the_owners_is_not(
+    tmp_path,
+):
+    """#2833: once a pause for credit ends, the description the product asks
+    again itself counts for the upgrade notice, as any question it sends
+    does; the owner's Try again of the same description does not."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        retry_description_preparations,
+    )
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from mechanical_librarian.application.reviewer_contracts import (
+        OpenRouterReviewerError,
+    )
+
+    refusing = [True]
+
+    def answer(response):
+        if refusing[0]:
+            raise OpenRouterReviewerError("quota_exhausted")
+        return response
+
+    captured = []
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path,
+        output_transform=answer,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    assert candidate is None
+    report, access, calls = captured[0]
+    connection = repository._connection
+
+    def asked() -> int:
+        row = connection.execute(
+            "SELECT requests FROM reviewer_requests WHERE task='description_rewrite'"
+        ).fetchone()
+        return 0 if row is None else row[0]
+
+    def prepare(now: int):
+        return DescriptionAdviceService(
+            store, access, store.current_settings, lambda: now
+        ).prepare(report, binding, lambda: store.binding_is_current(binding))
+
+    # The refused question was sent, so it is counted once.
+    sent, before = len(calls), asked()
+    assert before >= 1
+    refusing[0] = False
+    assert repository.reviewer_access_store().release_hold("openrouter", 2, 20)
+    assert connection.execute(
+        "SELECT retry FROM description_preparation_pending"
+    ).fetchall() == [(1,)]
+    assert prepare(21) is not None
+    assert (len(calls), asked()) == (sent + 1, before + 1)
+    store.request_retry(binding.review_case_id, 30)
+    # The owner's mark is kept when the product asks for the same case too.
+    retry_description_preparations(connection, 30, [binding.review_case_id])
+    assert connection.execute(
+        "SELECT retry FROM description_preparation_pending"
+    ).fetchall() == [(2,)]
+    assert prepare(31) is not None
+    assert (len(calls), asked()) == (sent + 2, before + 1)
     repository.close()
 
 
