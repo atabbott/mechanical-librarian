@@ -311,15 +311,9 @@ def _automatic_decision_value(
         decision, case, report, proposal_set, source_outcome
     )
     target = case.target
-    proposal = next(
-        (
-            item
-            for item in case.proposals
-            if item["proposal_id"] == decision.proposal_id
-            and item["destination"] == decision.destination
-        ),
-        None,
-    )
+    proposal = case.proposal(decision.destination)
+    if proposal is not None and proposal["proposal_id"] != decision.proposal_id:
+        proposal = None
     # Every ReviewCase proposal carries a "result" object, and TargetFacts
     # always serialises "fields" as a list of field objects.
     target_field = next(

@@ -7,9 +7,10 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from datetime import datetime, timezone
 from enum import StrEnum
+from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Self, TypedDict, cast
 
@@ -1239,6 +1240,18 @@ def canonical_json(value: object) -> str:
         raise ReportValueError("report value is not serializable") from error
 
 
+def canonical_texts(data: dict[str, object], identity: str) -> tuple[str, str]:
+    """A document's canonical text, and that text without its identity member.
+
+    A document that names itself is addressed by the second, so each member is
+    written once for both.
+    """
+    members = {name: f'"{name}":{canonical_json(data[name])}' for name in sorted(data)}
+    document = "{" + ",".join(members.values()) + "}"
+    del members[identity]
+    return document, "{" + ",".join(members.values()) + "}"
+
+
 def stable_reference(prefix: str, value: object) -> str:
     if prefix not in {"local", "provider"}:
         raise ReportValueError("claim reference prefix is invalid")
@@ -1271,6 +1284,12 @@ def provider_lane_candidate_reference(
 def normalize_title(value: str) -> str:
     if type(value) is not str:
         raise ReportValueError("title is invalid")
+    return _normalized_title(value)
+
+
+# One reading compares the same few titles many times over.
+@lru_cache(maxsize=256)
+def _normalized_title(value: str) -> str:
     normalized = " ".join(unicodedata.normalize("NFC", value).split())
     # The marks spelling uses are kept as written; every other control or
     # format character, and a value of nothing but marks, is refused (#2554).
@@ -6815,6 +6834,9 @@ class MetadataReport:
     carried_records: tuple[CarriedRecord, ...] = ()
     # What an AZW3 or MOBI file's own header states beside its claims (#751).
     kindle: KindleHeaderSection | None = None
+    # The document this report was read from, which must be exactly the one it
+    # writes. The report writes itself once to check both that and its identity.
+    read_from: InitVar[str | None] = None
 
     def _validate_companion_lanes(self, is_audio: bool) -> None:
         """Replay what an audiobook's companion EPUB contributed (#1468).
@@ -6895,7 +6917,7 @@ class MetadataReport:
             ):
                 raise ReportValueError("provider companion lane is missing")
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, read_from: str | None) -> None:
         is_audio = self._validate_sections()
         target_title, target_authors = self._target_work_values()
         planned, ebook_planned = self._planned_work_lanes(target_authors)
@@ -6941,15 +6963,18 @@ class MetadataReport:
                 for observation in self.audio.observations
             ):
                 raise ReportValueError("audio observation cites an unknown candidate")
-        if self.report_id != report_content_address(self._identity_data()):
+        document, addressed = canonical_texts(self.to_data(), "report_id")
+        if self.report_id != _report_address(addressed):
             raise ReportValueError("report identity is inconsistent")
-        size = len(self.to_json().encode("utf-8"))
+        size = len(document.encode("utf-8"))
         if size > MAX_REPORT_BYTES:
             raise ReportSizeError(
                 "report exceeds its byte limit",
                 size,
                 tuple(provider.status for provider in self.providers),
             )
+        if read_from is not None and document != read_from:
+            raise ReportValueError("report document is not canonical")
 
     def _validate_sections(self) -> bool:
         """Check each section's own shape; return whether the file is audio."""
@@ -8191,11 +8216,6 @@ class MetadataReport:
             kindle=kindle,
         )
 
-    def _identity_data(self) -> dict[str, object]:
-        value = self.to_data()
-        value.pop("report_id")
-        return value
-
     def to_data(self) -> dict[str, object]:
         return _report_data(
             self.report_id,
@@ -8239,7 +8259,7 @@ class MetadataReport:
                 object_pairs_hook=_unique_object,
                 parse_constant=_reject_number,
             )
-            report = _report_from_data(source)
+            return _report_from_data(source, serialized)
         except ReportValueError:
             raise
         except (
@@ -8251,9 +8271,6 @@ class MetadataReport:
             json.JSONDecodeError,
         ) as error:
             raise ReportValueError("report document is invalid") from error
-        if report.to_json() != serialized:
-            raise ReportValueError("report document is not canonical")
-        return report
 
 
 def provider_supplies_field_evidence(
@@ -8284,6 +8301,17 @@ def derive_field_results(
     local_claims: tuple[LocalClaim, ...],
 ) -> tuple[FieldResult, ...]:
     """Summarise observed field states without making claims a decision surface."""
+    # The results depend only on which states each kind's bases stated.
+    return _field_results(
+        frozenset((claim.kind, claim.basis, claim.state) for claim in local_claims)
+    )
+
+
+# Remembered across reports: every part of a result is immutable.
+@lru_cache(maxsize=256)
+def _field_results(
+    local_claims: frozenset[tuple[ClaimKind, str, FieldState]],
+) -> tuple[FieldResult, ...]:
     precedence = (
         FieldState.MALFORMED,
         FieldState.OVERSIZED,
@@ -8292,6 +8320,19 @@ def derive_field_results(
         FieldState.INAPPLICABLE,
         FieldState.VALID,
     )
+    states: dict[ClaimKind, set[FieldState]] = {}
+    source_states: dict[tuple[ClaimKind, FieldSource], set[FieldState]] = {}
+    for kind, basis, state in local_claims:
+        states.setdefault(kind, set()).add(state)
+        for source, bases in _SOURCE_CLAIM_BASES.items():
+            if basis in bases:
+                source_states.setdefault((kind, source), set()).add(state)
+
+    def first(found: set[FieldState] | None) -> FieldState:
+        return next(
+            (state for state in precedence if found and state in found),
+            FieldState.ABSENT,
+        )
 
     def source_state(kind: ClaimKind, source: FieldSource) -> FieldState:
         # The ABS-asserted surface carries only the kinds `LocalClaim` admits a
@@ -8301,41 +8342,19 @@ def derive_field_results(
         # follows the claims rather than a second list of kinds: a surface that
         # actually stated this field is reported from what it stated. A carried
         # admission (#1316) can only ever carry an ASIN.
-        bases = _SOURCE_CLAIM_BASES[source]
+        found = source_states.get((kind, source))
         if (
             source is FieldSource.TARGET_METADATA
             and kind is not ClaimKind.TITLE
-            and not any(
-                claim.kind is kind and claim.basis in bases for claim in local_claims
-            )
+            and found is None
         ) or (source is FieldSource.PRIOR_ADMISSION and kind is not ClaimKind.ASIN):
             return FieldState.UNSUPPORTED
-        return next(
-            (
-                state
-                for state in precedence
-                if any(
-                    claim.kind is kind and claim.state is state and claim.basis in bases
-                    for claim in local_claims
-                )
-            ),
-            FieldState.ABSENT,
-        )
+        return first(found)
 
     return tuple(
         FieldResult(
             kind,
-            next(
-                (
-                    state
-                    for state in precedence
-                    if any(
-                        claim.kind is kind and claim.state is state
-                        for claim in local_claims
-                    )
-                ),
-                FieldState.ABSENT,
-            ),
+            first(states.get(kind)),
             tuple(
                 FieldSourceResult(source, source_state(kind, source))
                 for source in FieldSource
@@ -9823,8 +9842,11 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
 
 def report_content_address(identity_data: dict[str, object]) -> str:
     """The report id that a report's data, without that id, addresses."""
-    digest = hashlib.sha256(canonical_json(identity_data).encode("utf-8"))
-    return f"report_{digest.hexdigest()}"
+    return _report_address(canonical_json(identity_data))
+
+
+def _report_address(document: str) -> str:
+    return f"report_{hashlib.sha256(document.encode('utf-8')).hexdigest()}"
 
 
 def _report_data(
@@ -9873,7 +9895,7 @@ def _report_data(
     }
 
 
-def _report_from_data(value: object) -> MetadataReport:
+def _report_from_data(value: object, read_from: str) -> MetadataReport:
     # A predecessor document is refused for what it is before any section of
     # it is read under the current vocabulary, including the root key set,
     # which v62 widened with the library languages (#1315) and v63 with the
@@ -9917,9 +9939,13 @@ def _report_from_data(value: object) -> MetadataReport:
     )
     claims = tuple(_local_claim_from_data(item) for item in _list(local["claims"]))
     providers = tuple(_provider_from_data(item) for item in _list(root["providers"]))
-    field_results = tuple(
-        _field_result_from_data(item) for item in _list(root["field_results"])
-    )
+    # A valid report states exactly the results its claims derive, so stored
+    # ones are read only when they are something else, to refuse them.
+    field_results = derive_field_results(claims)
+    if root["field_results"] != [value.to_data() for value in field_results]:
+        field_results = tuple(
+            _field_result_from_data(item) for item in _list(root["field_results"])
+        )
     identifier_evidence = tuple(
         _identifier_evidence_from_data(item)
         for item in _list(root["identifier_evidence"])
@@ -9963,6 +9989,7 @@ def _report_from_data(value: object) -> MetadataReport:
         None
         if local["kindle"] is None
         else KindleHeaderSection.from_data(local["kindle"]),
+        read_from=read_from,
     )
 
 
@@ -11024,6 +11051,7 @@ __all__ = [
     "provider_candidate_work_identity_contradiction",
     "target_work_identity_context",
     "canonical_json",
+    "canonical_texts",
     "claim_scope",
     "comparison_links",
     "complete_creator_identity_bindings",

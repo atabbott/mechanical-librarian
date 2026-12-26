@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from typing import Final, Literal, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
@@ -31,6 +31,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    canonical_texts,
     echoed_target_values,
 )
 from mechanical_librarian.domain.proposal_set import (
@@ -1348,6 +1349,9 @@ class ShadowOutcomeSet:
     schema_version: str = SHADOW_OUTCOME_SCHEMA
     posture: str = "preview"
     authority: str = "none"
+    # The document this set was read from, which must be exactly the one it
+    # writes. The set writes itself once to check both that and its identity.
+    read_from: InitVar[str | None] = None
 
     @classmethod
     def create(
@@ -1528,7 +1532,7 @@ class ShadowOutcomeSet:
             "target_fingerprint": self.target_fingerprint,
         }
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, read_from: str | None) -> None:
         if (
             self.schema_version != SHADOW_OUTCOME_SCHEMA
             or self.posture != "preview"
@@ -1582,9 +1586,12 @@ class ShadowOutcomeSet:
                 )
                 for value in self.outcomes
             )
-            or self.outcome_set_id
-            != "shadow_outcome_set_" + _digest(self._identity_data())
         ):
+            raise ShadowOutcomeError("shadow outcome set is invalid")
+        document, addressed = canonical_texts(self.to_data(), "outcome_set_id")
+        if self.outcome_set_id != "shadow_outcome_set_" + hashlib.sha256(
+            addressed.encode("utf-8")
+        ).hexdigest() or (read_from is not None and document != read_from):
             raise ShadowOutcomeError("shadow outcome set is invalid")
 
     def to_data(self) -> dict[str, object]:
@@ -1602,7 +1609,7 @@ class ShadowOutcomeSet:
             raise ShadowOutcomeError("shadow outcome document is invalid")
         try:
             raw = json.loads(serialized)
-            if type(raw) is not dict or serialized != _canonical(raw):
+            if type(raw) is not dict:
                 raise ValueError
             fields = tuple(
                 ShadowFieldOutcome(
@@ -1624,7 +1631,7 @@ class ShadowOutcomeSet:
                 )
                 for value in raw["outcomes"]
             )
-            result = cls(
+            return cls(
                 raw["outcome_set_id"],
                 raw["review_case_id"],
                 raw["report_id"],
@@ -1641,6 +1648,7 @@ class ShadowOutcomeSet:
                 raw["schema_version"],
                 raw["posture"],
                 raw["authority"],
+                serialized,
             )
         except (
             KeyError,
@@ -1651,9 +1659,6 @@ class ShadowOutcomeSet:
             ShadowOutcomeError,
         ) as error:
             raise ShadowOutcomeError("shadow outcome document is invalid") from error
-        if set(raw) != set(result.to_data()) or result.to_json() != serialized:
-            raise ShadowOutcomeError("shadow outcome document is invalid")
-        return result
 
 
 __all__ = [
