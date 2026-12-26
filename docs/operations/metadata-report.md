@@ -375,7 +375,8 @@ where the exact band found nothing.
   title with a variant or format term (abridged, "Hörspiel", full cast
   and similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
-  product, and the reverse.
+  product, and the reverse. Audible's own `recording_cut` conflicts
+  only with an opposite label.
 - **Listed translator:** an Audible or Audnexus author suffixed `translator`,
   `traducteur`, `übersetzer` or `tradução` after a spaced dash is a
   `translator` contributor, not an author. Alone, it refuses. An audiobook can

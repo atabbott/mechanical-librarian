@@ -87,6 +87,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     MAX_SCALAR_CHARACTERS,
+    RECORDING_CUTS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -1131,6 +1132,14 @@ def _candidate(
             ClaimScope.EDITION,
         ),
     ]
+    # Every other value, "original_recording" among them, says nothing of the cut.
+    cut = product.get("format_type")
+    if type(cut) is str and cut in RECORDING_CUTS:
+        evidence.append(
+            ProviderEvidence(
+                ProviderEvidenceKind.RECORDING_CUT, cut, ClaimScope.EDITION
+            )
+        )
     if description_transformed:
         evidence.append(
             ProviderEvidence(

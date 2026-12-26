@@ -151,6 +151,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A manual revision: the stored search and sort keys fold accents (#2794),
     # and the volume rule also reads a spelling mark as a space (#2768).
     50: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2794),
+    # A title labelled abridged or unabridged refuses an Audible listing of the
+    # other cut (#2797; metadata-report-v93, fixed-conservative-v60).
+    51: ("30f96f1efd1687b7bec886fc36485317e9122a171b82b05749d57f23a037c96b", 2797),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -145,10 +145,11 @@ if TYPE_CHECKING:
 # iTunes lane keeps every listing that matches, where v89 refused a page of
 # several, so a set v89 kept as refused no longer replays (#2640). v91: an AZW3
 # or MOBI file's header section (`local.kindle`) and the `kindle_header` basis
-# (#751). v92: a product whose title or authors another spelling
-# makes equal is admitted (`script_spelling`), so a set v91 refused no longer
-# replays (#2790).
-REPORT_SCHEMA = "metadata-report-v92"
+# (#751). v92: a product whose title or authors another spelling makes equal is
+# admitted (`script_spelling`), so a set v91 refused no longer replays (#2790).
+# v93: an Audible listing keeps whether it is abridged (`recording_cut`), which
+# refuses a set v92 admitted for a title labelled the other way (#2797).
+REPORT_SCHEMA = "metadata-report-v93"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -163,6 +164,8 @@ _DRAMATISED_EDITION_STATEMENTS = DRAMA_GENRES | {
     "dramatization",
     "dramatisation",
 }
+# What a listing or a title's label can say of how a recording was cut (#2797).
+RECORDING_CUTS = frozenset({"abridged", "unabridged"})
 # Refused edition identities one WORK lane can add to its observation's
 # retained set (#1355): every rung of the longest ladder, four, each
 # answering at most `MAX_CANDIDATES` products.
@@ -381,6 +384,10 @@ class ProviderEvidenceKind(StrEnum):
     # A recording's bounded structure: chapter count, total runtime, and the
     # per-chapter duration vector the corroboration rules align against.
     CHAPTER_STRUCTURE = "chapter_structure"
+    # Whether a listing says its recording is abridged or unabridged. Audible
+    # calls dramatised recordings unabridged, so this is compared with a
+    # title's own abridged or unabridged label and with nothing else (#2797).
+    RECORDING_CUT = "recording_cut"
 
 
 class DateLinkConfidence(StrEnum):
@@ -2478,6 +2485,11 @@ class ProviderEvidence:
             and self.value not in AUDIOBOOK_MARKETPLACES
         ):
             raise ReportValueError("provider ASIN marketplace is invalid")
+        if (
+            self.kind is ProviderEvidenceKind.RECORDING_CUT
+            and self.value not in RECORDING_CUTS
+        ):
+            raise ReportValueError("provider recording cut is invalid")
         if self.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE:
             if type(self.chapters) is not ProviderChapterStructure or self.value != str(
                 self.chapters.runtime_seconds
@@ -2802,6 +2814,7 @@ class ProviderCandidate:
             # recorded manifestation, exactly as `DURATION` is.
             ProviderEvidenceKind.ASIN_MARKETPLACE,
             ProviderEvidenceKind.CHAPTER_STRUCTURE,
+            ProviderEvidenceKind.RECORDING_CUT,
         }
         work_only = {
             ProviderEvidenceKind.WORK_COVER_ID,
@@ -2825,20 +2838,16 @@ class ProviderCandidate:
             for value in self.evidence
             if value.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
         )
-        # One candidate is one recording, so it has one structure and resolved
-        # in one marketplace. Two of either is a merge fault, and the vector is
-        # also the only unbounded-looking value the document carries.
-        if (
-            sum(
-                value.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE
-                for value in self.evidence
+        # One candidate is one recording, so it has one structure and one cut
+        # and resolved in one marketplace. Two of any is a merge fault, and the
+        # vector is also the only unbounded-looking value the document carries.
+        if any(
+            sum(value.kind is kind for value in self.evidence) > 1
+            for kind in (
+                ProviderEvidenceKind.CHAPTER_STRUCTURE,
+                ProviderEvidenceKind.ASIN_MARKETPLACE,
+                ProviderEvidenceKind.RECORDING_CUT,
             )
-            > 1
-            or sum(
-                value.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
-                for value in self.evidence
-            )
-            > 1
         ):
             raise ReportValueError("provider audio structure evidence is duplicated")
         if (
@@ -4092,10 +4101,23 @@ def recording_variant_conflict(
         if stated is None
         else stated.group(1).casefold()
     )
-    if len(known_formats) > 1 or (
-        local_variant in {"abridged", "unabridged", "full cast"}
-        and known_formats
-        and local_variant not in known_formats
+    listed_cuts = {
+        e.value
+        for e in candidate.evidence
+        if e.kind is ProviderEvidenceKind.RECORDING_CUT
+    }
+    if (
+        len(known_formats) > 1
+        or (
+            local_variant in {"abridged", "unabridged", "full cast"}
+            and known_formats
+            and local_variant not in known_formats
+        )
+        or (
+            local_variant in RECORDING_CUTS
+            and listed_cuts
+            and local_variant not in listed_cuts
+        )
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a

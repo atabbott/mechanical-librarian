@@ -43,15 +43,15 @@ from tests.unit.test_level_proposal_sets import _report as _level_report
 
 _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # What 881a92c's evaluator, before the epoch existed, made of `_REPORT`,
-# restated under fixed-conservative-v59 and metadata-report-v92 (#2790).
+# restated under fixed-conservative-v60 and metadata-report-v93 (#2797).
 _PROPOSAL_SET_ID = (
-    "proposal_set_7936dd189b856b19a85ea8e460903630064668463f05a7bd9fa4ae456e8f8779"
+    "proposal_set_f376223d9b0613d02dd0e269ddf1e61c2097837f448f20cdafd9bbc7f72d393e"
 )
 _REVIEW_CASE_ID = (
-    "review_case_9e7041f5f08e82517731c9af341000dc7f11273296ee765de95cb35f813d4c2a"
+    "review_case_250ddbb5573998b175e4c4b662e1e25990b703b8fdd70545f5fa2989f948fbdd"
 )
 _FIRST_REVIEW_PROPOSAL_ID = (
-    "review_proposal_6950a4da1574f46ab939cdb00eb0fe6426d55adaa98e2fdebbb140847cf6f9d7"
+    "review_proposal_126ffa8f952172b76e000ef6182c524ce442e6df928367f54537df99a3ab4b4d"
 )
 _SRC = Path(__file__).parents[2] / "src" / "mechanical_librarian"
 # The calls that need no epoch: a title conflict reads only the results, which

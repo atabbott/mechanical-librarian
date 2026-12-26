@@ -374,3 +374,20 @@ there: the title is never written, and still counts against another source's
 Romanised names, simplified against traditional Chinese, Russian patronymics
 and Arabic-Indic digits are not matched. Whether two narrators, series or
 duplicates are the same is decided as before.
+
+## What an Audible listing says of the cut (#2797)
+
+- Status: accepted (2026-12-25, by the owner)
+
+Audible states for each product whether it is abridged (`format_type`), in the
+answers already asked for. A title whose own label says abridged or unabridged,
+in any language read above, refuses an Audible product that states the other,
+with the reason `recording_variant_conflict`. So a book labelled wrongly loses
+its Audible match.
+
+The statement is compared with that label and with nothing else. It is kept as
+its own kind of evidence, `recording_cut`, not as an edition statement, because
+Audible lists radio plays and dramatised recordings as unabridged (#2787): they,
+and a "(Full Cast)" title, match as before. Any other value, such as
+`original_recording`, states no cut and is not kept. One source's statement
+never counts for another's record.

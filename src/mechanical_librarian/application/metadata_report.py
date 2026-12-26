@@ -4730,7 +4730,11 @@ def _admitted_candidate_shape(
                 }
                 or (
                     recording_hints
-                    and value.kind is ProviderEvidenceKind.EDITION_STATEMENT
+                    and value.kind
+                    in {
+                        ProviderEvidenceKind.EDITION_STATEMENT,
+                        ProviderEvidenceKind.RECORDING_CUT,
+                    }
                 )
                 or (
                     value.scope is ClaimScope.EDITION
