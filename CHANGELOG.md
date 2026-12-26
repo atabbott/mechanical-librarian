@@ -1295,6 +1295,13 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Automatically apply ready description
+  advice now writes the adviser's text only where your policy sets Description
+  to Automatic, the default. Before, it also wrote under Ask me, where you can
+  still choose the text in Library. Resume automatic handling is offered for
+  a description only with the switch on and Description set to Automatic. A
+  description decided under Ask me and not yet written is asked in Attention
+  again. One already written is not touched (#2354).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit

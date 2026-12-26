@@ -17,13 +17,15 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from unittest.mock import patch
 
 import pytest
 
 from mechanical_librarian.adapters.persistence import (
     description_advice as description_advice_store,
 )
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.description_advice import (
     validate_description_history,
 )
@@ -66,6 +68,7 @@ from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import assert_record_recomputes, resume
 from tests.support.prepared_library import (
     Library,
+    accept,
     applier,
     current_proposal,
     planned,
@@ -589,10 +592,15 @@ def test_a_written_description_carries_settled(tmp_path: Path) -> None:
         assert_record_recomputes(library.root._connection)
 
 
-def test_resume_over_a_carried_description_hands_it_back(tmp_path: Path) -> None:
+def test_resume_over_a_carried_description_hands_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Resume takes the carried description back as it takes any answer:
     the record leaves the field to Automatic and the carried row never
     plans."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    description_set_to_automatic(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -905,4 +913,84 @@ def test_a_description_the_library_already_held_expects_its_own_text(
         assert outcome == expected
         assert (carried is not None) == (expected == "carried")
         assert _written(library, tmp_path, 922) == []
+        assert_record_recomputes(library.root._connection)
+
+
+def _pending_descriptions(library: Library) -> list[str]:
+    """The description decisions the write planner would still pick up."""
+    return [
+        str(json.loads(document)["decision_id"])
+        for document in library.root.pending_field_effect_decision_documents(100)
+        if json.loads(document).get("destination") == "description"
+    ]
+
+
+@pytest.mark.parametrize("entry", ["command", "start", None])
+def test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade(
+    tmp_path: Path, entry: Literal["command", "start"] | None
+) -> None:
+    """#2354, the owner's review: before the upgrade the adviser's text was
+    decided automatically though the policy sets Description to Ask me (this
+    library's policy asks for every field but contributor names). The
+    upgrade's regeneration retires that unwritten decision: nothing waits to
+    be written, the field asks the owner again in Attention, Automatic still
+    refuses it, and the owner can choose the text. The upgrade regenerates
+    through the command or the container's start. Without the regeneration
+    (entry None, the store only reopened) the old decision stays pending and
+    hides the question, which is the defect the review found."""
+    # The helper below forces the regeneration whatever the version is; a
+    # real upgrade runs it only because this build's derived version moved
+    # past 56, the last one that could save such a decision.
+    assert schema.DERIVED_VERSION > 56
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        # An owner answer on the prepared work's Authors, kept across both.
+        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+        library.root.record_human_decision(owner)
+        select_openrouter_description(library.root, _advising(_CHOSEN))
+        case_id = _read(library, _book(), 700)
+        candidate, binding = _advise(library, case_id, _book(), _advising(_CHOSEN), 700)
+        store = _store(library)
+        # The earlier build: it read Description as Automatic.
+        with patch.object(type(store), "_description_field_automatic", lambda *_: True):
+            automatic = store.admit(
+                candidate.candidate_id, binding, "automatic_policy", "a" * 64, 701
+            )
+        assert _pending_descriptions(library) == [automatic.decision_id]
+        assert (case_id, "description") not in library.attention()
+        if entry is not None:
+            regenerate(library, 900, entry=entry)
+        else:
+            library.close()
+            library.reopen()
+            library.pipeline.recover()
+        _store(library)
+        assert library.root._connection.execute(
+            "SELECT count(*) FROM human_decisions WHERE decision_id=?",
+            (owner.decision_id,),
+        ).fetchone() == (1,)
+        if entry is None:
+            assert _pending_descriptions(library) == [automatic.decision_id]
+            assert (case_id, "description") not in library.attention()
+            return
+        case_id = _read(library, _book(), 902)
+        assert _pending_descriptions(library) == []
+        assert (case_id, "description") in library.attention()
+        candidate, binding = _advise(library, case_id, _book(), _advising(_CHOSEN), 910)
+        store = _store(library)
+        with pytest.raises(ValueError, match="automatic admission unavailable"):
+            store.admit(
+                candidate.candidate_id, binding, "automatic_policy", "b" * 64, 911
+            )
+        chosen = json.loads(
+            library.root.record_authored_description_decision(
+                candidate.candidate_id, binding, "c" * 64, 912
+            )
+        )
+        assert _pending_descriptions(library) == [chosen["decision_id"]]
+        assert (case_id, "description") not in library.attention()
+        # The unwritten automatic decision left with the derived state; its
+        # Activity row went with it, and the owner's choice is recorded.
+        assert [row[:3] for row in _activity(library) if row[0] != "adviser"] == [
+            ("human", "review", "recorded")
+        ]
         assert_record_recomputes(library.root._connection)

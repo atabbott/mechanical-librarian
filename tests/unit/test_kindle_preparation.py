@@ -818,16 +818,22 @@ def _in_format(report: MetadataReport, file_format: str) -> MetadataReport:
 
 @pytest.mark.parametrize("file_format", ["epub", "azw3"])
 def test_automatic_description_advice_is_admitted_on_no_kindle_work(
-    tmp_path: Path, file_format: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_format: str
 ) -> None:
     # Ready advice above the floor, in Automatic, with nothing of the owner's
     # in the way: the EPUB's is admitted automatically, the AZW3's is not
-    # until #1482, and the owner can still choose it.
+    # until #1482, and the owner can still choose it. The harness policy keeps
+    # Description on Ask me, so the field is read as Automatic (#2354).
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
     from tests.support.automatic_no_change import _automatic_no_change_inputs
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import (
+        _prepared,
+        description_set_to_automatic,
+    )
+
+    description_set_to_automatic(monkeypatch)
 
     original, *_ = _automatic_no_change_inputs("description_preserved")
     report = _in_format(original, file_format)

@@ -320,8 +320,8 @@ value. Its transition item counts as checked on the new report. Once an
 automatic decision has been recorded, leaving Automatic reactivates the
 unchanged policy. A current automatic cover selection or a current automatic
 description decision counts as one; a description counts
-even under a policy with no automatic destination, since its admission
-depends on the description advice setting, not on the policy. Each work
+even under a policy with no automatic destination, since a decision admitted
+while an earlier policy set Description to Automatic can outlive that policy. Each work
 then returns as its same case, which continues its episode: the owner's
 answers, holds and queued writes on it stay current, since no decision moves
 to a successor case. A work written since its report is read again instead,

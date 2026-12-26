@@ -289,6 +289,25 @@ _AUTOMATIC_SAFETY_ROW_SQL = (
     "SELECT paused,global_suspension,category_suspensions_document "
     "FROM automatic_safety_state WHERE singleton=1"
 )
+
+
+def _description_field_automatic_sql(case: str) -> str:
+    """Whether the active policy sets Description to Automatic for the
+    library of current case `case`: the field setting Automatic's advised
+    description needs beside the advice switch (the #2354 amendment of ADR-0115). The
+    advice binding names the active generation, so this is also the policy
+    the advice was made for."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
+        "JOIN metadata_policy_state state ON state.singleton=1 "
+        "JOIN metadata_policy_resolutions resolution "
+        "ON resolution.generation=state.generation "
+        "AND resolution.library_name=lineage.library_name "
+        f"WHERE lineage.review_case_id={case} AND json_extract("
+        "resolution.document,'$.destinations.description_fill')='automatic')"
+    )
+
+
 # Automatic is held for field fact `outcome` by safety row `safety`: the
 # negation of `AutomaticSafetyState.permits` over the field's lane.
 _AUTOMATIC_SAFETY_BLOCKED_SQL = (

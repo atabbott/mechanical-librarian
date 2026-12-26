@@ -170,6 +170,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # An edition label, statement or performance tag that holds an invisible mark
     # is read as the same words without it (#2819; fixed-conservative-v62).
     56: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2819),
+    # A manual revision: Automatic's description needs Description set to
+    # Automatic, so one admitted under Ask me before the upgrade is retired
+    # (#2354).
+    57: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2354),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
