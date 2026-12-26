@@ -265,6 +265,11 @@ brackets are GitHub issues.
   else about it changed. Every work is prepared again once, at the first scan
   after this upgrade, because each work's change check now covers its tags.
   It needs no clean rebuild, ledger migration or command (#2374).
+- When an internal fault kept a cover question from reaching the reviewer,
+  every library poll prepared the cover again once an earlier failed answer's
+  wait was over, while the fault lasted. The fault now counts as a failed
+  answer: the cover is tried again 1, 2, 4, 8 and 16 hours later, or after a
+  reviewer save, Scan now or Retry, like a refused key (#2327).
 
 ## 0.39.0 — Owner trust (in progress)
 

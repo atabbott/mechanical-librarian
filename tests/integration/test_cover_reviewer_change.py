@@ -1212,6 +1212,38 @@ def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
     assert library.asked() == 0
 
 
+def test_a_dispatch_fault_that_is_not_recorded_meets_the_scan_now_request(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5 (#2292): after Scan now, a dispatch fault whose comparison then
+    fails to be recorded, as on a busy store, still meets the owner's
+    request, so the covers are not asked again once the store recovers.
+
+    Negative control: with no dispatch fault callback in the pipeline, the
+    marks stay and the retry prepares both covers again."""
+    _failed_twice(library)
+    record = SQLiteCoverConsiderationRepository.record_cover_consideration
+
+    def busy(*_args: Any, **_kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", busy
+    )
+    library.dispatch_fails = True
+    library.read(scan_now=True)
+    assert _marks(library) == [0, 0]
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", record
+    )
+    prepared = _count_prepared(monkeypatch)
+    for _poll in range(3):
+        library.now += 900
+        library.read()
+    assert prepared == []
+    assert _compared(library) == [2, 2]
+
+
 def test_a_reviewer_whose_dispatch_keeps_faulting_is_prepared_at_its_pace(
     library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
