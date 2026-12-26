@@ -2,6 +2,8 @@
 
 import re
 import time
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
@@ -740,3 +742,54 @@ def test_a_run_of_scheme_characters_is_scanned_once(unit: str) -> None:
     elapsed = time.process_time() - started
 
     assert elapsed < 0.5, elapsed
+
+
+@pytest.fixture
+def remembered() -> Iterator[Any]:
+    evidence_bounds._safe_projection.cache_clear()
+    yield evidence_bounds._safe_projection
+    evidence_bounds._safe_projection.cache_clear()
+
+
+def test_a_refused_text_is_refused_each_time_under_its_own_label(
+    remembered: Any,
+) -> None:
+    """Only a text that passed is remembered, so a credential or a path is never
+    kept and never answered for (#2852)."""
+    for value, reason in (
+        ("api_key=abcdefgh12345678", "credential-shaped text"),
+        ("/srv/books/a", "a production path"),
+    ):
+        for label in ("title", "author", "title"):
+            with pytest.raises(EvidenceValueError) as refused:
+                validate_projection_text(value, label, 256)
+            assert str(refused.value) == f"{label} must not contain {reason}"
+            assert refused.value.__cause__ is refused.value.__context__ is None
+        assert remembered.cache_info().currsize == 0
+    for _ in range(2):
+        assert validate_projection_text("A Quiet Harbour", "title", 256)
+    assert remembered.cache_info()[:2] == (1, 7)
+
+
+def test_a_text_that_passed_as_markup_is_still_read_as_plain_text(
+    remembered: Any,
+) -> None:
+    for _ in range(2):
+        assert validate_incumbent_description("Calm</p>", "description", 256)
+        with pytest.raises(EvidenceValueError, match="production path"):
+            validate_projection_text("Calm</p>", "title", 256)
+
+
+def test_remembered_texts_are_few_and_short(remembered: Any) -> None:
+    longest = evidence_bounds._REMEMBERED_TEXT_LENGTH
+    assert (longest, remembered.cache_info().maxsize) == (4_096, 256)
+    for number in range(300):
+        validate_projection_text(f"Harbour {number}", "title", 256)
+    assert remembered.cache_info().currsize == 256
+    remembered.cache_clear()
+    validate_projection_text("a" * longest, "title", 8_192)
+    assert remembered.cache_info().currsize == 1
+    validate_projection_text("a" * (longest + 1), "title", 8_192)
+    assert remembered.cache_info().currsize == 1
+    with pytest.raises(EvidenceValueError, match="credential"):
+        validate_projection_text("a" * longest + " token=abcdefgh1234", "t", 8_192)

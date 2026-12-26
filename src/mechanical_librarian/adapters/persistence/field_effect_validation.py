@@ -1083,15 +1083,10 @@ def _validate_automatic_no_change(
         ),
         None,
     )
-    proposal = next(
-        (
-            value
-            for value in case.proposals
-            if value.get("proposal_id") == decision.proposal_id
-            and value.get("destination") == record.destination
-        ),
-        None,
-    )
+    # A case holds one proposal for a destination, so the others are not built.
+    proposal = case.proposal(record.destination)
+    if proposal is not None and proposal["proposal_id"] != decision.proposal_id:
+        proposal = None
     result = proposal.get("result") if type(proposal) is dict else None
     alternatives = result.get("alternatives") if type(result) is dict else None
     if type(target) is not dict or target.get("state") not in {

@@ -100,7 +100,7 @@ from mechanical_librarian.application.review_web import (
     RecordHumanDecision,
 )
 from mechanical_librarian.bootstrap import composition
-from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain import audiobook_decision_qualification, review_case
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -3041,6 +3041,31 @@ def test_startup_parses_a_works_documents_once_for_all_its_no_change_rows(
         "ShadowOutcomeSet": len(works),
     }
     assert set(parses.values()) == {1}
+
+
+def test_a_no_change_row_builds_its_own_proposal_alone(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    """The row's check and its decision's each build the one proposal the
+    decision answers, not every field's (#2852)."""
+    connection = sqlite3.connect(no_change_works[0])
+    try:
+        rows = Counter(
+            {
+                str(destination): 2 * count
+                for destination, count in connection.execute(
+                    "SELECT destination,count(*) FROM field_effect_no_changes "
+                    "GROUP BY destination"
+                )
+            }
+        )
+        with patch.object(
+            review_case, "_review_proposal", wraps=review_case._review_proposal
+        ) as built:
+            _validate_field_effect_state(connection)
+    finally:
+        connection.close()
+    assert Counter(call.args[0]["destination"] for call in built.call_args_list) == rows
 
 
 def test_the_cover_check_finds_the_reports_the_no_change_rows_parsed(
