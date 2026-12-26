@@ -3485,7 +3485,7 @@ describe('ReviewApiClient', () => {
       csrf,
       fetch: vi.fn(async () =>
         Response.json(
-          { schema_version: 'review-library-v13', error: { code: 'busy' } },
+          { schema_version: 'review-library-v14', error: { code: 'busy' } },
           { status: 503 },
         ),
       ),
@@ -3589,7 +3589,7 @@ describe('ReviewApiClient', () => {
       readLibrary({ ...page, schema_version: 'review-library-v11' }),
     ).rejects.toMatchObject(refused('const@/schema_version'))
     await expect(
-      readLibrary({ ...page, schema_version: 'review-library-v13' }),
+      readLibrary({ ...page, schema_version: 'review-library-v14' }),
     ).resolves.toBeDefined()
   })
 
@@ -4941,13 +4941,22 @@ describe('deferred Activity permission contract', () => {
     const lapsed_consents = [
       { connection: 'primary', library: 'Fiction', reason: 'policy_changed' },
     ]
-    const response = { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting }
-    const history = await readActivity({ ...currentActivity, lapsed_consents, waiting })
+    const paused = true
+    const response = {
+      backup_ready,
+      capabilities,
+      configured_libraries,
+      lapsed_consents,
+      paused,
+      waiting,
+    }
+    const history = await readActivity({ ...currentActivity, lapsed_consents, paused, waiting })
     expect(await readActivityConsent(response)).toEqual({
       backup_ready: history.backup_ready,
       capabilities: history.capabilities,
       configured_libraries: history.configured_libraries,
       lapsed_consents: history.lapsed_consents,
+      paused: history.paused,
       waiting: history.waiting,
     })
     expect(history.lapsed_consents).toEqual(lapsed_consents)

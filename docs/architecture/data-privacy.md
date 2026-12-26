@@ -236,7 +236,9 @@ The product sends no telemetry. It contacts only:
 - **metadata providers** the owner enabled, with ISBNs, ASINs, titles and
   authors as query text, plus the configured API key or Open Library contact
   email. When Audiobookshelf names no author for an ebook, its EPUB's own
-  creators are sent instead. Hardcover also receives case forms of the title
+  creators are sent instead. An AZW3 or MOBI file's header title and authors
+  are sent too when they differ from Audiobookshelf's or it names no author.
+  Hardcover also receives case forms of the title
   and inverted or initials forms of an author's name, derived only from values
   already sent. For a book it found, Hardcover also receives that book's own
   id, to list its editions' covers, and its asset host receives the cover

@@ -1715,10 +1715,17 @@ class ReviewApplication:
 
     def case_detail(self, review_case_id: str) -> CaseDetailView:
         def read() -> CaseDetailView:
-            detail = self._cases.run(review_case_id)
+            labels = self._library_labels()
+            # The settings read once for the label also says whether the
+            # work's library is still configured (#2603); with no settings,
+            # no library is known to be removed.
+            detail = self._cases.run(
+                review_case_id,
+                None if self._settings is None else frozenset(labels),
+            )
             target = detail["target"]
             assert isinstance(target, dict)
-            target["library_display_name"] = self._library_labels().get(
+            target["library_display_name"] = labels.get(
                 (str(target["connection"]), str(target["library"])),
                 str(target["library"]),
             )
@@ -1841,7 +1848,8 @@ class ReviewApplication:
                         search=search,
                         limit=limit,
                         cursor=cursor,
-                        library_labels=snapshot,
+                        # With no settings, no library is known to be removed.
+                        library_labels=None if self._settings is None else snapshot,
                         now=self._clock(),
                         find_offer=None
                         if self._owner_search is None
@@ -2575,13 +2583,21 @@ class ReviewApplication:
             not recovery_required
             and any(item["state"] in _PREPARATION_RUNNING for item in libraries),
             # A library whose failed books stayed listed as could not finish
-            # ends `completed` so its automatic scans go on (#2198), but those
-            # books still need the owner.
+            # ends `completed` so its automatic scans go on (#2198). Only the
+            # books that wait for Scan now or Retry need the owner; one with an
+            # automatic retry scheduled does not, as status says (ADR-0114).
             recovery_required
             or any(
-                item["state"] == "completed_with_failures"
-                or (item["state"] == "completed" and cast("int", item["blocked"]) > 0)
-                for item in libraries
+                (
+                    item["state"] in {"completed", "completed_with_failures"}
+                    and progress is not None
+                    and progress.waiting > 0
+                )
+                or (
+                    item["state"] == "completed_with_failures"
+                    and item["discovery_failure"] is not None
+                )
+                for item, progress in zip(libraries, progress_values, strict=True)
             ),
             connections,
             first_boot,

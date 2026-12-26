@@ -2508,6 +2508,10 @@
             "title": "Lapsed Consents",
             "type": "array"
           },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
           "waiting": {
             "$ref": "#/components/schemas/_ActivityWaitingReasons"
           }
@@ -2517,6 +2521,7 @@
           "capabilities",
           "configured_libraries",
           "lapsed_consents",
+          "paused",
           "waiting"
         ],
         "title": "_ActivityConsentState",
@@ -3833,6 +3838,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -5937,6 +5944,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -6476,6 +6485,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -9874,7 +9885,7 @@
             "title": "Query"
           },
           "schema_version": {
-            "const": "review-library-v13",
+            "const": "review-library-v14",
             "title": "Schema Version",
             "type": "string"
           }
@@ -10053,6 +10064,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -10911,6 +10924,7 @@
                   "unreadable_media",
                   "parser_refused",
                   "multi_file_budget_exceeded",
+                  "multi_file_time_exceeded",
                   "missing_required_input",
                   "malformed_retained_data",
                   "internal_failure",
@@ -13045,6 +13059,7 @@
               "unreadable_media",
               "parser_refused",
               "multi_file_budget_exceeded",
+              "multi_file_time_exceeded",
               "missing_required_input",
               "malformed_retained_data",
               "internal_failure",
@@ -14838,6 +14853,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -15007,7 +15024,8 @@
               "embedded_tag",
               "sidecar",
               "path",
-              "prior_admission"
+              "prior_admission",
+              "kindle_header"
             ],
             "title": "Basis",
             "type": "string"
@@ -15361,6 +15379,10 @@
             "title": "Corroboration Sources",
             "type": "array"
           },
+          "cover_choice_written": {
+            "title": "Cover Choice Written",
+            "type": "boolean"
+          },
           "cover_consideration": {
             "anyOf": [
               {
@@ -15685,6 +15707,7 @@
           "restore_unavailable",
           "pin",
           "change_written",
+          "cover_choice_written",
           "pin_control",
           "proposed_values",
           "proposed_formatted",
@@ -16761,6 +16784,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -17011,6 +17036,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",

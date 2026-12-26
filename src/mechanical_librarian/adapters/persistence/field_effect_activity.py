@@ -147,6 +147,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
 from mechanical_librarian.application.cover_packets import cover_source_reference
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
+from mechanical_librarian.application.operations import NEEDS_OWNER
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
@@ -371,6 +372,11 @@ _WAITING_STAMP_SQL = (
 # revokes the authority, and a later report admits a new case (#1430). It
 # counts a write that stopped trying, or whose description formatting can't be
 # written, the same way (#2245).
+# Stops nothing plans again as they stand, so status reads them as history
+# (#2608). A consent stop released its decision, which a later grant plans
+# again (#2245).
+_CLOSED_FAILURES = ("consent", "dependency", "not_applied", "restart_readback")
+
 _OWNER_ACTION_FAILURES = (
     "target_changed",
     "third_value",
@@ -519,6 +525,21 @@ _WAITING_FAILURES_SQL: Final = (
 _RETRYING_FAILURES_SQL: Final = (
     _FAILED_WORK_SQL + "IS NOT NULL ORDER BY updated_at DESC,work_id LIMIT 64"
 )
+# Each configured library whose latest check failed, with the reason its scan
+# keeps while it stands failed (#2688). A check asked for again has none until
+# it ends, and the check is claimed before any book's work.
+_FAILED_LIBRARY_CHECKS_SQL: Final = (
+    "SELECT scan.connection_name,scan.library_name,scan.discovery_failure "
+    "FROM review_preparation_scans scan WHERE scan.discovery_failure IS NOT NULL "
+    "AND scan.scan_id=(SELECT latest.scan_id FROM review_preparation_scans latest "
+    "WHERE latest.connection_name=scan.connection_name "
+    "AND latest.library_name=scan.library_name "
+    "ORDER BY latest.requested_at DESC,latest.scan_id DESC LIMIT 1) "
+    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=scan.connection_name "
+    "AND json_extract(configured.value,'$[1]')=scan.library_name)) "
+    "ORDER BY scan.connection_name,scan.library_name LIMIT 128"
+)
 # Each write suspension's status signal (#2208): a refused permission waits
 # on the owner; a lost connection is observed again every pass, an
 # unexpected answer's hold lifts after its step's wait, and an unavailable
@@ -572,13 +593,16 @@ def _suspension_cause(reason: object) -> str:
 
 def _effect_signal(
     state: str, failure: str | None, destination: str
-) -> tuple[str, str]:
-    """A listed write's status kind and cause.
+) -> tuple[str, str] | None:
+    """A listed write's status kind and cause, or None for closed history.
 
     A write in flight is tested first, so a read-back still being checked is
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
-    cover among them, is read on its own and never reaches here.
+    cover among them, is read on its own and never reaches here. Any other
+    stop, such as a write that could not be confirmed after a restart
+    (`restart_readback`), is closed: nothing plans it again, so status leaves
+    it out rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -596,7 +620,7 @@ def _effect_signal(
         return "automatic_recovery", "write_retry"
     if failure in {"authority", "consent"}:
         return "field_suspended", "authority_unavailable"
-    return "healthy_activity", "planned"
+    return None
 
 
 def _configured_libraries(libraries: Iterable[tuple[str, str]] | None) -> str | None:
@@ -7855,7 +7879,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         Status reads them inside `operational_snapshot`, and the anonymous
         owner word's refresh reads them alone, so both answer from one
-        definition. Each read is bounded to 64 rows. `libraries` names the
+        definition. Each read is bounded to 64 rows, and that of libraries to
+        the 128 that can be configured. `libraries` names the
         configured (connection, library) pairs; a failed book outside them
         is left out before the limit. None leaves nothing out.
         """
@@ -7953,6 +7978,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
+        # A library whose check failed. Every reason is checked again on a
+        # backoff, but some fail the same way until the owner acts (#2688).
+        for connection, library, code in self._connection.execute(
+            _FAILED_LIBRARY_CHECKS_SQL, (configured, configured)
+        ).fetchall():
+            signals.append(
+                _operational_signal(
+                    "owner_action_required"
+                    if ("owner_action_required", code) in NEEDS_OWNER
+                    else "automatic_recovery",
+                    code,
+                    "library",
+                    connection=connection,
+                    library=library,
+                )
+            )
         # A write that stopped trying, a description whose formatting can't be
         # written, or a stopped cover waits for the owner's Try again or a new
         # choice (#2245).
@@ -8065,16 +8106,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
                 + " AND (state!='stale' OR ("
                 + _STOPPED_WRITE_CURRENT_SQL
-                # A consent stop released its decision, which a later grant
-                # plans again: the stop is history (#2245).
-                + " AND json_extract(document,'$.failure')!='consent'"
+                # Left out here so that history never fills the read's limit.
+                + " AND json_extract(document,'$.failure') NOT IN "
+                + repr(_CLOSED_FAILURES)
                 + " AND NOT ("
                 + _STOPPED_FOR_OWNER_SQL
                 + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"
             ).fetchall()
             for connection, library, work_id, destination, state, document in rows:
                 failure = FieldEffectOperation.from_json(document).failure
-                kind, cause = _effect_signal(state, failure, destination)
+                signal = _effect_signal(state, failure, destination)
+                if signal is None:
+                    continue
+                kind, cause = signal
                 library_scoped = (kind, cause) == ("backup_failure", "backup")
                 signals.append(
                     _operational_signal(

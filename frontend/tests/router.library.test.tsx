@@ -3556,6 +3556,12 @@ describe('Library route', () => {
       'Use fewer or smaller files, or shorten their tags, then scan this library again.',
     ],
     [
+      'multi_file_time_exceeded',
+      'Audiobook took too long to read',
+      'Mechanical Librarian could not read this audiobook’s files within ten minutes.',
+      'Check the storage they are on and how busy the machine running Mechanical Librarian is, then scan this library again.',
+    ],
+    [
       'unreadable_media',
       'Unreadable media while reading the file',
       'One of this work’s files could not be read. It is track 3 of its audio files.',
@@ -6385,6 +6391,40 @@ describe('Library route', () => {
     expect(
       screen.getByLabelText('Choose a cover').querySelectorAll('.library-cover-card:disabled'),
     ).toHaveLength(6)
+
+    // Once its write is checked, nothing is in flight: the cover stays closed
+    // here, and the line says so (#2611).
+    cleanup()
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...coverField,
+            coverChoiceWritten: true,
+            humanDecision: {
+              actor: 'owner' as const,
+              application: 'apply' as const,
+              application_reason: null,
+              decision_id: 'recorded-cover',
+              destination: 'cover' as const,
+              occurred_at: 1,
+              outcome: 'accept' as const,
+              proposal_id: coverField.proposalId,
+              review_case_id: 'case-1',
+              target_fingerprint: coverField.targetFingerprint,
+              selected_value: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+            },
+            coverConsideration: { ...consideration, providerFetching: false, ready: true },
+          },
+        ],
+      })),
+    })
+    expect(
+      await screen.findByText('Your choice was written and checked. It cannot be changed here.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Your choice is being written and cannot be changed yet.')).toBeNull()
 
     cleanup()
     const recommended = {
@@ -18287,6 +18327,124 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     )
     expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
   })
+
+  it.each([
+    [
+      true,
+      '5 works are in Library. Writes are paused.',
+      '2 prepared changes wait until you resume writes.',
+      'Writes paused',
+    ],
+    [
+      false,
+      '5 works are in Library. Writes are on.',
+      '2 prepared changes are ready to write.',
+      'Writes on',
+    ],
+  ])(
+    'says prepared changes wait for Resume writes only while paused (paused: %s, #2260)',
+    async (paused, title, line, button) => {
+      const view = activity({
+        paused,
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { consented: true, destination: 'title' as const, prepared: 2, state: 'allowed' },
+            ],
+          },
+        ],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
+
+      const heading = await screen.findByRole('heading', { name: title })
+      const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+      if (!notice) throw new Error('the heading renders inside the notice')
+      expect(notice).toHaveTextContent(line)
+      // The disabled button says what the heading says (#2260).
+      expect(within(notice).getByRole('button', { name: button })).toBeDisabled()
+      expect(
+        within(notice).queryByRole('button', { name: paused ? 'Writes on' : 'Writes paused' }),
+      ).toBeNull()
+    },
+  )
+
+  it.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    'reads changes scheduled before a lapse as off while no library holds permission (paused: %s, held: %s, #1370)',
+    async (paused, held) => {
+      const view = activity({
+        paused,
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        enabled_libraries: held
+          ? [{ connection: 'primary', library: 'fiction', prepared: null }]
+          : [],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { consented: held, destination: 'title' as const, prepared: 2, state: 'allowed' },
+            ],
+          },
+        ],
+        lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
+
+      if (held) {
+        // A library that still holds permission writes them (control).
+        const heading = await screen.findByRole('heading', {
+          name: '5 works are in Library. Writes are on for fiction.',
+        })
+        const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+        if (!notice) throw new Error('the heading renders inside the notice')
+        expect(within(notice).getByRole('button', { name: 'Writes on' })).toBeDisabled()
+        return
+      }
+      const heading = await screen.findByRole('heading', {
+        name: '5 works are in Library. Writes are off.',
+      })
+      const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+      if (!notice) throw new Error('the heading renders inside the notice')
+      expect(within(notice).getByRole('link', { name: 'Review write permissions' })).toBeVisible()
+      expect(notice).not.toHaveTextContent('Writes are on')
+      expect(notice).not.toHaveTextContent('ready to write')
+      expect(within(notice).queryByRole('button')).toBeNull()
+    },
+  )
 
   it('reads a lapse beside a consented but suspended library as off, naming it held (#1286 L2)', async () => {
     const view = activity({

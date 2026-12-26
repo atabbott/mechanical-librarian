@@ -1267,14 +1267,15 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         0,
         False,
+        waiting=2,
     )
     view = application.preparation()
     assert view.first_boot_complete is True
     assert view.first_boot_works == 7
     assert view.actionable is True
 
-    # #2013: books with no file in Audiobookshelf leave the scan `completed`
-    # so it keeps polling, and they still mark that the owner is needed.
+    # #2013: failed books leave the scan `completed` so it keeps polling.
+    # Those that wait for Scan now or Retry mark that the owner is needed.
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books", first_boot=True),
         "primary",
@@ -1287,8 +1288,27 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         0,
         False,
+        waiting=2,
     )
     assert application.preparation().actionable is True
+
+    # Failed books that are tried again by themselves do not: status and the
+    # owner word say nothing waits on the owner (ADR-0114).
+    for state in ("completed", "completed_with_failures"):
+        preparation.progress = PipelineProgress(
+            pipeline_scan_id("primary", "Books", first_boot=True),
+            "primary",
+            "Books",
+            state,
+            7,
+            7,
+            5,
+            2,
+            0,
+            0,
+            False,
+        )
+        assert application.preparation().actionable is False, state
 
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books"),

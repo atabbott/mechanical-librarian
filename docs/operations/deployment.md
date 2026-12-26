@@ -457,6 +457,14 @@ to 128. These are ceilings, not reservations; the reasoning is recorded beside
 each setting in `compose.yaml`. Compose leaves Docker's default seccomp and
 AppArmor profiles in place.
 
+Mechanical Librarian needs at least 1 GiB of memory and half a processor core.
+2 GiB, the `compose.yaml` default, and one core are recommended. With 768 MiB
+it can fail to read an audiobook of 36 to 39 hours. With 512 MiB it fails to
+read more long audiobooks and does not finish the upgrade of a 10,000-work
+library. On half a core the first scan of a library takes about twice as long
+as on one. An audiobook in more than one file must be readable from its
+storage within ten minutes, so 1 GB of audio needs about 1.7 MB/s.
+
 ## Optional reviewers
 
 Reviewers are advisory. They never select or write anything themselves, and

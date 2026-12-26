@@ -123,6 +123,7 @@ export const reviewField = (overrides: Overrides = {}) => ({
   restore_unavailable: false,
   pin: null,
   change_written: false,
+  cover_choice_written: false,
   pin_control: null,
   preservation_only: false,
   proposal_id: 'proposal-1',
@@ -450,7 +451,7 @@ export const library = (overrides: Overrides = {}) => ({
   page: 1,
   previous_cursor: null,
   query: null,
-  schema_version: 'review-library-v13',
+  schema_version: 'review-library-v14',
   ...overrides,
 })
 

@@ -517,7 +517,7 @@ def create_setup_app(
         except ReviewWebError as error:
             status = (
                 429
-                if error.code == "throttled"
+                if error.code in {"throttled", "throttled_all"}
                 else 401
                 if error.code == "invalid_credentials"
                 else 503

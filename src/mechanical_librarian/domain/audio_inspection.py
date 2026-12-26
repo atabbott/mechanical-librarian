@@ -148,6 +148,7 @@ class AudioInspectionOutcome(StrEnum):
     PROBE_FAILURE = "probe_failure"
     CHILD_FAILURE = "child_failure"
     MULTI_FILE_BUDGET_EXCEEDED = "multi_file_budget_exceeded"
+    MULTI_FILE_TIME_EXCEEDED = "multi_file_time_exceeded"
     INTERNAL_FAILURE = "internal_failure"
 
     @property

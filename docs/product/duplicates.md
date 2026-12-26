@@ -10,7 +10,7 @@ beside Works and Covers.
 
 A copy is any current catalogue item whose folder Mechanical Librarian can
 see: its library is mounted and Audiobookshelf states the item's folder. That
-includes an AZW3 or PDF, an item that needs attention and one not prepared
+includes a PDF, an item that needs attention and one not prepared
 yet. An item with included audio is an audiobook, even with an EPUB beside
 it; every other copy is an ebook. A group never mixes the two: an ebook and an audiobook of one
 work are listed under "Ebook and audiobook pairs", apart from the groups.
@@ -70,8 +70,8 @@ identifiers, publisher, year, language, narrators, running time, number of
 audio files and file contents come only from a current report for the copy's
 current file. The running time, number of audio files and file contents were
 read from the file; the others are the item's own fields in Audiobookshelf, not
-values found in the file. A copy with no such report has not been read: an AZW3
-or PDF, an item not prepared yet, or one whose file changed since it was read.
+values found in the file. A copy with no such report has not been read: a PDF,
+an item not prepared yet, or one whose file changed since it was read.
 It is compared on the catalogue's facts, its other rows read "Not read", and a
 row is marked as differing only when the copies that were read differ. It is
 never in a Same file group. A group with no recommendation has no Keep chosen

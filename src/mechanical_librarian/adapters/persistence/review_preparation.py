@@ -1082,6 +1082,7 @@ _FAILURE_CODES = frozenset(
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",
@@ -1109,6 +1110,7 @@ _TRACK_ROOT_CODES = frozenset(
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
     )
 )
 # The value-free track grammar the CHECK in `schema.py` admits beside it: an

@@ -12713,6 +12713,10 @@ def test_shutdown_deadline_retains_active_worker_and_durable_claim() -> None:
             AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED,
             "multi_file_budget_exceeded",
         ),
+        (
+            AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED,
+            "multi_file_time_exceeded",
+        ),
         (AudioInspectionOutcome.MALFORMED, "parser_refused"),
         (AudioInspectionOutcome.PROBE_FAILURE, "parser_refused"),
         (AudioInspectionOutcome.RESOURCE_LIMIT, "parser_refused"),
@@ -12749,6 +12753,7 @@ def test_the_audio_outcome_vocabulary_is_exactly_what_the_mapping_answers() -> N
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "internal_failure",
     }
 

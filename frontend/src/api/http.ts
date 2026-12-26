@@ -378,7 +378,16 @@ export const TARGET_FIELD_STATES = [
 export type TargetFieldState = (typeof TARGET_FIELD_STATES)[number]
 // A file format, or for a work whose preparation stopped before its file was
 // read, `audio` (an audiobook) or `unknown`.
-export const MEDIA_KINDS = ['epub', 'm4b', 'm4a', 'mp3', 'audio', 'unknown'] as const
+export const MEDIA_KINDS = [
+  'epub',
+  'azw3',
+  'mobi',
+  'm4b',
+  'm4a',
+  'mp3',
+  'audio',
+  'unknown',
+] as const
 export type MediaKind = (typeof MEDIA_KINDS)[number]
 export const PROVIDER_QUERY_KINDS = [
   'isbn',
@@ -442,6 +451,7 @@ export const CLAIM_BASES = [
   'sidecar',
   'path',
   'prior_admission',
+  'kindle_header',
 ] as const
 export type ClaimBasis = (typeof CLAIM_BASES)[number]
 export const FIELD_STATES = [
@@ -484,6 +494,7 @@ export const PREPARATION_FAILURE_STATUSES = [
   'unreadable_media',
   'parser_refused',
   'multi_file_budget_exceeded',
+  'multi_file_time_exceeded',
   'missing_required_input',
   'malformed_retained_data',
   'internal_failure',
@@ -924,6 +935,9 @@ export interface ReviewFieldView {
   // A refused pin waits only for the next scan to read the written value
   // back: the field's change is written (#1984).
   changeWritten?: boolean
+  // The owner's cover choice was written and checked, so it stays closed
+  // here (#2611).
+  coverChoiceWritten?: boolean
   // An owner pin on the field with the value it keeps: in force, waiting for
   // the chosen value to be read back, or changed. And whether a pin or an
   // unpin is accepted now (ADR-0085, Amendment 2): a pin is available, or
@@ -3756,6 +3770,7 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   restoreUnavailable: field.restore_unavailable,
   pin: field.pin,
   changeWritten: field.change_written,
+  coverChoiceWritten: field.cover_choice_written,
   pinControl: field.pin_control,
   coverConsideration:
     field.cover_consideration === null ? null : mapCoverConsideration(field.cover_consideration),
