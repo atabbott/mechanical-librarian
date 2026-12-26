@@ -224,13 +224,10 @@ def test_a_narrators_row_is_compiled_only_for_an_audiobook() -> None:
     assert {"authors"} == set(rows)
 
 
-def test_the_preview_stops_at_the_outcome_set_for_a_title_and_subtitle_pair() -> None:
-    """The stated limit of ADR-0048: admission's joint pair is not previewed.
-
-    Under ``title_and_subtitle`` admission writes this recording's title and
-    subtitle as one pair; under ``preserve`` no pair binds. The outcome set
-    gives the title the same destination, disposition and value under both, so
-    the preview lists no row for a draft that changes only that option.
+def test_the_preview_shows_a_title_and_subtitle_pair_that_no_longer_binds() -> None:
+    """Under ``title_and_subtitle`` Automatic writes this recording's title and
+    subtitle as one pair; under ``preserve`` no pair binds, so it writes neither
+    and Preview leaves both to the owner (ADR-0048, #2846).
     """
     report = synthetic_audiobook_bibliographic_report()
     active = _draft({"subtitle": "corroborated_split"}, {"subtitle": "automatic"})
@@ -262,12 +259,28 @@ def test_the_preview_stops_at_the_outcome_set_for_a_title_and_subtitle_pair() ->
     assert pair(draft) is None
     rows = _rows(draft, report, active=active)
     assert {"title"} == set(rows)
-    assert not rows["title"].changed
-    assert _result(rows["title"].active) == _result(rows["title"].draft)
-    assert "projected" == rows["title"].draft.outcome
+    assert rows["title"].changed
+    assert ("projected", "suggested") == (
+        rows["title"].active.outcome,
+        rows["title"].draft.outcome,
+    )
 
 
-def test_outcomes_compile_at_most_twice_a_work_and_never_for_an_equal_policy(
+def test_a_draft_that_changes_only_subtitle_lists_the_title_it_holds_back() -> None:
+    """The title and subtitle are decided together, so a draft that stops the
+    subtitle stops the title too, and Preview says so (#2846)."""
+    report = synthetic_audiobook_bibliographic_report()
+    active = _draft({"subtitle": "corroborated_split"}, {"subtitle": "automatic"})
+    rows = _rows(_draft({}, {"subtitle": "ask"}, active=active), report, active=active)
+    assert {"title"} == set(rows)
+    assert rows["title"].changed
+    assert ("projected", "suggested") == (
+        rows["title"].active.outcome,
+        rows["title"].draft.outcome,
+    )
+
+
+def test_outcomes_compile_at_most_twice_a_work(
     monkeypatch,
 ) -> None:
     reports = (
@@ -296,6 +309,13 @@ def test_outcomes_compile_at_most_twice_a_work_and_never_for_an_equal_policy(
         _draft(
             {"contributor_names": "preserve", "date_precision": "full_date"},
             {"title_layout": "ask", "cover_order": "ask"},
+        )
+    )
+    # A split read by both the subtitle's row and the title's compiles once each.
+    assert twice == preview(
+        _draft(
+            {"subtitle": "corroborated_split"},
+            {"subtitle": "automatic", "title_layout": "ask"},
         )
     )
     # The resolved draft equals the resolved active policy: nothing compiles.

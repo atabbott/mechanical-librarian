@@ -58,7 +58,7 @@ status line that says who accepted it and when.
 | [0045](0045-bind-report-cover-packets.md) | accepted; partly superseded by 0049 | Bind report cover packets to isolated reviewer images |
 | [0046](0046-observe-report-bound-covers.md) | accepted; partly superseded by 0049 | Observe covers with a small closed vocabulary |
 | [0047](0047-adjudicate-closed-cover-policy.md) | accepted; partly superseded by 0049 | Adjudicate cover policy deterministically |
-| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25 | Compile rich-metadata policy previews |
+| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25; #2846 amendment accepted 2026-12-26 | Compile rich-metadata policy previews |
 | [0049](0049-owner-confirmed-cover-considerations.md) | accepted; partly superseded by 0059; amended by 0108 | Activate owner-confirmed cover considerations |
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |

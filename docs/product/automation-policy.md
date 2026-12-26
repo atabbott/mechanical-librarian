@@ -146,9 +146,11 @@ The impact preview compares the active and draft policies on at most 20
 current works, read at one moment. It changes nothing and does not read
 Audiobookshelf again. It covers all 14 fields. A change Automatic would leave
 to you is shown as left to you. A cover is described in words,
-from the comparison already made; no image is read. A title and subtitle that
-would only be accepted together are not previewed as a pair. Activating still
-checks that the active policy has not changed, or been reactivated, since.
+from the comparison already made; no image is read. On an audiobook, a title
+or subtitle that Automatic holds back because it decides the two together is
+shown as left to you, and a draft that changes only Subtitle lists the title
+too. Activating still checks that the active policy has not changed, or
+been reactivated, since.
 Neither step grants write permission.
 How you read a preview is in the
 [review experience](review-experience.md#policy). Activation is in

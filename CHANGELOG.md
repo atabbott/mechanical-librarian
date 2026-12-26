@@ -319,6 +319,12 @@ brackets are GitHub issues.
   change it could not check later, also when the check followed a policy you
   activated or a write permission you removed. It now says "The change could
   not be confirmed, and a later check failed" (#2839).
+- On an audiobook with Subtitle set to "Use a confirmed split", Preview could
+  show the title, and sometimes the subtitle, as a change Automatic writes,
+  although Automatic holds both back when it cannot decide them together, for
+  example with Subtitle on Ask me or Ignore. Preview now shows what is held
+  back under "Left to you", with its value, and lists the title's row when a
+  draft changes only Subtitle. What Automatic writes has not changed (#2846).
 
 ## 0.39.0 — Owner trust (in progress)
 
