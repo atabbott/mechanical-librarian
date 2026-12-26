@@ -814,3 +814,64 @@ def test_a_copied_or_kept_failure_is_no_unsent_check(_kept_cases: set[str]) -> N
         oldest,
         5_000,
     )
+
+
+def test_failures_from_before_the_check_fell_due_lengthen_no_unsent_wait() -> None:
+    """Only the attempts since the check fell due are unsent checks, so a
+    cover the same model failed five times before the pause waits one hour
+    after its first unsent check, not a day (#2831).
+
+    Negative control: counting the whole run of failures, it waits a day."""
+    connection = _store()
+    for at in range(1_000, 1_500, 100):
+        _fail(connection, at, 7, code="timed_out", case="case-a")
+    unsent = _fail(connection, 5_000, 7, code="unreachable", case="case-a")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    assert paused_service_next_check(connection, (7, "openrouter"), 5_000) == (
+        unsent,
+        5_000 + _HOUR,
+    )
+
+
+def test_the_next_check_of_several_libraries_is_the_earliest_of_theirs() -> None:
+    """Each library's poll asks its own check, so with one library's check
+    failed unsent the next check is the other's, at once, and with both
+    failed it is the one whose pace ends first (#2831).
+
+    Negative control: reading the latest unsent check of all of them, the
+    owner is shown the first library's time while the other's check goes."""
+    connection = _store()
+    ready = (7, "openrouter")
+    both = {("primary", "ebooks"), ("primary", "comics")}
+
+    def fail(at: int, library: str, code: str) -> str:
+        failed = _fail(connection, at, 7, code=code, case=f"case-{library}")
+        for table in (
+            "review_preparation_work",
+            "current_metadata_report_lineages",
+            "current_metadata_reports",
+            "current_review_case_lineages",
+            "current_review_packages",
+        ):
+            connection.execute(
+                f"UPDATE {table} SET library_name=? "  # noqa: S608 - fixed names
+                "WHERE item_id=?",
+                (library, f"case-{library}"),
+            )
+        return failed
+
+    fail(1_000, "ebooks", "quota_exhausted")
+    comics = fail(1_100, "comics", "quota_exhausted")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    ebooks = fail(5_000, "ebooks", "unreachable")
+    for libraries in (both, None):
+        assert paused_service_next_check(connection, ready, 5_000, libraries) == (
+            comics,
+            5_000,
+        )
+    fail(5_100, "comics", "unreachable")
+    for libraries in (both, None):
+        assert paused_service_next_check(connection, ready, 5_100, libraries) == (
+            ebooks,
+            5_000 + _HOUR,
+        )
