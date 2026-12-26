@@ -936,7 +936,7 @@ def _write_witnesses(db: sqlite3.Connection, changes: Changes) -> None:
 def _delete_facts(db: sqlite3.Connection, candidates: set[Candidate]) -> None:
     for candidate in candidates:
         blobs = _candidate_blobs(candidate)
-        for table in ("facts_order", "fact_search", "fact_documents"):
+        for table in ("facts_order", "fact_documents"):
             db.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", blobs)
 
 
@@ -945,12 +945,15 @@ def _insert_facts(db: sqlite3.Connection, facts: dict[Candidate, ActivityFact]) 
         kind, identity = _candidate_blobs(candidate)
         document = fact.event.document
         db.execute(
-            "INSERT INTO facts_order VALUES(?,?,?,?,?)",
-            (fact.occurred_at, _blob(fact.event_id), kind, identity, fact.event_type),
-        )
-        db.execute(
-            "INSERT INTO fact_search VALUES(?,?,?)",
-            (kind, identity, _blob(fact.search)),
+            "INSERT INTO facts_order VALUES(?,?,?,?,?,?)",
+            (
+                fact.occurred_at,
+                _blob(fact.event_id),
+                kind,
+                identity,
+                fact.event_type,
+                _blob(fact.search),
+            ),
         )
         db.execute(
             "INSERT INTO fact_documents VALUES(?,?,?,?)",
@@ -1001,16 +1004,17 @@ def _stored_fact(row: Sequence[object]) -> ActivityFact:
 
 _FACT_COLUMNS = (
     f"CASE WHEN length(d.document)<={_DOCUMENT_LIMIT} THEN d.document END,"
-    "d.digest,s.search,o.occurred_at,o.event_id,o.event_type"
+    "d.digest,o.search,o.occurred_at,o.event_id,o.event_type"
 )
-# A LEFT JOIN keeps this order, so a document is read only for a row that has
-# passed the search and a rare word does not read every stored document; and
-# an order row missing its search or document row is still read, and refused.
-_SEARCH_JOIN = " LEFT JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
-_FACT_JOIN = (
-    " FROM facts_order o"
-    + _SEARCH_JOIN
-    + " LEFT JOIN fact_documents d ON d.kind=o.kind AND d.identity=o.identity"
+# A LEFT JOIN, so an order row missing its document is still read, and refused.
+_DOCUMENT_JOIN = (
+    " LEFT JOIN fact_documents d ON d.kind=o.kind AND d.identity=o.identity"
+)
+_FACT_JOIN = " FROM facts_order o" + _DOCUMENT_JOIN
+# The same for the rows of one page, ``p``, chosen by key first.
+_PAGE_JOIN = (
+    " LEFT JOIN facts_order o ON (o.occurred_at,o.event_id,o.kind,o.identity)="
+    "(p.occurred_at,p.event_id,p.kind,p.identity)" + _DOCUMENT_JOIN
 )
 _ORDER = " ORDER BY o.occurred_at DESC,o.event_id DESC,o.kind,o.identity"
 
@@ -1121,6 +1125,9 @@ class ActivityFactStore:
         self._rebuilt = False
         self._incarnation = object()
         self._version = 0
+        # The pending count, and the state of the file it was counted at.
+        self._pending_count = 0
+        self._pending_at: tuple[object, int, int] | None = None
         self._borrowed = 0
         self._checked = 0
         self._check: _Check | None = None
@@ -1258,13 +1265,29 @@ class ActivityFactStore:
     def _is_checked(self, borrower: int) -> bool:
         return self._check is None and self._checked >= borrower
 
+    def _pending(self, db: sqlite3.Connection) -> int:
+        """How many candidates are pending, outside any file transaction.
+
+        Counted once for each publication: during a build there are as many
+        as events, and a step asks several times. SQLite's own counter moves
+        when another connection writes the file.
+        """
+        (data_version,) = db.execute("PRAGMA data_version").fetchone()
+        at = (self._incarnation, self._version, data_version)
+        if self._pending_at != at:
+            (self._pending_count,) = db.execute(
+                "SELECT count(*) FROM pending"
+            ).fetchone()
+            self._pending_at = at
+        return self._pending_count
+
     def _status(
         self, borrower: int, current: bool, version: int | None = None
     ) -> ActivityFactStatus:
         with self._held() as db:
             if version is not None and version != self._version:
                 raise _Lost
-            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            pending = self._pending(db)
             return ActivityFactStatus(
                 (self._incarnation, self._version),
                 pending,
@@ -1542,7 +1565,7 @@ class ActivityFactStore:
             check.inserted += fresh
         if check.index == len(_TABLES):
             with self._held() as db:
-                (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+                pending = self._pending(db)
             check.phase = "group" if pending > _PROJECT_CANDIDATES else "final"
 
     @staticmethod
@@ -1670,7 +1693,7 @@ class ActivityFactStore:
                 prior = (dict(check.marks), dict(check.change_marks))
             else:
                 prior = (_read_marks(db, "marks"), _read_marks(db, "change_marks"))
-            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            pending = self._pending(db)
         if unchanged is not None and unchanged != (self._incarnation, version):
             # Another borrower published first; its facts may be newer than
             # this borrower's snapshot, so this read only skips.
@@ -1977,7 +2000,7 @@ class ActivityFactStore:
                 raise _Lost
             affected = _affected(db, changes) if changes else set()
             graph = _Graph(db, changes)
-            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            pending = self._pending(db)
             queued = {
                 (_text(kind), _text(identity)): cast(bytes, grouping)
                 for kind, identity, grouping in db.execute(
@@ -2008,7 +2031,7 @@ class ActivityFactStore:
             selected = {candidate for candidate, _ in order[:_PROJECT_CANDIDATES]}
         rendered = project(set(selected)) if selected else {}
 
-        def write(db: sqlite3.Connection) -> int:
+        def write(db: sqlite3.Connection) -> None:
             _write_witnesses(db, changes)
             if marks is not None:
                 _write_marks(db, *marks)
@@ -2026,8 +2049,6 @@ class ActivityFactStore:
                 [_candidate_blobs(candidate) for candidate in selected],
             )
             _insert_facts(db, rendered)
-            (remaining,) = db.execute("SELECT count(*) FROM pending").fetchone()
-            return cast(int, remaining)
 
         self._publish(version, write)
         swept, cursor = cursors
@@ -2058,16 +2079,18 @@ class ActivityFactStore:
         None when another publication has replaced ``version`` or the file
         failed; each event is checked against its SHA-256 before it is served.
         """
+        source = " FROM facts_order o"
         where = " WHERE o.occurred_at>=?"
         parameters: list[object] = [occurred_after]
         if event_type != "all":
             where += " AND o.event_type=?"
             parameters.append(event_type)
-        if search is not None:
+        if search is None:
+            source += " INDEXED BY facts_order_unsearched"
+        else:
             # A UTF-8 byte substring is a code point substring, lone
-            # surrogates included, so this is Python's ``in`` on the text. A
-            # missing search row is counted and read, so that it is refused.
-            where += " AND (s.search IS NULL OR instr(s.search,?)>0)"
+            # surrogates included, so this is Python's ``in`` on the text.
+            where += " AND instr(o.search,?)>0"
             parameters.append(_blob(search))
         try:
             with self._held() as db:
@@ -2075,35 +2098,54 @@ class ActivityFactStore:
                     return None
 
                 def read(page: int) -> list[tuple[object, ...]]:
+                    # The page's rows are chosen first, so a document is read
+                    # only for a row that is served, and the whole of that row
+                    # is checked.
                     return db.execute(
-                        "SELECT "
-                        + _FACT_COLUMNS
-                        + _FACT_JOIN
+                        "SELECT " + _FACT_COLUMNS + ",p.kind,p.identity FROM ("
+                        "SELECT o.occurred_at,o.event_id,o.kind,o.identity"
+                        + source
                         + where
                         + _ORDER
-                        + " LIMIT ? OFFSET ?",
+                        + " LIMIT ? OFFSET ?) p"
+                        + _PAGE_JOIN
+                        + _ORDER.replace("o.", "p."),
                         (*parameters, page_size, (page - 1) * page_size),
                     ).fetchall()
 
-                # A first page that is not full is the whole answer, so a
-                # rare search reads the file once rather than twice.
-                rows = read(1) if page == 1 else None
-                if rows is not None and len(rows) < page_size:
-                    total = len(rows)
-                else:
-                    (total,) = db.execute(
-                        "SELECT count(*) FROM facts_order o"
-                        + (_SEARCH_JOIN if search is not None else "")
-                        + where,
-                        parameters,
+                def count(beyond: str = "", *last: object) -> int:
+                    (found,) = db.execute(
+                        "SELECT count(*)" + source + where + beyond,
+                        (*parameters, *last),
                     ).fetchone()
+                    return cast(int, found)
+
+                # A search's count goes on from the last row of a full page, so
+                # the two together read each row once. A count that searches
+                # for nothing reads only the index and is taken whole, as is
+                # one for a page past the last, which is then read again.
+                rows = read(page)
+                if search is not None and len(rows) == page_size:
+                    occurred_at, event_id, _, kind, identity = rows[-1][3:]
+                    total = page * page_size + count(
+                        " AND (o.occurred_at,o.event_id)<=(?,?) AND NOT ("
+                        "o.occurred_at=? AND o.event_id=? "
+                        "AND (o.kind,o.identity)<=(?,?))",
+                        *(occurred_at, event_id) * 2,
+                        kind,
+                        identity,
+                    )
+                elif len(rows) < page_size and (rows or page == 1):
+                    total = (page - 1) * page_size + len(rows)
+                else:
+                    total = count()
                 page_count = max(1, (total + page_size - 1) // page_size)
-                page = min(page, page_count)
-                if rows is None or page != 1:
-                    rows = read(page)
+                if page > page_count:
+                    page = page_count
+                    rows = read(page) if total else []
                 if len(rows) != max(0, min(page_size, total - (page - 1) * page_size)):
                     raise sqlite3.DatabaseError("activity fact is missing")
-                events = [_stored_fact(row).event for row in rows]
+                events = [_stored_fact(row[:6]).event for row in rows]
         except _Unavailable:
             return None
         return events, total, page, page_count

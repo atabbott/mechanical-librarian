@@ -34,7 +34,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 
 # The file's own format; a build that changes the tables below changes it,
 # and the build digest changes with any build anyway.
-FORMAT = 2
+FORMAT = 3
 _REFUSED = "activity fact file is unavailable or incompatible"
 # Ledger binding: the application database's `ledger_meta` row, without its
 # singleton column. A file made from another binding is discarded.
@@ -48,14 +48,13 @@ _TABLES_SQL = (
     "derived_version INTEGER NOT NULL, derived_schema_digest TEXT NOT NULL, "
     "version INTEGER NOT NULL) STRICT, WITHOUT ROWID",
     # The canonical order is the key: newest first, then event id descending,
-    # then kind and identity ascending, each compared as UTF-8 bytes.
+    # then kind and identity ascending, each compared as UTF-8 bytes. The
+    # search text lies in that order beside it, so a search is one pass over
+    # neighbouring pages rather than a lookup for each event.
     "CREATE TABLE facts_order ("
     "occurred_at INTEGER NOT NULL, event_id BLOB NOT NULL, kind BLOB NOT NULL, "
-    "identity BLOB NOT NULL, event_type TEXT NOT NULL, "
+    "identity BLOB NOT NULL, event_type TEXT NOT NULL, search BLOB NOT NULL, "
     "PRIMARY KEY(occurred_at,event_id,kind,identity)) STRICT, WITHOUT ROWID",
-    "CREATE TABLE fact_search ("
-    "kind BLOB NOT NULL, identity BLOB NOT NULL, search BLOB NOT NULL, "
-    "PRIMARY KEY(kind,identity)) STRICT, WITHOUT ROWID",
     # A rowid table: SQLite stores rows this large about a third as densely
     # WITHOUT ROWID, as the key is all that is looked up.
     "CREATE TABLE fact_documents ("
@@ -99,6 +98,10 @@ _INDEXES_SQL = (
     # Unique, so a candidate has one order row and a second can never be
     # stored or served twice.
     "CREATE UNIQUE INDEX facts_order_by_candidate ON facts_order(kind,identity)",
+    # The order without its search text, which a page or a count that searches
+    # for nothing reads instead of the table.
+    "CREATE INDEX facts_order_unsearched ON "
+    "facts_order(occurred_at,event_id,kind,identity,event_type)",
     "CREATE INDEX pending_by_grouping ON pending(grouping,kind,identity)",
     "CREATE INDEX witness_candidates_by_candidate ON witness_candidates(kind,identity)",
 )

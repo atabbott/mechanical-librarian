@@ -321,21 +321,19 @@ def test_a_malformed_read_while_serving_is_built_again(
     ledger.assert_exact()
 
 
-@pytest.mark.parametrize("table", ["fact_documents", "fact_search"])
-def test_an_order_row_missing_its_document_or_search_is_damage(
+def test_an_order_row_missing_its_document_is_damage(
     ledger: _Ledger,  # noqa: F811
-    table: str,
 ) -> None:
     """A page shorter than one page takes its rows as the total, so a fact
-    whose document or search text is gone is read, and refused, rather than
-    silently left out of the page and its count."""
+    whose document is gone is read, and refused, rather than silently left
+    out of the page and its count."""
     facts = ledger.store._path
     newest = _newest(facts)
     with _raw(facts) as raw:
         (text,) = raw.execute(
-            "SELECT search FROM fact_search WHERE kind=? AND identity=?", newest
+            "SELECT search FROM facts_order WHERE kind=? AND identity=?", newest
         ).fetchone()
-        raw.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", newest)
+        raw.execute("DELETE FROM fact_documents WHERE kind=? AND identity=?", newest)
     # A search the fact matches, read first: its page is short.
     query = ((text.decode()[:8], "all", 90, 1, 25),)
     assert _pages(ledger.reader, query) == _pages(ledger.canonical, query)
@@ -350,7 +348,7 @@ def test_an_order_row_missing_its_document_or_search_is_damage(
 @pytest.mark.parametrize(
     "change",
     [
-        "UPDATE fact_search SET search=CAST('zzz-tampered' AS BLOB) "
+        "UPDATE facts_order SET search=CAST('zzz-tampered' AS BLOB) "
         "WHERE kind=? AND identity=?",
         "UPDATE facts_order SET occurred_at=occurred_at+86400 "
         "WHERE kind=? AND identity=?",
@@ -401,7 +399,7 @@ def test_a_second_order_row_for_one_event_is_refused_by_the_file(
     with _raw(facts) as raw, pytest.raises(sqlite3.IntegrityError):
         raw.execute(
             "INSERT INTO facts_order SELECT occurred_at-1,event_id,kind,identity,"
-            "event_type FROM facts_order WHERE kind=? AND identity=?",
+            "event_type,search FROM facts_order WHERE kind=? AND identity=?",
             (kind, identity),
         )
     ledger.read()
