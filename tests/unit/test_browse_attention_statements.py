@@ -41,7 +41,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _CURRENT_REVIEW_FROM_SQL,
-    _EBOOK_INAPPLICABLE_ATTENTION_SQL,
+    _EPUB_INAPPLICABLE_ATTENTION_SQL,
     _REPORT_BROWSE_FACTS_JOIN_SQL,
     _REVIEW_FIELD_ATTENTION_SQL,
     _REVIEW_SEARCH_SQL,
@@ -71,7 +71,7 @@ _PRE_1202_REVIEW_ATTENTION_SQL = (
     "EXISTS (SELECT 1 FROM review_case_field_facts result WHERE "
     "result.review_case_id=rc.review_case_id AND "
     + _REVIEW_FIELD_ATTENTION_SQL
-    + _EBOOK_INAPPLICABLE_ATTENTION_SQL
+    + _EPUB_INAPPLICABLE_ATTENTION_SQL
     + ")"
 )
 _PRE_1202_CURRENT_REVIEW_CASE_COUNT_SQL = (
@@ -97,7 +97,7 @@ _PRE_1202_ATTENTION_SQL = (
     "result.destination AS destination,"
     "CASE WHEN "
     + _browse_scalar_sql(_REVIEW_FIELD_ATTENTION_SQL)
-    + _browse_scalar_sql(_EBOOK_INAPPLICABLE_ATTENTION_SQL)
+    + _browse_scalar_sql(_EPUB_INAPPLICABLE_ATTENTION_SQL)
     + " THEN 1 ELSE 0 END AS attention,"
     "facts.title_key "
     "AS title_order,c.library_name AS library_name,c.item_id AS item_id "

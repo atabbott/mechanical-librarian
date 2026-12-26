@@ -991,6 +991,10 @@ _SUBTITLE_ASK_STEP = (
     "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')",
 )
 assert _SUBTITLE_ASK_STEP[0] in review_sql._POLICY_ASK_ATTENTION_SQL
+# Before #751 an AZW3 or MOBI was never prepared, so only an EPUB left
+# narrators and explicit out.
+_EBOOK_FORMAT_STEP = ("facts.format IN ('epub','azw3','mobi')", "facts.format='epub'")
+assert _EBOOK_FORMAT_STEP[0] in review_sql._ATTENTION_FACT_SOURCE_SQL
 
 
 def pre_2038_record_attention_sql(sql: str) -> str:
@@ -1000,6 +1004,7 @@ def pre_2038_record_attention_sql(sql: str) -> str:
         _DESCRIPTION_GUARD_STEP,
         *_OFFER_RULE_GUARD_STEPS,
         _SUBTITLE_ASK_STEP,
+        _EBOOK_FORMAT_STEP,
     ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql
