@@ -38,7 +38,8 @@ paths or credentials. The reply is one bounded description and `ready` or
 `needs_review`, stored as authored content. The owner can select a stored
 result by reference. Automatic application is off by default; when the owner
 turns it on, only a current `ready` result that passes the description floor,
-on a field that offers the owner a choice, can be admitted, through the normal
+on a field that offers the owner a choice and that the policy sets to
+Automatic, can be admitted, through the normal
 policy and write rules. Any adviser the owner chose may write; nothing checks
 its text against the sources
 ([configuration](../reference/configuration.md#description-advice),

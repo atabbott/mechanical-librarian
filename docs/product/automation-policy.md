@@ -63,10 +63,12 @@ choose Resume automatic handling and its checks finish. Attention asks a field
 you have not answered when you or another tool changed the value Mechanical
 Librarian last wrote or kept in Audiobookshelf. Automatic decides nothing for
 it, and it offers Resume only after you answer. The field offers Resume while
-Automatic is on and it is set to Automatic; the description offers it while
-**Automatically apply ready description advice** is on
+Automatic is on and it is set to Automatic; the description offers it only
+while **Automatically apply ready description advice** is on as well
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
-Amendments 1 and 7). A later read that gives the work a new case keeps your
+Amendments 1 and 7;
+[ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md),
+the #2354 amendment). A later read that gives the work a new case keeps your
 answer on a field when that case asks the same question, and writes a choice
 not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no

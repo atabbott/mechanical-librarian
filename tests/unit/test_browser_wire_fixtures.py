@@ -247,8 +247,16 @@ class _WireOpenRouter(_OpenRouter):
     """The fake OpenRouter, whose description requests `_runner` answers."""
 
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
+        if sent is not None:
+            sent()
         return _runner(profile, instruction, packet, schema, ())
 
 

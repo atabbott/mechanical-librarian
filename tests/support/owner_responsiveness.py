@@ -866,11 +866,19 @@ class OwnerExternalActors:
                 packet: bytes,
                 schema: bytes,
                 images: tuple[tuple[str, str, bytes], ...],
+                *,
+                sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")
 
             def run_description(
-                self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+                self,
+                profile: bytes,
+                instruction: bytes,
+                packet: bytes,
+                schema: bytes,
+                *,
+                sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")
 

@@ -270,6 +270,11 @@ brackets are GitHub issues.
   wait was over, while the fault lasted. The fault now counts as a failed
   answer: the cover is tried again 1, 2, 4, 8 and 16 hours later, or after a
   reviewer save, Scan now or Retry, like a refused key (#2327).
+- While a reviewer service was paused for credit or a spending limit, a check
+  that an internal fault stopped before it was sent stayed due, so every
+  library poll prepared one cover again. That cover is now tried 1, 2, 4, 8
+  and 16 hours after each such failure in a row, then daily, and Activity and
+  Settings → Reviewer show that time (#2831).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -1296,6 +1301,18 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Automatically apply ready description
+  advice now writes the adviser's text only where your policy sets Description
+  to Automatic, the default. Before, it also wrote under Ask me, where you can
+  still choose the text in Library. Resume automatic handling is offered for
+  a description only with the switch on and Description set to Automatic. A
+  description decided under Ask me and not yet written is asked in Attention
+  again. One already written is not touched (#2354).
+- The upgrade notice now counts a question to the reviewer once, when it is
+  sent, even when its answer is then set aside. A question never sent, such
+  as one stopped by a failed key or model check, is no longer counted. Your
+  Retry and Try again are still not counted, nor is a kept answer. No
+  choice, write or kept answer changes (#2189).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit

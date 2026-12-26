@@ -320,8 +320,8 @@ value. Its transition item counts as checked on the new report. Once an
 automatic decision has been recorded, leaving Automatic reactivates the
 unchanged policy. A current automatic cover selection or a current automatic
 description decision counts as one; a description counts
-even under a policy with no automatic destination, since its admission
-depends on the description advice setting, not on the policy. Each work
+even under a policy with no automatic destination, since a decision admitted
+while an earlier policy set Description to Automatic can outlive that policy. Each work
 then returns as its same case, which continues its episode: the owner's
 answers, holds and queued writes on it stay current, since no decision moves
 to a successor case. A work written since its report is read again instead,
@@ -398,6 +398,9 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   name the service. One question is let through 1, 2, 4, 8 and 16 hours after
   successive refusals, then once a day. While a cover comparison is waiting
   for that service, it is asked at that time by itself and both pages show the
+  time. If an internal fault stops that question before it is sent, the pause
+  stays as it is and that cover is tried again 1, 2, 4, 8 and 16 hours after
+  each failed attempt in a row, then once a day, and both pages show that
   time. With none waiting, no time is shown and the next question the service
   is asked after that time is the one let through. Any answer ends the pause,
   and so does a reviewer settings save; Check again in Settings → Reviewer

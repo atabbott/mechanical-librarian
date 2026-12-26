@@ -12,10 +12,12 @@ from mechanical_librarian.adapters.persistence.description_advice import (
     retry_description_preparations,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
-from mechanical_librarian.adapters.persistence.review_preparation import (
-    paused_service_check,
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    ReviewerRequestCounting,
 )
-from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    paused_service_next_check,
+)
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
     LimitedTask,
@@ -58,8 +60,9 @@ class ReviewerAccessStoreError(ReviewerAccessRepositoryError):
     """Value-free reviewer-access persistence failure."""
 
 
-class ReviewerAccessStore(ConnectionScoped):
-    """One current document plus one write-only key per engine."""
+class ReviewerAccessStore(ReviewerRequestCounting):
+    """One current document plus one write-only key per engine, and the
+    count of questions sent to the reviewer it selects."""
 
     def __init__(
         self, connection: sqlite3.Connection, lock: RLock | None = None
@@ -206,27 +209,27 @@ class ReviewerAccessStore(ConnectionScoped):
 
         return self._serialized(read)
 
-    def cover_check_waits(
+    def cover_check_at(
         self,
         revision: int,
         engine: ReviewerEngine,
         now: int,
         libraries: Collection[tuple[str, str]] | None,
-    ) -> bool:
-        """Whether a failed cover answer a projection will reach, in one of
-        ``libraries`` when given, waits on the cover service ``engine``,
-        paused at ``revision``: that answer is its check (#2279)."""
+    ) -> int | None:
+        """When the failed cover answer that is the check of the cover
+        service ``engine``, paused at ``revision``, is asked; None while no
+        such answer, in one of ``libraries`` when given, waits on it (#2279)."""
 
-        def read() -> bool:
+        def read() -> int | None:
             try:
-                check = paused_service_check(
+                check = paused_service_next_check(
                     self._connection, (revision, engine), now, libraries
                 )
             except sqlite3.Error as error:
                 raise ReviewerAccessStoreError(
                     "reviewer access is unavailable"
                 ) from error
-            return check is not None
+            return None if check is None else check[1]
 
         return self._serialized(read)
 
