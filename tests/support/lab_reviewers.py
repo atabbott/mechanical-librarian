@@ -140,10 +140,14 @@ def test_the_key_check_is_one_model_lookup_on_the_fixed_origin(lab: LabCase) -> 
         (402, "quota_exhausted"),
         (429, "rate_limited"),
         (404, "model_unavailable"),
+        # Any other refusal is the service's, not a network fault (#2279).
+        (400, "request_refused"),
+        (409, "request_refused"),
         (500, "transport"),
         (529, "transport"),
         (307, "transport"),
     ),
+    ids=lambda value: str(value),
 )
 def test_each_status_has_one_value_free_identity_and_one_attempt(
     lab: LabCase, status: int, code: str
@@ -170,6 +174,36 @@ def test_each_status_has_one_value_free_identity_and_one_attempt(
     # One attempt each, never a retry, and a redirect is never followed.
     assert len(requests) == 2
     assert {request.url.host for request in requests} == {lab.host}
+
+
+# A string no recogniser may echo into an error, its arguments or its repr.
+CANARY = "private provider canary"
+
+
+def refusal_code(lab: LabCase, status: int, body: object) -> str:
+    """The code the key check and a description both raise for one recorded
+    refusal, after one request each; the provider's words never leave."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(status, json=body)
+
+    reviewer = build(lab, handler)
+    codes: set[str] = set()
+    try:
+        for call in (reviewer.check, lambda: run_description(reviewer, lab)):
+            with pytest.raises(OpenRouterReviewerError) as caught:
+                call()
+            assert caught.value.args == (caught.value.code,)
+            assert caught.value.__cause__ is None
+            assert CANARY not in repr(caught.value) + str(caught.value)
+            codes.add(caught.value.code)
+    finally:
+        reviewer.close()
+    assert len(requests) == 2
+    [code] = codes
+    return code
 
 
 def test_another_model_in_the_lookup_is_unavailable(lab: LabCase) -> None:

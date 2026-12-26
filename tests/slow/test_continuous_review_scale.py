@@ -287,7 +287,10 @@ class _WorkspaceProbe:
             self._page.goto(f"{origin}/login")
             self._page.get_by_label("Password").fill("synthetic password")
             self._page.get_by_role("button", name="Sign in").click()
-            self._page.wait_for_url(f"{origin}/library")
+            # Library adds its defaults to its own address once it starts.
+            self._page.wait_for_url(
+                re.compile(f"^{re.escape(origin)}/library(\\?.*)?$")
+            )
 
         page = self._page
         page.goto(f"{origin}/library?lens=all")
@@ -300,10 +303,10 @@ class _WorkspaceProbe:
                 ),
                 timeout=2_000,
             ) as observed:
-                page.get_by_role("link", name="Needs attention", exact=True).click()
+                page.get_by_role("link", name="Needs you", exact=True).click()
             assert observed.value.status < 500
         else:
-            page.get_by_role("link", name="Needs attention", exact=True).click()
+            page.get_by_role("link", name="Needs you", exact=True).click()
         self._assert_library_query(
             page,
             lens="needs_attention",

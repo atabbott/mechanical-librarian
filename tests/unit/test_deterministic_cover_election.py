@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from mechanical_librarian.domain.deterministic_cover_election import (
@@ -138,6 +140,34 @@ def test_election_rejects_unconfirmed_identities_and_duplicate_references() -> N
             (_candidate("duplicate"), _candidate("duplicate")),
             provider_fetching=False,
             actual_target_state=CoverActualTargetState.KNOWN_EMPTY,
+        )
+
+
+@pytest.mark.parametrize(
+    ("candidates", "provider_fetching", "target_state", "message"),
+    (
+        ((), None, CoverActualTargetState.KNOWN_EMPTY, "readiness is invalid"),
+        ((), False, "known_empty", "readiness is invalid"),
+        (
+            (_candidate("one", incumbent=True), _candidate("two", incumbent=True)),
+            False,
+            CoverActualTargetState.UNKNOWN,
+            "incumbent is invalid",
+        ),
+    ),
+    ids=("unstated_fetching", "untyped_target_state", "two_current_covers"),
+)
+def test_election_refuses_unusable_readiness_facts(
+    candidates: tuple[CoverElectionCandidate, ...],
+    provider_fetching: Any,
+    target_state: Any,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        elect_confirmed_covers(
+            candidates,
+            provider_fetching=provider_fetching,
+            actual_target_state=target_state,
         )
 
 

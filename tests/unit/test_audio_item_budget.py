@@ -203,9 +203,10 @@ def test_a_track_past_the_item_byte_ceiling_is_a_budget_terminal(
     assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
 
 
-def test_the_item_wall_stops_a_wide_set_and_names_the_budget(
+def test_the_item_wall_stops_a_wide_set_and_names_the_time(
     mount: MediaMountConfiguration, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A slow share is never reported as a set too large (#2597)."""
     monkeypatch.setattr(isolated_audio, "run_audio_inspector_child", _RecordedChild())
     readings = iter((0.0, 0.0, MULTI_FILE_WALL_SECONDS + 1.0, 10_000.0))
     tracks = _tracks(mount, 3)
@@ -215,7 +216,7 @@ def test_the_item_wall_stops_a_wide_set_and_names_the_budget(
             mount, tracks, _MAXIMUM, association=_NO_TARGET
         )
 
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
 
 
 class _ItemWallClock:
@@ -260,7 +261,7 @@ class _CancellingChild(_RecordedChild):
         )
 
 
-def test_a_wall_that_fires_inside_a_child_is_the_budget_not_the_parser(
+def test_a_wall_that_fires_inside_a_child_is_the_time_not_the_parser(
     mount: MediaMountConfiguration, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cancelled child says nothing about the file it was reading.
@@ -278,7 +279,7 @@ def test_a_wall_that_fires_inside_a_child_is_the_budget_not_the_parser(
             mount, _tracks(mount, 3), _MAXIMUM, association=_NO_TARGET
         )
 
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
     assert raised.value.track == 2
     assert child.calls[1]["cancelled"] is True
 
@@ -969,7 +970,7 @@ def test_the_item_wall_bounds_revalidation_as_well_as_inspection(
             result.audio.tracks,
         )
 
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
     assert raised.value.track == 2
 
 

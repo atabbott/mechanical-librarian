@@ -21,7 +21,10 @@ from mechanical_librarian.application.review_web import (
     ReviewWebError,
 )
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
-from mechanical_librarian.domain.field_effect import field_value_version
+from mechanical_librarian.domain.field_effect import (
+    FieldEffectError,
+    field_value_version,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import TargetFieldState
 from tests.support.automatic_no_change import _automatic_no_change_inputs
@@ -33,8 +36,8 @@ from tests.support.description_advice import (
 from tests.support.proposal_evidence import _report as _proposal_report
 
 REPEATED = (
-    "Every source repeats your current description, so no review is needed. "
-    "You can still keep it or choose the adviser's text."
+    "Every source repeats your current description, so there is nothing to "
+    "decide. You can still keep it or choose the adviser's text."
 )
 _FACT = (
     "SELECT has_owner_decision_actions FROM review_case_field_facts "
@@ -495,21 +498,21 @@ def test_keep_current_is_refused_after_advice_wrote_over_a_formatted_description
     "landed",
     [
         pytest.param("advice-then-owner", id="owner-write-landed-last"),
-        pytest.param("advice-only", id="owner-write-went-stale"),
+        pytest.param("advice-only", id="owner-write-replaced"),
     ],
 )
 def test_a_description_decision_follows_the_write_that_landed_last(
     tmp_path: Path, landed: str
 ) -> None:
     """Between the case's own owner write and its advice write, the next
-    decision follows the one that landed last, by landing order, not by
-    which was recorded first or the clock (#1973).
+    decision follows the one that landed last (#1973).
 
-    The owner's accept is recorded before the advice is chosen and both
-    plans are bound to the same library value, so the advice lands first.
-    The owner's plan is then either planned again and lands after it, or
-    left as it was and goes stale. An advice write can never land after
-    the owner's: a changing write retires the advice.
+    The owner's accept is planned before the advice is chosen. Choosing the
+    advice replaces it: its plan is closed and it can never be planned again,
+    so no replaced answer is written (#2664). The owner's write lands last
+    only when the owner chooses the source again after the advice landed;
+    otherwise the advice is the case's last write. An advice write can never
+    land after the owner's: a changing write retires the advice.
     """
     from tests.support.field_effects import CAPABILITY
 
@@ -519,7 +522,6 @@ def test_a_description_decision_follows_the_write_that_landed_last(
     owner = _decide(
         repository, case_id, "accept-a-source-description", 11, "accept", source
     )
-    advice = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 12)
     authority = PersistedFieldEffectAuthority(repository)
     application, target = _guarded_application(repository, tmp_path, authority)
 
@@ -543,13 +545,17 @@ def test_a_description_decision_follows_the_write_that_landed_last(
         return operation.plan.plan_id
 
     owner_plan = plan(owner)
+    advice = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 12)
+    assert application.apply(owner_plan).state == "superseded"
     assert application.apply(plan(advice)).state == "verified"
+    with pytest.raises(FieldEffectError, match="authority"):
+        plan(owner)
+    expected: HumanDecision | AuthoredDescriptionDecision = advice
     if landed == "advice-then-owner":
-        owner_plan = plan(owner)
-    assert application.apply(owner_plan).state == (
-        "verified" if landed == "advice-then-owner" else "stale"
-    )
-    expected = {"advice-then-owner": owner, "advice-only": advice}[landed]
+        expected = _decide(
+            repository, case_id, "accept-the-source-again", 13, "accept", source
+        )
+        assert application.apply(plan(expected)).state == "verified"
     keep = _decide(repository, case_id, "keep-after-the-landed-write", 50)
     assert keep.follows == expected.decision_id
     restored = authority.resolve(keep)

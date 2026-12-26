@@ -12,43 +12,51 @@ boundary](../architecture/ai-boundary.md#taste-profile-builder).
 Before the first profile, it reads "No taste profile yet" and says what is
 missing: "Set up the taste profile model in Settings.", linking to Settings →
 Reviewer (no model is chosen, or its service's key is not ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
-opens Covers' [picks](#picks). A
+opens Covers' [picks](#picks). Until enough works are ready to finish the
+picks, "You can start when {n} works have two different covers to pick
+from." replaces Start 25 picks, where {n} counts the picks still to make. A
 first profile needs 25 recorded choices and a later one 10 more; at most 4
 are scheduled a day. After an upgrade a profile can be built only from choices
 made since, so the count starts again and, while it leaves earlier picks out,
 reads "{n} of 25 picks saved since the upgrade." (ADR-0108).
 
 While a first profile is written, and from the 25th choice until its build
-starts (within a minute), "Writing your taste profile" is the
-heading, and the tab checks again every 5 seconds. A build that starts while
-the tab is open appears without a reload. After 10 seconds without input, it
-appears on your next input. A failed build says what
-failed in one line under "No taste profile yet", or above the profile in use,
-such as "The taste profile could not be written." ("could not be updated"
-beside a profile), and offers Try again. A daily limit or an unconfirmed
-charge names the local time to try again after, and Try again waits until
-then. Try again counts against the daily limit, and focus moves to the
-build's state. With no model chosen, the tab names Settings instead. Once one
-is chosen, a build that failed for lack of a model reads "could not be written"
-or "could not be updated" and offers Try again. The 10 more choices count from
-the last build that did not fail that way.
+starts (within a minute), "Writing your taste profile" is the heading. Once the
+build has started, the tab checks again every 5 seconds until it ends. A build
+that starts while the tab is open appears without a reload. After 10 seconds
+without input, it appears on your next input. A failed build says what failed
+in one line under "No taste profile yet", or above the profile in use, such as
+"The taste profile could not be written." ("could not be updated" beside a
+profile), and offers Try again. A daily limit or an unconfirmed charge names
+the local time to try again after, and Try again waits until then; after that
+time it reads as a build that was not written. Try again counts against the
+daily limit, and focus moves to the build's state. With no
+model chosen, the tab names Settings instead. Once one is chosen, a build that
+failed for lack of a model reads "could not be written" or "could not be
+updated" and offers Try again. The 10 more choices count from the last build
+that did not fail that way.
 
-A profile shows its version, the day it was built, how many decisions it read
+A profile shows its version, the day it was built, how many choices it read
 and its rules as "{n} of 40". Its numbered rules sit under four headings: What
 you’re drawn to, What you avoid, How you trade them off, and When to keep or
 switch. Every heading is shown with Add rule, even one with no rules yet.
-Versions, beside the rules above 1024 pixels under Switching, lists every
-version, newest first, the one in use marked "(in use)": a build reads "Built
-{date} from {n} decisions" and an edit "Edited {date}".
+Versions, beside the rules above 1024 pixels under Switching, lists the newest
+50 versions, newest first, the one in use marked "(in use)": a build reads
+"Built {date} from {n} choices" and an edit "Edited {date}".
 
 ## Picks
 
-While the taste profile model is set up, no profile exists and fewer than 25
-choices count toward one, To decide's list starts with "Pick 25 covers to get
-suggestions", Start and Hide. Hide removes it from To decide in this browser;
-Taste profile keeps Start 25 picks. On a first visit a four-step walkthrough explains
-Covers, with Next and Skip, then Start 25 picks and Later on the last step.
-Skip, Later, Escape and Start 25 picks each close it for good in this browser.
+While the taste profile model is set up, no profile exists, fewer than 25
+choices count toward one and enough works are ready for the rest, To decide's
+list starts with "Pick 25 covers to get suggestions", Start and Hide. Enough
+is one work for each pick still to make: 25 at first, fewer after Stop, so
+picks that start can be finished. Otherwise To decide shows no entry.
+Hide removes the entry from To decide in this browser; Taste profile offers
+Start 25 picks on the same terms. The first time To decide could show the
+entry, a four-step walkthrough explains Covers, with Next and Skip, then Start
+25 picks and Later on the last step. Skip, Later, Escape and Start 25 picks
+each close it in this browser for a year, or until its cookies are cleared. A
+browser that refuses cookies shows it again on the next visit.
 
 Start opens "Pick the cover you like" in the tabs' place, with "{i} of 25",
 where {i} follows every choice that counts, and Stop. It
@@ -63,10 +71,10 @@ elsewhere meanwhile is passed over, and a work found later joins the end, so
 the open work never changes under you. A link to the picks while Start is not
 offered opens To decide instead.
 
-Stop returns to To decide with "{n} of 25 picks saved.". When no work has two
-different covers, Start says "No works have two different covers to pick
-from yet."; when the works run out first, it says how many picks are saved
-and that no more works have two different covers. After the 25th pick Covers
+Stop returns to To decide with "{n} of 25 picks saved.". When the works run
+out first, as when some are decided elsewhere, To decide opens with the same
+line and adds that no more works have two different covers.
+After the 25th pick Covers
 opens Taste profile, which reads "Writing your taste profile".
 
 ## Suggestions
@@ -132,8 +140,9 @@ once, without waiting for the preview; Not now closes it.
 A switch binds the version it was made under. After an edit or a rebuild, a
 switch not yet written is withdrawn, shows as a suggestion again and is
 compared again. Switched names each taste switch's version, "Taste profile
-version {n}", with its rules, and its Show menu narrows the list to one
-version. Put back, Keep and Others work as for any switch; while Others is open
+version {n}", with its rules, and its Show menu narrows every page of the
+list to one version.
+Put back, Keep and Others work as for any switch; while Others is open
 a taste row hides its rules and reason line. Activity names only the version.
 
 ## Editing rules
@@ -165,21 +174,21 @@ another rule or word, no rebuild is scheduled; Try again still asks for one.
 ## Settings
 
 Settings → Reviewer › Taste profile, inside the reviewer panel below the
-description adviser, picks the model that writes the taste profile: a Claude
-or GPT family, or an OpenRouter vision model. It says what the model receives,
-which model is selected, and the daily limit, "Mechanical Librarian asks for
-at most 8 taste profiles a day.", which the configuration sets
-([configuration](../reference/configuration.md#taste-profile)). Continue
-without a taste profile stops taste profiles and keeps cover review and
-description advice.
+description adviser, picks the model that writes the taste profile: a Claude or
+GPT family, or an OpenRouter vision model. It says what the model receives,
+which model is selected, and the daily limit, "Mechanical Librarian asks for at
+most 8 taste profiles a day.", which the configuration sets
+([configuration](../reference/configuration.md#taste-profile)). Off, first in
+its Model list, stops taste profiles only. Choosing Off or a Claude or GPT
+family needs no separate save.
 
 Settings → Reviewer › Suggestions, below it, is built the same way for the
 model that suggests switches: it says what that model receives, the daily
-limit, "Mechanical Librarian asks for at most 5,000 suggestions a day.", Test
-suggestion model and prices, Use for suggestions,
-and Continue without suggestions, which stops suggestions only.
+limit, "Mechanical Librarian asks for at most 5,000 suggestions a day." Off
+here stops suggestions only.
 
-The OpenRouter row offers recommended models measured
-for taste profiles, and Test taste profile model and prices shows the model's
-prices per input token, output token, image and request before Use for taste
-profile saves it. A failure shows under the button that met it.
+Choosing OpenRouter model in either list offers recommended models measured for
+that task. Test taste profile model and prices, or Test suggestion model and
+prices, shows the model's prices per input token, output token, image and
+request before Use for taste profile, or Use for suggestions, saves it. A
+failure shows under the button that met it.

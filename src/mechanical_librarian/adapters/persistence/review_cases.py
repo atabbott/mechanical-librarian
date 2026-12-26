@@ -61,6 +61,9 @@ from mechanical_librarian.adapters.persistence.library_visit import (
 from mechanical_librarian.adapters.persistence.proposal_sets import (
     _validate_proposal_row,
 )
+from mechanical_librarian.adapters.persistence.question_check_runner import (
+    ignored_choice_waits,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ASKED_BESIDE_PROPOSAL_SQL,
     _ATTENTION_FACT_CURRENT_SQL,
@@ -130,6 +133,7 @@ from mechanical_librarian.domain.review_case import (
     is_actionable,
 )
 from mechanical_librarian.domain.review_field_classification import ReviewFieldCause
+from mechanical_librarian.domain.search_fold import search_fold
 
 # What each filtering Library lens selects from the candidate relation. A
 # work no provider matched has no case and so no attention, and it is neither
@@ -298,6 +302,14 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             # decide, so the work keeps its case while one does (ADR-0105).
             pin_changed = not actionable and self._work_pin_changed(
                 ReviewCase.create(proposal_set, report), lineage
+            )
+            # So does an owner's choice not yet written on a field now on
+            # Ignore, which the case's question check then writes (#2721).
+            pin_changed = pin_changed or (
+                not actionable
+                and ignored_choice_waits(
+                    self._connection, ReviewCase.create(proposal_set, report), lineage
+                )
             )
             if prior is not None and prior[0] == proposal_set.proposal_set_id:
                 # ``prior`` is None exactly when ``validated`` is None, so
@@ -691,8 +703,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
     def review_case_kept(self, review_case_id: str) -> bool:
         """Whether the case is current with nothing in its ProposalSet to decide.
 
-        Such a case is kept only for its work's recent write (#1523) or for a
-        pin whose value changed (ADR-0105).
+        Such a case is kept only for its work's recent write (#1523), for a
+        pin whose value changed (ADR-0105) or for an owner's choice still to
+        be written on a field on Ignore (#2721).
         """
         try:
             row = self._connection.execute(
@@ -1590,7 +1603,10 @@ def _review_search_pattern(search: str | None) -> tuple[str | None, str]:
     ):
         raise MetadataReportError("review search is invalid")
     escaped = (
-        search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        " ".join(search_fold(search).split())
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
     )
     return search, f"%{escaped}%"
 

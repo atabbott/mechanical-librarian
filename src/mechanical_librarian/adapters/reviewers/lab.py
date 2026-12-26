@@ -4,8 +4,9 @@ Each mirrors the OpenRouter adapter's boundary: one fixed origin through the
 bounded transport, one attempt, strict structured output with the lab's
 schema rendering, the lowest effort the model accepts, the same output
 ceilings, images inline as base64 after the text, and a model lookup as the
-key check. A subclass names its origin, headers, request body, reply reading
-and model lookup path; the four tasks are the same for both labs.
+key check. A subclass names its origin, headers, request body, reply
+reading, model lookup path and the refusals its error bodies document; the
+four tasks are the same for both labs.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
 )
 from mechanical_librarian.application.reviewer_contracts import (
     LAB_OUTPUT_TOKENS,
+    OpenRouterFailure,
     OpenRouterReviewerError,
     lab_profile,
 )
@@ -58,6 +60,8 @@ from mechanical_librarian.domain.reviewer_access import LabEngine, ReviewerTask
 _MAX_REPLY = 1_048_576
 _MAX_REPLY_TEXT = 65_536
 _MAX_MODEL_RESPONSE = 65_536
+# The most of a refusal's body a lab's recogniser reads (#2279).
+_MAX_REFUSAL = 8_192
 # One taste build sends up to 100 images; its completion gets OpenRouter's
 # longer bound.
 _TASTE_SECONDS = 300.0
@@ -93,6 +97,7 @@ class LabReviewer:
             self.headers(api_key),
             transport=transport,
             timeout_seconds=timeout_seconds,
+            refusal=(_MAX_REFUSAL, self.refusal),
         )
 
     # --- What each lab defines ------------------------------------------------
@@ -102,6 +107,12 @@ class LabReviewer:
         raise NotImplementedError
 
     def model_path(self) -> str:
+        raise NotImplementedError
+
+    @staticmethod
+    def refusal(status: int, body: bytes) -> OpenRouterFailure | None:
+        """The lab's documented refusal this status and body name, if any;
+        the lab's words never leave it (#2279)."""
         raise NotImplementedError
 
     def body(
@@ -170,9 +181,14 @@ class LabReviewer:
         if response.get("model") != self._model:
             return None
         text = self.reply_text(response)
-        if text is None or len(text.encode("utf-8")) > _MAX_REPLY_TEXT:
+        if text is None:
             return None
-        return text
+        try:
+            usable = len(text.encode("utf-8")) <= _MAX_REPLY_TEXT
+        except UnicodeEncodeError:
+            # Half of a surrogate pair is not text any caller can keep (#2584).
+            return None
+        return text if usable else None
 
     def run(
         self,
@@ -206,9 +222,10 @@ class LabReviewer:
             result = json.loads(text, object_pairs_hook=unique_json_object)
             if type(result) is not dict:
                 raise ValueError
+            # Text that cannot be encoded is an unusable reply too (#2584).
+            return cover_envelope(profile, request.digest, packet, images, result)
         except (ValueError, RecursionError) as error:
             raise OpenRouterReviewerError("malformed_response") from error
-        return cover_envelope(profile, request.digest, packet, images, result)
 
     def run_description(
         self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes

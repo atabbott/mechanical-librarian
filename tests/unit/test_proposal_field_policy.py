@@ -17,6 +17,7 @@ from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
 from mechanical_librarian.adapters.providers.audnexus_metadata import (
     _candidate as _audnexus_candidate,
 )
+from mechanical_librarian.domain import proposal_set as proposal_set_module
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -45,13 +46,16 @@ from mechanical_librarian.domain.metadata_report import (
     TargetSeries,
     comparison_links,
 )
+from mechanical_librarian.domain.offer_without_asking import offer_rule
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
+    ProposalResult,
     ProposalScope,
     ProposalSet,
     ProposalValueError,
     evaluate_report,
+    ordinary_provider_description_source_is_safe,
 )
 from tests.support.audiobook_providers import payload
 from tests.support.audiobook_reports import (
@@ -60,6 +64,7 @@ from tests.support.audiobook_reports import (
     manual_audiobook_observation,
 )
 from tests.support.proposal_evidence import (
+    FILE_STATED_ISBN,
     _claim,
     _exact_edition_cover,
     _explicit_local_ebook_isbn,
@@ -69,6 +74,7 @@ from tests.support.proposal_evidence import (
     _provider,
     _report,
     _result,
+    file_stated_isbn_report,
 )
 
 
@@ -812,13 +818,20 @@ def test_series_preservation_normalizes_names_but_not_sequences() -> None:
     assert ProposalOutcome.KEEP == result.outcome
 
 
-def test_series_preservation_uses_closed_display_equivalence() -> None:
+@pytest.mark.parametrize(
+    ("stated", "current"),
+    (("The Reading Order Trilogy", "Reading Order"), ("The Saga", "Saga")),
+    ids=("article_and_decoration", "one_word_name"),
+)
+def test_series_preservation_uses_closed_display_equivalence(
+    stated: str, current: str
+) -> None:
     claims = (
         _claim(
             "catalogue",
             "edition-1",
             ClaimKind.SERIES,
-            "The Reading Order Trilogy",
+            stated,
             scope=ClaimScope.WORK,
         ),
         _claim(
@@ -837,7 +850,7 @@ def test_series_preservation_uses_closed_display_equivalence() -> None:
                     series=TargetField(
                         TargetDestination.SERIES,
                         TargetFieldState.VALUE,
-                        (TargetSeries("Reading Order", "2"),),
+                        (TargetSeries(current, "2"),),
                     ),
                 ),
                 providers=(_provider("catalogue", "edition-1", claims),),
@@ -910,6 +923,52 @@ def test_series_election_collapses_only_closed_display_variants() -> None:
 
     assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
     assert 1 == len(result.alternatives)
+
+
+def test_series_election_takes_the_bundle_that_also_states_the_position() -> None:
+    """One source names the series, the other names it and places the book: the
+    fuller bundle is elected, and it still depends on the title."""
+    providers = tuple(
+        _provider(
+            name,
+            "edition-1",
+            tuple(
+                _claim(
+                    name, "edition-1", kind, value, scope=ClaimScope.WORK, order=order
+                )
+                for order, (kind, value) in enumerate(stated)
+            ),
+        )
+        for name, stated in (
+            (
+                "catalogue",
+                (
+                    (ClaimKind.SERIES, "Reading Order"),
+                    (ClaimKind.SERIES_SEQUENCE, "2"),
+                ),
+            ),
+            ("search", ((ClaimKind.SERIES, "Reading Order"),)),
+        )
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    series=TargetField(
+                        TargetDestination.SERIES, TargetFieldState.MISSING
+                    )
+                ),
+                providers=providers,
+            )
+        ),
+        TargetDestination.SERIES,
+    )
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert [(TargetSeries("Reading Order", "2"),)] == [
+        value.value.value for value in result.alternatives
+    ]
+    assert (TargetDestination.TITLE,) == result.dependencies
 
 
 def test_series_election_does_not_fuzzily_collapse_substantive_names() -> None:
@@ -1292,6 +1351,61 @@ def test_verified_incumbent_and_alternative_require_owner_cover_choice() -> None
     assert 2 == len(result.alternatives)
 
 
+def _cover_report(
+    state: TargetFieldState, source: CoverSourceKind, evidence: str
+) -> tuple[ProposalResult, CoverArtifact]:
+    """The cover result of one retrieved cover beside a target cover state."""
+    artifact = CoverArtifact.create(b"cover", b"preview", "image/png", 10, 20)
+    report = _report(
+        fields=_fields(
+            "Current title",
+            cover=TargetField(
+                TargetDestination.COVER,
+                state,
+                artifact.artifact_id if state is TargetFieldState.VALUE else None,
+            ),
+        ),
+        covers=(
+            CoverSource(
+                cover_source_id(source, evidence),
+                source,
+                CoverSourceState.RETRIEVED,
+                artifact,
+            ),
+        ),
+    )
+    return _result(evaluate_report(report), TargetDestination.COVER), artifact
+
+
+def test_a_verified_current_cover_with_no_other_cover_is_kept() -> None:
+    result, artifact = _cover_report(
+        TargetFieldState.VALUE, CoverSourceKind.ABS, "current"
+    )
+    assert (ProposalOutcome.KEEP, ("current_cover_verified",)) == (
+        result.outcome,
+        result.reasons,
+    )
+    (kept,) = result.alternatives
+    assert (artifact.artifact_id, ProposalAssessment.PRESERVES_TARGET) == (
+        kept.value.value,
+        kept.assessment,
+    )
+    assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    (TargetFieldState.MALFORMED, TargetFieldState.UNLOADED),
+    ids=("malformed", "unloaded"),
+)
+def test_an_unusable_target_cover_is_ineligible(state: TargetFieldState) -> None:
+    result, _ = _cover_report(state, CoverSourceKind.EPUB, "embedded")
+    assert (ProposalOutcome.INELIGIBLE, ("target_state_unusable",)) == (
+        result.outcome,
+        result.reasons,
+    )
+
+
 def test_populated_unverified_cover_is_manual_only_with_typed_incumbent_gap() -> None:
     artifact = CoverArtifact.create(b"cover", b"preview", "image/png", 10, 20)
     source = CoverSource(
@@ -1344,6 +1458,56 @@ def test_non_google_markup_description_is_ineligible() -> None:
 
 
 @pytest.mark.parametrize(
+    ("transformation", "binding", "safe"),
+    (
+        (
+            "html-visible-text-v1",
+            (ProviderEvidenceKind.ASIN_MARKETPLACE, "us", ClaimScope.EDITION),
+            True,
+        ),
+        (
+            "html-visible-text-v1",
+            (ProviderEvidenceKind.PAGE_COUNT, "320", ClaimScope.EDITION),
+            False,
+        ),
+        (
+            "google-books-html-visible-text-v1",
+            (ProviderEvidenceKind.ASIN_MARKETPLACE, "us", ClaimScope.EDITION),
+            False,
+        ),
+    ),
+    ids=("product", "no_marketplace", "other_transformation"),
+)
+def test_a_transformed_description_is_ordinary_only_for_a_marketplace_product(
+    transformation: str,
+    binding: tuple[ProviderEvidenceKind, str, ClaimScope],
+    safe: bool,
+) -> None:
+    claim = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.DESCRIPTION,
+        "A synthetic synopsis.",
+        scope=ClaimScope.WORK,
+    )
+    (candidate,) = _provider(
+        "catalogue",
+        "edition-1",
+        (claim,),
+        (
+            ProviderEvidence(*binding),
+            ProviderEvidence(
+                ProviderEvidenceKind.DESCRIPTION_TRANSFORMATION,
+                transformation,
+                ClaimScope.WORK,
+            ),
+        ),
+    ).candidates
+
+    assert ordinary_provider_description_source_is_safe(claim, candidate) is safe
+
+
+@pytest.mark.parametrize(
     ("provider", "authority", "candidate_factory"),
     (
         ("audible", "audible_catalog", _audible_html_description_candidate),
@@ -1381,13 +1545,20 @@ def test_generic_html_visible_description_remains_a_manual_alternative(
     )
 
 
-def test_transformed_google_visible_angle_characters_remain_eligible() -> None:
-    claim = _claim(
-        "google",
-        "edition-1",
-        ClaimKind.DESCRIPTION,
-        "2 < 3",
-        scope=ClaimScope.WORK,
+@pytest.mark.parametrize(
+    "titles", ((), ("Current title",)), ids=("description_alone", "with_a_title")
+)
+def test_transformed_google_visible_angle_characters_remain_eligible(
+    titles: tuple[str, ...],
+) -> None:
+    claims = tuple(
+        _claim("google", "edition-1", kind, value, scope=ClaimScope.WORK, order=order)
+        for order, (kind, value) in enumerate(
+            (
+                *((ClaimKind.TITLE, title) for title in titles),
+                (ClaimKind.DESCRIPTION, "2 < 3"),
+            )
+        )
     )
     result = _result(
         evaluate_report(
@@ -1396,7 +1567,7 @@ def test_transformed_google_visible_angle_characters_remain_eligible() -> None:
                     _provider(
                         "google",
                         "edition-1",
-                        (claim,),
+                        claims,
                         (
                             ProviderEvidence(
                                 ProviderEvidenceKind.DESCRIPTION_TRANSFORMATION,
@@ -1457,6 +1628,47 @@ def test_provider_subtitle_and_asin_require_exact_ebook_applicability(
         if applicability == "ebook"
         else ProposalOutcome.INELIGIBLE
     ) == result.outcome
+
+
+@pytest.mark.parametrize(
+    ("current", "outcome"),
+    (
+        ("B00-BAD", ProposalOutcome.PROPOSE_CHANGE),
+        ("B0000000AA", ProposalOutcome.UNRESOLVED_CHOICE),
+    ),
+    ids=("not_an_asin", "another_asin"),
+)
+def test_an_ebook_asin_that_is_not_one_is_offered_its_replacement(
+    current: str, outcome: ProposalOutcome
+) -> None:
+    """Only an invalid ASIN takes the empty path's evidence (#2429)."""
+    claim = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.ASIN,
+        "B012345678",
+        scope=ClaimScope.EDITION,
+        applicability="ebook",
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    asin=TargetField(
+                        TargetDestination.ASIN, TargetFieldState.VALUE, current
+                    )
+                ),
+                providers=(_provider("catalogue", "edition-1", (claim,)),),
+            )
+        ),
+        TargetDestination.ASIN,
+    )
+    assert outcome == result.outcome
+    (alternative,) = result.alternatives
+    assert ("B012345678", ProposalAssessment.REPLACES_TARGET) == (
+        alternative.value.value,
+        alternative.assessment,
+    )
 
 
 _MATCHING_DESCRIPTION = "A complete description " + "x" * 700
@@ -2122,6 +2334,258 @@ def test_multiple_accepted_isbn_families_remain_an_owner_choice() -> None:
     assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
     assert ("manifestation_verification_required",) == result.reasons
     assert 2 == len(result.alternatives)
+    # The file states both families, so nothing picks one: the choice stays
+    # the owner's without asking (#2252).
+    data = result.to_data()
+    assert (
+        offer_rule(
+            data,
+            data["alternatives"],
+            media_kind="ebook",
+            asking=False,
+            current_title=None,
+        )
+        == "isbn_editions"
+    )
+
+
+def _file_stated_isbn_result(report):
+    return _result(evaluate_report(report), TargetDestination.ISBN)
+
+
+@pytest.mark.parametrize(
+    ("case", "witness", "reason"),
+    (
+        ("source", None, "file_stated_isbn"),
+        ("page", False, "file_page_isbn"),
+        # A record of the same book is the stronger witness, so it names the
+        # reason when the copyright page states the ISBN as well.
+        ("page", True, "file_stated_isbn"),
+    ),
+    ids=("source", "page", "source_and_page"),
+)
+def test_empty_ebook_isbn_elects_the_isbn_its_file_states(case, witness, reason):
+    """The file's own ISBN with a second witness fills an empty ISBN (#2253)."""
+    report = file_stated_isbn_report(case, witness=witness)
+    result = _file_stated_isbn_result(report)
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert (reason,) == result.reasons
+    (alternative,) = result.alternatives
+    assert alternative.alternative_id == result.selected_alternative_id
+    assert FILE_STATED_ISBN == alternative.value.value
+    if case == "page" and witness:
+        # An unlabelled file family makes the record's claim only associated,
+        # and an associated record still witnesses it.
+        relations = {
+            evidence.relation
+            for evidence in report.identifier_evidence
+            if evidence.provider is not None
+        }
+        assert {IdentifierRelation.ASSOCIATED} == relations
+
+
+@pytest.mark.parametrize(
+    "report",
+    (
+        pytest.param(lambda: file_stated_isbn_report("single"), id="one_witness"),
+        pytest.param(
+            lambda: file_stated_isbn_report("page", rear=True), id="rear_spine_page"
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", print_label="paperback"),
+            id="labelled_print",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", print_label="ambiguous"),
+            id="labelled_ambiguous",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", witness=False, other_book=True),
+            id="record_of_another_book",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", other_book=True),
+            id="same_and_other_book",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("page", other_book=True),
+            id="page_and_other_book",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", authors=None),
+            id="record_without_work_identity",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("page", witness=True, authors=None),
+            id="page_with_uncomparable_record",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", record_creators=False),
+            id="record_comparison_unavailable",
+        ),
+    ),
+)
+def test_empty_ebook_isbn_refuses_a_file_isbn_without_both_witnesses(report):
+    """Each missing condition leaves the ISBN to the owner as before (#2253)."""
+    result = _file_stated_isbn_result(report())
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+    assert ("manifestation_verification_required",) == result.reasons
+    assert result.selected_alternative_id is None
+
+
+def test_a_record_of_another_book_refuses_though_its_isbn_is_accepted():
+    """The record's ISBN is accepted; only its title and author refuse it."""
+    report = file_stated_isbn_report("source", witness=False, other_book=True)
+
+    assert {IdentifierRelation.ACCEPTED} == {
+        evidence.relation
+        for evidence in report.identifier_evidence
+        if evidence.provider is not None
+    }
+    assert ProposalOutcome.UNRESOLVED_CHOICE == _file_stated_isbn_result(report).outcome
+
+
+def test_a_page_isbn_elects_without_a_full_author_list_when_no_record_carries_it():
+    """With no record of the ISBN, an incomplete work identity does not refuse."""
+    result = _file_stated_isbn_result(file_stated_isbn_report("page", authors=None))
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert ("file_page_isbn",) == result.reasons
+
+
+@pytest.mark.parametrize(
+    ("case", "other_book", "expected"),
+    (
+        ("source", False, None),
+        ("page", False, "file_page_isbn"),
+        ("page", True, None),
+    ),
+    ids=("never_witnesses", "page_still_elects", "still_refuses"),
+)
+def test_a_record_only_the_owners_link_reached_refuses_but_never_witnesses(
+    monkeypatch, case, other_book, expected
+):
+    """A link-only record cannot fill an ISBN, but one naming another book
+    still refuses it (#2253, contract Q5)."""
+    monkeypatch.setattr(
+        proposal_set_module, "owner_link_reached", lambda *_: "owner_link"
+    )
+    result = _file_stated_isbn_result(
+        file_stated_isbn_report(case, witness=True, other_book=other_book)
+    )
+
+    if expected is None:
+        assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+        assert ("manifestation_verification_required",) == result.reasons
+    else:
+        assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+        assert (expected,) == result.reasons
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_two_file_isbn_families_stay_an_owner_choice(case):
+    """With two ISBNs on offer the result is unchanged, witnesses or not."""
+    result = _file_stated_isbn_result(file_stated_isbn_report(case, second_family=True))
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+    assert ("manifestation_verification_required",) == result.reasons
+    assert 2 == len(result.alternatives)
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_a_file_isbn_never_replaces_a_current_isbn(case):
+    result = _file_stated_isbn_result(file_stated_isbn_report(case, populated=True))
+
+    assert not {"file_stated_isbn", "file_page_isbn"} & set(result.reasons)
+
+
+# A current ISBN that is not a valid one: too short, a wrong check digit, and
+# thirteen digits outside 978 and 979 (#2429, #2452).
+_NOT_AN_ISBN = ("12345", "9780306406158", "1234567890128")
+
+
+@pytest.mark.parametrize("current", _NOT_AN_ISBN)
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    (("source", "file_stated_isbn"), ("page", "file_page_isbn")),
+)
+def test_a_file_isbn_replaces_a_current_isbn_that_is_not_valid(case, reason, current):
+    """The empty path's evidence offers a replacement for an invalid ISBN (#2429)."""
+    result = _file_stated_isbn_result(file_stated_isbn_report(case, current=current))
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert (reason,) == result.reasons
+    (alternative,) = result.alternatives
+    assert FILE_STATED_ISBN == alternative.value.value
+    assert ProposalAssessment.REPLACES_TARGET is alternative.assessment
+    assert alternative.alternative_id == result.selected_alternative_id
+
+
+@pytest.mark.parametrize("current", _NOT_AN_ISBN)
+def test_a_verified_isbn_replaces_a_current_isbn_that_is_not_valid(current):
+    supported = _claim(
+        "catalogue",
+        "edition-1",
+        ClaimKind.ISBN,
+        "9780306406157",
+        scope=ClaimScope.EDITION,
+        applicability="ebook",
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    isbn=TargetField(
+                        TargetDestination.ISBN, TargetFieldState.VALUE, current
+                    )
+                ),
+                local_claims=(_explicit_local_ebook_isbn(),),
+                providers=(_provider("catalogue", "edition-1", (supported,)),),
+                covers=(_exact_edition_cover(),),
+            )
+        ),
+        TargetDestination.ISBN,
+    )
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert ("verified_manifestation_isbn",) == result.reasons
+    (alternative,) = result.alternatives
+    assert "9780306406157" == alternative.value.value
+    assert ProposalAssessment.REPLACES_TARGET is alternative.assessment
+
+
+@pytest.mark.parametrize("current", _NOT_AN_ISBN)
+def test_a_current_isbn_that_is_not_valid_defers_without_evidence(current):
+    result = _result(
+        evaluate_report(
+            _report(
+                fields=_fields(
+                    isbn=TargetField(
+                        TargetDestination.ISBN, TargetFieldState.VALUE, current
+                    )
+                )
+            )
+        ),
+        TargetDestination.ISBN,
+    )
+
+    assert (ProposalOutcome.DEFER, ("no_positive_preservation_evidence",), ()) == (
+        result.outcome,
+        result.reasons,
+        result.alternatives,
+    )
+
+
+def test_a_file_isbn_without_both_witnesses_still_leaves_an_invalid_isbn_to_the_owner():
+    result = _file_stated_isbn_result(
+        file_stated_isbn_report("single", current="12345")
+    )
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+    assert ("manifestation_verification_required",) == result.reasons
+    assert result.selected_alternative_id is None
 
 
 _RETAINED_DIGEST = "e" * 64

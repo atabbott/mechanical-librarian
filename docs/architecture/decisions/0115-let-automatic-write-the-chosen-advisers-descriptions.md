@@ -178,7 +178,7 @@ upgrade, through the command and through the container's start: nothing waits
 to be written, Attention asks, Automatic still refuses the text, and the
 owner can choose it. Without the regeneration the decision stays waiting.
 
-The derived version moves to 19. It is a manual revision: the derived schema
+The derived version moves to 57. It is a manual revision: the derived schema
 digest is unchanged, as it was for version 16 (#2239). The earlier build
 could leave an automatic description decision, admitted under Ask me,
 waiting to be written, and that kept the field out of Attention. The

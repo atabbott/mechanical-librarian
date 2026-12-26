@@ -20,10 +20,12 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    hold_spent_quota,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -36,7 +38,12 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    claim_text,
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.failure_diagnostics import (
     provider_attempt_diagnostics,
 )
@@ -76,9 +83,10 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.cover_rules import COVER_FLOOR_SHORT_EDGE
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
+    SPELLING_MARKS,
     EvidenceValueError,
-    validate_projection_text,
     validate_role_projection,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
@@ -118,8 +126,9 @@ from mechanical_librarian.domain.metadata_report import (
     finalize_candidate_comparisons,
     isbn_family,
     normalize_date_value,
-    normalize_title,
     provider_candidate_work_identity_admission,
+    spelled_another_way,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -364,6 +373,7 @@ class HardcoverMetadataProvider(SchemaRejections):
             aggregate_ceiling_bytes=MAX_AGGREGATE_RESPONSE_BYTES,
         )
         self._name, self._client = name, client
+        self._pacer = pacer
         self._session = BoundedProviderSession(
             name,
             client,
@@ -538,10 +548,17 @@ class HardcoverMetadataProvider(SchemaRejections):
                 self._edition_covers(
                     observation, lookup, served, fan_out, audio_covers, deadline
                 )
+                attempts = self._session.attempt_records[attempts_before:]
                 diagnostics = owner_link_lane_diagnostics(
                     observation,
-                    provider_attempt_diagnostics(
-                        self._session.attempt_records[attempts_before:],
+                    # A lane the quota hold stopped sent nothing, so it states
+                    # no rate limit of its own beside the exact daily evidence
+                    # of the lane that met it (#2652).
+                    ()
+                    if not attempts
+                    and observation.status is ProviderStatus.RATE_LIMITED
+                    else provider_attempt_diagnostics(
+                        attempts,
                         status=observation.status.value,
                         incomplete_causes=self._session.incomplete_causes[
                             incomplete_causes_before:
@@ -739,13 +756,16 @@ class HardcoverMetadataProvider(SchemaRejections):
                     None
                     if shaped is None
                     else lambda candidate: (
-                        provider_candidate_work_identity_admission(
-                            candidate,
-                            lookup.title or "",
-                            lookup.authors,
-                            WorkDispatchLineage.from_query(shaped),
-                            audiobook=lookup.audio is not None,
+                        (
+                            admission := provider_candidate_work_identity_admission(
+                                candidate,
+                                lookup.title or "",
+                                lookup.authors,
+                                WorkDispatchLineage.from_query(shaped),
+                                audiobook=lookup.audio is not None,
+                            )
                         ).admitted
+                        and not spelled_another_way(admission.transformation)
                     )
                 ),
             )
@@ -1189,7 +1209,9 @@ class HardcoverMetadataProvider(SchemaRejections):
                     "query": _BOOKS_QUERY,
                     "variables": {
                         "titles": list(titles),
-                        "authors": list(query.authors),
+                        "authors": [
+                            without_spelling_marks(value) for value in query.authors
+                        ],
                     },
                 }
             else:
@@ -1247,9 +1269,14 @@ class HardcoverMetadataProvider(SchemaRejections):
             },
             deadline=deadline,
             query_retry=query_retry,
-            classify=_classify,
+            classify=self._classify,
             read=_raw,
         )
+
+    def _classify(self, facts: ProviderResponseFacts) -> ProviderFailure:
+        failure = _classify(facts)
+        hold_spent_quota(self._pacer, failure)
+        return failure
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
@@ -1260,14 +1287,17 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
         return ProviderFailure(ProviderStatus.AUTHORIZATION, category="http_403")
     if facts.status_code == 429:
         throttle = _hardcover_throttle(facts.headers, now=facts.now)
-        category, delay = (
-            (
-                "http_429",
-                bounded_retry_after(facts.headers.get("retry-after"), now=facts.now),
+        if throttle is None:
+            # A generic 429 is retried only within a minute; a longer
+            # `Retry-After` ends the request and is recorded for recovery.
+            delay = retry_after_seconds(facts.headers.get("retry-after"), now=facts.now)
+            return ProviderFailure(
+                ProviderStatus.RATE_LIMITED,
+                category="http_429",
+                retryable=delay is not None and delay <= IN_REQUEST_RETRY_AFTER_SECONDS,
+                retry_after=delay,
             )
-            if throttle is None
-            else throttle
-        )
+        category, delay = throttle
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category=category,
@@ -1523,7 +1553,7 @@ def _audio_edition(
     narrators: list[str] = []
     for item in () if overflow else contributions:
         try:
-            role = validate_role_projection(item["contribution"]).casefold()
+            role = _role(item["contribution"]).casefold()
         except (EvidenceValueError, TypeError):
             continue
         author = _optional_mapping(item["author"])
@@ -1564,12 +1594,15 @@ def _hardcover_throttle(
     standing = headers.get("ratelimit")
     if standing is not None:
         entries = _rate_limit_standing(standing)
-        if entries is None or set(entries) != {"daily", "rate"}:
+        if entries is None or "daily" not in entries:
             return None
         daily = entries["daily"]
-        rate = entries["rate"]
         if daily["r"] == 0 and 1 <= daily["t"] <= 86_400:
             return "quota_exhausted", daily["t"]
+        # Hardcover leaves the plan's own entry out only once the day is spent.
+        rate = entries.get("rate")
+        if rate is None:
+            return None
         if daily["r"] > 0 and rate["r"] == 0 and 1 <= rate["t"] <= 60:
             return "burst_throttled", rate["t"]
         return None
@@ -2496,16 +2529,13 @@ def _parse_edition_enrichment_overflow(
         # An illustrator or translator names no one the work is by, so it is
         # passed over as `_contributions` does, rather than refused (#1380).
         role = contribution["contribution"]
-        if role is not None and validate_role_projection(role).casefold() != "author":
+        if role is not None and _role(role).casefold() != "author":
             continue
-        if (
-            author_id in author_ids
-            or normalize_title(author["name"]).casefold() in author_names
-        ):
+        if author_id in author_ids or title_key(author["name"]) in author_names:
             raise ValueError("provider overflow authors are contradictory")
         ordinal = len(authors)
         author_ids[author_id] = author["name"]
-        author_names.add(normalize_title(author["name"]).casefold())
+        author_names.add(title_key(author["name"]))
         claim = _claim(
             provider,
             work_identity,
@@ -3189,9 +3219,9 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
                 ),
             )
         )
-    for contribution in contributions:
+    for contribution in _contributions_once(contributions):
         try:
-            role = validate_role_projection(contribution["contribution"]).casefold()
+            role = _role(contribution["contribution"]).casefold()
         except EvidenceValueError:
             # The claim projection records the malformed role. It cannot
             # safely support identity evidence, but it must not discard the
@@ -3238,6 +3268,23 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
     )
 
 
+def _contributions_once(contributions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Contributions, with one that only blank space repeats counted once (#2637)."""
+    members = StatedMembers[tuple[object, ...]]()
+    for index, item in enumerate(contributions):
+        author = item["author"]
+        name = author.get("name") if type(author) is dict else None
+        stated = (item["contribution"], name)
+        if all(type(value) is str for value in stated):
+            who = repr(author.get("id"))
+            read = tuple(trimmed_text(value) for value in stated)
+            members.add((who, *stated), (who, *read))
+        else:
+            # Nothing readable repeats another, so it is a member of its own.
+            members.add((index,), (index,))
+    return [contributions[index] for index in members.positions]
+
+
 def _contributions(
     provider: str,
     identity: str,
@@ -3267,13 +3314,13 @@ def _contributions(
             )
             for index, kind in enumerate((ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR))
         ]
-    for item in contributions:
+    for item in _contributions_once(contributions):
         raw_role = item["contribution"]
         if raw_role is None:
             role = None
         else:
             try:
-                role = validate_role_projection(raw_role).casefold()
+                role = _role(raw_role).casefold()
             except EvidenceValueError:
                 if rejected:
                     rejected.reject()
@@ -3359,7 +3406,7 @@ def _contributions(
 def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """Read one Hardcover author name in display order (#1497).
 
-    Whitespace runs collapse. A name equal to one of the book's own author
+    Whitespace runs collapse and accents compose. A name equal to one of the book's own author
     names is kept as it is. Otherwise it is reordered only when Hardcover marks
     it inverted, as one personal `Family, Given` comma. A name that is one of
     the book's own only with its words rotated keeps its order here: it stays
@@ -3368,16 +3415,20 @@ def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """
     if type(value) is not str or len(value) > MAX_SCALAR_CHARACTERS:
         return value
-    name = " ".join(value.split())
+    name = " ".join(unicodedata.normalize("NFC", value).split())
     local_names = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(
+            without_spelling_marks(
+                unicodedata.normalize("NFC", claim.canonical)
+            ).split()
+        ).casefold()
         for claim in local
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
         and claim.state is FieldState.VALID
         and type(claim.canonical) is str
     }
-    if name.casefold() in local_names:
+    if " ".join(without_spelling_marks(name).split()).casefold() in local_names:
         return name
     if comma_inverted_name(name) is not None:
         family, given = (part.strip() for part in name.split(",", 1))
@@ -3493,7 +3544,7 @@ def _field(
         ):
             # The guard above admits only exact `Decimal` and `int` values.
             return FieldState.VALID, _position(cast("Decimal | int", value))
-        text = validate_projection_text(value, "provider claim value", maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.ISBN:
             text = _isbn(text, len(text.replace("-", "").replace(" ", "")))
         if kind is ClaimKind.ASIN:
@@ -3682,15 +3733,23 @@ def _identifier(value: object) -> int:
     return value
 
 
+def _role(value: object) -> str:
+    return validate_role_projection(trimmed_text(value))
+
+
 def _text(value: object, maximum: int) -> str:
+    value = trimmed_text(value)
     if (
         type(value) is not str
         or not value
         or len(value) > maximum
         or value.strip() != value
         or "\x00" in value
+        or not without_spelling_marks(value).strip()
         or any(
-            unicodedata.category(character) in {"Cc", "Cf", "Cs"} for character in value
+            unicodedata.category(character) in {"Cc", "Cf", "Cs"}
+            and character not in SPELLING_MARKS
+            for character in value
         )
     ):
         raise ValueError("provider text invalid")
@@ -3702,12 +3761,18 @@ def _isbn(value: str, length: int) -> str:
     if (
         length not in {10, 13}
         or len(text) != length
+        # `isdigit` also takes full-width and Arabic digits, which the claim
+        # refuses together with the whole answer (#2717).
+        or not text.isascii()
         or any(
             not character.isdigit()
             and not (length == 10 and character == "X" and index == 9)
             for index, character in enumerate(text)
         )
     ):
+        raise ValueError("provider ISBN invalid")
+    # Thirteen digits are an ISBN only under 978 or 979 (#2452).
+    if length == 13 and not text.startswith(("978", "979")):
         raise ValueError("provider ISBN invalid")
     if (
         length == 13

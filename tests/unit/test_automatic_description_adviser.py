@@ -56,7 +56,11 @@ def test_any_chosen_model_is_admitted_and_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
     monkeypatch.setattr(support, "DESCRIPTION_MODEL", model)
-    monkeypatch.setattr(support.select_openrouter_description, "__defaults__", (model,))
+    # The clock keeps its own default (#2773).
+    defaults = support.select_openrouter_description.__defaults__ or ()
+    monkeypatch.setattr(
+        support.select_openrouter_description, "__defaults__", (model, *defaults[1:])
+    )
     repository, _, binding, candidate, _ = _prepared(tmp_path)
     assert candidate.model == model
     action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
@@ -197,4 +201,34 @@ def test_ask_me_and_ignore_on_description_hold_against_the_switch(
         assert decision.origin == "human"
         resolved = PersistedFieldEffectAuthority(repository).resolve(decision)
         assert resolved.decision_value == _WRITTEN
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["\u200b", "&#8203;", "&lt;br&gt;\u200b"],
+    ids=["zero_width", "zero_width_reference", "encoded_line_break"],
+)
+def test_advice_that_shows_nothing_never_replaces_the_description(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, description: str
+) -> None:
+    """Prepared advice, staged admission and the guarded write all refuse it."""
+    from mechanical_librarian.adapters.persistence import description_advice
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, _, binding, candidate, _ = _prepared(tmp_path, description=description)
+    assert candidate.output.disposition == "ready"
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    assert _decisions(repository) == 0
+    # Admitted anyway, the write still refuses it.
+    with monkeypatch.context() as floor:
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        admit_staged_description(repository, action)
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_description_decisions"
+    ).fetchall()
+    decision = AuthoredDescriptionDecision.from_json(document)
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
     repository.close()

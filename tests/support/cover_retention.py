@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -64,3 +67,41 @@ def retained_cover_case(
         yield repository, service, case, report
     finally:
         repository.close()
+
+
+def add_owner_retry_events(connection: sqlite3.Connection, occurred_at: int) -> None:
+    """One owner retry event for every cover consideration, then commit.
+
+    A preparation that asked no reviewer has no Activity row (#2320); the
+    owner's retry of the same comparison has one, which reads its report.
+    The product records a retry on a new consideration; Activity does not
+    check that pairing, so tests reuse the one they have.
+    """
+    rows = connection.execute(
+        "SELECT consideration_id,review_case_id FROM cover_considerations"
+    ).fetchall()
+    for consideration_id, review_case_id in rows:
+        document = _canonical_json(
+            {
+                "consideration_id": consideration_id,
+                "decision_id": None,
+                "kind": "owner_retry_prepared",
+                "occurred_at": occurred_at,
+                "review_case_id": review_case_id,
+                "schema_version": "cover-consideration-event-v1",
+            }
+        )
+        connection.execute(
+            "INSERT INTO cover_consideration_events(event_id,consideration_id,"
+            "review_case_id,kind,decision_id,occurred_at,document) "
+            "VALUES(?,?,?,'owner_retry_prepared',NULL,?,?)",
+            (
+                "cover_consideration_event_"
+                + hashlib.sha256(document.encode()).hexdigest(),
+                consideration_id,
+                review_case_id,
+                occurred_at,
+                document,
+            ),
+        )
+    connection.commit()

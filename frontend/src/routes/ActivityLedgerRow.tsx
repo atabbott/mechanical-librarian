@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FormattedDescription } from '../descriptionFormatting'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -17,7 +18,7 @@ import { RecordedTime } from '../components/RecordedTime'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { formatWhen } from '../dates'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
-import { languageName } from '../labels'
+import { isolated, languageName } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
@@ -166,12 +167,12 @@ function ActivityTransitions({
     return (
       <div ref={transitionsStatus} tabIndex={-1}>
         {query.isLoading ? (
-          <p>Loading recorded transitions…</p>
+          <p>Loading steps…</p>
         ) : query.error instanceof BuildMismatchError ? (
-          <StaleBuildRead lead="Recorded transitions were not loaded." ref={transitionsRetry} />
+          <StaleBuildRead lead="The steps were not loaded." ref={transitionsRetry} />
         ) : (
           <p role="alert">
-            Recorded transitions could not be loaded.{' '}
+            The steps could not be loaded.{' '}
             <button
               ref={transitionsRetry}
               type="button"
@@ -222,12 +223,7 @@ function ActivityTransitions({
   }
   if (!events.length) return null
   return (
-    <ol
-      className="cm-activity-transitions"
-      aria-label="Recorded transitions"
-      tabIndex={-1}
-      ref={list}
-    >
+    <ol className="cm-activity-transitions" aria-label="Steps" tabIndex={-1} ref={list}>
       {events.map((transition) => (
         // One flow; the no-break space keeps each separator off a line start.
         <li key={transition.event_id} tabIndex={-1}>
@@ -245,13 +241,13 @@ function ActivityTransitions({
             onClick={() => loadMore(false)}
             aria-disabled={more.isPending || undefined}
           >
-            {more.isPending ? 'Loading transitions…' : 'Load more transitions'}
+            {more.isPending ? 'Loading steps…' : 'Load more steps'}
           </button>
           {more.error instanceof BuildMismatchError ? (
-            <StaleBuildRead lead="More recorded transitions were not loaded." ref={moreRetry} />
+            <StaleBuildRead lead="More steps were not loaded." ref={moreRetry} />
           ) : more.isError ? (
             <p role="alert">
-              More recorded transitions could not be loaded.{' '}
+              More steps could not be loaded.{' '}
               <button ref={moreRetry} type="button" onClick={() => loadMore(true)}>
                 Try again
               </button>
@@ -271,7 +267,7 @@ type RetryState =
   | { kind: 'refused'; text: string }
   | { kind: 'unconfirmed' }
   | { kind: 'stale' }
-const cannotRetry = "Mechanical Librarian can't try this change again. Choose the field again."
+const cannotRetry = 'Mechanical Librarian cannot try this change again. Choose the field again.'
 function StoppedWriteRetry({ planId }: { planId: string }) {
   const { http } = useReviewContext()
   const client = useQueryClient()
@@ -378,6 +374,9 @@ export function ActivityEventRow({
   const language = event.destination === 'language'
   const change = language ? languageChange(event.change) : event.change
   const changeDetail = language ? languageChange(event.change_detail) : event.change_detail
+  // Each side of the arrow keeps its own direction, so two right-to-left
+  // values never change places around it (#2558).
+  const shownChange = change.split(' → ').map(isolated).join(' → ')
   const advice =
     event.destination === 'description' && event.origin === 'adviser'
       ? 'description'
@@ -396,7 +395,9 @@ export function ActivityEventRow({
         {categoryLabel[event.category]}
       </span>
       <div className="cm-activity-work">
-        <strong title={event.work_label}>{event.work_label}</strong>
+        <strong title={event.work_label}>
+          <bdi>{event.work_label}</bdi>
+        </strong>
         <span>
           {event.field_label} · {library}
         </span>
@@ -410,13 +411,17 @@ export function ActivityEventRow({
     */}
       <div className="cm-activity-change">
         {change === changeDetail ? (
-          <span>{change}</span>
+          <span>
+            <Isolates text={shownChange} />
+          </span>
         ) : (
           <>
             {/* First, so the hidden sentence sits where the cell starts and
                 never past a clipped change. */}
             <span className="sr-only">{changeDetail}</span>
-            <span aria-hidden="true">{change}</span>
+            <span aria-hidden="true">
+              <Isolates text={shownChange} />
+            </span>
           </>
         )}
       </div>
@@ -496,7 +501,7 @@ export function ActivityEventRow({
                         {item.value}
                       </FormattedDescription>
                     ) : (
-                      item.value
+                      <bdi>{item.value}</bdi>
                     )}
                   </dd>
                 </div>

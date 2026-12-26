@@ -32,6 +32,8 @@ from argon2 import PasswordHasher
 
 from mechanical_librarian.application.configuration import CONFIG_SCHEMA
 from mechanical_librarian.infrastructure.settings_authority import (
+    MOUNT_VARIABLE_PREFIX,
+    ORIGIN_VARIABLE,
     REVIEW_BOOTSTRAP_SCHEMA,
 )
 
@@ -107,6 +109,79 @@ ThreadingHTTPServer(("0.0.0.0", 18080), Handler).serve_forever()
 
 class QualificationError(RuntimeError):
     pass
+
+
+# Run by the image's interpreter with the modules to import as its arguments.
+# The container cannot write bytecode (an unprivileged user on a read-only
+# root), so a module without current bytecode in the image is compiled from
+# source by every process that imports it: the server at each start, the
+# health check every 30 seconds and each reader child (#2324). This imports
+# what those processes load and names every loaded source module, and every
+# other source file of a package it loaded, whose cache file is absent, is
+# another interpreter's, or is not hash-based bytecode of its source. The
+# other files are there for imports made inside functions, which this cannot
+# trigger. Timestamp bytecode is named too: a build that rewrites file
+# times would leave it stale without an error. The answer goes to standard
+# error, so a failure's list reaches the job log and standard output stays the
+# qualifier's evidence.
+BYTECODE_MODULES = (
+    "mechanical_librarian.bootstrap.container",
+    "mechanical_librarian.bootstrap.container_health",
+    "mechanical_librarian.bootstrap.epub_child",
+    "mechanical_librarian.bootstrap.audio_child",
+    "mechanical_librarian.bootstrap.probe_shim",
+    "mechanical_librarian.bootstrap.cover_child",
+)
+BYTECODE_CHECK = """
+import importlib
+import importlib.util
+import json
+import os
+import sys
+
+for name in sys.argv[1:]:
+    importlib.import_module(name)
+
+
+def current(source):
+    try:
+        with open(importlib.util.cache_from_source(source), "rb") as cache:
+            header = cache.read(16)
+        with open(source, "rb") as file:
+            text = file.read()
+    except OSError:
+        return False
+    return (
+        len(header) == 16
+        and header[:4] == importlib.util.MAGIC_NUMBER
+        and header[4] & 1 == 1
+        and header[8:] == importlib.util.source_hash(text)
+    )
+
+
+sources = {
+    name: origin
+    for name, origin in (
+        (name, getattr(getattr(module, "__spec__", None), "origin", None))
+        for name, module in list(sys.modules.items())
+    )
+    if isinstance(origin, str) and origin.endswith(".py")
+}
+# An import inside a function loads its module only when the function runs,
+# so every source file of each package loaded here is checked too, by path.
+loaded = set(sources.values())
+for name, module in list(sys.modules.items()):
+    if "." not in name:
+        for root in getattr(module, "__path__", None) or ():
+            for directory, _, files in os.walk(root):
+                for file in files:
+                    path = os.path.join(directory, file)
+                    if file.endswith(".py") and path not in loaded:
+                        sources[path] = path
+uncompiled = sorted(name for name, origin in sources.items() if not current(origin))
+print(json.dumps({"checked": len(sources), "uncompiled": uncompiled}), file=sys.stderr)
+raise SystemExit(1 if uncompiled or not sources else 0)
+"""
 
 
 def _run(arguments: list[str], *, capture: bool = True) -> str:
@@ -455,7 +530,11 @@ def _active_preparation_stream(
         )
         request = urllib.request.Request(
             f"{scheme}://127.0.0.1:{port}/api/v1/updates",
-            headers={"Host": "review.test", "Origin": f"{scheme}://review.test"},
+            headers={
+                "Host": "review.test",
+                "Origin": f"{scheme}://review.test",
+                "Accept": "text/event-stream",
+            },
         )
         stream = opener.open(request, timeout=65)
         if stream.status != 200 or "text/event-stream" not in stream.headers.get(
@@ -479,36 +558,23 @@ def _active_preparation_stream(
         )
 
 
-def _qualify_first_run(
-    image: str,
-    run_id: str,
-    suffix: str,
-    *,
-    scheme: str = "https",
-) -> dict[str, object]:
-    request_json = partial(_json_request, scheme=scheme)
-    data_volume = f"mechanical-librarian-first-run-data-{suffix}"
-    secrets_volume = f"mechanical-librarian-first-run-secrets-{suffix}"
-    media_volume = f"mechanical-librarian-first-run-media-{suffix}"
-    seed = f"mechanical-librarian-first-run-seed-{suffix}"
-    target = f"mechanical-librarian-first-run-target-{suffix}"
-    review = f"mechanical-librarian-first-run-review-{suffix}"
-    try:
-        for volume in (data_volume, secrets_volume, media_volume):
-            _run(
-                [
-                    "docker",
-                    "volume",
-                    "create",
-                    "--label",
-                    f"{OWNERSHIP_LABEL}={run_id}",
-                    volume,
-                ]
-            )
-            if not _owned("volume", volume, run_id):
-                raise QualificationError("first_run_volume_ownership_failed")
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary)
+def _seed_first_run(
+    image: str, run_id: str, seed: str, media_volume: str, secrets_volume: str | None
+) -> str | None:
+    """Seed one synthetic media item and, for the run that reads its bootstrap
+    from the file, that file and the TLS identity it names.
+
+    Returns the certificate as PEM text for the file run, and None for the
+    run on variables, which mounts no `/run/secrets` and serves plain HTTP.
+    """
+
+    with tempfile.TemporaryDirectory() as temporary:
+        source = Path(temporary)
+        prepare = "mkdir -p /media/books && printf x >/media/books/item-1.epub"
+        owned, private = "/media", "/media/books/item-1.epub"
+        mounts = ["--mount", f"type=volume,src={media_volume},dst=/media"]
+        certificate_pem = None
+        if secrets_volume is not None:
             _run(
                 [
                     "openssl",
@@ -534,13 +600,9 @@ def _qualify_first_run(
                 json.dumps(
                     {
                         "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
-                        "canonical_origin": f"{scheme}://review.test",
-                        "tls_certificate_file": "/run/secrets/tls.crt"
-                        if scheme == "https"
-                        else None,
-                        "tls_private_key_file": "/run/secrets/tls.key"
-                        if scheme == "https"
-                        else None,
+                        "canonical_origin": "https://review.test",
+                        "tls_certificate_file": "/run/secrets/tls.crt",
+                        "tls_private_key_file": "/run/secrets/tls.key",
                         "trusted_proxy_ips": [],
                         "mounts": [
                             {
@@ -556,272 +618,380 @@ def _qualify_first_run(
                 ),
                 encoding="utf-8",
             )
+            prepare = (
+                "cp /seed/review-bootstrap.json /seed/tls.crt /seed/tls.key "
+                f"/secrets/ && {prepare}"
+            )
+            owned, private = f"/secrets {owned}", f"/secrets/* {private}"
+            mounts += [
+                "--mount",
+                f"type=volume,src={secrets_volume},dst=/secrets",
+                "--mount",
+                f"type=bind,src={source},dst=/seed,readonly",
+            ]
+        _run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--name",
+                seed,
+                "--label",
+                f"{OWNERSHIP_LABEL}={run_id}",
+                "--user",
+                "0:0",
+                *mounts,
+                "--entrypoint",
+                "/bin/sh",
+                image,
+                "-c",
+                f"{prepare} && chown -R 65532:65532 {owned} && "
+                f"chmod 700 {owned} /media/books && chmod 600 {private}",
+            ]
+        )
+    return certificate_pem
+
+
+def _start_first_run(
+    image: str,
+    run_id: str,
+    names: tuple[str, str],
+    data_volume: str,
+    media_volume: str,
+    secrets_volume: str | None,
+) -> int:
+    """Start the fake target and the review container on an empty data volume.
+
+    The review container reads its bootstrap from the seeded secrets volume,
+    or, without one, from variables set the way `compose.yaml` sets them.
+    Returns the published port.
+    """
+
+    target, review = names
+    _run(
+        [
+            "docker",
+            "create",
+            "--name",
+            target,
+            "--label",
+            f"{OWNERSHIP_LABEL}={run_id}",
+            "--user",
+            "65532:65532",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=65532,gid=65532",
+            "-p",
+            "127.0.0.1::8443",
+            "--entrypoint",
+            "/opt/mechanical-librarian/bin/python",
+            image,
+            "-I",
+            "-c",
+            _FAKE_AUDIOBOOKSHELF,
+        ]
+    )
+    _run(["docker", "start", target])
+    bootstrap = (
+        [
+            "--env",
+            f"{ORIGIN_VARIABLE}=http://review.test",
+            "--env",
+            f"{MOUNT_VARIABLE_PREFIX}BOOKS=/library/books:/media/books",
+        ]
+        if secrets_volume is None
+        else [
+            "--mount",
+            f"type=volume,src={secrets_volume},dst=/run/secrets,readonly",
+        ]
+    )
+    _run(
+        [
+            "docker",
+            "create",
+            "--init",
+            "--name",
+            review,
+            "--label",
+            f"{OWNERSHIP_LABEL}={run_id}",
+            "--user",
+            "65532:65532",
+            "--read-only",
+            "--network",
+            f"container:{target}",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "--mount",
+            f"type=volume,src={data_volume},dst=/data",
+            *bootstrap,
+            "--mount",
+            f"type=volume,src={media_volume},dst=/media,readonly",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=65532,gid=65532",
+            image,
+        ]
+    )
+    if not _owned("container", review, run_id):
+        raise QualificationError("first_run_container_ownership_failed")
+    _run(["docker", "start", review])
+    return int(_run(["docker", "port", target, "8443/tcp"]).rsplit(":", 1)[1])
+
+
+def _complete_first_run_setup(
+    opener: urllib.request.OpenerDirector,
+    port: int,
+    review: str,
+    scheme: str,
+    password: str,
+) -> int:
+    """Claim the owner, finish setup, and wait for preparation to advance.
+
+    Returns the saved graceful-shutdown seconds the lifecycle steps budget by.
+    """
+
+    request_json = partial(_json_request, scheme=scheme)
+
+    def claim_owner(claim_token: str | None) -> tuple[int, object]:
+        status, claim = request_json(opener, port, "/api/setup/claim")
+        if (
+            status != 200
+            or not isinstance(claim, dict)
+            or claim.get("claimed") is not False
+        ):
+            raise QualificationError("first_run_claim_failed")
+        return request_json(
+            opener,
+            port,
+            "/api/setup/session",
+            method="POST",
+            payload={
+                "password": password,
+                "confirmation": password,
+                "expected_revision": claim["revision"],
+                **({} if claim_token is None else {"claim_token": claim_token}),
+            },
+            headers={
+                "Origin": f"{scheme}://review.test",
+                "X-Setup-Nonce": str(claim["nonce"]),
+            },
+        )
+
+    # ADR-0086: a visitor without the deployment-held token cannot claim.
+    # The token is read from the volume only to submit it; it never enters
+    # evidence, an error code or captured container output.
+    status, refused = claim_owner(None)
+    if status != 403 or refused != {"detail": {"error": "claim_token"}}:
+        raise QualificationError("first_run_claim_token_not_required")
+    claim_token = _run(
+        ["docker", "exec", review, "cat", "/data/private/setup-claim-token"]
+    )
+    status, session = claim_owner(claim_token)
+    del claim_token
+    if status != 200 or not isinstance(session, dict):
+        raise QualificationError("first_run_password_failed")
+    csrf = str(session["csrf_token"])
+    mutation_headers = {
+        "Origin": f"{scheme}://review.test",
+        "X-CSRF-Token": csrf,
+    }
+    status, result = request_json(
+        opener,
+        port,
+        "/api/setup/connect",
+        method="POST",
+        payload={
+            "expected_revision": 2,
+            "name": "primary",
+            "endpoint": "http://127.0.0.1:18080",
+            "key": "synthetic-target-token",
+        },
+        headers=mutation_headers,
+    )
+    if status != 200 or not isinstance(result, dict) or result.get("revision") != 3:
+        raise QualificationError("first_run_step_failed")
+    status, discovery = request_json(
+        opener,
+        port,
+        "/api/setup/libraries?expected_revision=3",
+        headers={"Content-Type": "application/json"},
+    )
+    if (
+        status != 200
+        or not isinstance(discovery, dict)
+        or not isinstance(discovery.get("libraries"), list)
+        or len(discovery["libraries"]) != 1
+    ):
+        raise QualificationError("first_run_discovery_failed")
+    # Libraries come before sources, and choosing them checks each folder
+    # from the path Audiobookshelf reports, in the same write (#1516).
+    status, result = request_json(
+        opener,
+        port,
+        "/api/setup/libraries",
+        method="POST",
+        payload={
+            "expected_revision": 3,
+            "libraries": [
+                {
+                    "name": "synthetic-books-essays",
+                    "library_id": "books",
+                    "media_kind": "book",
+                }
+            ],
+        },
+        headers=mutation_headers,
+    )
+    if (
+        status != 200
+        or not isinstance(result, dict)
+        or result.get("revision") != 4
+        or result.get("next_step") != "providers"
+    ):
+        raise QualificationError("first_run_library_selection_failed")
+    status, result = request_json(
+        opener,
+        port,
+        "/api/setup/providers",
+        method="POST",
+        payload={"expected_revision": 4, "providers": []},
+        headers=mutation_headers,
+    )
+    if status != 200 or not isinstance(result, dict) or result.get("revision") != 5:
+        raise QualificationError("first_run_step_failed")
+    status, reviewer = request_json(
+        opener,
+        port,
+        "/api/setup/reviewer",
+        method="POST",
+        payload={"expected_revision": 5, "outcome": "skipped"},
+        headers=mutation_headers,
+    )
+    if (
+        status != 200
+        or not isinstance(reviewer, dict)
+        or reviewer.get("revision") != 6
+        or reviewer.get("next_step") != "kick_off"
+    ):
+        raise QualificationError("first_run_reviewer_failed")
+    status, _ = request_json(
+        opener,
+        port,
+        "/api/setup/kick-off",
+        method="POST",
+        payload={"expected_revision": 6},
+        headers=mutation_headers,
+    )
+    if status != 202:
+        raise QualificationError("first_run_promotion_failed")
+    status, _ = request_json(opener, port, "/api/setup/state")
+    if status != 404:
+        raise QualificationError("first_run_setup_routes_open")
+    workspace = urllib.request.Request(
+        f"{scheme}://127.0.0.1:{port}/library", headers={"Host": "review.test"}
+    )
+    with opener.open(workspace, timeout=5) as response:
+        if response.status != 200 or b"review-app" not in response.read(1_048_577):
+            raise QualificationError("first_run_session_handoff_failed")
+    status, settings = request_json(opener, port, "/api/v1/settings")
+    if (
+        status != 200
+        or not isinstance(settings, dict)
+        or settings.get("authority") != "store"
+    ):
+        raise QualificationError("first_run_settings_failed")
+    preparation_advanced = False
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        status, preparation = request_json(opener, port, "/api/v1/review-preparation")
+        if status == 200 and isinstance(preparation, dict):
+            libraries = preparation.get("libraries")
+            if isinstance(libraries, list) and any(
+                isinstance(item, dict)
+                and isinstance(item.get("total"), int)
+                and item["total"] >= 1
+                and isinstance(item.get("checked"), int)
+                and item["checked"] >= 1
+                for item in libraries
+            ):
+                preparation_advanced = True
+                break
+        time.sleep(0.2)
+    if not preparation_advanced:
+        raise QualificationError("first_run_preparation_did_not_advance")
+    worker_seconds = settings["document"]["server"]["graceful_shutdown_seconds"]
+    if type(worker_seconds) is not int or not 1 <= worker_seconds <= 300:
+        raise QualificationError("first_run_shutdown_budget_invalid")
+    return worker_seconds
+
+
+def _qualify_first_run(
+    image: str,
+    run_id: str,
+    suffix: str,
+    *,
+    scheme: str = "https",
+) -> dict[str, object]:
+    """The exact-empty first run: setup, promotion, stop, restart and crash.
+
+    The HTTPS run reads its bootstrap from the mounted file; the HTTP run
+    mounts none and reads it from variables, as the shipped `compose.yaml`
+    does. Both must satisfy the image's own declared healthcheck.
+    """
+
+    request_json = partial(_json_request, scheme=scheme)
+    data_volume = f"mechanical-librarian-first-run-data-{suffix}"
+    secrets_volume = (
+        f"mechanical-librarian-first-run-secrets-{suffix}"
+        if scheme == "https"
+        else None
+    )
+    media_volume = f"mechanical-librarian-first-run-media-{suffix}"
+    seed = f"mechanical-librarian-first-run-seed-{suffix}"
+    target = f"mechanical-librarian-first-run-target-{suffix}"
+    review = f"mechanical-librarian-first-run-review-{suffix}"
+    try:
+        for volume in (data_volume, secrets_volume, media_volume):
+            if volume is None:
+                continue
             _run(
                 [
                     "docker",
-                    "run",
-                    "--rm",
-                    "--name",
-                    seed,
+                    "volume",
+                    "create",
                     "--label",
                     f"{OWNERSHIP_LABEL}={run_id}",
-                    "--user",
-                    "0:0",
-                    "--mount",
-                    f"type=volume,src={secrets_volume},dst=/secrets",
-                    "--mount",
-                    f"type=volume,src={media_volume},dst=/media",
-                    "--mount",
-                    f"type=bind,src={source},dst=/seed,readonly",
-                    "--entrypoint",
-                    "/bin/sh",
-                    image,
-                    "-c",
-                    "cp /seed/review-bootstrap.json /seed/tls.crt /seed/tls.key /secrets/ && "
-                    "mkdir -p /media/books && printf x >/media/books/item-1.epub && "
-                    "chown -R 65532:65532 /secrets /media && chmod 700 /secrets /media /media/books && chmod 600 /secrets/* /media/books/item-1.epub",
+                    volume,
                 ]
             )
-
-        _run(
-            [
-                "docker",
-                "create",
-                "--name",
-                target,
-                "--label",
-                f"{OWNERSHIP_LABEL}={run_id}",
-                "--user",
-                "65532:65532",
-                "--read-only",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges:true",
-                "--tmpfs",
-                "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=65532,gid=65532",
-                "-p",
-                "127.0.0.1::8443",
-                "--entrypoint",
-                "/opt/mechanical-librarian/bin/python",
-                image,
-                "-I",
-                "-c",
-                _FAKE_AUDIOBOOKSHELF,
-            ]
+            if not _owned("volume", volume, run_id):
+                raise QualificationError("first_run_volume_ownership_failed")
+        certificate_pem = _seed_first_run(
+            image, run_id, seed, media_volume, secrets_volume
         )
-        _run(["docker", "start", target])
-        _run(
-            [
-                "docker",
-                "create",
-                "--init",
-                "--name",
-                review,
-                "--label",
-                f"{OWNERSHIP_LABEL}={run_id}",
-                "--user",
-                "65532:65532",
-                "--read-only",
-                "--network",
-                f"container:{target}",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges:true",
-                "--mount",
-                f"type=volume,src={data_volume},dst=/data",
-                "--mount",
-                f"type=volume,src={secrets_volume},dst=/run/secrets,readonly",
-                "--mount",
-                f"type=volume,src={media_volume},dst=/media,readonly",
-                "--tmpfs",
-                "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=65532,gid=65532",
-                image,
-            ]
+        port = _start_first_run(
+            image, run_id, (target, review), data_volume, media_volume, secrets_volume
         )
-        if not _owned("container", review, run_id):
-            raise QualificationError("first_run_container_ownership_failed")
-        _run(["docker", "start", review])
-        port = int(_run(["docker", "port", target, "8443/tcp"]).rsplit(":", 1)[1])
-        context = _verified_context(certificate_pem) if scheme == "https" else None
+        context = (
+            None if certificate_pem is None else _verified_context(certificate_pem)
+        )
         if not _health(port, "/health/ready", time.monotonic() + 30, context):
             raise QualificationError("first_run_readiness_failed")
+        if _declared_health(review, time.monotonic() + 90) != "healthy":
+            raise QualificationError("first_run_declared_health_failed")
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=context),
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         )
         password = "synthetic qualification owner"
-
-        def claim_owner(claim_token: str | None) -> tuple[int, object]:
-            status, claim = request_json(opener, port, "/api/setup/claim")
-            if (
-                status != 200
-                or not isinstance(claim, dict)
-                or claim.get("claimed") is not False
-            ):
-                raise QualificationError("first_run_claim_failed")
-            return request_json(
-                opener,
-                port,
-                "/api/setup/session",
-                method="POST",
-                payload={
-                    "password": password,
-                    "confirmation": password,
-                    "expected_revision": claim["revision"],
-                    **({} if claim_token is None else {"claim_token": claim_token}),
-                },
-                headers={
-                    "Origin": f"{scheme}://review.test",
-                    "X-Setup-Nonce": str(claim["nonce"]),
-                },
-            )
-
-        # ADR-0086: a visitor without the deployment-held token cannot claim.
-        # The token is read from the volume only to submit it; it never enters
-        # evidence, an error code or captured container output.
-        status, refused = claim_owner(None)
-        if status != 403 or refused != {"detail": {"error": "claim_token"}}:
-            raise QualificationError("first_run_claim_token_not_required")
-        claim_token = _run(
-            ["docker", "exec", review, "cat", "/data/private/setup-claim-token"]
+        worker_seconds = _complete_first_run_setup(
+            opener, port, review, scheme, password
         )
-        status, session = claim_owner(claim_token)
-        del claim_token
-        if status != 200 or not isinstance(session, dict):
-            raise QualificationError("first_run_password_failed")
-        csrf = str(session["csrf_token"])
-        mutation_headers = {
-            "Origin": f"{scheme}://review.test",
-            "X-CSRF-Token": csrf,
-        }
-        status, result = request_json(
-            opener,
-            port,
-            "/api/setup/connect",
-            method="POST",
-            payload={
-                "expected_revision": 2,
-                "name": "primary",
-                "endpoint": "http://127.0.0.1:18080",
-                "key": "synthetic-target-token",
-            },
-            headers=mutation_headers,
-        )
-        if status != 200 or not isinstance(result, dict) or result.get("revision") != 3:
-            raise QualificationError("first_run_step_failed")
-        status, discovery = request_json(
-            opener, port, "/api/setup/libraries?expected_revision=3"
-        )
-        if (
-            status != 200
-            or not isinstance(discovery, dict)
-            or not isinstance(discovery.get("libraries"), list)
-            or len(discovery["libraries"]) != 1
-        ):
-            raise QualificationError("first_run_discovery_failed")
-        # Libraries come before sources, and choosing them checks each folder
-        # from the path Audiobookshelf reports, in the same write (#1516).
-        status, result = request_json(
-            opener,
-            port,
-            "/api/setup/libraries",
-            method="POST",
-            payload={
-                "expected_revision": 3,
-                "libraries": [
-                    {
-                        "name": "synthetic-books-essays",
-                        "library_id": "books",
-                        "media_kind": "book",
-                    }
-                ],
-            },
-            headers=mutation_headers,
-        )
-        if (
-            status != 200
-            or not isinstance(result, dict)
-            or result.get("revision") != 4
-            or result.get("next_step") != "providers"
-        ):
-            raise QualificationError("first_run_library_selection_failed")
-        status, result = request_json(
-            opener,
-            port,
-            "/api/setup/providers",
-            method="POST",
-            payload={"expected_revision": 4, "providers": []},
-            headers=mutation_headers,
-        )
-        if status != 200 or not isinstance(result, dict) or result.get("revision") != 5:
-            raise QualificationError("first_run_step_failed")
-        status, reviewer = request_json(
-            opener,
-            port,
-            "/api/setup/reviewer",
-            method="POST",
-            payload={"expected_revision": 5, "outcome": "skipped"},
-            headers=mutation_headers,
-        )
-        if (
-            status != 200
-            or not isinstance(reviewer, dict)
-            or reviewer.get("revision") != 6
-            or reviewer.get("next_step") != "kick_off"
-        ):
-            raise QualificationError("first_run_reviewer_failed")
-        status, _ = request_json(
-            opener,
-            port,
-            "/api/setup/kick-off",
-            method="POST",
-            payload={"expected_revision": 6},
-            headers=mutation_headers,
-        )
-        if status != 202:
-            raise QualificationError("first_run_promotion_failed")
-        status, _ = request_json(opener, port, "/api/setup/state")
-        if status != 404:
-            raise QualificationError("first_run_setup_routes_open")
-        workspace = urllib.request.Request(
-            f"{scheme}://127.0.0.1:{port}/library", headers={"Host": "review.test"}
-        )
-        with opener.open(workspace, timeout=5) as response:
-            if response.status != 200 or b"review-app" not in response.read(1_048_577):
-                raise QualificationError("first_run_session_handoff_failed")
-        status, settings = request_json(opener, port, "/api/v1/settings")
-        if (
-            status != 200
-            or not isinstance(settings, dict)
-            or settings.get("authority") != "store"
-        ):
-            raise QualificationError("first_run_settings_failed")
-        preparation_advanced = False
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            status, preparation = request_json(
-                opener, port, "/api/v1/review-preparation"
-            )
-            if status == 200 and isinstance(preparation, dict):
-                libraries = preparation.get("libraries")
-                if isinstance(libraries, list) and any(
-                    isinstance(item, dict)
-                    and isinstance(item.get("total"), int)
-                    and item["total"] >= 1
-                    and isinstance(item.get("checked"), int)
-                    and item["checked"] >= 1
-                    for item in libraries
-                ):
-                    preparation_advanced = True
-                    break
-            time.sleep(0.2)
-        if not preparation_advanced:
-            raise QualificationError("first_run_preparation_did_not_advance")
-        worker_seconds = settings["document"]["server"]["graceful_shutdown_seconds"]
-        if type(worker_seconds) is not int or not 1 <= worker_seconds <= 300:
-            raise QualificationError("first_run_shutdown_budget_invalid")
         with _active_preparation_stream(target, opener, port, scheme):
             active_shutdown_ms = _clean_stop(review, worker_seconds=worker_seconds)
         _run(["docker", "start", review])
@@ -870,7 +1040,8 @@ def _qualify_first_run(
         _remove_owned("container", target, run_id)
         _remove_owned("container", seed, run_id)
         _remove_owned("volume", media_volume, run_id)
-        _remove_owned("volume", secrets_volume, run_id)
+        if secrets_volume is not None:
+            _remove_owned("volume", secrets_volume, run_id)
         _remove_owned("volume", data_volume, run_id)
 
 
@@ -1082,6 +1253,32 @@ def main() -> None:
                 "value.entry == 'index.html' and any(a.kind == 'script' for a in value.assets) "
                 "and any(a.kind == 'style' for a in value.assets) else 1)",
             ]
+        )
+        # Not captured, so a failure's list of modules reaches the job log
+        # on standard error.
+        _run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--user",
+                "65532:65532",
+                "--read-only",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--entrypoint",
+                "/opt/mechanical-librarian/bin/python",
+                image,
+                "-I",
+                "-c",
+                BYTECODE_CHECK,
+                *BYTECODE_MODULES,
+            ],
+            capture=False,
         )
         _run(
             [

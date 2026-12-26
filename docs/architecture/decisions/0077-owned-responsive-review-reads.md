@@ -182,7 +182,7 @@ and draining; lease, recovery, worker-count and publication authority are unchan
 
 ## Amendment: the open case is read first, and the next one ahead (#2117)
 
-Status: proposed (#2117)
+Status: accepted (accepted by the owner on 2026-12-24) (#2117)
 
 The Library route starts the selected case's detail read before its collection
 reads; appearance and preparation still start independently. A case read names
@@ -200,3 +200,36 @@ An authenticated shell names the live-update position it was served at, and the
 page's first subscribe presents it, so a first connect is answered exactly
 rather than with a resync. Owner input after idle re-reads only the topics
 deferred while idle.
+
+## Amendment: which reads stop when the caller leaves (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24; the three Names
+  routes were added, and accepted by a decision card, on 2026-12-25)
+
+This amends "Only Library and Attention watch transport disconnection while
+their existing authentication, application read and response validation run in
+a worker". The rule is now stated by behaviour. A collection read that runs
+through the shared browse response watches for its caller leaving. If the
+caller leaves before the read has the connection, no projection runs and the
+answer is 204 with no body. A read that has started finishes, as this record
+already says, except that one read again because lookups changed under it
+can still answer 204 to a caller who has left.
+
+Nine routes follow it, all `GET`:
+
+- `/api/v1/library`
+- `/api/v1/library/progress`
+- `/api/v1/library/duplicates`
+- `/api/v1/attention`
+- `/api/v1/covers`
+- `/api/v1/covers/calibration`
+- `/api/v1/library/names`
+- `/api/v1/library/names/groups`
+- `/api/v1/library/names/works`
+
+Library and Attention had it first (#1091). Covers (#1809), library progress
+(#1914), cover calibration (#1946) and Duplicates (#2103) joined between
+2026-11-08 and 2026-12-04. The three Names reads (#1522) joined on 2026-12-25.
+The record changes because these are the same kind
+of read and the rule saves each of them the same wasted work. No owner
+decision was found on record before 2026-12-24.

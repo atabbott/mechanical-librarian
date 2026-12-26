@@ -643,6 +643,51 @@ def test_choosing_again_replaces_the_carried_description(tmp_path: Path) -> None
         assert_record_recomputes(library.root._connection)
 
 
+def test_an_answer_carried_over_a_waiting_chosen_description_closes_its_write(
+    tmp_path: Path,
+) -> None:
+    """The owner chooses a description, whose write is planned, then keeps
+    the library's own on a later case of the work. When the work returns to
+    the first case, the keep is carried there and replaces the choice: its
+    waiting write closes and the chosen text is never sent."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        root = library.root
+        _store(library)
+        first, chosen = _choose(library, _book())
+        root.grant_field_effect_consents("primary", ("ebooks",), ("description",), 790)
+        library.now[0] = 800
+        applier(library, tmp_path / "planned")[0].schedule()
+        plan_id = _description_plans(library)[chosen].plan.plan_id
+        assert root.get_field_effect(plan_id).state == "planned"
+
+        later = _read(library, _book(publisher="Publisher read again"), 900)
+        assert _outcome(library, chosen, later) == ("deferred", None)
+        case = ReviewCase.create_from_data(
+            json.loads(root.get_review_case(later))["case"]
+        )
+        proposal = next(
+            row for row in case.proposals if row["destination"] == "description"
+        )
+        kept = HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="description",
+            actor="owner",
+            outcome="keep_current",
+            selected_value=None,
+            idempotency_key="owner-keeps-the-description",
+            occurred_at=905,
+        )
+        root.record_human_decision(kept)
+
+        assert _read(library, _book(), 910) == first
+        assert _outcome(library, kept.decision_id, first)[0] == "carried"
+        assert root.get_field_effect(plan_id).state == "superseded"
+        assert _written(library, tmp_path, 922) == []
+        assert_record_recomputes(root._connection)
+
+
 @pytest.mark.parametrize(
     "broken",
     ["names_the_root", "other_episode"],
@@ -895,8 +940,8 @@ def test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade(
     hides the question, which is the defect the review found."""
     # The helper below forces the regeneration whatever the version is; a
     # real upgrade runs it only because this build's derived version moved
-    # past 18, the last one that could save such a decision.
-    assert schema.DERIVED_VERSION > 18
+    # past 56, the last one that could save such a decision.
+    assert schema.DERIVED_VERSION > 56
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         # An owner answer on the prepared work's Authors, kept across both.
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)

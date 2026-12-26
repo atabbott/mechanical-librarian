@@ -34,6 +34,7 @@ from mechanical_librarian.application.failure_diagnostics import (
     owner_search_event,
 )
 from mechanical_librarian.application.session_memory import SessionMemory
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.human_decision import owner_text
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -198,13 +199,25 @@ class OwnerSearchSubject:
                 }
                 for source in self.sources
             ],
+            # The form is owner text, which takes no invisible character, so
+            # it starts from the plain spelling a provider is asked for
+            # (ADR-0018 spelling marks amendment).
             "prefill": {
-                "title": work.title,
-                "authors": list(work.authors[:MAX_OWNER_SEARCH_AUTHORS]),
+                "title": _plain_spelling(work.title),
+                "authors": [
+                    _plain_spelling(name)
+                    for name in work.authors[:MAX_OWNER_SEARCH_AUTHORS]
+                ],
                 "isbn": work.isbn,
                 "asin": work.asin,
             },
         }
+
+
+def _plain_spelling(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return " ".join(without_spelling_marks(value).split())
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,8 +503,9 @@ class OwnerSearchService:
     def _wait_for_pacer(self, adapter: str, lane: str) -> None:
         """Steps 9 and 10: the shared pacer's one wait (S12, L8).
 
-        A burst hold the pacer raises is a deferral with its own wait; a wait
-        that cannot start the request within ten seconds is `provider_busy`.
+        A burst or daily-quota hold the pacer raises is a deferral with its
+        own wait; a wait that cannot start the request within ten seconds is
+        `provider_busy`.
         A pacer that prices a lane's request (Hardcover counts each top-level
         field, #2300) reserves the whole price in this one wait.
         """
@@ -510,7 +524,11 @@ class OwnerSearchService:
                 raise
             raise OwnerSearchRefused(
                 "provider_deferred",
-                reason="rate_limited",
+                reason=(
+                    "quota_exhausted"
+                    if getattr(error, "category", None) == "shared_quota_exhausted"
+                    else "rate_limited"
+                ),
                 retry_at=math.ceil(self._clock() + cast(float, retry_after)),
             ) from None
         if not started:

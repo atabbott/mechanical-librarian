@@ -78,7 +78,7 @@ const checkLine = (view: SettingsView, levelChanged: boolean) => {
   // File mode cannot save the setting; a restart checks it again (#1355).
   const retry =
     view.authority === 'file'
-      ? 'Restart the Mechanical Librarian service to retry.'
+      ? 'Restart Mechanical Librarian to retry.'
       : 'Save the setting again to retry.'
   if (check.failed === 1)
     return `1 work could not be checked against the new setting. Its changes wait for that check. ${retry}`
@@ -181,7 +181,7 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
     <div className="cm-policy-settings-editor">
       {locked ? (
         <div className="cm-policy-settings-note">
-          <p>Book matching is set in the deployment configuration.</p>
+          <p>Book matching is set in /data/config.json.</p>
         </div>
       ) : null}
       {/* Its one control sits beside the heading, as a field's Setting does. */}
@@ -219,7 +219,7 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
           {mutation.isSuccess && !changed
             ? 'Book matching saved.'
             : changed
-              ? 'Unsaved. Activating the policy does not save it.'
+              ? 'Unsaved. Activating the policy does not save this.'
               : ''}
         </p>
         <p role="status">{check}</p>

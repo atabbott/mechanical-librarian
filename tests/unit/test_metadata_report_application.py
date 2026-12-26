@@ -2089,6 +2089,7 @@ def test_audiobook_publishes_local_evidence_and_dispatches_its_asin_plan() -> No
         (FieldSource.AUDIO_SIDECAR, FieldState.ABSENT),
         (FieldSource.AUDIO_PATH, FieldState.ABSENT),
         (FieldSource.PRIOR_ADMISSION, FieldState.UNSUPPORTED),
+        (FieldSource.KINDLE_HEADER, FieldState.ABSENT),
     }
     series = next(
         value for value in published.field_results if value.kind is ClaimKind.SERIES
@@ -3014,7 +3015,7 @@ class _WalledAudioInspector(FakeAudioInspector):
     def unchanged(self, *_arguments: object, **_keywords: object) -> bool:
         self.verifications += 1
         raise AudioItemInspectionError(
-            AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED, 2
+            AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED, 2
         )
 
 
@@ -3022,7 +3023,7 @@ def test_a_revalidation_that_outran_the_item_budget_keeps_its_typed_terminal() -
     """Publication runs the currentness guard, and must not blur its outcome.
 
     The extraction stage maps this outcome onto the owner's
-    `multi_file_budget_exceeded` and onto the ordinal that stopped it. Reported
+    `multi_file_time_exceeded` and onto the ordinal that stopped it. Reported
     as a publication that did not complete, the one bound this build states
     about itself would reach the owner as an internal failure.
     """
@@ -3038,7 +3039,7 @@ def test_a_revalidation_that_outran_the_item_budget_keeps_its_typed_terminal() -
             audio_inspector,
         ).run("item-1", 0)
 
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED
     assert raised.value.track == 2
     assert audio_inspector.verifications == 1
 

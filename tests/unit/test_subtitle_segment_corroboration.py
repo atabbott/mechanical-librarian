@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
+    LocalClaim,
     MetadataReport,
     TargetDestination,
     TargetField,
@@ -133,6 +136,23 @@ def test_a_decoration_only_the_book_itself_carries_is_withheld() -> None:
     assert "subtitle_segment_decorated_consensus" == corroboration.withheld_reason
 
 
+def test_a_decoration_no_source_states_without_its_segment_is_withheld() -> None:
+    result, report = _subtitle_result(
+        current="Plain Work",
+        local="Plain Work",
+        providers=(
+            _provider_title("open_library", "Plainer Work", subtitle=_SEGMENT),
+            _provider_title("hardcover", _SEGMENTED),
+        ),
+    )
+
+    corroboration = segment_corroboration(
+        report, _SEGMENT, _stated_correlations(result, _SEGMENT)
+    )
+
+    assert "subtitle_segment_decorated_consensus" == corroboration.withheld_reason
+
+
 def test_a_segment_never_corroborates_its_own_source() -> None:
     result, _ = _subtitle_result(
         current="Plain Work",
@@ -210,3 +230,33 @@ def test_segment_evidence_inherits_work_scope_and_its_source_correlation() -> No
     assert "Plain Work" == segments[0].clean_title
     assert ProposalScope.WORK is segments[0].scope
     assert () == subtitle_segment_evidence(report, "Another Look")
+
+
+def test_a_segment_is_read_behind_a_trailing_year() -> None:
+    _, report = _subtitle_result(
+        current="Plain Work",
+        local="Plain Work",
+        providers=(_provider_title("hardcover", f"{_SEGMENTED} (2004)"),),
+    )
+
+    assert ["Plain Work"] == [
+        segment.clean_title for segment in subtitle_segment_evidence(report, _SEGMENT)
+    ]
+
+
+def test_only_a_title_claim_carries_a_segment() -> None:
+    publisher = LocalClaim.create(
+        kind=ClaimKind.PUBLISHER,
+        observed="Example House: Fiction",
+        canonical="Example House: Fiction",
+        excerpt="Example House: Fiction",
+        scope=ClaimScope.EDITION,
+        applicability="not_applicable",
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+    )
+    report = _report(
+        title="Plain Work", local_claims=(_local_title("Plain Work"), publisher)
+    )
+
+    assert () == subtitle_segment_evidence(report)

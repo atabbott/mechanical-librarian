@@ -201,6 +201,20 @@ def test_an_audiobook_takes_portrait_art_only_without_takeable_square_art() -> N
     assert square_current.outcome is CoverOutcome.KEEP
 
 
+def test_the_tallest_square_art_is_not_portrait_for_an_audiobook() -> None:
+    election = _elect(
+        (
+            _candidate("square", (1000, 1000)),
+            _candidate("tallest", (1000, SQUARE_EDGE_HIGH)),
+        ),
+        medium="audiobook",
+    )
+
+    assert SQUARE_EDGE_HIGH / 1000 == SQUARE_MAX_ASPECT
+    assert election.excluded == ()
+    assert set(election.ranked) == {"square", "tallest"}
+
+
 @pytest.mark.parametrize(
     ("short", "eligible"),
     [(COVER_FLOOR_SHORT_EDGE - 1, False), (COVER_FLOOR_SHORT_EDGE, True)],
@@ -235,6 +249,22 @@ def test_same_art_from_three_sources_collapses_to_the_sharpest_copy() -> None:
     )
     assert election.ranked == ("large", "other")
     assert election.choice == "large"
+
+
+def test_each_art_with_several_copies_is_its_own_group() -> None:
+    election = _elect(
+        tuple(
+            _candidate(f"{name}-{size[0]}", size, measures=_measures(art=art))
+            for art, name in enumerate(("first", "second"))
+            for size in ((400, 600), (800, 1200))
+        )
+    )
+
+    assert set(election.groups) == {
+        SameArtGroup(("first-400", "first-800"), representative="first-800"),
+        SameArtGroup(("second-400", "second-800"), representative="second-800"),
+    }
+    assert set(election.ranked) == {"first-800", "second-800"}
 
 
 def test_collapse_stays_inside_one_call_and_never_admits_a_candidate() -> None:
@@ -530,6 +560,35 @@ def test_an_undersized_cover_is_cured_by_a_copy_that_clears_the_floor() -> None:
     )
     assert foreign.issues == (CoverIssue.BELOW_FLOOR, CoverIssue.EDITION_LANGUAGE)
     assert foreign.choice == "other"
+
+
+def test_an_undersized_cover_takes_its_own_art_before_higher_ranked_other_art() -> None:
+    """ADR-0093: a cover below the floor is cured by a copy of the same art at
+    or above it, even when other art ranks first and the copy is under the
+    sharper-copy margin (#2381)."""
+    edge = COVER_FLOOR_SHORT_EDGE
+    small = (edge - 1, round((edge - 1) * 1.5))
+    copy = _candidate("copy", (edge + 20, (edge + 20) * 3 // 2), measures=_measures())
+    other = _candidate("other", PORTRAIT, measures=_measures(art=1))
+    edition = _candidate(
+        "edition", PORTRAIT, identity=EDITION, measures=_measures(art=2)
+    )
+    current = _current(small, measures=_measures())
+    assert copy.width * copy.height < (
+        SHARPER_COPY_MIN_AREA_RATIO * small[0] * small[1]
+    )
+
+    for offered in ((copy, other), (other, copy), (copy, other, edition)):
+        election = _elect(offered, current=current)
+        # Other art ranks first, so the old rule took it.
+        assert election.ranked[0] != "copy"
+        assert election.issues == (CoverIssue.BELOW_FLOOR,)
+        assert (election.outcome, election.choice) == (CoverOutcome.REPLACE, "copy")
+        assert election.reason is CoverIssue.BELOW_FLOOR
+
+    # With no copy of its art over the floor, the first other art cures it.
+    alone = _elect((other, edition), current=current)
+    assert (alone.outcome, alone.choice) == (CoverOutcome.REPLACE, "edition")
 
 
 def test_square_art_under_the_floor_never_keeps_portrait_art_out() -> None:

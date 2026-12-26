@@ -667,12 +667,16 @@ def emit_derived_index_update(tables: int | None) -> None:
 # why nothing answers yet. Never a count, path, epoch or value.
 _DERIVED_REGENERATION_EVENT_FIELDS: dict[str, FieldCheck] = {
     "event": one_of("derived_regeneration"),
-    "outcome": one_of("started", "regenerated"),
+    # `checking`: admission found a run is needed and checks the database
+    # before it (#2574). `refused`: the server's open refused this build's
+    # derived state, so the start regenerates it (#2462).
+    "outcome": one_of("checking", "refused", "started", "regenerated"),
 }
 
 
 def emit_derived_regeneration(outcome: str) -> None:
-    """One line when a regeneration starts and one when it is saved."""
+    """One line when the database that needs a run is checked (#2574), one
+    when a regeneration starts and one when it is saved."""
     event = {"event": "derived_regeneration", "outcome": outcome}
     _emit_events(_DERIVED_REGENERATION_EVENT_FIELDS, lambda: (event,), {})
 
@@ -690,6 +694,7 @@ _UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
         "newer_build",
         "stopped",
         "set_aside_unfinished",
+        "reset",
     ),
 }
 

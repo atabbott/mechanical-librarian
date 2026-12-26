@@ -35,6 +35,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_outcomes import language_identity
 from mechanical_librarian.domain.metadata_report import (
@@ -59,10 +60,12 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
     edition_marketplace_evidence,
     identifier_only_candidate,
+    isbn13_check_digit_valid,
     isbn_family,
     manifestation_publication_contradicted,
     normalize_title,
     recording_variant_conflict,
+    title_key,
 )
 from mechanical_librarian.domain.work_identity import comparison_author
 
@@ -97,6 +100,9 @@ class OwnerLinkOutcome(StrEnum):
     CONTRADICTED = "contradicted"
     SOURCE_DISABLED = "source_disabled"
     MEDIUM_CHANGED = "medium_changed"
+    # An edition link stored before #2452 to thirteen digits outside 978 and
+    # 979: no ISBN, so no source was asked.
+    NOT_AN_ISBN = "not_an_isbn"
 
 
 class OwnerLinkContradiction(StrEnum):
@@ -162,8 +168,9 @@ def owner_link_anchors(scope: OwnerLinkScope) -> bool:
 def owner_isbn(value: object) -> str:
     """An owner-typed ISBN: 10 or 13 characters, no separators, checksum-valid.
 
-    Digits only, with `X` allowed as an ISBN-10's last character. The value
-    is refused, never repaired, and returned as its ISBN-13 family.
+    Digits only, with `X` allowed as an ISBN-10's last character, and thirteen
+    only under 978 or 979 (#2452). The value is refused, never repaired, and
+    returned as its ISBN-13 family.
     """
     if (
         type(value) is not str
@@ -194,20 +201,24 @@ def record_identity_valid(
     """Whether `identity` follows the closed grammar of its scope and source.
 
     A file link names no source (`provider` None): only an edition's ISBN-13
-    or a recording's ASIN can be named that way.
+    or a recording's ASIN can be named that way. An ISBN-13 is read by its
+    check digit alone, so a link stored before thirteen digits needed 978 or
+    979 still loads (#2452); a new one is refused where it is found.
     """
     if type(identity) is not str:
         return False
     if provider is None:
         if scope is OwnerLinkScope.EDITION:
-            return _isbn13(identity)
+            return isbn13_check_digit_valid(identity)
         return (
             scope is OwnerLinkScope.RECORDING and canonical_asin(identity) == identity
         )
     if provider not in OWNER_LINK_PROVIDERS:
         return False
     if scope is OwnerLinkScope.EDITION:
-        return provider in EDITION_LINK_AUTHORITIES and _isbn13(identity)
+        return provider in EDITION_LINK_AUTHORITIES and isbn13_check_digit_valid(
+            identity
+        )
     if scope is OwnerLinkScope.RECORDING:
         return provider == "audible_catalog" and canonical_asin(identity) == identity
     if provider == "hardcover":
@@ -217,7 +228,7 @@ def record_identity_valid(
     if provider == "inventaire":
         return _INVENTAIRE_URI.fullmatch(identity) is not None
     if provider == "google_books":
-        return _isbn13(identity)
+        return isbn13_check_digit_valid(identity)
     return canonical_asin(identity) == identity
 
 
@@ -344,7 +355,26 @@ class OwnerLinkLookup:
         return owner_link_claim(self.scope, self.provider, self.identity)
 
     @property
+    def not_an_isbn(self) -> bool:
+        """Whether a link read by ISBN names thirteen digits that are no ISBN.
+
+        An edition or Google Books work link's identity carries a valid check
+        digit, so it loads, but it starts neither 978 nor 979 (#2452).
+        """
+        return (
+            link_identifier_kind(self.scope, self.provider) is ClaimKind.ISBN
+            and isbn_family(self.identity) is None
+        )
+
+    @property
     def authorities(self) -> frozenset[str]:
+        # A stored link to thirteen digits outside 978 and 979 names no ISBN,
+        # so no source is asked (#2452).
+        if (
+            self.claim is None
+            and link_identifier_kind(self.scope, self.provider) is ClaimKind.ISBN
+        ):
+            return frozenset()
         return link_authorities(self.scope, self.provider)
 
 
@@ -418,6 +448,10 @@ def owner_link_claim(
     if kind is None:
         return None
     if kind is ClaimKind.ISBN:
+        # A link stored before #2452 may name thirteen digits outside 978 and
+        # 979: it loads, but sends no ISBN lane.
+        if not _isbn13(identity):
+            return None
         return LocalClaim.create(
             kind=ClaimKind.ISBN,
             observed=identity,
@@ -702,7 +736,7 @@ def _target_title_and_authors(
             normalize_title(comparison_author(value))
             for value in cast("tuple[str, ...]", authors_field.value)
         )
-        if all(normalized) and len({value.casefold() for value in normalized}) == len(
+        if all(normalized) and len({title_key(value) for value in normalized}) == len(
             normalized
         ):
             authors = normalized
@@ -867,8 +901,10 @@ def owner_search_cards(
 def _owner_search_card(
     provider: str, position: int, record: OwnerSearchRecord, work: OwnerSearchWork
 ) -> OwnerSearchCard:
-    if record.identity is not None and not record_identity_valid(
-        OwnerLinkScope.WORK, provider, record.identity
+    if record.identity is not None and not (
+        record_identity_valid(OwnerLinkScope.WORK, provider, record.identity)
+        # A record found now names an ISBN only under 978 or 979 (#2452).
+        and (provider != "google_books" or _isbn13(record.identity))
     ):
         raise OwnerLinkError("owner search identity is invalid")
     candidate = record.candidate
@@ -947,7 +983,9 @@ def _people(
             and claim.value is not None
             and (role is None or claim.role == role)
         ):
-            names.setdefault(claim.value.casefold(), claim.value)
+            names.setdefault(
+                without_spelling_marks(claim.value).casefold(), claim.value
+            )
     return tuple(names.values())[:MAX_CARD_PEOPLE]
 
 
@@ -1004,7 +1042,7 @@ def _edition_withheld(
     if any(
         evidence.kind is ProviderEvidenceKind.PHYSICAL_FORMAT
         and evidence.scope is ClaimScope.EDITION
-        and normalize_title(evidence.value).casefold() in _AUDIO_EDITION_FORMATS
+        and title_key(evidence.value) in _AUDIO_EDITION_FORMATS
         for evidence in candidate.evidence
     ):
         return WithheldScopeReason.FORMAT_AUDIO
@@ -1117,6 +1155,7 @@ _NEEDS_REPLACING = frozenset(
         OwnerLinkOutcome.MERGED,
         OwnerLinkOutcome.SOURCE_DISABLED,
         OwnerLinkOutcome.MEDIUM_CHANGED,
+        OwnerLinkOutcome.NOT_AN_ISBN,
     }
 )
 
