@@ -15,7 +15,8 @@ scheduled search, a kept case's retirement and the library poll. A write
 that waits on what the copies do not hold, such as the library's next
 answer, keeps both flags false. A failed work or a recovery job whose source
 failed its last checks is tried again every day for ever, and so is a
-retained cover's removal that failed its three attempts, so
+cleanup a write owes (a retained cover's removal or a recovery file's
+cleanup) that failed its three attempts, so
 ``quiescent_apart_from_daily_retries`` leaves those out. Settled also needs
 every recovery job finished or given up and nothing waiting for the owner.
 Without ``--recovery-database`` neither can be known and both are null.
@@ -1147,7 +1148,7 @@ def _quiescence(
         unknown = any(undetermined.values())
         quiescent = not any(counted.values()) and not unknown
         # The daily failed works and recovery jobs are part of their totals;
-        # the daily retained-cover removals are a count of their own.
+        # the daily cleanups are a count of their own.
         relaxed = (
             not unknown
             and counted["failed_retrying"] == will_run["failed_retrying_daily"]
