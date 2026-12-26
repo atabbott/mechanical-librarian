@@ -152,6 +152,8 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
         now: int,
     ) -> bool: ...
 
+    def meet_cover_reask(self, action: PipelineAction) -> None: ...
+
     def review_case_kept(self, review_case_id: str) -> bool: ...
 
     def description_advice_store(self) -> DescriptionAdviceStore: ...
@@ -638,12 +640,11 @@ class ReviewPipelineStages:
             if snapshot() is None:
                 return
             considerations = self._cover_considerations(pipeline_repository)
+            repository = cast("ReviewStageRepository", pipeline_repository)
             # A failed answer is asked again only when it is due, or the
             # owner's Scan now or Retry asked for it: a Resume, a matching
             # check or a failed projection's retry pays for no question.
-            reask_failed = cast(
-                "ReviewStageRepository", pipeline_repository
-            ).cover_answer_due(
+            reask_failed = repository.cover_answer_due(
                 action,
                 considerations.replay_reference,
                 None
@@ -659,13 +660,12 @@ class ReviewPipelineStages:
                 snapshot=snapshot,
                 # The adapter's gate is not written generically, so it cannot
                 # structurally satisfy the return-type-preserving protocol.
-                finalize=cast(
-                    "SerializedGate",
-                    cast(
-                        "ReviewStageRepository", pipeline_repository
-                    ).atomic_cover_preparation,
-                ),
+                finalize=cast("SerializedGate", repository.atomic_cover_preparation),
                 reask_failed=reask_failed,
+                # A dispatch that recorded no comparison still meets the
+                # owner's request, so it is not prepared again at every
+                # discovery (#2292).
+                dispatch_fault=lambda: repository.meet_cover_reask(action),
             )
         except ReviewAdmissionStaleError as error:
             raise ReviewPipelineError("stale") from error

@@ -120,6 +120,7 @@ export const reviewField = (overrides: Overrides = {}) => ({
   owner_control: null,
   written_by_case: false,
   no_change_required: false,
+  current_not_valid: false,
   restore_unavailable: false,
   pin: null,
   change_written: false,
@@ -402,6 +403,7 @@ export const preparation = (overrides: Overrides = {}) => ({
   provider_throttling: null,
   recovery_required: false,
   reviewer_pauses: [],
+  reviewer_limits: [],
   schema_version: 'review-preparation-v3',
   ...overrides,
 })

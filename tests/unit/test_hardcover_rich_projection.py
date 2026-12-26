@@ -1412,6 +1412,29 @@ def test_optional_hardcover_projection_members_are_field_local() -> None:
     } == {value.kind for value in candidate.evidence}
 
 
+def test_an_ean_isbn_13_drops_only_that_claim() -> None:
+    """Thirteen digits outside 978 and 979 are no ISBN; the edition stays (#2452)."""
+    row: dict[str, object] = {
+        "id": 1,
+        "book_id": 1,
+        "isbn_10": "0306406152",
+        "isbn_13": "1234567890128",
+        "title": "Edition",
+        "contributions": [
+            {"id": 1, "contribution": "Author", "author": {"name": "Ada"}}
+        ],
+    }
+    book: dict[str, object] = {"id": 1, "title": "Work", "taggings": []}
+    (candidate,) = hardcover_metadata._parse_candidates(
+        json.dumps(hardcover_envelope([row], [book])).encode(), "catalogue", ()
+    )
+    assert [("0306406152", FieldState.VALID), (None, FieldState.MALFORMED)] == [
+        (claim.value, claim.state)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+    ]
+
+
 def test_hardcover_optional_cap_is_cardinality_first() -> None:
     values, overflow, invalid = hardcover_metadata._optional_bounded_list(
         [object()] * 17, 16, {"id"}

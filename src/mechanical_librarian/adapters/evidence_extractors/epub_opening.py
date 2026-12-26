@@ -2532,7 +2532,8 @@ def _isbn_valid(value: str) -> bool:
             % 11
             == 0
         )
-    if len(compact) == 13 and compact.isdigit():
+    # Thirteen digits are an ISBN only under 978 or 979 (#2452).
+    if len(compact) == 13 and compact.isdigit() and compact.startswith(("978", "979")):
         return (
             sum(
                 int(character) * (1 if index % 2 == 0 else 3)

@@ -410,8 +410,8 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 )
 
 
-# The fold collapses each run of whitespace to one space and trims the ends,
-# as a typed search is (#2238), then applies `search_fold`; both read the
+# The fold applies `search_fold`, then collapses each run of whitespace to one
+# space and trims the ends, as a typed search does (#2238); both read the
 # interpreter's Unicode database, so the facts are bound to the version they
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
@@ -2261,10 +2261,13 @@ _DESCRIPTION_ADVICE_TRIGGERS = {
     },
 }
 # #1372: the taste profile's builds, its append-only versions and the durable
-# per-task, per-UTC-day request count every reviewer ceiling reads.
+# per-task, per-UTC-day request count every reviewer ceiling reads. A cover
+# comparison's or description rewrite's day records when a question was first
+# refused at its limit and when the descriptions refused then were asked
+# again (#2773).
 _COVER_TASTE_FAILURES = "'unavailable','invalid_output','ceiling','unknown_charge','interrupted','unconfigured'"
 _COVER_TASTE_TABLES = {
-    "reviewer_task_requests": "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), PRIMARY KEY(task,day))",
+    "reviewer_task_requests": "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge','cover_observation','description_rewrite')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), reached_at INTEGER CHECK(reached_at IS NULL OR (typeof(reached_at)='integer' AND reached_at>=0 AND task IN ('cover_observation','description_rewrite'))), resumed_at INTEGER CHECK(resumed_at IS NULL OR (typeof(resumed_at)='integer' AND reached_at IS NOT NULL AND resumed_at>=reached_at)), PRIMARY KEY(task,day))",
     "cover_taste_builds": "CREATE TABLE cover_taste_builds (build_id TEXT PRIMARY KEY NOT NULL CHECK(typeof(build_id)='text' AND build_id GLOB 'taste_build_[0-9a-f]*' AND length(build_id)=44), trigger TEXT NOT NULL CHECK(trigger IN ('cadence','retry')), retry_of TEXT UNIQUE REFERENCES cover_taste_builds(build_id), state TEXT NOT NULL CHECK(state IN ('requested','running','succeeded','failed')), "
     f"failure TEXT CHECK(failure IN ({_COVER_TASTE_FAILURES})), "
     "model TEXT CHECK(model IS NULL OR length(model) BETWEEN 1 AND 256), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), selection_watermark INTEGER NOT NULL CHECK(typeof(selection_watermark)='integer' AND selection_watermark>=0), requested_at INTEGER NOT NULL CHECK(typeof(requested_at)='integer' AND requested_at>=0), updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=requested_at), CHECK((state='failed')=(failure IS NOT NULL)), CHECK(trigger='retry' OR retry_of IS NULL))",
@@ -2681,8 +2684,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 10
-DERIVED_VERSION = 52
+LEDGER_FORMAT_VERSION = 11
+DERIVED_VERSION = 54
 
 
 def _whole(column: str, minimum: int) -> str:

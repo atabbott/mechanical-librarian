@@ -99,6 +99,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
     normalize_date_value,
     title_key,
@@ -1315,13 +1316,16 @@ def _candidate(
     edition_isbns: list[str] = []
     for key in ("isbn_10", "isbn_13"):
         for value in _string_list(edition.get(key, []), _MAX_VALUES):
-            edition_isbns.append(
-                "".join(
-                    character
-                    for character in value
-                    if character.isdigit() or character in "Xx"
-                ).upper()
-            )
+            compact = "".join(
+                character
+                for character in value
+                if character.isdigit() or character in "Xx"
+            ).upper()
+            # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip that
+            # value alone. Another invalid ISBN is kept as malformed (#2734).
+            if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+                continue
+            edition_isbns.append(compact)
     if requested_family is not None and requested_family not in {
         family for value in edition_isbns if (family := isbn_family(value)) is not None
     }:

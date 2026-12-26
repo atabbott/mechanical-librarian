@@ -259,6 +259,12 @@ brackets are GitHub issues.
 - After you replace or remove a key or change the password while a restore
   point is kept, Settings offers to delete the restore point, which was taken
   before the change (#2770).
+- An edit to a work's tags alone in Audiobookshelf is now noticed: the next
+  scan prepares the work again, as it does for an edit to genres, series or
+  other details. Before, the work's page kept the earlier tags until something
+  else about it changed. Every work is prepared again once, at the first scan
+  after this upgrade, because each work's change check now covers its tags.
+  It needs no clean rebuild, ledger migration or command (#2374).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -1115,6 +1121,11 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A current ISBN or ASIN that is not a
+  valid one now shows as it is stored, and a valid one a source states is
+  offered in its place. Automatic makes no such replacement until a sample is
+  checked, and says why. Thirteen digits that do not start 978 or 979 no longer
+  count as an ISBN, in Find this book too (#2429, #2452).
 - **Derived regeneration required.** A rights notice above an ISBN at the back
   of a book, such as "by any means, electronic, mechanical, photocopying",
   no longer names a format, so it no longer stops the file's ISBN being
@@ -1274,6 +1285,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** Cover comparisons and description suggestions each
+  have a daily limit, `review.cover_observation_daily_requests` and
+  `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
+  nothing more is asked until UTC midnight, books are prepared without that
+  advice, and Activity and Settings → Reviewer say so. After midnight each
+  question left out is asked once more (#2773).
 - **Ledger migration.** Write permission now belongs to the Audiobookshelf
   library ID it was given for. If Settings names a different ID for a
   library, on the same server or another, nothing is written there until you
@@ -1661,6 +1678,13 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- **Derived regeneration required.** When a Book matching change copies a
+  failed cover answer into a new comparison, the wait before its next try is
+  counted from the original failure and no longer starts again. After Scan
+  now or Retry, a cover reviewer that cannot be reached or that fails is
+  tried once, then only 1, 2, 4, 8 and 16 hours later or after a reviewer
+  save, instead of at every scan. A
+  reviewer save made during a scan no longer asks it one extra time (#2292).
 - Covers lists a work whose comparison recommends no cover under Choose,
   as the opened work shows it, not under Switch suggested. An audiobook whose
   recording is not admitted and whose cover is missing was listed there (#2281).

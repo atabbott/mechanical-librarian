@@ -136,8 +136,13 @@ def audiobook_candidate(
     chapters: ProviderChapterStructure | None = None,
     series: tuple[str, str] | None = None,
     title: str = "Ember Tide Protocol",
+    isbn: str | None = None,
 ) -> ProviderCandidate:
-    """One candidate shaped exactly as the audiobook adapters build it."""
+    """One candidate shaped exactly as the audiobook adapters build it.
+
+    ``isbn`` adds the ISBN the record states, of unknown applicability as the
+    audiobook adapters read it.
+    """
     specifications: tuple[tuple[ClaimKind, str, ClaimScope, str | None], ...] = (
         (ClaimKind.TITLE, title, ClaimScope.WORK, None),
         (ClaimKind.CREATOR, "Corin Halloway", ClaimScope.WORK, "author"),
@@ -167,6 +172,19 @@ def audiobook_candidate(
         )
         for order, (kind, value, scope, role) in enumerate(specifications)
     )
+    if isbn is not None:
+        claims += (
+            ProviderClaim.create(
+                provider=provider,
+                candidate=identity,
+                kind=ClaimKind.ISBN,
+                value=isbn,
+                state=FieldState.VALID,
+                scope=ClaimScope.EDITION,
+                applicability="unknown",
+                raw_order=len(claims),
+            ),
+        )
     chapters = chapters or ProviderChapterStructure(2, 58_200, (29_100, 29_100), False)
     evidence = tuple(
         sorted(
@@ -513,8 +531,11 @@ def corroborated_audiobook_report(
     identity: str = "a" * 64,
     content_digest: str = "b" * 64,
     series: tuple[str, str] | None = ("Reading Order", "2"),
+    isbn: str | None = None,
 ) -> MetadataReport:
     """One recording two independent audiobook authorities agree about.
+
+    ``isbn`` has both authorities state that ISBN for the recording.
 
     F46's tranches are measured on recordings whose narrator, series and ASIN
     claims two authorities state alike, so the case that asks what a qualified
@@ -530,7 +551,9 @@ def corroborated_audiobook_report(
                     authority=authority,
                     provider=provider,
                     candidates=(
-                        audiobook_candidate(claims, provider=provider, series=series),
+                        audiobook_candidate(
+                            claims, provider=provider, series=series, isbn=isbn
+                        ),
                     ),
                 )
                 for provider, authority in (
@@ -1119,6 +1142,8 @@ def synthetic_audiobook_isbn_reason_report(shape: str) -> MetadataReport:
         "unassociated": ("9781250077004", None),
         "conflict": ("9781250077004", "9780593135204"),
         "malformed": ("9781250077004", {}),
+        # An EAN-13 is no ISBN: that claim alone is malformed (#2452).
+        "ean": ("9781250077004", "1234567890128"),
         "unavailable": (None, None),
     }[shape]
     return synthetic_audiobook_product_lookup_report(

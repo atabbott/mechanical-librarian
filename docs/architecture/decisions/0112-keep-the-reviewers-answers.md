@@ -66,7 +66,10 @@ whenever the owner saves any reviewer setting or presses Refresh.
    and replace the kept answer. Retry visual review asks and keeps nothing.
 7. **Not a paid request.** A kept taste answer is stored as a judgement
    without being counted against the day's limit. A day that has reached the
-   limit, or stopped, uses no kept answers either until it ends.
+   limit, or stopped, uses no kept answers either until it ends. Cover
+   comparisons and descriptions use their kept answers on a day at their own
+   limits
+   ([ADR-0109, #2773](0109-direct-lab-reviewer-access.md#amendment-a-daily-limit-on-cover-and-description-requests-2773)).
 8. **Store.** `/data/private/reviewer-answers.sqlite`, beside ADR-0101's
    store and under the same rules: created owner-only when absent, the exact
    schema accepted and anything else refused unchanged, each row checked

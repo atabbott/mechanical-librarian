@@ -173,7 +173,8 @@ exercise.
   Cross-field.
 - `check:mapCoverConsideration.reviewer-failure-status`: a reviewer failure
   code needs the failed status, or the unavailable status for a credit
-  refusal. `_CoverConsiderationResponse`. Cross-field.
+  refusal; the daily limit code needs the unavailable status.
+  `_CoverConsiderationResponse`. Cross-field.
 - `check:mapCoverConsideration.recommended-reference`: a recommended policy
   names its candidate. `_CoverPolicyReport`. Cross-field.
 - `check:mapCoverConsideration.acceptable-ranking`: acceptable references are

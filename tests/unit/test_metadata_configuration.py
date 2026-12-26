@@ -1229,6 +1229,51 @@ def test_the_taste_judge_ceiling_is_bounded(value: object, accepted: bool) -> No
 
 
 @pytest.mark.parametrize(
+    "key", ("cover_observation_daily_requests", "description_rewrite_daily_requests")
+)
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    ((1, True), (5_000, True), (50_000, True), (0, False), (50_001, False)),
+)
+def test_the_cover_and_description_daily_limits_are_bounded(
+    key: str, value: object, accepted: bool
+) -> None:
+    """#2773: each daily limit is 1 to 50,000, and a config-v14 file without
+    it reads 5,000."""
+    document = json.dumps(_review_with_work_identity(**{key: value})).encode()
+    if not accepted:
+        with pytest.raises(ConfigurationError):
+            load_configuration_document(document)
+        return
+    loaded = load_configuration_document(document)
+    assert loaded.review is not None
+    assert getattr(loaded.review, key) == value
+    default = load_configuration_document(
+        json.dumps(_review_with_work_identity()).encode()
+    )
+    assert default.review is not None
+    assert getattr(default.review, key) == 5_000
+
+
+@pytest.mark.parametrize("value", (True, "5000", 5_000.0))
+def test_a_daily_limit_is_a_whole_number(value: object) -> None:
+    with pytest.raises(ConfigurationError):
+        load_configuration_document(
+            json.dumps(
+                _review_with_work_identity(cover_observation_daily_requests=value)
+            ).encode()
+        )
+    with pytest.raises(ConfigurationError):
+        ReviewWebConfiguration(
+            tls_certificate_file="/synthetic/review.crt",
+            tls_private_key_file="/synthetic/review.key",
+            canonical_origin="https://review.example.invalid",
+            owner_password_hash_file="/synthetic/owner.hash",
+            description_rewrite_daily_requests=cast(int, value),
+        )
+
+
+@pytest.mark.parametrize(
     ("value", "accepted"),
     (
         ("suggest_only", True),

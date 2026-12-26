@@ -1437,6 +1437,11 @@ def _apply_isbn(detail: dict[str, object]) -> None:
     detail["media"]["metadata"].update({"isbn": "9780000000002"})
 
 
+def _apply_tags(detail: dict[str, object]) -> None:
+    # Audiobookshelf states an item's tags beside its metadata, not inside it.
+    detail["media"].update({"tags": ["Favourites"]})
+
+
 def _apply_cover_path(detail: dict[str, object]) -> None:
     detail.update({"coverPath": "/cover/item-1"})
 
@@ -1450,6 +1455,7 @@ def _apply_material_revision(detail: dict[str, object]) -> None:
     (
         pytest.param(_apply_subtitle, id="subtitle"),
         pytest.param(_apply_isbn, id="isbn"),
+        pytest.param(_apply_tags, id="tags"),
         pytest.param(_apply_cover_path, id="cover_path"),
         pytest.param(_apply_material_revision, id="material_revision"),
     ),
@@ -1468,6 +1474,30 @@ def test_each_material_review_source_dimension_changes_fingerprint(
             "primary", _library(), None, summary, detail
         ).source_fingerprint
     )
+
+
+def test_tags_are_fingerprinted_where_preparation_reads_them() -> None:
+    """`media.tags` whenever it is stated, else the metadata's (#2374)."""
+
+    def fingerprint(beside: object = None, inside: object = None) -> str | None:
+        detail = _item()
+        detail["media"]["ebookFile"]["metadata"]["mtimeMs"] = 1
+        if beside is not None:
+            detail["media"]["tags"] = beside
+        if inside is not None:
+            detail["media"]["metadata"]["tags"] = inside
+        return catalogue_entry(
+            "primary",
+            _library(),
+            None,
+            {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+            detail,
+        ).source_fingerprint
+
+    stated = fingerprint(["Owned"])
+    assert fingerprint(["Owned"], ["Other"]) == stated
+    assert fingerprint(None, ["Owned"]) == stated
+    assert len({fingerprint(), fingerprint([]), stated, fingerprint("Owned")}) == 4
 
 
 def _audio_item(files: object) -> dict[str, object]:
@@ -2142,6 +2172,11 @@ def test_single_medium_fingerprints_keep_their_exact_earlier_values() -> None:
             _with("item-1", media=_ebook_media() | {"coverPath": "C:/covers/1.jpg"}),
             "551dc4d8ffa531356613c2d6dff02091bb9b6a07f36543a02ca53bf4b014c231",
             id="nested_windows_cover",
+        ),
+        pytest.param(
+            _with("item-1", media=_ebook_media() | {"tags": ["Owned"]}),
+            "f05da000a51a76aefee8aef6561cc5279e154d674cce70e376c96d6416e46396",
+            id="tags_beside_the_metadata",
         ),
     ),
 )

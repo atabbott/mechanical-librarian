@@ -29,7 +29,7 @@ status line that says who accepted it and when.
 | [0015](0015-isolated-shadow-reviewer.md) | superseded by 0016 | Isolate one qualification-only shadow reviewer |
 | [0016](0016-freeze-explainable-shadow-reviewer.md) | partly superseded by 0019 and 0026 | Freeze explainable publication-date shadow review |
 | [0017](0017-bounded-failure-diagnostics.md) | accepted | Bound provider and reviewer failure diagnostics |
-| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790 and #2797; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
+| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790, #2797 and #2452; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
 | [0019](0019-publication-date-precision-comparison.md) | accepted | Compare publication dates by precision |
 | [0020](0020-field-specific-acceptable-outcomes.md) | accepted; language rule superseded by 0065 | Model acceptable outcomes per field |
 | [0021](0021-coherent-bibliographic-combinations.md) | accepted; amended by 0075 and 0097 | Bind dependent advice to coherent combinations |
@@ -58,7 +58,7 @@ status line that says who accepted it and when.
 | [0045](0045-bind-report-cover-packets.md) | accepted; partly superseded by 0049 | Bind report cover packets to isolated reviewer images |
 | [0046](0046-observe-report-bound-covers.md) | accepted; partly superseded by 0049 | Observe covers with a small closed vocabulary |
 | [0047](0047-adjudicate-closed-cover-policy.md) | accepted; partly superseded by 0049 | Adjudicate cover policy deterministically |
-| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07 | Compile rich-metadata policy previews |
+| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25 | Compile rich-metadata policy previews |
 | [0049](0049-owner-confirmed-cover-considerations.md) | accepted; partly superseded by 0059; amended by 0108 | Activate owner-confirmed cover considerations |
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
@@ -83,14 +83,14 @@ status line that says who accepted it and when.
 | [0070](0070-isbn-backed-series-identity.md) | accepted | Format source-attested ISBN identity only for automatic series fill |
 | [0071](0071-book-media-guarded-application.md) | accepted; amended by 0108 | Extend guarded application to book-media fields and narrators |
 | [0072](0072-explicit-local-transport.md) | accepted; amended for #2109; amendment accepted 2026-12-24; #2370 amendment accepted 2026-12-25 | Admit explicit local HTTP and browser HTTPS |
-| [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093 | Qualify each audiobook decision tranche separately |
+| [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093; #2429 amendment accepted 2026-12-25 | Qualify each audiobook decision tranche separately |
 | [0074](0074-headers-only-media-health-facts.md) | accepted | State media health from header facts |
 | [0075](0075-independent-evidence-led-titles.md) | accepted; amended 2026-12-25 | Elect ISBN-linked ebook titles independently |
 | [0076](0076-dependency-build-provenance.md) | accepted; partly superseded by 0073 and 0087 | Separate dependency build provenance from qualification |
 | [0077](0077-owned-responsive-review-reads.md) | accepted; amended for #2117; amendment accepted 2026-12-24 | Own responsive review reads with compact currentness checks |
 | [0078](0078-preparation-claim-and-crash-recovery.md) | accepted; amendment 1 accepted 2026-11-26; amendment 2 accepted 2026-12-25 | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
-| [0080](0080-isbn-evidence-without-image.md) | accepted; amended for #2253 | Verify ebook ISBNs without image retrieval |
+| [0080](0080-isbn-evidence-without-image.md) | accepted; amended for #2253; #2429 amendment accepted 2026-12-25 | Verify ebook ISBNs without image retrieval |
 | [0081](0081-image-owned-reviewer-provisioning.md) | superseded by 0109 | Ship and validate the contained reviewer profile |
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 and 0117 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
@@ -114,12 +114,12 @@ status line that says who accepted it and when.
 | [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102, 0108, 0112 and 0113 | Reuse stored provider answers, with live fallback |
 | [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07; link, failed-search and outage-reading amendments accepted; amended by 0111 | Search every finished book again every 90 days |
 | [0103](0103-keep-the-library-visit-on-the-server.md) | accepted 2026-12-07 | Keep the owner's Library visit on the server and read New from it |
-| [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24 | Link a work to the record that is its book, and read it through that link |
+| [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24; #2429 amendment accepted 2026-12-25 | Link a work to the record that is its book, and read it through that link |
 | [0105](0105-going-back-after-a-write.md) | accepted 2026-12-07; amended by 0107 and 0108 | Go back after a write: clear a field, enter names, and keep a written work's case for 30 days |
 | [0106](0106-show-description-formatting.md) | accepted 2026-12-07; amended by 0107 | Show a description's formatting from a closed set of tags |
 | [0107](0107-write-description-formatting.md) | accepted 2026-12-07; amendment accepted 2026-12-24 | Write a description's formatting from a closed set of tags |
 | [0108](0108-ledger-and-derived-state.md) | accepted; plain-index amendment accepted 2026-12-09; upgrade-on-start amendment accepted 2026-12-11; restore-point, read-back, consent and Resume amendments accepted 2026-12-14; three-stores amendment accepted 2026-12-15; kept-answers and upgrade-notice amendments accepted 2026-12-16; chosen-cover amendment accepted; reset-step amendment accepted 2026-12-24; no-comparison cover amendment accepted 2026-12-24; hand-edit amendment accepted 2026-12-24; regenerate-on-start and altered-ledger amendments accepted 2026-12-25; amended by 0112; three amendments accepted 2026-12-24; restore-point-time amendment accepted 2026-12-25 | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
-| [0109](0109-direct-lab-reviewer-access.md) | accepted; two amendments accepted 2026-12-24 | Replace Codex with direct Anthropic and OpenAI access |
+| [0109](0109-direct-lab-reviewer-access.md) | accepted; two amendments accepted 2026-12-24; two accepted 2026-12-25 (#2279, #2773) | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted; #2365 amendment accepted 2026-12-24 | Qualify reviewer model families on a frozen private case pack |
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113 | Keep the reviewer's answers and reuse them, checked like live ones |

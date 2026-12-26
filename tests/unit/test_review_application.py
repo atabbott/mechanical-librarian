@@ -1403,6 +1403,14 @@ def test_preparation_view_names_each_paused_reviewer_service(
         {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
         {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
     )
+    limits: tuple[dict[str, object], ...] = (
+        {
+            "task": "cover_observation",
+            "limit": 5_000,
+            "reached_at": 1_000,
+            "resumes_at": 86_400,
+        },
+    )
 
     class Access:
         def attach_serialization(self, _serialized: object) -> None:
@@ -1417,6 +1425,11 @@ def test_preparation_view_names_each_paused_reviewer_service(
             if self.unreadable:
                 raise ReviewerAccessRepositoryError("reviewer access is unavailable")
             return pauses
+
+        def daily_limits(self) -> tuple[dict[str, object], ...]:
+            if self.unreadable:
+                raise ReviewerAccessRepositoryError("reviewer access is unavailable")
+            return limits
 
     access = Access()
     application = compose_review_application(
@@ -1442,10 +1455,18 @@ def test_preparation_view_names_each_paused_reviewer_service(
         _PreparationResponse.model_validate(
             {**data, "reviewer_pauses": [{**pauses[0], "reason": "rate_limited"}]}
         )
-    # Reviewer access that cannot be read leaves the pauses out; the
-    # shell-wide answer still stands.
+    # Each task at its daily limit too (#2773), and no other task.
+    assert data["reviewer_limits"] == list(limits)
+    assert response.model_dump()["reviewer_limits"] == list(limits)
+    with pytest.raises(ValidationError):
+        _PreparationResponse.model_validate(
+            {**data, "reviewer_limits": [{**limits[0], "task": "cover_taste_judge"}]}
+        )
+    # Reviewer access that cannot be read leaves the pauses and limits out;
+    # the shell-wide answer still stands.
     access.unreadable = True
     assert application.preparation().to_data()["reviewer_pauses"] == []
+    assert application.preparation().to_data()["reviewer_limits"] == []
 
 
 def test_preparation_view_says_when_a_library_is_scanned_again(
@@ -1839,6 +1860,9 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
             return 7, "openrouter"
 
         def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
+            return ()
+
+        def daily_limits(self) -> tuple[dict[str, object], ...]:
             return ()
 
     class Preparation:

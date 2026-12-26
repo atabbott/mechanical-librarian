@@ -283,3 +283,28 @@ asked of the current one. Taste profile builds and suggestions wait while
 the pause lasts but do not end it. The pause retries by itself, so it is not
 an owner stop under
 [ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md).
+
+## Amendment: a daily limit on cover and description requests (#2773)
+
+Status: accepted (accepted by the owner on 2026-12-25) (#2773)
+
+Cover comparisons and description rewrites each have a daily limit,
+`review.cover_observation_daily_requests` and
+`review.description_rewrite_daily_requests`, from 1 to 50,000, 5,000 by
+default and in store mode. Reviewer access counts a request just before it is
+sent, in its own committed transaction, whatever the service: a first
+question, a retry, Retry cover review, Scan now and a paused service's check
+alike. A request that times out after it was sent stays counted. An answer the
+reviewer kept is used without a request and is not counted, on a day at the
+limit too. A question a paused service refuses is not sent and not counted.
+The count is kept per task and UTC day in the ledger beside the taste
+profile's (`reviewer_task_requests`, ledger format 11), so a regeneration does
+not reset it. At the limit nothing more is sent for that task until the next
+UTC midnight, and preparation finishes each book without the advice. A cover
+comparison refused this way is unavailable with the code `daily_limit`. It
+does not count toward the 1–16 hour pace, and no failed comparison is asked
+again while the limit holds. Each is asked once more after midnight, and so is
+each description refused after the limit was reached. Activity and Settings →
+Reviewer say when a limit was reached and when questions resume. The limit
+lifts by itself, so it is not an owner stop under ADR-0114. Settings probes
+and model tests, the contributor tools and the scripts are not counted.

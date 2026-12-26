@@ -236,7 +236,8 @@ and 4 KiB for a withdrawal. A work that could not finish, or whose library
 has no searchable source, is refused before any request.
 
 A search is refused, before any request, unless its title and authors pass
-the owner-entered text rule, its ISBN has a valid checksum and its ASIN
+the owner-entered text rule, its ISBN is an ISBN-10 with a valid checksum or
+an ISBN-13 with a valid checksum under the 978 or 979 prefix, and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. The search sends one request in the source's existing shape,
 and is refused while the source defers or its pacer is busy

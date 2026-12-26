@@ -99,6 +99,11 @@ class FakeAudiobookshelf:
         self.rows[identifier]["media"]["metadata"]["authorName"] = name
         self.details[identifier]["media"]["metadata"]["authors"] = [{"name": name}]
 
+    def set_tags(self, identifier: str, *tags: str) -> None:
+        """What a tag edit does: `media.tags` alone changes, in both."""
+        self.rows[identifier]["media"]["tags"] = list(tags)
+        self.details[identifier]["media"]["tags"] = list(tags)
+
     def detail_requests(self) -> list[str]:
         return [path for path in self.requests if path.startswith("/api/items/")]
 
@@ -207,6 +212,27 @@ def test_a_row_change_without_a_new_change_date_reads_that_item_again(
     )
     assert second["item-0001"].read_at == START + 300
     assert second["item-0000"].read_at == START
+
+
+def test_a_tag_only_edit_moves_the_fingerprint_that_prepares_a_work_again(
+    repository: CatalogueRepository,
+) -> None:
+    """Tags are read beside the metadata, so an edit to them alone went
+    unnoticed and the work kept its earlier report (#2374)."""
+    service = FakeAudiobookshelf(2)
+    seen = [_scan(service, repository, START)]
+    for number, tags in enumerate(((), ("Owned",), ("Owned", "Read")), start=1):
+        service.set_tags("item-0001", *tags)
+        seen.append(_scan(service, repository, START + 300 * number))
+        assert service.detail_requests() == ["/api/items/item-0001"]
+    assert len({scan["item-0001"].source_fingerprint for scan in seen}) == 4
+    assert len({scan["item-0000"].source_fingerprint for scan in seen}) == 1
+    # Nothing changed since: nothing is read, and the fingerprint stands.
+    again = _scan(service, repository, START + 1_200)
+    assert service.detail_requests() == []
+    assert again["item-0001"].source_fingerprint == (
+        seen[-1]["item-0001"].source_fingerprint
+    )
 
 
 def test_a_new_item_is_read(repository: CatalogueRepository) -> None:

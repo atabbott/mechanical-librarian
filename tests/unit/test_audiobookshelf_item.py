@@ -761,6 +761,36 @@ def test_typed_target_syntax_precedes_oversized_classification(
     assert TargetFieldState.MALFORMED is states[destination]
 
 
+@pytest.mark.parametrize(
+    ("destination", "stored"),
+    (
+        (TargetDestination.ISBN, "12345"),
+        (TargetDestination.ISBN, "9780306406158"),
+        (TargetDestination.ISBN, "1234567890128"),
+        (TargetDestination.ASIN, "B00-BAD"),
+    ),
+    ids=("short_isbn", "isbn_check_digit", "ean", "asin"),
+)
+def test_an_identifier_that_is_not_one_keeps_its_stored_text(
+    destination: TargetDestination, stored: str
+) -> None:
+    """Bounded safe text that is no ISBN or ASIN is the current value (#2429)."""
+    snapshot = target_snapshot({"title": "Current title", destination.value: stored})
+    (field,) = (field for field in snapshot.fields if field.destination is destination)
+    assert (TargetFieldState.VALUE, stored) == (field.state, field.value)
+
+
+@pytest.mark.parametrize(
+    "destination", (TargetDestination.ISBN, TargetDestination.ASIN)
+)
+def test_an_unsafe_identifier_stays_malformed(destination: TargetDestination) -> None:
+    snapshot = target_snapshot(
+        {"title": "Current title", destination.value: "/Users/private/x"}
+    )
+    (field,) = (field for field in snapshot.fields if field.destination is destination)
+    assert (TargetFieldState.MALFORMED, None) == (field.state, field.value)
+
+
 _UNSAFE_SCALAR = "/Users/private/" + "x" * MAX_SCALAR_CHARACTERS
 
 

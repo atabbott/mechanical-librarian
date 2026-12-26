@@ -527,13 +527,16 @@ replacement is a separate option and never uses genres as tags.
 
 ## Identifiers
 
-Valid typed identifiers may be added under ordinary field evidence. A malformed
-ISBN or ASIN in the library is offered no replacement; clear or correct it in
-Audiobookshelf first. Automatic keeps a valid identifier, except that with
-Prefer ISBN-13 it replaces a valid audiobook ISBN only when Audnexus states one
-ISBN for the identified recording, with an ISBN-13 form.
+Valid typed identifiers may be added under ordinary field evidence. A current
+ISBN or ASIN that is not a valid one takes the same evidence, and a valid one
+stated that way is offered as a replacement for you to choose. Automatic makes
+no such ISBN replacement until its
+[qualification record](rich-metadata-qualification.md#separate-records) exists,
+and is never offered an ASIN replacement. Automatic keeps a valid identifier,
+except that with Prefer ISBN-13 it replaces a valid audiobook ISBN only when
+Audnexus states one ISBN for the identified recording, with an ISBN-13 form.
 
-One checksum-valid content ISBN establishes an edition only when an independent
+One valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
 media agree. Several content ISBNs, other-work claims, sources repeating one
 upstream record, and edition, format, narrator, abridgement, dramatisation,
@@ -549,12 +552,12 @@ The file must never label it print, hardcover or paperback, or label it
 unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
 must not state it for another format, such as an audiobook or Kindle. The rule
 takes no ISBN when the back of the book states a different ISBN, or names any
-format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
-digits not starting 978 or 979. No source record carrying it may belong to another book, or go
-unchecked because this work lacks a title or a complete author list. The rule
-never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
-does not write these
-fills until you have checked a
+format on an ISBN's line or the line before it. It never takes a placeholder:
+a repeated digit or 123456789X. No source record carrying it may belong to
+another book, or go unchecked because this work lacks a title or a complete
+author list. The rule replaces a current ISBN only when that ISBN is not a
+valid one. It never covers an audiobook or an ASIN. Automatic does not write
+these fills until you have checked a
 [private random sample](../operations/owner-labels.md#file-stated-isbns) of
 about 40 of them and a
 [qualification record](rich-metadata-qualification.md#separate-records) is

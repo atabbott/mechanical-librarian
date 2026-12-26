@@ -157,6 +157,13 @@ PINNED: dict[int, tuple[str, int]] = {
     # A name list refused for its marks still counts against one that leaves a
     # person out (#2820; deterministic-shadow-decision-policy-v33).
     52: ("d17d08bef7c772dd96a9b5bb2e48abe37c1a03a708783e442497d6cb900fde72", 2820),
+    # A failed cover answer names the reviewer attempt it came from, so a copy
+    # is paced from that attempt (#2292; cover-consideration-v12).
+    53: ("3c911235fc842e2a97cc2d207ab7c2833669df7e905c305c01eef365a49a446a", 2292),
+    # Thirteen digits are an ISBN only under 978 or 979, and a current ISBN or
+    # ASIN that is not valid is offered a valid one with Automatic held
+    # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
+    54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

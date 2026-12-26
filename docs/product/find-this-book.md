@@ -51,9 +51,10 @@ uses for preparation, with the same key or contact email:
   chose and no other.
 
 A title or author is 1 to 512 characters with no web address or file path. An
-ISBN is 10 or 13 digits with a valid check digit, which may be X in a 10-digit
-one; spaces and hyphens in it are dropped. An ASIN is 10 letters and digits. A
-value outside these is refused beside its field and kept as typed.
+ISBN is 10 digits, or 13 starting 978 or 979, with a valid check digit, which
+may be X in a 10-digit one; spaces and hyphens in it are dropped. An ASIN is 10
+letters and digits. A value outside these is refused beside its field and kept
+as typed.
 
 ## Limits
 

@@ -5,6 +5,7 @@ from typing import Any, Callable
 import httpx
 import pytest
 
+import mechanical_librarian.adapters.providers.inventaire_metadata as inventaire_metadata
 from mechanical_librarian._version import SOURCE_USER_AGENT, __version__
 from mechanical_librarian.adapters.providers.inventaire_metadata import (
     INVENTAIRE_ENTITIES_URL,
@@ -1891,6 +1892,51 @@ def test_an_inventaire_ebook_lane_records_every_search_it_sent() -> None:
     )
     assert work_ladder_diagnostics(2, 0) == lane.diagnostics
     assert observation == reloaded(plan, observation)
+
+
+def _stated_isbn_edition(*values: str) -> dict[str, Any]:
+    return {
+        "uri": "inv:edition-one",
+        "labels": {"en": "Example Book"},
+        "claims": {"wdt:P212": list(values), "wdt:P1476": ["Example Book"]},
+    }
+
+
+def test_an_edition_ean_13_outside_978_979_is_skipped_not_fatal() -> None:
+    # A product code with a valid EAN-13 check digit is no ISBN (#2452): it
+    # costs only that value, never the edition (#2429).
+    candidate = inventaire_metadata._edition_candidate(
+        "inventaire",
+        _stated_isbn_edition("978-0-306-40615-7", "1234567890128"),
+        None,
+        (_isbn(),),
+        {},
+    )
+
+    assert ["9780306406157"] == [
+        claim.value for claim in candidate.claims if claim.kind is ClaimKind.ISBN
+    ]
+
+
+def test_an_edition_isbn_with_a_wrong_check_digit_is_a_malformed_claim() -> None:
+    # Unlike an EAN-13, it is kept as a malformed claim and costs only itself
+    # (#2734).
+    candidate = inventaire_metadata._edition_candidate(
+        "inventaire",
+        _stated_isbn_edition("978-0-306-40615-7", "9780306406158"),
+        None,
+        (_isbn(),),
+        {},
+    )
+
+    assert [
+        ("9780306406157", FieldState.VALID),
+        (None, FieldState.MALFORMED),
+    ] == [
+        (claim.value, claim.state)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+    ]
 
 
 ISBN_URI = "isbn:9780306406157"

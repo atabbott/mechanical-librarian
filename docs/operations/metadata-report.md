@@ -51,17 +51,18 @@ catalogue and never prepared.
 
 ### Target metadata
 
-The item is read directly from Audiobookshelf; no inventory is kept. The
+The item is read from Audiobookshelf; no inventory is kept. The
 projection holds title, subtitle, authors, narrators, series, genres,
 publishedYear, publishedDate, publisher, description, isbn, asin, language,
 explicit, tags and cover. Each keeps one state (`value`, `missing`, `null`,
-`empty`, `unloaded`, `malformed` or `oversized`) with list order intact, and
-all feed the target fingerprint and the final currentness check.
+`empty`, `unloaded`, `malformed` or `oversized`) with list order intact; all
+feed the target fingerprint and the currentness check.
 
 - A safe value over its bound is `oversized`; unsafe, private-path,
-  credential-shaped or invalid input is `malformed`. C1 control characters
-  alone have their own reason but show as `malformed`.
-- An unsafe title rejects the whole response before a report exists. Any other
+  credential-shaped or invalid input is `malformed`, though a safe, bounded
+  ISBN or ASIN stays `value`. C1 control characters alone have their own
+  reason but show as `malformed`.
+- An unsafe title rejects the response before a report exists. Any other
   unusable title keeps its state and the report continues.
 - A description is admitted as Audiobookshelf shows it. Markup is rendered,
   with paragraphs and lines joined by ` • `; plain text keeps its exact text,
@@ -200,8 +201,8 @@ fuzzy search. Lanes converging on one provider work count as one source.
 
 ### Ebook lanes
 
-Each distinct checksum-valid ISBN family becomes one lane; ISBN-10 and ISBN-13
-forms share it, and print and invalid ISBNs are never sent as ebook inputs. A
+Each distinct valid ISBN family becomes one lane; ISBN-10 and ISBN-13
+forms share it, and print and invalid ISBNs are never ebook inputs. A
 target with one complete title and author set adds one work lane. More than
 eight ISBN families is `query_limit_exceeded` and sends nothing.
 
@@ -267,20 +268,20 @@ asserted lane ends `no_match`. It gives recording authority only.
 
 ### Owner links
 
-An owner-linked work is read through the link first, on its own `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
+An owner-linked work is read through the link first, on its `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
 a work link by its key, an edition link as its ISBN and a recording link as
 its ASIN. Edition links are re-checked against the stated format and
-recording links against the variant, the narrators and a stated runtime, in
+recording links against the variant, narrators and a stated runtime, in
 the loose band where ADR-0104 allows it, else the tight; a record that
 fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
-`missing`, `source_disabled` or `medium_changed`.
+`missing`, `not_an_isbn`, `source_disabled` or `medium_changed`.
 
-An admitted link's record supplies the anchor, its work title and creators.
+An admitted link's record supplies the anchor: its work title and creators.
 The other sources get one anchored work lane instead of the local title and
 author lanes, and every title and creator comparison reads the anchor, so a
-record matching only the local values is not admitted. While the link
-stands with no anchor read, no work lane runs and nothing is admitted on the
-local values, and any standing audiobook link replaces the carried ASIN.
+record matching only local values is not admitted. While the link
+stands with no anchor read, no work lane runs and nothing is admitted on local
+values, and any standing audiobook link replaces the carried ASIN.
 Provider recovery retries a failed link lane alone and first. Evidence only
 the link or its anchor admitted decides nothing automatically.
 
@@ -513,8 +514,8 @@ fetch time of the held answer that served it, or now when it goes live.
   work's first publication (`work_first_publication`, work scope), last among
   the book's claims and offered only while no recording is admitted
   ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
-- An ebook's provider date counts for this edition only when a checksum-valid
-  local and provider ISBN family match exactly. An audiobook's can count
+- An ebook's provider date counts for this edition only when a valid local
+  and provider ISBN family match exactly. An audiobook's can count
   through its admitted recording, with no ISBN. Other dates stay visible as
   incompatible.
 - Title and creator links record one comparison method: exact; normalized

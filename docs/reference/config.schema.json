@@ -1110,6 +1110,13 @@
           "title": "Cover Current Protection",
           "type": "string"
         },
+        "cover_observation_daily_requests": {
+          "default": 5000,
+          "maximum": 50000,
+          "minimum": 1,
+          "title": "Cover Observation Daily Requests",
+          "type": "integer"
+        },
         "cover_prefer_edition": {
           "default": false,
           "title": "Cover Prefer Edition",
@@ -1177,6 +1184,13 @@
           "default": true,
           "title": "Description Remove Sales Boasts",
           "type": "boolean"
+        },
+        "description_rewrite_daily_requests": {
+          "default": 5000,
+          "maximum": 50000,
+          "minimum": 1,
+          "title": "Description Rewrite Daily Requests",
+          "type": "integer"
         },
         "diagnostic_timings_enabled": {
           "default": false,
