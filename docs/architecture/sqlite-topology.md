@@ -390,8 +390,8 @@ deadlock the process. After changing how a shared connection is used, run:
 ### Activity reads
 
 Activity uses its own query-only connection (`query_only=ON` is verified),
-with a 150 ms busy timeout and its own admission coordinator, so a Library
-operation cannot queue an Activity read behind itself. Once a regeneration
+with a 150 ms busy timeout and its own admission coordinator, so no Library
+operation queues an Activity read behind it. Once a regeneration
 removes the derived rows a ledger row was made against, Activity reads that
 row through its display copies
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
@@ -399,19 +399,20 @@ row through its display copies
 Activity's facts live in their own private file
 ([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md),
 amending [ADR-0082](decisions/0082-runtime-activity-facts.md)): each rendered
-event with its SHA-256, search text and order key, and the witnesses it was
-rendered from. It grants no authority and feeds no write.
+event with its SHA-256, search text, order key and witnesses. It grants no
+authority and feeds no write.
 
 - It opens like the kept-answer stores; its header names its format, build
-  and the application database's ledger binding, and any other file is
-  discarded and made again.
+  and the application database's ledger binding. Any other file, or one whose
+  first start-up check never ended, is discarded and made again: until that
+  check ends a file has no rollback journal and is synced every few steps.
 - A new reader generation checks every stored witness against its source
   row, in reads of at most 2,048 rows, and renders again only events whose
   witnesses differ. After a restore, witnesses of missing rows are swept out
   the same way. Until then Activity serves the canonical query, and
   each request first takes about a quarter second of those steps. That
-  query reads the history's keys unsorted and keeps only those of the page it
-  shows, so it needs no temporary space however long the history (#2613).
+  query reads the history's keys unsorted and keeps one page's, so it
+  needs no temporary space (#2613).
 - A refresh reads only changes: an insert-only table (whose triggers
   refuse update and delete) above its `max(rowid)` and `count(*)` mark, and a
   table that changes in place where triggers stamped it in the derived
@@ -424,14 +425,13 @@ rendered from. It grants no authority and feeds no write.
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
-- Publication compare-and-swaps the file's version; a page and its count are
-  read at that version.
+- Publication compare-and-swaps the file's version, which a page and its count
+  share.
 - Each event is checked against its digest when read; one over 12 MiB is
   refused unread. Damage found while serving discards the file, built again
   in the background once per process; a second damage, a full disk or a
   failed write leaves Activity on the canonical query until restart. A backup
-  or other process locking the file sends only that request to the canonical
-  query.
+  or other process locking the file affects only that request.
 - A background projector takes the same bounded steps, each one read
   transaction under the reader's admission, while no request holds the
   reader, so a request, stop or writer waits for one step at most. It starts
@@ -452,8 +452,8 @@ records on the root binding that its commit alone followed. The reader compares
 the state it reads under its own shared lock. Any other commit, a file whose
 identity moved or a reader with no binding counts again. A refusal is never
 kept. Settings keeps Book matching's counts by the same rule, for one level at
-a time, in a read transaction of their own on the connection that also records
-the visits. A save counts its own uncommitted rows and keeps nothing.
+a time, in their own read transaction on the connection that records the
+visits. A save counts its own uncommitted rows and keeps nothing.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A
@@ -463,8 +463,8 @@ bytes are sent. One bounded read takes the total and the ordered list of
 changes, at most 20,000; each chunk of at most 100 rows, about a quarter of a
 second of work, checks that its changes are still prepared. A commit
 waits at most for one such read. A busy begin is retried for up to 30 seconds
-without holding a lock, so a writer that keeps committing delays the next chunk
-and does not fail the file. The file is not one snapshot: a change no longer
+without holding a lock, so steady commits delay a chunk and do not fail the
+file. The file is not one snapshot: a change no longer
 prepared after the list was read is left out and counted, and one prepared
 later is absent. A fault, a lost browser or a closing application ends the
 file at the next chunk; an unread download stops after a minute, and the page
@@ -506,7 +506,8 @@ Every database but the catalogue, which uses WAL, uses a rollback journal
 application, session and provider-recovery databases use `synchronous=EXTRA`:
 a commit also writes the folder its journal was in, so a power cut cannot undo
 it. The other rollback databases hold only copies and use `synchronous=FULL`:
-a power cut can undo their last commit.
+a power cut can undo their last commit. A new Activity-facts file has neither
+until [its first check](#activity-reads) ends.
 
 [ADR-0058](decisions/0058-settings-authority-and-first-boot.md#amendment-a-stopped-first-start-begins-again-2552-2565)
 says how the application database is created.

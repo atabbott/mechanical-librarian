@@ -736,6 +736,14 @@ brackets are GitHub issues.
   10,000 works. Pages, counts and search results are the same. A change outside
   the product is still found by the background check. The start regenerates on
   its own; you run nothing (#2756).
+- Searching Activity is faster. Finding the matching events and their count,
+  one part of the page load, took about 0.8 to 1.2 seconds at 10,000 works and
+  100,000 writes, now 0.1 to 0.25. Events, count and order are the same.
+  Activity rewrites its file in the background; you run nothing (#2855).
+- Rebuilding Activity's file after an upgrade writes far less to the disk. At
+  10,000 works and 100,000 writes it wrote about 48 GB to make a 1.8 GB file,
+  now about 14 GB. A restart early in a rebuild starts the file again; you run
+  nothing (#2856).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),

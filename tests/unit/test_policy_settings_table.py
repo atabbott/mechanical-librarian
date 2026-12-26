@@ -381,8 +381,8 @@ def test_a_title_that_repeats_an_ignored_subtitle_is_decided_alone(
 def test_preview_leaves_a_split_automatic_holds_back_to_the_owner(
     tmp_path: Path, stored: str | None, layout: str, title: str, subtitle: str
 ) -> None:
-    """Preview says Automatic writes exactly the title and subtitle it decides. A
-    title it holds back is left to the owner, with its value (#2846)."""
+    """Preview says Automatic writes exactly the title and subtitle it decides. What
+    it holds back is left to the owner, with its value (#2846)."""
     report = synthetic_audiobook_bibliographic_report(target_subtitle=stored)
     repository = open_repository(tmp_path / "state.sqlite3")
     case_id, policy = publish_audiobook_preview(
@@ -412,6 +412,13 @@ def test_preview_leaves_a_split_automatic_holds_back_to_the_owner(
         assert (shown.outcome, shown.desired_value, shown.reason) == (
             "suggested",
             "Synthetic Journey",
+            None,
+        )
+    if "subtitle" not in decided and subtitle == "automatic" and stored is None:
+        shown = rows["subtitle"].draft
+        assert (shown.outcome, shown.desired_value, shown.reason) == (
+            "suggested",
+            {"title": "Synthetic Journey", "subtitle": "A Tale of Courage"},
             None,
         )
 
