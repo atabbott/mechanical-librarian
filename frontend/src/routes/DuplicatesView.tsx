@@ -313,6 +313,7 @@ export default function DuplicatesView() {
               runSearch('')
               searchInput.current?.focus()
             }}
+            busy={switching}
             below={phone ? null : below}
           />
           {/* A phone shows the list or one group; the notes follow the list. */}

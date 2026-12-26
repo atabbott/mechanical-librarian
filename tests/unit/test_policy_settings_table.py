@@ -12,20 +12,34 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from itertools import product
+from pathlib import Path
 from random import Random
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    _automatic_decision_value,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_policy import (
     PolicyFieldComparison,
     preview_policy,
 )
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_qualification_policy import (
     cover_aware_qualified_policy_options,
 )
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
+    human_review_destinations,
+)
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from tests.support.audiobook_reports import (
+    publish_audiobook_preview,
+    synthetic_audiobook_bibliographic_report,
 )
 from tests.support.decision_books import (
     Book,
@@ -33,6 +47,7 @@ from tests.support.decision_books import (
     decide,
     generated_book,
     policy_profile,
+    report_for,
 )
 from tests.support.policy_preview import _Capture
 
@@ -203,3 +218,129 @@ def test_settings_in_combination_keep_the_policy_page_promises(
             )
             assert decided.setdefault(own, decision) == decision, own
     assert written
+
+
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("option", ("fill_empty", "corroborated_split"))
+def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
+    tmp_path: Path, option: str, subtitle: str
+) -> None:
+    """ "Use a confirmed split" stops the title only when there is a split (#2810)."""
+    report = report_for(generated_book(67, "audiobook"))
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, policy = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={"subtitle": option},
+        selected_destinations={"subtitle": subtitle},
+    )
+    draft = MetadataPolicyProfile.create(
+        "Draft", dict(policy.options), dict(policy.destinations)
+    )
+    ignored = MetadataPolicyProfile.create(
+        "Ignored",
+        dict(policy.options),
+        {**dict(policy.destinations), **{field: "ignore" for field in FIELDS}},
+    )
+    (library,) = preview_policy(
+        draft,
+        (report.target.library,),
+        {},
+        _Capture((report,), ignored),
+    ).libraries
+    previewed = {
+        row.destination: _previewed_write(row) for row in library.comparisons[0].fields
+    }
+
+    outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
+    proposal = evaluate_report(
+        report, policy.resolved_id, human_review_destinations(policy)
+    )
+    case = ReviewCase.create(proposal, report)
+    written = {
+        decision.destination: _automatic_decision_value(
+            decision, case, report, proposal, outcome
+        )
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+
+    assert previewed["title"] == _same("WINTER'S LEDGER")
+    assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
+
+
+@pytest.mark.parametrize("subtitle", SETTINGS)
+@pytest.mark.parametrize("layout", ("preserve", "title_and_subtitle"))
+@pytest.mark.parametrize(
+    "current,source_title,source_subtitle",
+    (
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            "A Tale of Courage",
+            id="confirmed",
+        ),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            "A Voyage Beyond",
+            id="another_subtitle",
+        ),
+        pytest.param(
+            "Synthetic Journey: A Tale of Courage",
+            "Synthetic Journey",
+            None,
+            id="no_subtitle",
+        ),
+        pytest.param(
+            "旅の物語勇気の話", "旅の物語", "勇気の話", id="no_spaces_between_words"
+        ),
+        pytest.param(
+            "Synthetic Journey: Courage",
+            "Synthetic Journey Again",
+            "Courage",
+            id="as_many_words",
+        ),
+        pytest.param(
+            "Synthetic Journey: Courage",
+            "Synthetic Journey The Complete Saga",
+            "Courage",
+            id="more_words",
+        ),
+    ),
+)
+def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
+    tmp_path: Path,
+    current: str,
+    source_title: str,
+    source_subtitle: str | None,
+    layout: str,
+    subtitle: str,
+) -> None:
+    """Half a split is never decided, whatever Subtitle is set to (#2810)."""
+    report = synthetic_audiobook_bibliographic_report(
+        title=current, source_title=source_title, source_subtitle=source_subtitle
+    )
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, _ = publish_audiobook_preview(
+        repository,
+        report,
+        ("title_layout",),
+        selected_options={"title_layout": layout, "subtitle": "corroborated_split"},
+        selected_destinations={"subtitle": subtitle},
+    )
+    outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
+    title = next(field for field in outcome.outcomes if field.destination == "title")
+    decided = {
+        decision.destination
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+
+    assert title.disposition == "candidate"
+    assert decided in (set(), {"title", "subtitle"})
