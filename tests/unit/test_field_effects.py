@@ -47,7 +47,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.application.configuration import (
+    LibraryConfiguration,
+    ReviewWebConfiguration,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -4604,6 +4607,109 @@ def test_semantic_consent_drift_wins_the_atomic_claim_race(
     ):
         with pytest.raises(Exception, match="consent"):
             effects.service.apply(operation.plan.plan_id)
+    assert effects.service.status(operation.plan.plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == operation.plan.pre_value
+
+
+def _consent_library(effects: _EffectEnvironment, library_id: str) -> None:
+    """Settings names `library_id` as the Audiobookshelf library of books."""
+    effects.repository.bind_consent_library_ids(
+        (LibraryConfiguration("books", "primary", library_id, "book", None, ()),)
+    )
+
+
+def _consent_library_rows(effects: _EffectEnvironment) -> list[tuple[object, ...]]:
+    return effects.repository._connection.execute(
+        "SELECT connection_name,library_name,library_id,bound_at "
+        "FROM field_effect_consent_libraries"
+    ).fetchall()
+
+
+def test_a_permission_kept_from_an_earlier_build_is_bound_at_its_first_write(
+    effects: _EffectEnvironment,
+) -> None:
+    """No row says which library an earlier build's permission was given
+    for, so its first write binds it to the one Settings names (#2418)."""
+    operation = _plan(effects, suffix="e")
+    _consent_library(effects, "library-1")
+    assert [] == _consent_library_rows(effects)
+
+    effects.service.apply(operation.plan.plan_id)
+
+    assert effects.service.status(operation.plan.plan_id).state == "verified"
+    rows = _consent_library_rows(effects)
+    assert [("primary", "books", "library-1")] == [row[:3] for row in rows]
+
+
+def test_a_permission_kept_from_an_earlier_build_is_bound_at_startup(
+    effects: _EffectEnvironment,
+) -> None:
+    """Startup binds a kept permission to the library it ran with, so a later
+    change to another library lapses it before any write (#2418)."""
+    (kept,) = effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title",), 1
+    )
+    effects.repository._connection.execute("DELETE FROM field_effect_consent_libraries")
+    effects.repository.bind_consent_library_ids(
+        (
+            LibraryConfiguration("books", "primary", "library-1", "book", None, ()),
+            LibraryConfiguration("other", "primary", "library-9", "book", None, ()),
+        ),
+        7,
+    )
+    # Only the library holding a permission is bound.
+    assert [("primary", "books", "library-1", 7)] == _consent_library_rows(effects)
+    assert effects.repository.field_effect_consent_is_current(kept)
+
+    _consent_library(effects, "library-2")
+
+    assert not effects.repository.field_effect_consent_is_current(kept)
+    with pytest.raises(FieldEffectError, match="consent"):
+        effects.repository.current_field_effect_consent("primary", "books", "title")
+
+
+def test_a_kept_permission_for_a_library_startup_does_not_name_never_writes(
+    effects: _EffectEnvironment,
+) -> None:
+    """Startup binds a kept permission for a library its Settings do not
+    name to no library, so the library added later under that name, with
+    whichever ID, waits for permission before its first write (#2418)."""
+    operation = _plan(effects, suffix="e")
+    effects.repository.bind_consent_library_ids(
+        (LibraryConfiguration("other", "primary", "library-9", "book", None, ()),),
+        7,
+    )
+    assert [("primary", "books", None, 7)] == _consent_library_rows(effects)
+
+    _consent_library(effects, "library-2")
+
+    with pytest.raises(Exception, match="consent"):
+        effects.service.apply(operation.plan.plan_id)
+    assert effects.service.status(operation.plan.plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == operation.plan.pre_value
+    assert [("primary", "books", None, 7)] == _consent_library_rows(effects)
+
+    (granted,) = effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title",), 8
+    )
+    assert [("primary", "books", "library-2", 8)] == _consent_library_rows(effects)
+    assert effects.repository.field_effect_consent_is_current(granted)
+
+
+def test_a_library_pointed_elsewhere_loses_the_claim_race(
+    effects: _EffectEnvironment,
+) -> None:
+    """A write planned before Settings named another library is never sent
+    to it: the claim reads the permission against the library (#2418)."""
+    operation = _plan(effects, suffix="e")
+    _consent_library(effects, "library-1")
+    effects.repository._connection.execute(
+        "INSERT INTO field_effect_consent_libraries VALUES('primary','books',"
+        "'library-0',1)"
+    )
+
+    with pytest.raises(Exception, match="consent"):
+        effects.service.apply(operation.plan.plan_id)
     assert effects.service.status(operation.plan.plan_id).state == "planned"
     assert effects.target.read(operation.plan).value == operation.plan.pre_value
 

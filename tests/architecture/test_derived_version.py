@@ -131,9 +131,12 @@ PINNED: dict[int, tuple[str, int]] = {
     # another language refuses what the English one does (#2784;
     # fixed-conservative-v58).
     44: ("2b155779a3c16da2940e1103687243a57abc0128f43f7deae323bd5d8dda6823", 2784),
+    # Activity's change numbers: triggers stamp each changed row of a table
+    # that changes in place, so a refresh reads only those rows (#2756).
+    45: ("c777d7da01cfeffb021bbff907f46291547e113f31573fd9c9da8ac07f08d7ef", 2756),
     # A reviewer service refused for credit pauses in its own derived table,
     # reviewer_service_holds (#2279).
-    45: ("8ee2160dc93a8730ec8196419b8e563fcf525ed52b7982e1bfffe2e7c5c9795c", 2279),
+    46: ("111a4bc11895d8de16862d7d45f94fc338e8d5f3ee25f7d1227197ed1d1b536c", 2279),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

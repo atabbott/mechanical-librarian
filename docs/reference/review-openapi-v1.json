@@ -1548,7 +1548,7 @@
             "default": {
               "diagnostic_timings_enabled": false,
               "graceful_shutdown_seconds": 30,
-              "library_polling_interval_seconds": 900,
+              "library_polling_interval_seconds": 300,
               "session_lifetime_seconds": 2592000
             }
           }
@@ -2188,7 +2188,7 @@
             "type": "integer"
           },
           "library_polling_interval_seconds": {
-            "default": 900,
+            "default": 300,
             "maximum": 86400.0,
             "minimum": 60.0,
             "title": "Library Polling Interval Seconds",
@@ -2866,6 +2866,7 @@
           },
           "reason": {
             "enum": [
+              "library_changed",
               "library_unresolved",
               "policy_changed"
             ],

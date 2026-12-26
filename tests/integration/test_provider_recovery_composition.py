@@ -2317,7 +2317,7 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
         def probe_connection(self, *_args) -> None:
             return None
 
-        def read_library(self, *_args) -> tuple[CatalogueEntry, ...]:
+        def read_library(self, *_args, **_keywords) -> tuple[CatalogueEntry, ...]:
             return tuple(
                 CatalogueEntry(
                     "primary",
@@ -2526,7 +2526,7 @@ def test_a_first_ebook_failure_waits_as_long_as_its_source_asked(
         def probe_connection(self, *_args) -> None:
             return None
 
-        def read_library(self, *_args) -> tuple[CatalogueEntry, ...]:
+        def read_library(self, *_args, **_keywords) -> tuple[CatalogueEntry, ...]:
             return (
                 CatalogueEntry(
                     "primary",

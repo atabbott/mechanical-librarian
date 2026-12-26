@@ -50,6 +50,12 @@ from dataclasses import replace
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.consent_libraries import (
+    ConsentLibraryIds,
+    bind_consent_library,
+    bind_consent_library_unknown,
+    consent_library_changed,
+)
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     FIELD_EFFECT_CONSENT_STATE_SCHEMA,
     _consent_state,
@@ -272,8 +278,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         resume_automatic_cover: Callable[[str, str, str, int], None] = (
             lambda _connection, _library, _item, _at: None
         ),
+        consent_library_ids: Callable[[], ConsentLibraryIds | None] = lambda: None,
     ) -> None:
         super().__init__(connection, binding)
+        self._consent_library_ids = consent_library_ids
         self._record_field_effect_event = record_field_effect_event
         self.field_effect_consent_envelope_identity = (
             field_effect_consent_envelope_identity
@@ -463,6 +471,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             transaction.begin()
             for library in libraries:
                 envelope_identity = self.field_effect_consent_envelope_identity(library)
+                changed = self._consent_library_changed(connection, library)
                 for destination in destinations:
                     row = self._connection.execute(
                         "SELECT document FROM field_effect_consents WHERE current=1 "
@@ -477,7 +486,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         consent = EffectConsent.from_data(raw["consent"])
                         if raw.get("current") is not True:
                             raise FieldEffectError("invalid_consent")
-                        if consent.envelope_identity == envelope_identity:
+                        if (
+                            consent.envelope_identity == envelope_identity
+                            and not changed
+                        ):
                             granted.append(consent)
                             continue
                         revoked = canonical_effect_json(
@@ -519,6 +531,14 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         (consent.consent_id, granted_at, document),
                     )
                     granted.append(consent)
+                bind_consent_library(
+                    self._connection,
+                    self._consent_library_ids(),
+                    connection,
+                    library,
+                    granted_at,
+                    granted=True,
+                )
             transaction.commit()
             return tuple(granted)
         except (
@@ -570,6 +590,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             transaction.begin()
             for library, destinations in grants:
                 envelope_identity = self.field_effect_consent_envelope_identity(library)
+                changed = self._consent_library_changed(connection, library)
                 eligible_destinations = set(destinations)
                 current_rows = self._connection.execute(
                     "SELECT document FROM field_effect_consents WHERE current=1 "
@@ -618,7 +639,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         consent = EffectConsent.from_data(raw["consent"])
                         if raw.get("current") is not True:
                             raise FieldEffectError("invalid_consent")
-                        if consent.envelope_identity == envelope_identity:
+                        if (
+                            consent.envelope_identity == envelope_identity
+                            and not changed
+                        ):
                             granted.append(consent)
                             continue
                         self._connection.execute(
@@ -666,6 +690,14 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         ),
                     )
                     granted.append(consent)
+                bind_consent_library(
+                    self._connection,
+                    self._consent_library_ids(),
+                    connection,
+                    library,
+                    granted_at,
+                    granted=True,
+                )
             transaction.commit()
             return tuple(granted)
         except (
@@ -709,7 +741,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             consent = EffectConsent.from_data(raw["consent"])
             if consent.envelope_identity != self.field_effect_consent_envelope_identity(
                 library
-            ):
+            ) or self._consent_library_changed(connection, library):
                 raise FieldEffectError("consent")
             return consent
         except FieldEffectError:
@@ -738,7 +770,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             "SELECT current FROM field_effect_consents WHERE consent_id=?",
             (consent.consent_id,),
         ).fetchone() == (1,)
-        if not persisted:
+        if not persisted or self._consent_library_changed(
+            consent.connection, consent.library
+        ):
             return False
         try:
             return (
@@ -747,6 +781,55 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             )
         except (FieldEffectError, MetadataReportError):
             return False
+
+    def _consent_library_changed(self, connection: str, library: str) -> bool:
+        return consent_library_changed(
+            self._connection, self._consent_library_ids(), connection, library
+        )
+
+    @local_operation
+    def adopt_consent_libraries(self, adopted_at: int) -> None:
+        """Bind each kept permission to the library it is running with.
+
+        A permission an earlier build kept has no binding. At startup the
+        Settings composed are the ones it ran under before the upgrade, so
+        binding them now makes a later change to another library read as a
+        lapse even where no write came first. One for a library those
+        Settings do not name is bound to no library, since nothing records
+        the one it was given for (#2418).
+        """
+        library_ids = self._consent_library_ids()
+        if library_ids is None:
+            return
+        transaction = self._transaction("adopt_consent_libraries")
+        try:
+            transaction.begin()
+            held = self._connection.execute(
+                "SELECT DISTINCT json_extract(document,'$.consent.connection'),"
+                "json_extract(document,'$.consent.library') "
+                "FROM field_effect_consents WHERE current=1"
+            ).fetchall()
+            for connection, library in held:
+                if (connection, library) in library_ids:
+                    bind_consent_library(
+                        self._connection,
+                        library_ids,
+                        connection,
+                        library,
+                        adopted_at,
+                        granted=False,
+                    )
+                else:
+                    bind_consent_library_unknown(
+                        self._connection, connection, library, adopted_at
+                    )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def revoke_library_field_effect_consents(

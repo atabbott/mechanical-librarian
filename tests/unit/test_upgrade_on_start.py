@@ -1733,6 +1733,57 @@ def test_the_container_regenerates_a_refused_database_then_serves(
     assert "waiting" not in served
 
 
+def test_the_container_samples_the_clock_before_the_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restore point's first check compares with a reading taken before
+    the upgrade may take a copy, so a clock step during it is seen (#2769)."""
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        container, "sample_process_clock", lambda: calls.append("sample")
+    )
+
+    def wait_for_upgrade(*_arguments: object) -> bool:
+        calls.append("upgrade")
+        return False
+
+    monkeypatch.setattr(container, "wait_for_upgrade", wait_for_upgrade)
+    container._serve()
+    assert calls == ["sample", "upgrade"]
+
+
+def test_the_container_s_set_aside_asks_the_process_watcher_for_a_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start renews old set-aside copies after a clock step before it
+    deletes any, asking the watcher the restore point's checks share (#2769)."""
+    from mechanical_librarian.application.restore_point_lapse import (
+        process_clock_stepped,
+    )
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+    asked: list[dict[str, Any]] = []
+
+    def set_aside_stores(data: Path, **keywords: Any) -> None:
+        asked.append({"data": data, **keywords})
+
+    monkeypatch.setattr(container, "set_aside_stores", set_aside_stores)
+    container._serve()
+    assert asked == [
+        {
+            "data": path.parent,
+            "grace_seconds": container.STOP_GRACE_SECONDS,
+            "clock_stepped": process_clock_stepped,
+        }
+    ]
+
+
 def _restore_points(path: Path) -> list[str]:
     return sorted(os.listdir(path.parent / _BACKUP))
 

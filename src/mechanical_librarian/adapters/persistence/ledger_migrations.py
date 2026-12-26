@@ -333,25 +333,44 @@ def _create_owner_library_edits(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
-# --- Format 8 -> 9: a daily limit on cover and description requests (#2773) -
-# `reviewer_task_requests` as format 8 stored it, which counted only the
-# taste tasks, and as format 9 creates it, which counts cover comparisons and
+# --- Format 8 -> 9: the library a write permission was given for (#2418) ---
+# The table, frozen as format 9 creates it. It starts empty: a permission an
+# earlier build kept is bound to the library the process starts with.
+V9_FIELD_EFFECT_CONSENT_LIBRARIES_SQL = "CREATE TABLE field_effect_consent_libraries (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), library_id TEXT CHECK(library_id IS NULL OR (typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128)), bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
+
+
+def _create_field_effect_consent_libraries(connection: sqlite3.Connection) -> None:
+    """Create the empty consent library table; no row is written."""
+    connection.execute(V9_FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
+
+
+# --- Format 9 -> 10: scans run every 5 minutes by default (#2373) -----------
+# The owner settings document's schema names the polling interval's default,
+# 300 seconds where it was 900. A stored document names its interval
+# explicitly, so no row and no object changes: a saved 900 stays 900.
+def _settings_default_polls_sooner(_connection: sqlite3.Connection) -> None:
+    """Change nothing; format 10 only names a shorter default interval."""
+
+
+# --- Format 10 -> 11: a daily limit on cover and description requests (#2773)
+# `reviewer_task_requests` as format 10 stored it, which counted only the
+# taste tasks, and as format 11 creates it, which counts cover comparisons and
 # description rewrites too and records when a limit was reached and when the
 # descriptions it refused were asked again. A CHECK cannot be altered, so the
 # table is dropped and created again, never renamed, and every row is kept in
 # stored order with neither time: no earlier build refused at these limits.
-_V8_REVIEWER_TASK_REQUESTS_SQL = "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), PRIMARY KEY(task,day))"
-V9_REVIEWER_TASK_REQUESTS_SQL = "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge','cover_observation','description_rewrite')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), reached_at INTEGER CHECK(reached_at IS NULL OR (typeof(reached_at)='integer' AND reached_at>=0 AND task IN ('cover_observation','description_rewrite'))), resumed_at INTEGER CHECK(resumed_at IS NULL OR (typeof(resumed_at)='integer' AND reached_at IS NOT NULL AND resumed_at>=reached_at)), PRIMARY KEY(task,day))"
+_V10_REVIEWER_TASK_REQUESTS_SQL = "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), PRIMARY KEY(task,day))"
+V11_REVIEWER_TASK_REQUESTS_SQL = "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge','cover_observation','description_rewrite')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), reached_at INTEGER CHECK(reached_at IS NULL OR (typeof(reached_at)='integer' AND reached_at>=0 AND task IN ('cover_observation','description_rewrite'))), resumed_at INTEGER CHECK(resumed_at IS NULL OR (typeof(resumed_at)='integer' AND reached_at IS NOT NULL AND resumed_at>=reached_at)), PRIMARY KEY(task,day))"
 
 
 def _task_requests_admit_daily_limits(connection: sqlite3.Connection) -> None:
-    """Create `reviewer_task_requests` again from the frozen format-9 DDL,
+    """Create `reviewer_task_requests` again from the frozen format-11 DDL,
     with every row in stored order and neither limit time set."""
     rows = connection.execute(
         "SELECT task,day,requests,stopped FROM reviewer_task_requests ORDER BY task,day"
     ).fetchall()
     connection.execute("DROP TABLE reviewer_task_requests")
-    connection.execute(V9_REVIEWER_TASK_REQUESTS_SQL)
+    connection.execute(V11_REVIEWER_TASK_REQUESTS_SQL)
     connection.executemany(
         "INSERT INTO reviewer_task_requests(task,day,requests,stopped,reached_at,"
         "resumed_at) VALUES(?,?,?,?,NULL,NULL)",
@@ -394,6 +413,8 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     7: _V1_CONSENT_ENVELOPE,
     8: _V1_CONSENT_ENVELOPE,
     9: _V1_CONSENT_ENVELOPE,
+    10: _V1_CONSENT_ENVELOPE,
+    11: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -475,13 +496,19 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
     ),
     LedgerMigration(
         8,
+        _create_field_effect_consent_libraries,
+        created=frozenset({("table", "field_effect_consent_libraries")}),
+    ),
+    LedgerMigration(9, _settings_default_polls_sooner),
+    LedgerMigration(
+        10,
         _task_requests_admit_daily_limits,
         replaced=(
             (
                 "table",
                 "reviewer_task_requests",
                 "reviewer_task_requests",
-                _V8_REVIEWER_TASK_REQUESTS_SQL,
+                _V10_REVIEWER_TASK_REQUESTS_SQL,
             ),
         ),
         created=frozenset({("table", "reviewer_task_requests")}),

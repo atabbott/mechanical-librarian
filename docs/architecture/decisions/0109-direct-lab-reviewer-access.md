@@ -298,7 +298,7 @@ alike. A request that times out after it was sent stays counted. An answer the
 reviewer kept is used without a request and is not counted, on a day at the
 limit too. A question a paused service refuses is not sent and not counted.
 The count is kept per task and UTC day in the ledger beside the taste
-profile's (`reviewer_task_requests`, ledger format 9), so a regeneration does
+profile's (`reviewer_task_requests`, ledger format 11), so a regeneration does
 not reset it. At the limit nothing more is sent for that task until the next
 UTC midnight, and preparation finishes each book without the advice. A cover
 comparison refused this way is unavailable with the code `daily_limit`. It

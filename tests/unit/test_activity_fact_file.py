@@ -575,6 +575,8 @@ def test_marks_that_move_alone_keep_the_published_version(
     facts = store._path
     before = store.status(_borrower(ledger.reader))
     assert before is not None and before.serving
+    published = store.contents()
+    assert published is not None
     with _raw(facts) as raw:
         (table,) = raw.execute("SELECT source FROM marks LIMIT 1").fetchone()
         raw.execute("DELETE FROM marks WHERE source=?", (table,))
@@ -598,7 +600,12 @@ def test_marks_that_move_alone_keep_the_published_version(
     contents = store.contents()
     assert contents is not None
     assert table in contents.marks
-    assert contents.marks == _full_witness(ledger.path).marks
+    full = _full_witness(ledger.path)
+    assert contents.marks == full.marks
+    # The commit stamped a transition twice, so the change marks moved too,
+    # with nothing read again and nothing published (#2108).
+    assert contents.change_marks == full.change_marks != published.change_marks
+    assert contents.witnesses == published.witnesses
     stamp = ledger.reader._field_effect_activity._activity_fact_stamp
     assert stamp is not None and stamp[2] == before.version
     assert (

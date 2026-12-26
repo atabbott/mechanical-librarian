@@ -121,6 +121,34 @@ describe('the write consent offer', () => {
     expect(readWriteConsent(view({ ...scoped(false), lapsed_consents: [] })).state).toBe('complete')
   })
 
+  it('says a lapse follows a library that Settings points at another Audiobookshelf library (#2418)', () => {
+    const changed = (library: string) => ({
+      connection: 'primary',
+      library,
+      reason: 'library_changed' as const,
+    })
+    const scoped = (lapsed: ReturnType<typeof changed>[]) => ({
+      configured_libraries: [
+        { connection: 'primary', library: 'fiction', prepared: null },
+        { connection: 'primary', library: 'history', prepared: null },
+      ],
+      capabilities: [
+        capability('fiction', [{ destination: 'title', state: 'allowed', consented: false }]),
+        capability('history', [{ destination: 'title', state: 'allowed' }]),
+      ],
+      lapsed_consents: lapsed,
+    })
+
+    const one = readWriteConsent(view(scoped([changed('fiction')])))
+    expect([one.state, one.actionable]).toEqual(['off', true])
+    expect(one.lapsed).toBe(
+      'Write permission for fiction lapsed because Settings now names a different Audiobookshelf library ID for it.',
+    )
+    expect(readWriteConsent(view(scoped([changed('history'), changed('fiction')]))).lapsed).toBe(
+      'Write permission for history and fiction lapsed because Settings now names a different Audiobookshelf library ID for each of them.',
+    )
+  })
+
   it('keeps an empty queue complete beside a lapse while one of a library’s fields can be written', () => {
     const offer = readWriteConsent(
       view({
