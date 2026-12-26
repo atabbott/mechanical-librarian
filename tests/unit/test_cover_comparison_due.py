@@ -381,6 +381,41 @@ def test_a_daily_limit_refusal_is_due_once_the_utc_day_has_passed() -> None:
     assert _due(connection, refused, 4 * _DAY)
 
 
+def test_a_copied_daily_limit_refusal_waits_no_further_day() -> None:
+    """A Book matching change that copies the refusal the day after, as while
+    the cover service is paused, leaves it due that day (#2292, #2773).
+
+    Negative control: a refusal of its own that day waits for the next."""
+    connection = _store()
+    refused_at = 3 * _DAY + 100
+    copied_at = 4 * _DAY + 100
+    for case, attempt in (("case-a", "attempt-1"), ("case-b", "attempt-2")):
+        _fail(
+            connection,
+            refused_at,
+            7,
+            "synthetic/reviewer",
+            attempt,
+            code="daily_limit",
+            case=case,
+        )
+    copied, own = (
+        _fail(
+            connection,
+            copied_at,
+            7,
+            "synthetic/reviewer",
+            attempt,
+            code="daily_limit",
+            case=case,
+        )
+        for case, attempt in (("case-a", "attempt-1"), ("case-b", "attempt-3"))
+    )
+    assert _due(connection, copied, copied_at)
+    assert not _due(connection, own, copied_at)
+    assert _due(connection, own, 5 * _DAY)
+
+
 def test_while_the_cover_limit_holds_no_failed_answer_is_due() -> None:
     """While the limit refuses cover questions today, no failed answer is
     due: not one past its pace, a credit refusal, one at another revision,

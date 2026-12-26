@@ -29,7 +29,7 @@ status line that says who accepted it and when.
 | [0015](0015-isolated-shadow-reviewer.md) | superseded by 0016 | Isolate one qualification-only shadow reviewer |
 | [0016](0016-freeze-explainable-shadow-reviewer.md) | partly superseded by 0019 and 0026 | Freeze explainable publication-date shadow review |
 | [0017](0017-bounded-failure-diagnostics.md) | accepted | Bound provider and reviewer failure diagnostics |
-| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790 and #2797; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
+| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790, #2797 and #2452; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
 | [0019](0019-publication-date-precision-comparison.md) | accepted | Compare publication dates by precision |
 | [0020](0020-field-specific-acceptable-outcomes.md) | accepted; language rule superseded by 0065 | Model acceptable outcomes per field |
 | [0021](0021-coherent-bibliographic-combinations.md) | accepted; amended by 0075 and 0097 | Bind dependent advice to coherent combinations |
@@ -114,7 +114,7 @@ status line that says who accepted it and when.
 | [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102, 0108, 0112 and 0113 | Reuse stored provider answers, with live fallback |
 | [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07; link, failed-search and outage-reading amendments accepted; amended by 0111 | Search every finished book again every 90 days |
 | [0103](0103-keep-the-library-visit-on-the-server.md) | accepted 2026-12-07 | Keep the owner's Library visit on the server and read New from it |
-| [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24 | Link a work to the record that is its book, and read it through that link |
+| [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24; #2429 amendment accepted 2026-12-25 | Link a work to the record that is its book, and read it through that link |
 | [0105](0105-going-back-after-a-write.md) | accepted 2026-12-07; amended by 0107 and 0108 | Go back after a write: clear a field, enter names, and keep a written work's case for 30 days |
 | [0106](0106-show-description-formatting.md) | accepted 2026-12-07; amended by 0107 | Show a description's formatting from a closed set of tags |
 | [0107](0107-write-description-formatting.md) | accepted 2026-12-07; amendment accepted 2026-12-24 | Write a description's formatting from a closed set of tags |

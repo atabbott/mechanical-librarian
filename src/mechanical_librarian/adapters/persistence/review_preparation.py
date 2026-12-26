@@ -501,6 +501,22 @@ _COVER_CAPPED_SQL = (
 _ATTEMPT_SQL = (
     "coalesce(json_extract({0}.document,'$.reviewer_attempt_id'),{0}.consideration_id)"
 )
+# When the current attempt's first comparison was made: one that copied its
+# failure since carries the same attempt.
+_ATTEMPT_AT_SQL = (
+    "(WITH RECURSIVE same(consideration_id,occurred_at) AS ("
+    "SELECT consideration.consideration_id,consideration.occurred_at UNION ALL "
+    "SELECT earlier.consideration_id,earlier.occurred_at FROM same "
+    "JOIN cover_considerations later "
+    "ON later.consideration_id=same.consideration_id "
+    "JOIN cover_considerations earlier "
+    "ON earlier.consideration_id=later.supersedes_id "
+    "WHERE "
+    + _ATTEMPT_SQL.format("earlier")
+    + " IS "
+    + _ATTEMPT_SQL.format("consideration")
+    + ") SELECT min(occurred_at) FROM same)"
+)
 _FAILED_ANSWER_PACE_SQL = (
     "(WITH RECURSIVE failed(consideration_id,attempt,attempts,occurred_at) AS ("
     "SELECT consideration.consideration_id,"
@@ -569,7 +585,9 @@ _FAILED_ANSWER_DUE_SQL = (
     + _CREDIT_FAILURE_SQL
     + " OR ("
     + _DAILY_LIMIT_FAILURE_SQL
-    + " AND consideration.occurred_at<:now/86400*86400) OR (NOT "
+    + " AND "
+    + _ATTEMPT_AT_SQL
+    + "<:now/86400*86400) OR (NOT "
     + _DAILY_LIMIT_FAILURE_SQL
     + " AND "
     + _FAILED_ANSWER_PACE_SQL

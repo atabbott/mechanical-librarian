@@ -1285,12 +1285,6 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- **Derived regeneration required.** A reviewer service out of credit or at
-  its spending limit is paused: books are prepared without its advice, and
-  Activity and Settings → Reviewer say so, with Check again. While a cover
-  comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
-  daily. Once the service answers, the covers and descriptions it left are
-  asked again. Any other refusal reads "refused the request" (#2279).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
@@ -1689,7 +1683,7 @@ brackets are GitHub issues.
   counted from the original failure and no longer starts again. After Scan
   now or Retry, a cover reviewer that cannot be reached or that fails is
   tried once, then only 1, 2, 4, 8 and 16 hours later or after a reviewer
-  save, instead of at every scan (every 15 minutes by default). A
+  save, instead of at every scan. A
   reviewer save made during a scan no longer asks it one extra time (#2292).
 - Covers lists a work whose comparison recommends no cover under Choose,
   as the opened work shows it, not under Switch suggested. An audiobook whose
