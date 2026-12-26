@@ -3,7 +3,6 @@ over the facts in Python, at the cost ADR-0117 allows a search."""
 
 from __future__ import annotations
 
-import itertools
 import random
 import sqlite3
 from collections import Counter
@@ -62,9 +61,18 @@ def store(tmp_path: Path) -> Iterator[ActivityFactStore]:
     store.close()
 
 
+@pytest.mark.parametrize("size", [1, 7, 25, 240])
+@pytest.mark.parametrize("after", [0, 200, 900])
+@pytest.mark.parametrize("event_type", ["all", "review", "unknown"])
+@pytest.mark.parametrize("search", [None, *_WORDS, "none of these", "d"], ids=ascii)
 def test_every_page_and_count_equals_the_same_query_in_python(
     store: ActivityFactStore,
+    search: str | None,
+    event_type: str,
+    after: int,
+    size: int,
 ) -> None:
+    """The pages asked for are one query's, at bounds its total sets."""
     ordered = sorted(
         _facts().items(),
         key=lambda item: (_bytes(item[0][0]), _bytes(item[0][1])),
@@ -72,36 +80,30 @@ def test_every_page_and_count_equals_the_same_query_in_python(
     ordered.sort(
         key=lambda item: (item[1].occurred_at, _bytes(item[1].event_id)), reverse=True
     )
-    for search, event_type, after, size in itertools.product(
-        (None, *_WORDS, "none of these", "d"),
-        ("all", "review", "unknown"),
-        (0, 200, 900),
-        (1, 7, 25, 240),
-    ):
-        matching = [
-            fact.event.document
-            for _, fact in ordered
-            if (search is None or search in fact.search)
-            and event_type in ("all", fact.event_type)
-            and fact.occurred_at >= after
-        ]
-        last = max(1, -(-len(matching) // size))
-        for page in {1, 2, last - 1, last, last + 1, 1_000_000} - {0}:
-            served = min(page, last)
-            selected = store.page(
-                (store._incarnation, store._version),
-                search=search,
-                event_type=event_type,
-                occurred_after=after,
-                page=page,
-                page_size=size,
-            )
-            assert selected is not None
-            events, *rest = selected
-            assert [event.document for event in events] == matching[
-                (served - 1) * size : served * size
-            ]
-            assert rest == [len(matching), served, last]
+    matching = [
+        fact.event.document
+        for _, fact in ordered
+        if (search is None or search in fact.search)
+        and event_type in ("all", fact.event_type)
+        and fact.occurred_at >= after
+    ]
+    last = max(1, -(-len(matching) // size))
+    for page in {1, 2, last - 1, last, last + 1, 1_000_000} - {0}:
+        served = min(page, last)
+        selected = store.page(
+            (store._incarnation, store._version),
+            search=search,
+            event_type=event_type,
+            occurred_after=after,
+            page=page,
+            page_size=size,
+        )
+        assert selected is not None
+        events, *rest = selected
+        assert [event.document for event in events] == matching[
+            (served - 1) * size : served * size
+        ], page
+        assert rest == [len(matching), served, last], page
 
 
 @pytest.mark.parametrize("page", [1, 3, 99])
