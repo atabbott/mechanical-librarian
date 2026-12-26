@@ -2573,10 +2573,6 @@ brackets are GitHub issues.
   second of processor time instead of 26. Checking each change takes as long as
   before, so a whole pass fell only from 166 to 154 seconds, and a pass that
   itself saves gains nothing (#2822).
-- Checking a waiting change now writes each stored document out once to check
-  it, instead of three or four times. On a synthetic library, the whole pass
-  over 10,000 waiting changes after a start fell from about 138 to 103 seconds
-  of processor time, a quarter less. Every answer is the same (#2829).
 - On a large library, changes reach Audiobookshelf sooner. Mechanical
   Librarian read its whole database twice before each write. It now reads it
   before the first write after a start, when another program's change shows,
