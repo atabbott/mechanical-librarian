@@ -166,7 +166,7 @@ required the marker or nothing, and the probe supplied the marker.
 
 ## Amendment: running time against every edition (#1343)
 
-- Status: proposed
+- Status: accepted (2026-12-26, the owner's own answer)
 
 Two kinds join the vocabulary of clause 2. Both compare the recording's one
 agreed local running time with the valid running times its report retains from

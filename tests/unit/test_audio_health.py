@@ -84,7 +84,7 @@ from tests.support.band_admission import band_report
 from tests.support.correctness_stores import audiobook_tags_report
 from tests.support.duplicate_library import Copy
 from tests.support.genre_reports import audiobook_genre_report
-from tests.support.hardcover_work_route import hardcover_work_report
+from tests.support.hardcover_work_route import audio_edition, hardcover_work_report
 from tests.support.same_name_series import same_name_series_report
 
 # The running time `audio_local_claims` states, rounded as the corroboration
@@ -1191,6 +1191,23 @@ def _short_of(report: MetadataReport) -> list[AudioHealthObservation]:
         for value in derive_audio_health(report)
         if value.kind is AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER
     ]
+
+
+def test_an_audio_edition_hardcover_lists_is_one_of_the_editions() -> None:
+    """It is kept only when it runs as long as the file, so the far one is not
+    every edition (ADR-0090). It is a witness, so the shortfall against the
+    other edition is still stated."""
+    far = _stated_by("58244.000", (_A, "72000.000")).providers
+
+    def kinds(report: MetadataReport) -> set[AudioHealthKind]:
+        derived = derive_audio_health(report)
+        assert _read_document(report) == derived
+        return {value.kind for value in derived} & {*_EVERY, *_SHORT}
+
+    witnessed = hardcover_work_report(editions=(audio_edition(1),), providers=far)
+    assert any(value.audio_editions for value in witnessed.providers)
+    assert kinds(witnessed) == _SHORT
+    assert kinds(hardcover_work_report(providers=far)) == {_SHORTER, *_SHORT}
 
 
 def test_sources_naming_one_edition_state_a_shortfall_once() -> None:

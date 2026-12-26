@@ -345,6 +345,9 @@ class _HealthEvidence:
     audio: AudioFacts
     local_claims: tuple[LocalClaim, ...]
     editions: tuple[_Edition, ...]
+    # The audio editions Hardcover's admitted book lists, kept as witnesses
+    # (ADR-0090): read only by the comparison with every edition.
+    audio_editions: tuple[_Edition, ...]
 
 
 def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation, ...]:
@@ -368,6 +371,11 @@ def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation,
                 for observation in field_evidence_providers(report)
                 for value in observation.candidates
             ),
+            tuple(
+                _Edition.read(value.identity, value.claims, value.evidence)
+                for observation in field_evidence_providers(report)
+                for value in observation.audio_editions
+            ),
         )
     )
 
@@ -388,11 +396,10 @@ def document_audio_health(
         facts = _audio_facts_from_data(json.loads(audio))
         if facts is None:
             return ()
-        candidates: list[dict[str, Any]] = [
-            candidate
+        observations = [
+            observation
             for observation in json.loads(providers)
             if observation["authority"] not in COVER_ONLY_AUDIOBOOK_AUTHORITIES
-            for candidate in observation["candidates"]
         ]
         evidence = _HealthEvidence(
             facts,
@@ -401,26 +408,34 @@ def document_audio_health(
                 for claim in json.loads(local_claims)
                 if claim["kind"] == ClaimKind.DURATION.value
             ),
-            tuple(
-                _Edition.read(
-                    candidate["identity"],
-                    tuple(
-                        _provider_claim_from_data(claim)
-                        for claim in candidate["claims"]
-                        if claim["kind"] in _EDITION_CLAIM_KINDS
-                    ),
-                    tuple(
-                        _provider_evidence_from_data(value)
-                        for value in candidate["evidence"]
-                        if value["kind"] == ProviderEvidenceKind.CHAPTER_STRUCTURE.value
-                    ),
-                )
-                for candidate in candidates
-            ),
+            _editions_from_data(observations, "candidates"),
+            _editions_from_data(observations, "audio_editions"),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise AudioHealthError("audio health input is invalid") from error
     return _observations(evidence)
+
+
+def _editions_from_data(
+    observations: list[dict[str, Any]], member: str
+) -> tuple[_Edition, ...]:
+    return tuple(
+        _Edition.read(
+            candidate["identity"],
+            tuple(
+                _provider_claim_from_data(claim)
+                for claim in candidate["claims"]
+                if claim["kind"] in _EDITION_CLAIM_KINDS
+            ),
+            tuple(
+                _provider_evidence_from_data(value)
+                for value in candidate["evidence"]
+                if value["kind"] == ProviderEvidenceKind.CHAPTER_STRUCTURE.value
+            ),
+        )
+        for observation in observations
+        for candidate in observation[member]
+    )
 
 
 def _observations(evidence: _HealthEvidence) -> tuple[AudioHealthObservation, ...]:
@@ -540,11 +555,15 @@ def _every_edition_observations(
     time is not compared, and neither is a persisted comparison, which kept no
     number.
 
+    An audio edition Hardcover lists is compared too: it is kept only when it
+    runs as long as the recording, so one is enough to say nothing.
+
     The statement counts editions, not candidates: each source names a product
     under an identity of its own, so candidates sharing an ASIN are one.
     """
     local = local_claim_runtime_seconds(evidence.local_claims)
-    times = _stated_times(evidence.editions)
+    compared = (*evidence.editions, *evidence.audio_editions)
+    times = _stated_times(compared)
     if local is None or not times:
         return []
     shorter = local < min(times)
@@ -568,7 +587,7 @@ def _every_edition_observations(
         )
     )
     editions = sum(
-        bool(_stated_times(edition)) for edition in _joined_editions(evidence.editions)
+        bool(_stated_times(edition)) for edition in _joined_editions(compared)
     )
     apart = hours_minutes(abs(_shown_seconds(nearest) - _shown_seconds(local)))
     return [
@@ -576,7 +595,7 @@ def _every_edition_observations(
             kind,
             (
                 *_runtime_references(evidence),
-                *_timed_identities(evidence.editions),
+                *_timed_identities(compared),
             ),
             observed=(
                 f"{hours_minutes(local)} of local audio, {apart} {comparative} than "
