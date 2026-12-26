@@ -29,7 +29,10 @@ from mechanical_librarian.domain.proposal_set import (
     same_name_letters,
     script_changed_title,
 )
-from mechanical_librarian.domain.script_spelling import article_behind
+from mechanical_librarian.domain.script_spelling import (
+    article_behind,
+    standard_width,
+)
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.shadow_review_actions import (
     ACTION_POLICY_VERSION,
@@ -40,7 +43,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v33"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v34"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -297,6 +300,7 @@ _RULE_TABLE = {
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
         "mark_stripping_contributor_withheld": "refuses_a_chosen_list_without_a_current_name_it_has",
+        "full_width_contributor": "refused_as_a_current_name_without_full_width_letters",
         "mark_stripping_title_refused": True,
         "mark_or_script_withheld_title_abstains_for_the_field": True,
         "article_behind_title": "refused_and_abstains_for_the_field_unless_the_current_title_is",
@@ -787,6 +791,22 @@ def _name_orders(name: str) -> tuple[str, ...]:
     return (name, f"{given.strip()} {family.strip()}")
 
 
+def _widens_name(incumbent: str, member: str) -> bool:
+    """Whether a name is the current one with full-width or half-width letters
+    where the current one has none (#2823)."""
+
+    def unusual(name: str) -> bool:
+        return any(
+            letter.isalnum() and standard_width(letter) != letter for letter in name
+        )
+
+    return (
+        unusual(member)
+        and not unusual(incumbent)
+        and same_name_letters(incumbent, member)
+    )
+
+
 def _degraded_candidate_reason(
     proposal: dict[str, object], candidate: dict[str, object]
 ) -> str | None:
@@ -807,13 +827,21 @@ def _degraded_candidate_reason(
             and type(incumbent) is str
             and any(
                 mark_stripped_letters(spelling, offered)
-                for spelling in _name_orders(incumbent)
-                for offered in _name_orders(member)
+                for spelling in _name_orders(standard_width(incumbent))
+                for offered in _name_orders(standard_width(member))
             )
             for member in value
             for incumbent in current
         ):
             return "candidate_strips_marks"
+        if type(current) is list and any(
+            type(member) is str
+            and type(incumbent) is str
+            and _widens_name(incumbent, member)
+            for member in value
+            for incumbent in current
+        ):
+            return "no_eligible_action"
     if (
         destination == "title"
         and type(value) is str
@@ -878,10 +906,13 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
     )
 
 
-def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> bool:
-    """Whether the chosen authors or narrators lack a current name that a list
-    withheld for its marks still has. How that list spells a name does not say
-    the person is gone, or that another form of the name is right (#2820)."""
+def _name_rival_withheld(
+    proposal: dict[str, object], action: PolicyAction
+) -> str | None:
+    """Name why a list was withheld for its marks or width, if it still has a
+    current name that the chosen authors or narrators lack. How that list spells
+    a name does not say the person is gone, or that another form of the name is
+    right (#2820, #2823)."""
     chosen = _candidate_for_action(proposal, action)
     current = _current_value(proposal)
     if (
@@ -889,7 +920,7 @@ def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> b
         or chosen is None
         or type(current) is not list
     ):
-        return False
+        return None
 
     def names(candidate: dict[str, object], person: str) -> bool:
         return any(
@@ -898,10 +929,15 @@ def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> b
         )
 
     missing = [person for person in current if not names(chosen, person)]
-    return bool(missing) and any(
-        any(names(candidate, person) for person in missing)
-        for candidate in cast("list[dict[str, object]]", proposal["candidates"])
-        if _degraded_candidate_reason(proposal, candidate) == "candidate_strips_marks"
+    return min(
+        (
+            reason
+            for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+            if (reason := _degraded_candidate_reason(proposal, candidate))
+            in {"candidate_strips_marks", "no_eligible_action"}
+            and any(names(candidate, person) for person in missing)
+        ),
+        default=None,
     )
 
 
@@ -1510,9 +1546,10 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
                     ShadowDecision.create(action, "owner_link_unqualified", would_admit)
                 )
                 continue
-        if _name_rival_withheld(proposal, action):
+        withheld = _name_rival_withheld(proposal, action)
+        if withheld is not None:
             action = _manual_action(catalogue, proposal_id)
-            reason = "candidate_strips_marks"
+            reason = withheld
         decisions.append(ShadowDecision.create(action, reason))
     if tuple(value.proposal_id for value in decisions) != tuple(
         value["proposal_id"] for value in packet.proposals

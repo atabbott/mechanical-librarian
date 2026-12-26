@@ -569,7 +569,16 @@ def test_a_family_first_listing_never_drops_a_mark_of_the_author(last: str) -> N
 
 
 @pytest.mark.parametrize("field", ("authors", "narrators"))
-def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None:
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    (
+        (("Harold Finch Jr", "Ada Marlowe"), "candidate_strips_marks"),
+        (("Ｈａｒöｌｄ Ｆｉｎｃｈ Ｊｒ", "Ａｄａ Ｍａｒｌöｗｅ"), "no_eligible_action"),
+    ),
+)
+def test_a_list_refused_for_its_marks_still_names_its_people(
+    field: str, refused: tuple[str, str], reason: str
+) -> None:
     """Refusing one list never lets another remove a person it names (#2820)."""
     first, second = "Haröld Finch Jr.", "Ada Marlöwe"
     book = _book("Turm", AUTHOR, "Turm", AUTHOR)
@@ -582,7 +591,7 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
 
     def decided(held: tuple[str, ...], stated: tuple[str, ...]) -> FieldDecision:
         lists: dict[str, tuple[str, ...]] = {
-            "audible_catalog": ("Harold Finch Jr", "Ada Marlowe"),
+            "audible_catalog": refused,
             "audnexus": stated,
         }
         current = {**dict(book.current), field: held}
@@ -602,7 +611,7 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
     for stated in ((first,), (first, "Ada M. Marlöwe")):
         withheld = decided((first, second), stated)
         assert not withheld.writes
-        assert withheld.reason == "candidate_strips_marks"
+        assert withheld.reason == reason
     # Only the capitals change, or the refused list does not have the current
     # name that goes.
     for held in (
@@ -611,3 +620,40 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
         (first, "A. Marlöwe"),
     ):
         assert decided(held, (first, second)).disposition == "candidate"
+
+
+@pytest.mark.parametrize("field", ("authors", "narrators"))
+@pytest.mark.parametrize(
+    ("held", "stated", "reason"),
+    (
+        ("J R Penhallöw", "Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", "candidate_strips_marks"),
+        ("J R Penhallöw", "Ｐｅｎｈａｌｌｏｗ， Ｊ． Ｒ．", "candidate_strips_marks"),
+        ("J R Penhallöw", "Ｊ． Ｒ． Ｐｅｎｈａｌｌöｗ", "no_eligible_action"),
+        ("Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", "J. R. Penhallow", None),
+        ("Ｊ． Ｒ． Ｐｅｎｈａｌｌöｗ", "J. R. Penhallow", "candidate_strips_marks"),
+        # The library's own name is already full-width, or the name is another.
+        ("Ｊ． Ｒ． Penhallow", "Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", None),
+        ("J R Penhallow", "Ａｄａ Ｍａｒｌｏｗｅ", None),
+    ),
+)
+def test_a_full_width_name_never_replaces_the_ordinary_one(
+    field: str, held: str, stated: str, reason: str | None
+) -> None:
+    """A name's width neither hides a dropped mark nor is written (#2823)."""
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (source,) = book.sources
+    (record,) = source.records
+    listed = (
+        replace(record, authors=(stated,))
+        if field == "authors"
+        else replace(record, narrators=(stated,))
+    )
+    decision = decide(
+        replace(
+            book,
+            current=tuple({**dict(book.current), field: (held,)}.items()),
+            destinations=(("contributor_names", "automatic"),),
+            sources=(replace(source, records=(listed,)),),
+        )
+    ).fields[field]
+    assert (None if decision.writes else decision.reason) == reason

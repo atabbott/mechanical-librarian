@@ -175,7 +175,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v61"
+POLICY_VERSION = "fixed-conservative-v62"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -1708,11 +1708,11 @@ def mark_stripped_letters(current: str, candidate: str) -> bool:
 
 def same_name_letters(name: str, other: str) -> bool:
     """Whether two forms of a name have the same letters, whatever their marks,
-    punctuation, spacing or order: "Toemas de la Fuente" and
+    width, punctuation, spacing or order: "Toemas de la Fuente" and
     "Fuente, Tömas de la" (#2820)."""
 
     def letters(text: str) -> list[str]:
-        return sorted(base for base, _ in _letter_clusters(text))
+        return sorted(base for base, _ in _letter_clusters(standard_width(text)))
 
     return letters(name) == letters(other) or letters(_umlauts_with_e(name)) == letters(
         _umlauts_with_e(other)

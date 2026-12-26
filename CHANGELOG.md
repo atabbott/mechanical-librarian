@@ -2347,6 +2347,12 @@ brackets are GitHub issues.
   longer matches one listed as abridged. A source that lists a radio play in one
   of these languages no longer matches a recording labelled abridged or
   unabridged (#2784).
+- **Derived regeneration required.** A title label such as "(Abridged)",
+  "(Unabridged)" or "(Full Cast)" is now recognised when it holds an invisible
+  mark, such as a right-to-left mark or a soft hyphen. An audiobook labelled
+  "(Abridged)" this way no longer matches a recording its source lists as
+  unabridged, and "(Unabridged)" matches the same title without the label. The
+  same holds for edition words in statements, tags, credits and genres (#2819).
 - **Derived regeneration required.** A book is now matched when a source spells
   its title or author another way in the same script, such as "Die Raeuber" for
   "Die Räuber", "Полет" for "Полёт", "Tower, The" for "The Tower", other quotation
@@ -2362,6 +2368,9 @@ brackets are GitHub issues.
   author or narrator when another source still gives the name you have, and was
   refused only for writing names without their accents. You decide instead
   (#2820).
+- **Derived regeneration required.** Automatic no longer writes an author or
+  narrator in full-width or half-width letters over the same name in ordinary
+  ones, with or without its accents (#2823).
 - **Derived regeneration required.** An audiobook whose title is labelled
   abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
   recording Audible lists as unabridged, and the reverse, so it no longer takes
@@ -2464,6 +2473,12 @@ brackets are GitHub issues.
   off. The masthead no longer asks for you over a book that is tried again by
   itself (#2803). Status no longer lists a write that could not be confirmed
   after a restart as planned work (#2608).
+- On a large library, listing the waiting changes takes less work. Each page of
+  100 read the whole library; one read now lists up to 10,000, and is used
+  until something is saved. On a synthetic library, listing 10,000 took about 1
+  second of processor time instead of 26. Checking each change takes as long as
+  before, so a whole pass fell only from 166 to 154 seconds, and a pass that
+  itself saves gains nothing (#2822).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

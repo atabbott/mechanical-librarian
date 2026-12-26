@@ -4084,8 +4084,9 @@ def recording_variant_conflict(
         )
     ):
         return "recording_language_outside_library"
+    # An invisible spelling mark never hides an edition word (ADR-0018).
     formats = [
-        e.value.strip().casefold()
+        without_spelling_marks(e.value).strip().casefold()
         for e in candidate.evidence
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
@@ -4094,7 +4095,11 @@ def recording_variant_conflict(
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
-    stated = re.search(r"\((abridged|unabridged|full cast)\)$", local_title, re.I)
+    stated = re.search(
+        r"\((abridged|unabridged|full cast)\)$",
+        without_spelling_marks(local_title).rstrip(),
+        re.I,
+    )
     local_variant = (
         closing_edition_cut(local_title)
         if stated is None
@@ -4140,6 +4145,10 @@ def recording_variant_conflict(
     return None
 
 
+def _unmarked_title(value: str) -> str:
+    return normalize_title(without_spelling_marks(value))
+
+
 def _matched_audiobook_variant(
     candidate: ProviderCandidate,
     local_title: str,
@@ -4150,9 +4159,9 @@ def _matched_audiobook_variant(
     as_listed: bool = False,
 ) -> bool:
     return (
-        normalize_title(local_title) == normalize_title(title)
+        _unmarked_title(local_title) == _unmarked_title(title)
         and (
-            re.search(r"\(abridged\)$", local_title, re.I) is not None
+            re.search(r"\(abridged\)$", _unmarked_title(local_title), re.I) is not None
             or closing_edition_cut(local_title) == "abridged"
         )
         and len(local_authors) == len(authors)
@@ -4517,7 +4526,9 @@ def target_performance_claims(
             if (
                 split_credit_suffix(value, PRODUCER_CREDIT_SUFFIXES)
                 if destination is TargetDestination.AUTHORS
-                else " ".join(unicodedata.normalize("NFC", value).split()).casefold()
+                else " ".join(
+                    unicodedata.normalize("NFC", without_spelling_marks(value)).split()
+                ).casefold()
                 in DRAMA_GENRES
             ):
                 observed.append(value)

@@ -217,21 +217,34 @@ def _wait_for_writes(page: Page, origin: str) -> None:
     raise CaptureError("The demo library's writes did not finish")
 
 
+def _settled_step(page: Page, title: str) -> None:
+    """Wait until a setup step's heading has taken the focus.
+
+    It does so one frame after the step is drawn. Text typed before that goes
+    to the heading, and the field stays empty.
+    """
+
+    page.locator("h2:focus", has_text=title).wait_for()
+
+
 def prepare(shots: Shots, demo: RunningDemo) -> Page:
     """Complete setup through the pages and give write permission."""
 
     page = shots.context(DESKTOP).new_page()
     page.goto(shots.origin)
+    _settled_step(page, "Create your password")
     page.get_by_label("Setup claim token", exact=True).fill(demo.claim_token)
     page.get_by_label("Owner password", exact=True).fill(OWNER_PASSWORD)
     page.get_by_label("Confirm owner password", exact=True).fill(OWNER_PASSWORD)
     page.get_by_role("button", name="Create your password").click()
+    _settled_step(page, "Connect Audiobookshelf")
     page.get_by_label("Audiobookshelf address").fill(demo.audiobookshelf.endpoint)
     key = page.get_by_role("textbox", name="Audiobookshelf API key")
     key.fill(AUDIOBOOKSHELF_KEY)
     page.get_by_role("button", name="Verify and continue").click()
     page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Continue").click()
+    _settled_step(page, "Choose metadata sources")
     # The step ticks the suited sources a moment after it is drawn.
     page.locator("input[name=open-enabled]:checked").wait_for()
     for name in UNUSED_SOURCES:
