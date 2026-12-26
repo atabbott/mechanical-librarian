@@ -4423,7 +4423,7 @@ def _validate_schema_contents_without_review_field_facts(
     )
     if (
         connection.execute(_OWNER_ITEM_KEY_DISAGREES_SQL).fetchone()
-        or connection.execute(_LEDGER_COPY_DISAGREES_SQL).fetchone()
+        or _ledger_copy_disagrees(connection)
         or connection.execute(_OWNER_CONTROL_NOT_ONE_ROW_SQL).fetchone()
         or connection.execute(_DISMISSAL_BEFORE_ITS_REGENERATION_SQL).fetchone()
     ):
@@ -4480,67 +4480,105 @@ _OWNER_ITEM_KEY_DISAGREES_SQL = (
 # Items or not, an owner decision's event names the decision's case and a
 # transition's state is the one its counts give.
 _CASE_FACT_SQL = "json_extract(review.document,'$.{}')"
-_LEDGER_COPY_DISAGREES_SQL = (
-    "SELECT 1 FROM human_decisions decision JOIN review_cases review "
-    "ON review.review_case_id=decision.review_case_id "
-    "JOIN metadata_reports report ON report.report_id=review.report_id "
-    "WHERE (decision.connection_name,decision.library_name,decision.item_id) IS NOT ("
-    + ",".join(
-        _CASE_FACT_SQL.format("target." + key)
-        for key in ("connection", "library", "item")
+
+
+def _ledger_copy_disagrees_sql(reports: str, title: str, authors: str) -> str:
+    """The statement, reading a report's title and authors as named in `reports`."""
+    return (
+        "SELECT 1 FROM human_decisions decision JOIN review_cases review "
+        "ON review.review_case_id=decision.review_case_id "
+        f"JOIN {reports} report ON report.report_id=review.report_id "
+        "WHERE (decision.connection_name,decision.library_name,decision.item_id) IS NOT ("
+        + ",".join(
+            _CASE_FACT_SQL.format("target." + key)
+            for key in ("connection", "library", "item")
+        )
+        + ") OR decision.target_fingerprint IS NOT "
+        + _CASE_FACT_SQL.format("target_fingerprint")
+        + " OR decision.display_title IS NOT "
+        + title
+        + " OR decision.display_authors IS NOT "
+        + authors
+        # The target's field for the destination, the first that names it, as
+        # `decision_copies` reads it; json() renders both texts alike.
+        + " OR json(decision.target_field_document) IS NOT COALESCE((SELECT "
+        "json(field.value) FROM json_each(review.document,'$.target.fields') field "
+        "WHERE json_extract(field.value,'$.destination') IS decision.destination "
+        "ORDER BY field.key LIMIT 1),'null') "
+        "UNION ALL SELECT 1 FROM owner_authored_descriptions authored "
+        "JOIN review_cases review ON review.review_case_id=authored.review_case_id "
+        f"JOIN {reports} report ON report.report_id=review.report_id "
+        "WHERE authored.display_title IS NOT "
+        + title
+        + " OR authored.display_authors IS NOT "
+        + authors
+        + " UNION ALL SELECT 1 FROM field_effect_no_changes named "
+        "JOIN metadata_reports report ON report.report_id=named.report_id "
+        "WHERE named.display_title IS NOT "
+        + _REPORT_TITLE_VALUE_SQL
+        + " OR named.display_authors IS NOT CASE WHEN named.origin='human' THEN "
+        + _REPORT_AUTHORS_VALUE_SQL
+        + " END OR json(named.kept_value_document) IS NOT CASE WHEN "
+        "named.origin='automatic_policy' THEN "
+        + _REPORT_KEPT_VALUE_SQL
+        + " END UNION ALL SELECT 1 FROM field_effects effect"
+        + _PLAN_REPORT_JOIN_SQL.replace(
+            " metadata_reports report ", f" {reports} report "
+        )
+        + " WHERE report.report_id IS NOT NULL AND (effect.display_title IS NOT "
+        + title
+        + " OR effect.display_authors IS NOT CASE WHEN "
+        + _PLAN_OWNER_SQL
+        + " THEN "
+        + authors
+        + " END)"
+        + " UNION ALL SELECT 1 FROM metadata_policy_transitions transition "
+        "JOIN (SELECT transition_id,count(*) AS total,sum(state='complete') AS completed,"
+        "sum(state='failed') AS failed FROM metadata_policy_transition_items "
+        "GROUP BY transition_id) item ON item.transition_id=transition.transition_id "
+        "WHERE (transition.total,transition.completed,transition.failed) "
+        "IS NOT (item.total,item.completed,item.failed) "
+        "UNION ALL SELECT 1 FROM human_decision_events event JOIN human_decisions "
+        "decision ON decision.decision_id=event.decision_id "
+        "WHERE event.review_case_id IS NOT decision.review_case_id "
+        # As `_refresh_metadata_policy_transition` settles it.
+        "UNION ALL SELECT 1 FROM metadata_policy_transitions WHERE state IS NOT CASE "
+        "WHEN completed+failed<total THEN 'processing' "
+        "WHEN failed>0 THEN 'completed_with_failures' ELSE 'completed' END"
+        " LIMIT 1"
     )
-    + ") OR decision.target_fingerprint IS NOT "
-    + _CASE_FACT_SQL.format("target_fingerprint")
-    + " OR decision.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR decision.display_authors IS NOT "
-    + _REPORT_AUTHORS_VALUE_SQL
-    # The target's field for the destination, the first that names it, as
-    # `decision_copies` reads it; json() renders both texts alike.
-    + " OR json(decision.target_field_document) IS NOT COALESCE((SELECT "
-    "json(field.value) FROM json_each(review.document,'$.target.fields') field "
-    "WHERE json_extract(field.value,'$.destination') IS decision.destination "
-    "ORDER BY field.key LIMIT 1),'null') "
-    "UNION ALL SELECT 1 FROM owner_authored_descriptions authored "
-    "JOIN review_cases review ON review.review_case_id=authored.review_case_id "
-    "JOIN metadata_reports report ON report.report_id=review.report_id "
-    "WHERE authored.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR authored.display_authors IS NOT "
-    + _REPORT_AUTHORS_VALUE_SQL
-    + " UNION ALL SELECT 1 FROM field_effect_no_changes named "
-    "JOIN metadata_reports report ON report.report_id=named.report_id "
-    "WHERE named.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR named.display_authors IS NOT CASE WHEN named.origin='human' THEN "
-    + _REPORT_AUTHORS_VALUE_SQL
-    + " END OR json(named.kept_value_document) IS NOT CASE WHEN "
-    "named.origin='automatic_policy' THEN "
-    + _REPORT_KEPT_VALUE_SQL
-    + " END UNION ALL SELECT 1 FROM field_effects effect"
-    + _PLAN_REPORT_JOIN_SQL
-    + " WHERE report.report_id IS NOT NULL AND (effect.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR effect.display_authors IS NOT CASE WHEN "
-    + _PLAN_OWNER_SQL
-    + " THEN "
-    + _REPORT_AUTHORS_VALUE_SQL
-    + " END)"
-    + " UNION ALL SELECT 1 FROM metadata_policy_transitions transition "
-    "JOIN (SELECT transition_id,count(*) AS total,sum(state='complete') AS completed,"
-    "sum(state='failed') AS failed FROM metadata_policy_transition_items "
-    "GROUP BY transition_id) item ON item.transition_id=transition.transition_id "
-    "WHERE (transition.total,transition.completed,transition.failed) "
-    "IS NOT (item.total,item.completed,item.failed) "
-    "UNION ALL SELECT 1 FROM human_decision_events event JOIN human_decisions "
-    "decision ON decision.decision_id=event.decision_id "
-    "WHERE event.review_case_id IS NOT decision.review_case_id "
-    # As `_refresh_metadata_policy_transition` settles it.
-    "UNION ALL SELECT 1 FROM metadata_policy_transitions WHERE state IS NOT CASE "
-    "WHEN completed+failed<total THEN 'processing' "
-    "WHEN failed>0 THEN 'completed_with_failures' ELSE 'completed' END"
-    " LIMIT 1"
+
+
+_LEDGER_COPY_DISAGREES_SQL = _ledger_copy_disagrees_sql(
+    "metadata_reports", _REPORT_TITLE_VALUE_SQL, _REPORT_AUTHORS_VALUE_SQL
 )
+# The same statement, with each report's title and authors read once and not
+# again for every decision and plan that names it (#2852).
+_LEDGER_COPY_DISAGREES_ONCE_SQL = (
+    "WITH shown(report_id,title,authors) AS MATERIALIZED (SELECT report.report_id,"
+    + _REPORT_TITLE_VALUE_SQL
+    + ","
+    + _REPORT_AUTHORS_VALUE_SQL
+    + " FROM metadata_reports report) "
+    + _ledger_copy_disagrees_sql("shown", "report.title", "report.authors")
+)
+
+
+def _ledger_copy_disagrees(connection: sqlite3.Connection) -> bool:
+    """Whether a ledger copy disagrees with the derived row it was copied from.
+
+    The once-read statement only ever says that none does. A row it finds, or
+    an error over a report no copy names, is left to the statement that reads
+    each named report alone.
+    """
+    try:
+        if connection.execute(_LEDGER_COPY_DISAGREES_ONCE_SQL).fetchone() is None:
+            return False
+    except sqlite3.Error:
+        pass
+    return connection.execute(_LEDGER_COPY_DISAGREES_SQL).fetchone() is not None
+
+
 # An owner selection whose copy disagrees with its comparison, or with its
 # report's facts, while they are there (ADR-0108).
 _OWNER_SELECTION_COPY_DISAGREES_SQL = (

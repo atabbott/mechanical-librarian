@@ -1462,6 +1462,25 @@ def _validate_consents(
     return consents
 
 
+def _event_address(event: dict[str, object], document: str) -> str:
+    """The id a write event's content gives it.
+
+    `document` is what `event` was just found to write, so what it writes without
+    its id is that text without the member that holds it, which another member
+    always follows (#2852). Text that does not hold that member exactly once is
+    written out again.
+    """
+    member = f'"event_id":"{event["event_id"]}",'
+    addressed = (
+        document.replace(member, "")
+        if document.count(member) == 1
+        else canonical_effect_json(
+            {key: value for key, value in event.items() if key != "event_id"}
+        )
+    )
+    return "effect_event_" + hashlib.sha256(addressed.encode()).hexdigest()
+
+
 def _validate_field_effect_state(
     connection: sqlite3.Connection,
     *,
@@ -1694,13 +1713,7 @@ def _validate_field_effect_state(
                 or raw["desired_value"] != operation.plan.desired_value
                 or raw["state"] != kind
                 or canonical_effect_json(raw) != document
-                or event_id
-                != "effect_event_"
-                + hashlib.sha256(
-                    canonical_effect_json(
-                        {key: value for key, value in raw.items() if key != "event_id"}
-                    ).encode()
-                ).hexdigest()
+                or event_id != _event_address(raw, document)
             ):
                 raise FieldEffectError("invalid_event")
             next_sequence[plan_id] = expected_sequence + 1
