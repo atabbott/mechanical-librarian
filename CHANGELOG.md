@@ -1331,6 +1331,12 @@ brackets are GitHub issues.
   as one stopped by a failed key or model check, is no longer counted. Your
   Retry and Try again are still not counted, nor is a kept answer. No
   choice, write or kept answer changes (#2189).
+- **Derived regeneration required.** The upgrade notice now counts a
+  description question the app asks the reviewer again by itself, after a
+  pause for credit or a daily limit ends. These were sent but left out; covers
+  asked again this way were already counted. Only your Retry and Try again
+  stay uncounted. The container rebuilds its derived data by itself when it
+  starts. No question, answer, choice or write changes (#2833).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
@@ -2531,6 +2537,10 @@ brackets are GitHub issues.
   second of processor time instead of 26. Checking each change takes as long as
   before, so a whole pass fell only from 166 to 154 seconds, and a pass that
   itself saves gains nothing (#2822).
+- Checking a waiting change now writes each stored document out once to check
+  it, instead of three or four times. On a synthetic library, the whole pass
+  over 10,000 waiting changes after a start fell from about 138 to 103 seconds
+  of processor time, a quarter less. Every answer is the same (#2829).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

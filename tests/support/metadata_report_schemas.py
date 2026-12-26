@@ -949,6 +949,25 @@ _OFFER_RULE_GUARD_STEPS = (
 )
 
 
+def undo_2833_pending_retry(connection: sqlite3.Connection) -> None:
+    """A waiting description's `retry` as it read before #2833: 0 or 1, with
+    no mark for whose retry it is."""
+    (sql,) = connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='description_preparation_pending'"
+    ).fetchone()
+    before = sql.replace("CHECK(retry IN (0,1,2))", "CHECK(retry IN (0,1))")
+    assert before != sql
+    rows = connection.execute(
+        "SELECT review_case_id,min(retry,1),requested_at "
+        "FROM description_preparation_pending"
+    ).fetchall()
+    connection.execute("DROP TABLE description_preparation_pending")
+    connection.execute(before)
+    connection.executemany(
+        "INSERT INTO description_preparation_pending VALUES(?,?,?)", rows
+    )
+
+
 def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
     """Field facts without their offer rule again, and every trigger that
     derived or watched it as it read before (#2252)."""

@@ -58,7 +58,7 @@ def test_attempt_persisted_before_dispatch_and_success_rebinds_without_call(
         original.model,
         15,
         lambda: store.binding_is_current(binding),
-    ) == (attempt[0], candidate, False)
+    ) == (attempt[0], candidate, None)
     with sqlite3.connect(path) as observer:
         assert observer.execute(
             "SELECT count(*) FROM description_advice_attempts"
@@ -220,7 +220,7 @@ def test_coalesced_retry_is_consumed_and_terminal_continuation_does_not_retry(
         17,
         lambda: store.binding_is_current(fresh),
     )
-    assert reused == ((attempt[0], candidate, False) if candidate is not None else None)
+    assert reused == ((attempt[0], candidate, None) if candidate is not None else None)
     assert store.read(fresh.review_case_id)["current"] is True
     assert (store.read(fresh.review_case_id)["candidate"] is not None) is (
         candidate is not None
@@ -313,7 +313,7 @@ def test_late_completion_preserves_replaced_pointer_and_newer_retry(
     assert repository._connection.execute(
         "SELECT retry,requested_at FROM description_preparation_pending WHERE review_case_id=?",
         (fresh.review_case_id,),
-    ).fetchone() == (1, 16)
+    ).fetchone() == (2, 16)
     repository.close()
 
 
@@ -333,7 +333,7 @@ def test_retry_arriving_during_public_identity_read_is_consumed_as_retry(tmp_pat
     report, access, calls = captured[0]
     identity = access.current_description_rewrite_identity
     captured_retry = store.pending_retry(binding.review_case_id)
-    assert captured_retry is False
+    assert captured_retry is None
 
     def arriving_retry():
         store.request_retry(binding.review_case_id, 11)
@@ -344,7 +344,10 @@ def test_retry_arriving_during_public_identity_read_is_consumed_as_retry(tmp_pat
         store, access, store.current_settings, lambda: 12
     )
     candidate = service.prepare(
-        report, binding, lambda: store.binding_is_current(binding), retry=captured_retry
+        report,
+        binding,
+        lambda: store.binding_is_current(binding),
+        retry=bool(captured_retry),
     )
     access.current_description_rewrite_identity = identity
     assert candidate is not None and candidate.candidate_id != original.candidate_id

@@ -178,6 +178,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # around it, and a title is decided alone when its subtitle has nothing to
     # split (#2809, #2810; shadow decision policy v35).
     58: ("b651605c3d53fc4ec95463786bd58c44c0e4dced7bee27037e0b008e3ea6c951", 2809),
+    # A description waiting to be asked again says whether the product or the
+    # owner asked, so only the owner's is left out of the upgrade notice's
+    # count (#2833).
+    59: ("efc931a6c46dc54b3e5b3fee8cccb058d4b84ec6c0bd7b877b138aafd80e9399", 2833),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

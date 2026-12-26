@@ -47,6 +47,7 @@ from tests.support.metadata_report_schemas import (
     pre_2038_attention_objects,
     undo_2038_tables,
     undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
@@ -321,6 +322,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE reviewer_service_holds;"
     )
     undo_2252_field_facts(connection)
+    undo_2833_pending_retry(connection)
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()
