@@ -547,9 +547,16 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
     book = _book("Turm", AUTHOR, "Turm", AUTHOR)
     (record,) = book.sources[0].records
 
+    def listed(number: int, names: tuple[str, ...]) -> Record:
+        if field == "authors":
+            return replace(record, number=number, authors=names)
+        return replace(record, number=number, narrators=names)
+
     def decided(held: tuple[str, ...], stated: tuple[str, ...]) -> FieldDecision:
-        lists = {"audible_catalog": ("Harold Finch Jr", "Ada Marlowe")}
-        lists["audnexus"] = stated
+        lists: dict[str, tuple[str, ...]] = {
+            "audible_catalog": ("Harold Finch Jr", "Ada Marlowe"),
+            "audnexus": stated,
+        }
         current = {**dict(book.current), field: held}
         return decide(
             replace(
@@ -557,11 +564,7 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
                 current=tuple(current.items()),
                 destinations=(("contributor_names", "automatic"),),
                 sources=tuple(
-                    Connection(
-                        name,
-                        name,
-                        (replace(record, number=number, **{field: names}),),
-                    )
+                    Connection(name, name, (listed(number, names),))
                     for number, (name, names) in enumerate(lists.items(), 11)
                 ),
             )
