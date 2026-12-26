@@ -271,6 +271,13 @@ body is refused before parsing.
 - "Use previous value" and the names entry's previous names are offered only
   while the field reads its latest verified write's value, and never when the
   value that write replaced was empty: emptying the field is that choice.
+- In a names value, a name the field already lists (current, proposed by a
+  source or previous) is taken as it is spelled, even with an invisible
+  spelling mark such as a Persian joiner, a soft hyphen or a direction mark, so
+  names can be added beside it or reordered, and previous names with such a
+  mark are offered. A mark in a name the owner types or changes is still
+  `owner_value_invalid`. Two names that differ only by such a mark count as one
+  name, so a list with both is refused the same way.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised
@@ -379,9 +386,10 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   compares no cover whose answer was given. A cover the owner kept or left
   stays decided. A
   comparison whose reviewer answer failed is compared again after a reviewer
-  save while the cover reviewer has its key, at Scan now or Retry, and by
-  itself 1, 2, 4, 8 and 16 hours after each failure in a row under the same
-  model, then no more.
+  save while the cover reviewer has its key, once at Scan now or Retry, and
+  by itself 1, 2, 4, 8 and 16 hours after each failed attempt in a row under
+  the same model, then no more. A failure copied to a new Book matching
+  level is not a new attempt, and the wait runs from the attempt itself.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
 - A reviewer service that refuses for lack of credit, or at a spending limit
@@ -397,6 +405,14 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   without an answer is then asked again, and each description rewrite that
   failed on that service is asked again once. These refusals do not count
   toward the failed-answer pace above.
+- Cover comparisons and description rewrites each have a daily limit, 5,000
+  requests by default, counted per UTC day whatever the service. At the
+  limit nothing more is sent for that task until UTC midnight, books are
+  prepared without its advice, and Activity and Settings → Reviewer say so.
+  A comparison refused this way says so and offers no Retry, and no failed
+  comparison is asked again while the limit holds. After midnight each
+  comparison and description left out is asked once more. These refusals do
+  not count toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison. It is asked again unless the same picture is offered
   and Audiobookshelf still has the cover it was chosen over. It is also asked

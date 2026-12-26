@@ -668,6 +668,10 @@ def test_library_search_keys_collapse_space_around_a_mark() -> None:
     assert _review_casefold(_review_casefold("a \u200f b")) == "a b"
     _, pattern = search_pattern("a \u200f b")
     assert pattern == "%a b%"
+    # A letter that folds away between two spaces leaves one space (#2790).
+    title = "نور \u0640 القمر"
+    _, pattern = search_pattern(title)
+    assert pattern == f"%{_review_casefold(title)}%" == "%نور القمر%"
 
 
 @pytest.mark.parametrize("spelled,plain", _SPELLED)

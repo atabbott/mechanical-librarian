@@ -29,6 +29,7 @@ from mechanical_librarian.domain.metadata_report import (
     FieldState,
     MetadataReport,
     TargetDestination,
+    TargetField,
     TargetFieldState,
     echoed_target_values,
 )
@@ -41,6 +42,7 @@ from mechanical_librarian.domain.proposal_set import (
     PROVIDER_CONSENSUS_TITLE_REASONS,
     ProposalSet,
     canonical_target_fields,
+    malformed_identifier,
     select_language_representation,
     strip_series_names,
     title_strip_series_label,
@@ -218,9 +220,11 @@ _RICH_REFUSAL_REASONS = {
             "manifestation_verification_required",
             "policy_option_unavailable",
             "option_evidence_unavailable",
-            # A file-stated ISBN held until its own record exists (#2253).
+            # A file-stated ISBN held until its own record exists (#2253),
+            # and a replacement of an invalid ISBN until its own (#2429).
             "file_isbn_unqualified",
             "file_page_isbn_unqualified",
+            "malformed_isbn_unqualified",
         }
     ),
     "asin": frozenset(
@@ -565,15 +569,28 @@ def _rich_field_decision(
         would_admit, candidate_id = candidate_id, None
     # An ISBN the file states waits for its own qualification record: until
     # then Automatic abstains and says why, and the owner may still choose it
-    # (ADR-0080 amendment, #2253).
+    # (ADR-0080 amendment, #2253). So does replacing a current ISBN that is
+    # not valid, which says so even where a recording's own tranche already
+    # leaves it to the owner (#2429).
     held = (
-        held_isbn_refusal(preview.reason)
+        held_isbn_refusal(
+            preview.reason,
+            replaces_invalid=preview.target_state == TargetFieldState.VALUE.value
+            and type(preview.current_value) is str
+            and malformed_identifier(
+                TargetField(
+                    TargetDestination.ISBN,
+                    TargetFieldState.VALUE,
+                    preview.current_value,
+                )
+            ),
+        )
         if destination == "isbn"
-        and policy_destination == "automatic"
+        and (requested_destination or policy_destination) == "automatic"
         and candidate_id is not None
         else None
     )
-    if held is not None:
+    if held is not None and policy_destination == "automatic":
         candidate_id = None
     disposition = (
         "ignore"

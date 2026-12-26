@@ -1211,11 +1211,24 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             if reviewer_asked:
                 count_reviewer_request(self._connection, "cover_observation")
             # The owner's request to ask a failed answer again is met by a
-            # comparison that asked, or that holds no failed answer, so a
+            # comparison that asked, that holds no failed answer, or whose
+            # failure came from an attempt of its own (a dispatch reviewer
+            # access refused, or the owner's Retry that failed live), so a
             # projection that fails after it commits does not ask again under
-            # the same request; one that copied a failure keeps it for the
-            # next projection (#2289).
-            if reviewer_asked or value.get("reviewer_failure") is None:
+            # the same request; one that copied a failure carries the attempt
+            # it copied and keeps the request for the next projection (#2289,
+            # #2292). Request accounting above is unchanged.
+            superseded = self._connection.execute(
+                "SELECT json_extract(document,'$.reviewer_attempt_id') "
+                "FROM cover_considerations WHERE consideration_id=?",
+                (supersedes_id,),
+            ).fetchone()
+            superseded_attempt = None if superseded is None else superseded[0]
+            if (
+                reviewer_asked
+                or value.get("reviewer_failure") is None
+                or value.get("reviewer_attempt_id") != superseded_attempt
+            ):
                 self._connection.execute(
                     "UPDATE review_preparation_work SET cover_reask=0 "
                     "WHERE review_case_id=? AND cover_reask=1",

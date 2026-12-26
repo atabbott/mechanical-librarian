@@ -2024,3 +2024,45 @@ def test_a_band_first_admission_is_recorded_as_its_exact_path_stops() -> None:
     data["providers"][0]["lanes"][0]["dispatch"]["rungs"] = 2
     with pytest.raises(ReportValueError, match="rungs do not replay"):
         MetadataReport.from_json(_readdressed(data))
+
+
+def test_another_spelling_is_the_last_reading_of_a_set() -> None:
+    """A product spelled another way never blocks what the band admits (#2790)."""
+    respelled = "audible-product-B000000004"
+
+    # A product the band floor admits by its initials.
+    lineage = WorkDispatchLineage.from_query(
+        work_query_ladder("Plain Wörk", ("J.R. Example",), audiobook=True)[0]
+    )
+    floor = _candidate(title="Plain Wörk", authors=("J. R. Example",))
+    beside = _candidate(respelled, title="Plain Woerk", authors=("J.R. Example",))
+
+    def floored(*candidates: ProviderCandidate) -> Any:
+        return provider_candidate_set_work_identity_admission(
+            candidates,
+            "Plain Wörk",
+            ("J.R. Example",),
+            lineage,
+            audiobook=True,
+            band_claims=_local_claims(),
+        )
+
+    assert floored(beside).transformation.production == "script_spelling"
+    assert floored(floor, beside).candidates == (floor,)
+    # Two that tie leave the set ambiguous; the respelled one is no way out.
+    tied = _candidate(
+        "audible-product-B000000002", title="Plain Wörk", authors=("J. R. Example",)
+    )
+    assert not floored(floor, tied).admitted
+    assert not floored(floor, tied, beside).admitted
+
+    # A product the corroborated reading admits by its narrator.
+    title = "Synthetic Jöurney: Into the Fold"
+    decorated = WorkDispatchLineage.from_query(
+        work_query_ladder(title, (_AUTHOR,), audiobook=True, leading_number=True)[0]
+    )
+    joined = _candidate(title="Synthetic Jöurney", subtitle="Into the Fold")
+    whole = _candidate(respelled, title="Synthetic Joeurney: Into the Fold")
+
+    assert _set(whole, title=title, lineage=decorated).candidates == (whole,)
+    assert _set(joined, whole, title=title, lineage=decorated).candidates == (joined,)

@@ -205,6 +205,8 @@ const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
   judge_mapping: null,
   judge_metadata: null,
   judge_daily_requests: 5_000,
+  cover_daily_requests: 5_000,
+  description_daily_requests: 5_000,
   judge_recommendations: ['openai/gpt-6-luna'],
   cover_metadata: null,
   cost_evidence: { models: [] },
@@ -911,6 +913,13 @@ describe('ReviewApiClient', () => {
     await expect(retryCover(payload('unavailable', 'request_refused'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
+    // A question not sent at the cover daily limit says so, and only unsent (#2773).
+    expect((await retryCover(payload('unavailable', 'daily_limit'))).reviewerFailureCode).toBe(
+      'daily_limit',
+    )
+    await expect(retryCover(payload('failed', 'daily_limit'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
   })
   it('preserves present and null series sequences and refuses an absent one', async () => {
     const detail = (
@@ -1012,6 +1021,26 @@ describe('ReviewApiClient', () => {
         ?.currentValue,
     ).toBe(shown)
   })
+
+  it.each([
+    ['isbn', '12345', true, 'Not a valid ISBN'],
+    ['asin', 'B00-BAD', true, 'Not a valid ASIN'],
+    ['isbn', '9780306406157', false, null],
+  ])(
+    'notes a current %s the server read as not a valid one (#2429)',
+    async (destination, value, notValid, note) => {
+      const field = (
+        await readCase(
+          closedDetail({
+            destination,
+            current: targetField({ destination, state: 'value', value }),
+            current_not_valid: notValid,
+          }),
+        )
+      ).fields[0]
+      expect([field?.currentValue, field?.currentNote]).toEqual([value, note])
+    },
+  )
 
   it('reads whether a field’s accept needs no write (ADR-0105)', async () => {
     expect((await readCase(closedDetail())).fields[0]?.noChangeRequired).toBe(false)
@@ -3063,6 +3092,35 @@ describe('ReviewApiClient', () => {
       [[pause, pause, pause, pause], 'max_items@/reviewer_pauses'],
     ] as const)
       await expect(readPreparation({ ...base, reviewer_pauses: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
+  })
+
+  it('reads only closed, bounded reviewer daily limits (#2773)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const limit = {
+      task: 'cover_observation',
+      limit: 5_000,
+      reached_at: 1_800_000_000,
+      resumes_at: 1_800_028_800,
+    }
+    const absent = { ...base }
+    delete absent.reviewer_limits
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_limits'),
+    )
+    const both = [limit, { ...limit, task: 'description_rewrite', limit: 1 }]
+    expect((await readPreparation({ ...base, reviewer_limits: both })).reviewer_limits).toEqual(
+      both,
+    )
+    for (const [invalid, failure] of [
+      [[{ ...limit, task: 'cover_taste_judge' }], 'enum@/reviewer_limits/0/task'],
+      [[{ ...limit, limit: 0 }], 'min@/reviewer_limits/0/limit'],
+      [[{ ...limit, limit: 50_001 }], 'max@/reviewer_limits/0/limit'],
+      [[{ ...limit, reached_at: -1 }], 'min@/reviewer_limits/0/reached_at'],
+      [[limit, limit, limit], 'max_items@/reviewer_limits'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_limits: invalid })).rejects.toMatchObject(
         refused(failure),
       )
   })

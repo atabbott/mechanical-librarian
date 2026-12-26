@@ -36,10 +36,12 @@ from mechanical_librarian.domain.field_outcomes import (
     language_is_unknown,
 )
 from mechanical_librarian.domain.metadata_report import (
+    canonical_asin,
     creator_comparison_key,
     creator_list_relation,
     isbn_family,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.validation import bounded_integer, optional, text
 from mechanical_librarian.domain.work_identity import (
     _balanced_typographic,
@@ -286,7 +288,7 @@ def find_duplicates(
                 decided,
                 key=lambda group: (
                     _TIER_ORDER[group.tier],
-                    group.members[0].title.casefold(),
+                    search_fold(group.members[0].title),
                     group.key,
                 ),
             )
@@ -369,7 +371,7 @@ def _pairs(
     return tuple(
         sorted(
             pairs,
-            key=lambda pair: (pair.ebook.title.casefold(), pair.ebook.identity),
+            key=lambda pair: (search_fold(pair.ebook.title), pair.ebook.identity),
         )
     )
 
@@ -388,9 +390,15 @@ def _identifier(value: str | None) -> str | None:
 
 
 def _isbn(value: str | None) -> str | None:
-    """One ISBN in either length; a value that is no ISBN compares as text."""
+    """One ISBN in either length, or None when it is not one (#2429)."""
     compact = _identifier(value)
-    return None if compact is None else isbn_family(compact) or compact
+    return None if compact is None else isbn_family(compact)
+
+
+def _asin(value: str | None) -> str | None:
+    """A stated ASIN as compared, or None when it is not one (#2429)."""
+    compact = _identifier(value)
+    return compact if canonical_asin(compact) is not None else None
 
 
 def _canonical_tag(value: str) -> str:
@@ -452,7 +460,7 @@ def tier_of(members: tuple[WorkCopy, ...]) -> DuplicateTier:
     if len(_stated_languages(members)) <= 1:
         for values in (
             {_isbn(member.isbn) for member in members},
-            {_identifier(member.asin) for member in members},
+            {_asin(member.asin) for member in members},
         ):
             if None not in values and len(values) == 1:
                 return DuplicateTier.SAME_EDITION

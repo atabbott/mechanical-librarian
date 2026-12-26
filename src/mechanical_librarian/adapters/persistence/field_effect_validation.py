@@ -82,6 +82,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
+    malformed_identifier,
     narrator_candidate_set_agrees,
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
@@ -466,6 +467,7 @@ def _automatic_decision_value(
         # representation, whatever is proposed (`rich_metadata_preview._project`
         # returns `_preserved` for `isbn_form` on a value target unless the set
         # is an audiobook's), so its outcome elects and cites nothing (#1368).
+        # A current ISBN that is not valid is never preserved that way (#2429).
         ebook_isbn_preservation = (
             report.audio is None
             and proposal_set.media_kind == "ebook"
@@ -475,6 +477,7 @@ def _automatic_decision_value(
             and not source.citation_ids
             and not source.combination_ids
             and canonical_target.state is TargetFieldState.VALUE
+            and not malformed_identifier(canonical_target)
         )
         # Explicit is positive-only: preserving an absent flag grants no
         # false/clearing value and must still consume its exact no-op outcome.

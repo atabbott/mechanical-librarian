@@ -1015,7 +1015,10 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
-    reviewer_failure_code: OpenRouterPublicFailure | None = None
+    # The daily limit's refusal is never a provider's (#2773).
+    reviewer_failure_code: OpenRouterPublicFailure | Literal["daily_limit"] | None = (
+        None
+    )
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
     supersedes_id: str | None
@@ -1197,6 +1200,8 @@ class _ReviewField(_ClosedModel):
     classification_cause: ReviewFieldClassificationCause
     classification_reason: str
     current: _TargetField
+    # The current ISBN or ASIN is stored text that is not a valid one (#2429).
+    current_not_valid: bool = False
     deterministic_disposition: Literal[
         "propose_change",
         "acceptable_choice",
@@ -1398,6 +1403,7 @@ class _RecordingMatchBasis(_ClosedModel):
             "provider_associated_series_suffix",
             "author_prefix_then_underscores",
             "latin_combining_marks",
+            "script_spelling",
         ]
         | None
     )
@@ -3445,6 +3451,17 @@ class _ReviewerPause(_ClosedModel):
     next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
 
 
+class _ReviewerLimit(_ClosedModel):
+    """A reviewer task at its daily limit today (#2773): the limit, when a
+    question was first refused at it, and the UTC midnight questions resume
+    at."""
+
+    task: Literal["cover_observation", "description_rewrite"]
+    limit: int = Field(ge=1, le=50_000)
+    reached_at: int = Field(ge=0, le=8_640_000_000_000)
+    resumes_at: int = Field(ge=0, le=8_640_000_000_000)
+
+
 class _PreparationResponse(_ClosedModel):
     libraries: list[_PreparationProgress]
     connections: list[_PreparationConnection] = Field(default_factory=list)
@@ -3458,6 +3475,7 @@ class _PreparationResponse(_ClosedModel):
     presentation: _PreparationPresentation | None = None
     provider_throttling: _PreparationThrottling | None = None
     reviewer_pauses: list[_ReviewerPause] = Field(default_factory=list, max_length=3)
+    reviewer_limits: list[_ReviewerLimit] = Field(default_factory=list, max_length=2)
     schema_version: ReviewPreparationSchemaVersion = REVIEW_PREPARATION_SCHEMA
 
 

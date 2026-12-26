@@ -73,7 +73,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     title_identity_key,
     title_leading_article,
     values_match,
-    with_library_apostrophes,
+    with_library_spelling,
     without_format_characters,
 )
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
@@ -147,6 +147,7 @@ from mechanical_librarian.domain.provider_value_language import (
     established_work_languages,
     open_library_value_exclusion,
 )
+from mechanical_librarian.domain.script_spelling import PLAIN_LETTERS, standard_width
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
@@ -174,9 +175,30 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v58"
+POLICY_VERSION = "fixed-conservative-v61"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
+# The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
+# either case.
+_STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
+
+
+def malformed_identifier(target: TargetField) -> bool:
+    """Whether a current ISBN or ASIN is stored text that is not a valid one.
+
+    It is read as it is stored (#2429): the empty path's evidence offers a
+    valid one in its place, and nothing preserves it as if it were one.
+    """
+    if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
+        return False
+    if target.destination is TargetDestination.ISBN:
+        return isbn_family(target.value) is None
+    return (
+        target.destination is TargetDestination.ASIN
+        and _STORED_ASIN.fullmatch(target.value) is None
+    )
+
+
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
 MAX_BIBLIOGRAPHIC_COMBINATIONS = 256
 MAX_PROPOSAL_BYTES = 2_097_152
@@ -1562,19 +1584,13 @@ _STRAIGHT_QUOTES = str.maketrans(
 )
 
 
-# Letters that carry a mark no decomposition separates: each reads as its
-# plain letter with itself as the mark, so "Chlopi" drops a mark "Chłopi"
-# carries, and "Weiss" one "Weiß" carries (#2555).
-_UNDECOMPOSED_MARKS: Final = {
-    "ł": "l",
-    "ø": "o",
-    "đ": "d",
-    "ı": "i",
-    "ħ": "h",
-    "ŧ": "t",
-    "ß": "ss",
-    "ẞ": "ss",
-}
+# An umlaut may also be dropped by spelling it out ("Raeuber" for "Räuber"):
+# read with the "e" after it, both have the same letters (#2790).
+_UMLAUTS_WITH_E: Final = str.maketrans({letter: f"{letter}e" for letter in "äöüÄÖÜ"})
+
+
+def _umlauts_with_e(text: str) -> str:
+    return unicodedata.normalize("NFC", text).translate(_UMLAUTS_WITH_E)
 
 
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
@@ -1588,8 +1604,10 @@ def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     for character in unicodedata.normalize("NFD", unmarked):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
-            plain = _UNDECOMPOSED_MARKS.get(lower)
+            plain = PLAIN_LETTERS.get(lower)
             if plain is not None:
+                # The letter is its own mark, so "Chlopi" drops one that
+                # "Chłopi" carries, and "Weiss" one "Weiß" carries (#2555).
                 clusters.append((plain[0], [lower]))
                 clusters.extend((letter, []) for letter in plain[1:])
                 continue
@@ -1653,10 +1671,17 @@ def mark_stripped_member(current: str, candidate: str) -> bool:
 
     The two must read the same with every mark folded away, while the current
     member carries a mark the candidate drops or moves. A candidate that only
-    adds marks is not mark-stripped (#1283).
+    adds marks is not mark-stripped (#1283). One that spells out an umlaut
+    drops it (#2790).
     """
-    return _folded_bases(current) == _folded_bases(candidate) and not (
-        _keeps_every_mark(current, candidate)
+
+    def dropped(held: str, offered: str) -> bool:
+        return _folded_bases(held) == _folded_bases(offered) and not (
+            _keeps_every_mark(held, offered)
+        )
+
+    return dropped(current, candidate) or dropped(
+        _umlauts_with_e(current), _umlauts_with_e(candidate)
     )
 
 
@@ -1667,10 +1692,30 @@ def _letter_clusters(text: str) -> list[tuple[str, list[str]]]:
 def mark_stripped_letters(current: str, candidate: str) -> bool:
     """Whether a candidate drops a mark from the current value's letters, read
     with punctuation and spacing set aside, so a changed apostrophe or dash
-    cannot hide it: "L’Etranger" for "L'Étranger" (#2555)."""
-    ours, theirs = _letter_clusters(current), _letter_clusters(candidate)
-    return [base for base, _ in ours] == [base for base, _ in theirs] and not (
-        _clusters_keep_marks(ours, theirs)
+    cannot hide it: "L’Etranger" for "L'Étranger" (#2555). An umlaut spelled
+    out is dropped too: "Mueller" for "Müller" (#2790)."""
+
+    def dropped(held: str, offered: str) -> bool:
+        ours, theirs = _letter_clusters(held), _letter_clusters(offered)
+        return [base for base, _ in ours] == [base for base, _ in theirs] and not (
+            _clusters_keep_marks(ours, theirs)
+        )
+
+    return dropped(current, candidate) or dropped(
+        _umlauts_with_e(current), _umlauts_with_e(candidate)
+    )
+
+
+def same_name_letters(name: str, other: str) -> bool:
+    """Whether two forms of a name have the same letters, whatever their marks,
+    punctuation, spacing or order: "Toemas de la Fuente" and
+    "Fuente, Tömas de la" (#2820)."""
+
+    def letters(text: str) -> list[str]:
+        return sorted(base for base, _ in _letter_clusters(text))
+
+    return letters(name) == letters(other) or letters(_umlauts_with_e(name)) == letters(
+        _umlauts_with_e(other)
     )
 
 
@@ -1742,12 +1787,19 @@ def mark_stripped_title(current: str, candidate: str) -> bool:
     also when the current title carries a label, number or article beside
     them, or the candidate adds words to them: "Die Rauber" for "Die Räuber
     (epub)" or "01 - Die Räuber", "Die Rauber (Roman)" for "Die Räuber"
-    (#2555)."""
-    theirs = _letter_clusters(candidate)
-    runs = _letter_runs(current, candidate)
-    return (
-        bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
-    ) or _word_loses_marks(current, candidate)
+    (#2555). "Die Raeuber" and "Ｄｉｅ Ｒａｕｂｅｒ" drop it as well (#2790)."""
+    current, candidate = standard_width(current), standard_width(candidate)
+
+    def dropped(held: str, offered: str) -> bool:
+        theirs = _letter_clusters(offered)
+        runs = _letter_runs(held, offered)
+        return (
+            bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
+        ) or _word_loses_marks(held, offered)
+
+    return dropped(current, candidate) or dropped(
+        _umlauts_with_e(current), _umlauts_with_e(candidate)
+    )
 
 
 _BRACKETED: Final = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
@@ -1806,6 +1858,8 @@ def _incumbent_spellings(
                 incumbent
                 for incumbent in unpaired
                 if _folded_bases(incumbent) == _folded_bases(member)
+                or _folded_bases(_umlauts_with_e(incumbent))
+                == _folded_bases(_umlauts_with_e(member))
             ),
             None,
         )
@@ -1824,8 +1878,8 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
 
     A cleanup fills an absent title, or differs from the current one without
     removing or moving any combining mark the current title carries and by
-    more than quote form. Anything else preserves the current title on the
-    work route.
+    more than quote form or another spelling of its script (#2790). Anything
+    else preserves the current title on the work route.
     """
     if target.state is not TargetFieldState.VALUE:
         return True
@@ -1834,6 +1888,7 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
         type(current) is not str
         or type(candidate) is not str
         or _matches(TargetDestination.TITLE, current, value)
+        or with_library_spelling(TargetDestination.TITLE, current, candidate) == current
     ):
         return False
     if not _keeps_every_mark(current, candidate):
@@ -2092,6 +2147,7 @@ def _isbn_result(
             TargetFieldState.NULL,
             TargetFieldState.EMPTY,
         }
+        or malformed_identifier(target)
     ) and result.alternatives:
         result = _verified_manifestation_isbn_election(report, result)
     return result
@@ -2408,11 +2464,8 @@ def _keep_alone_title(
         or result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
         or result.reasons
         not in {("competing_evidence",), ("isbn_title_material_conflict",)}
-        or not result.alternatives
-        or any(
-            value.assessment is not ProposalAssessment.PRESERVES_TARGET
-            for value in result.alternatives
-        )
+        or len(result.alternatives) != 1
+        or result.alternatives[0].assessment is not ProposalAssessment.PRESERVES_TARGET
     ):
         return result
     return ProposalResult(
@@ -6486,7 +6539,9 @@ def _evaluate(
         TargetDestination.TAGS,
         TargetDestination.DESCRIPTION,
     }
-    if target.state is TargetFieldState.VALUE:
+    # An identifier that is not a valid one is decided as an empty field is,
+    # its alternatives still replacing it (#2429).
+    if target.state is TargetFieldState.VALUE and not malformed_identifier(target):
         if subjective:
             return ProposalResult(
                 destination,
@@ -6801,9 +6856,16 @@ def _alternatives(
         list[_Observed],
     ] = {}
     for value in observations:
+        # A value that states the library's own another way counts with those
+        # that state it as it is (#2790).
+        read = value.value
+        if target.state is TargetFieldState.VALUE:
+            own = with_library_spelling(destination, target.value, read.value)
+            if own != read.value:
+                read = _value(destination, cast("str | tuple[str, ...]", own))
         grouped.setdefault(
             (
-                _observation_key(destination, value.value),
+                _observation_key(destination, read),
                 value.scope,
                 value.date_event,
                 value.date_precision,
@@ -6886,7 +6948,7 @@ def _alternatives(
         )
         respelled = respelled or people_respelled or article_kept
         if target.state is TargetFieldState.VALUE:
-            kept = with_library_apostrophes(
+            kept = with_library_spelling(
                 destination, target.value, proposal_value.value
             )
             if kept != proposal_value.value:
@@ -7834,16 +7896,13 @@ def file_stated_isbn_witness(
 def _placeholder_isbn_family(family: str) -> bool:
     """Whether an ISBN-13 family is a placeholder rather than a book's ISBN.
 
-    Every repeated-digit ISBN-10 passes its checksum, and so do the counting
-    sequence and an EAN outside the 978 and 979 book prefixes, so templates
-    and test files carry them in both the package and the copyright page.
+    Every repeated-digit ISBN-10 passes its checksum, and so does the counting
+    sequence, so templates and test files carry them in both the package and
+    the copyright page. Thirteen digits outside 978 and 979 are no ISBN at all
+    (#2452), so no family reaches here with another prefix.
     """
     body = family[3:12]
-    return (
-        family[:3] not in {"978", "979"}
-        or len(set(body)) == 1
-        or body in {"123456789", "012345678", "987654321"}
-    )
+    return len(set(body)) == 1 or body in {"123456789", "012345678", "987654321"}
 
 
 def _eligible_description(destination: TargetDestination, value: str) -> bool:
@@ -8750,6 +8809,7 @@ def _projection(value: object, maximum: int) -> str:
 
 __all__ = [
     "BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA",
+    "malformed_identifier",
     "admitted_source_records",
     "LEVEL_READ_DESTINATIONS",
     "LevelEvidence",
@@ -8800,6 +8860,7 @@ __all__ = [
     "mark_stripped_letters",
     "mark_stripped_member",
     "mark_stripped_title",
+    "same_name_letters",
     "script_changed_title",
     "provider_candidate_represents_target_work",
     "segment_corroboration",

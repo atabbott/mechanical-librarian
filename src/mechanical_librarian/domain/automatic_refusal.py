@@ -61,5 +61,6 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "owner_link_unqualified": "Only the book you linked supports this value, so it is left to you.",
         "file_isbn_unqualified": "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
         "file_page_isbn_unqualified": "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        "malformed_isbn_unqualified": "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.",
     }
 )

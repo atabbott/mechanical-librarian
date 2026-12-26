@@ -329,6 +329,8 @@ def test_the_prefilled_form_is_a_search_the_server_takes(spelled: str) -> None:
         ({"authors": ()}, "author_invalid"),
         ({"authors": ("a", "b", "c", "d", "e")}, "author_invalid"),
         ({"lane": "isbn", "isbn": "9780306406158"}, "isbn_invalid"),
+        # An EAN-13 outside 978 and 979 is no ISBN (#2452).
+        ({"lane": "isbn", "isbn": "1234567890128"}, "isbn_invalid"),
     ],
     ids=[
         "unknown-item",
@@ -340,6 +342,7 @@ def test_the_prefilled_form_is_a_search_the_server_takes(spelled: str) -> None:
         "no-authors",
         "five-authors",
         "bad-isbn-checksum",
+        "ean-not-isbn",
     ],
 )
 def test_a_search_is_refused_before_any_request(

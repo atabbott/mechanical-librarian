@@ -2301,6 +2301,69 @@ def test_a_google_books_ebook_lane_records_every_search_it_sent(
     assert observation == reloaded(plan, observation)
 
 
+def _observe_identifiers(identifiers: list[dict[str, str]]):
+    volume = _volume()
+    info = volume["volumeInfo"]
+    assert isinstance(info, dict)
+    info["industryIdentifiers"] = identifiers
+    return (
+        GoogleBooksMetadataProvider(
+            "google_books",
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(
+                        200,
+                        headers={"content-type": "application/json"},
+                        json={"totalItems": 1, "items": [volume]},
+                    )
+                )
+            ),
+            65_536,
+        )
+        .observe(_lookup())
+        .observation
+    )
+
+
+def test_a_stated_ean_13_outside_978_979_is_skipped_not_fatal() -> None:
+    # A product code with a valid EAN-13 check digit is no ISBN (#2452): it
+    # costs only that value, never the volume (#2429).
+    observation = _observe_identifiers(
+        [
+            {"type": "ISBN_13", "identifier": "9780306406157"},
+            {"type": "ISBN_13", "identifier": "1234567890128"},
+        ]
+    )
+
+    assert ProviderStatus.CANDIDATES == observation.status
+    (candidate,) = observation.candidates
+    assert ["9780306406157"] == [
+        claim.value for claim in candidate.claims if claim.kind is ClaimKind.ISBN
+    ]
+
+
+def test_a_stated_isbn_with_a_wrong_check_digit_is_a_malformed_claim() -> None:
+    # Unlike an EAN-13, it is kept as a malformed claim and costs only itself
+    # (#2734).
+    observation = _observe_identifiers(
+        [
+            {"type": "ISBN_13", "identifier": "9780306406157"},
+            {"type": "ISBN_13", "identifier": "9780306406158"},
+        ]
+    )
+
+    assert ProviderStatus.CANDIDATES == observation.status
+    (candidate,) = observation.candidates
+    assert [
+        ("9780306406157", FieldState.VALID),
+        (None, FieldState.MALFORMED),
+    ] == [
+        (claim.value, claim.state)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+    ]
+
+
 def _answered(
     answer: dict[str, object],
     status_code: int = 200,

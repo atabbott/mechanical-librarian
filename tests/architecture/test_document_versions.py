@@ -42,7 +42,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v58",
+        "fixed-conservative-v61",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -74,7 +74,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_consideration",
         "SCHEMA_VERSION",
-        "cover-consideration-v11",
+        "cover-consideration-v12",
     ),
     (
         "mechanical_librarian.domain.cover_taste",
@@ -290,17 +290,17 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v91",
+        "metadata-report-v94",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
         "COMPARISON_VERSION",
-        "closed-title-creator-publication-work-identity-v7",
+        "closed-title-creator-publication-work-identity-v8",
     ),
     (
         "mechanical_librarian.domain.epub_opening",
         "EPUB_OPENING_EXTRACTOR_VERSION",
-        "epub-opening-v9",
+        "epub-opening-v10",
     ),
     (
         "mechanical_librarian.domain.epub_opening",
@@ -310,7 +310,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v31",
+        "deterministic-shadow-decision-policy-v33",
     ),
     (
         "mechanical_librarian.application.cover_observation",

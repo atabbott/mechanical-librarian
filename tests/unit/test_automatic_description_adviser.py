@@ -47,7 +47,11 @@ def test_any_chosen_model_is_admitted_and_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
     monkeypatch.setattr(support, "DESCRIPTION_MODEL", model)
-    monkeypatch.setattr(support.select_openrouter_description, "__defaults__", (model,))
+    # The clock keeps its own default (#2773).
+    defaults = support.select_openrouter_description.__defaults__ or ()
+    monkeypatch.setattr(
+        support.select_openrouter_description, "__defaults__", (model, *defaults[1:])
+    )
     repository, _, binding, candidate, _ = _prepared(tmp_path)
     assert candidate.model == model
     action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)

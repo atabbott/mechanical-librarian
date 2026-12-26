@@ -1,11 +1,13 @@
-"""When a current cover comparison is due to be compared again (#2289).
+"""When a current cover comparison is due to be compared again (#2289, #2292).
 
-`_COVER_DUE_SQL` is read here over the columns it names alone, so a failed
-comparison can carry what preparation does not store today: a failure with
+`_COVER_DUE_SQL` is read here over the columns it names alone, with the live
+reviewer access revision at 7 unless a test moves it, so a failed comparison
+can carry what preparation does not store today: a failure with
 no access revision while a cover reviewer is ready. A paused reviewer service
 (#2279) is read from its pause, and its check from the current cases whose
 works a projection reaches, each case on its own item unless a test names
-one. Covers are on OpenRouter unless a test says otherwise.
+one. Covers are on OpenRouter unless a test says otherwise. The cover
+comparisons' daily limit (#2773) is read from its day's row.
 """
 
 from __future__ import annotations
@@ -43,12 +45,20 @@ def _store() -> sqlite3.Connection:
     )
     connection.execute("CREATE TABLE automatic_cover_selections(decision_id TEXT)")
     connection.execute(
+        "CREATE TABLE reviewer_access(singleton INTEGER,revision INTEGER)"
+    )
+    connection.execute("INSERT INTO reviewer_access VALUES(1,7)")
+    connection.execute(
         "CREATE TABLE current_cover_considerations(review_case_id TEXT PRIMARY KEY,"
         "consideration_id TEXT)"
     )
     connection.execute(
         "CREATE TABLE reviewer_service_holds(engine TEXT PRIMARY KEY,"
         "access_revision INTEGER,next_check_at INTEGER)"
+    )
+    connection.execute(
+        "CREATE TABLE reviewer_task_requests(task TEXT,day INTEGER,"
+        "requests INTEGER,reached_at INTEGER,PRIMARY KEY(task,day))"
     )
     connection.execute(
         "CREATE TABLE review_preparation_work(work_id TEXT PRIMARY KEY,scan_id TEXT,"
@@ -134,6 +144,7 @@ def _fail(
     at: int,
     revision: int | None,
     model: str = "synthetic/reviewer",
+    attempt: str | None = None,
     *,
     code: str = "unavailable",
     engine: str = "openrouter",
@@ -142,7 +153,7 @@ def _fail(
 ) -> str:
     """Record a failed comparison by `model` superseding the case's latest
     one, and make it the case's current comparison and the case its item's
-    current case."""
+    current case, from reviewer ``attempt`` (none: its own)."""
     (count,) = connection.execute(
         "SELECT count(*) FROM cover_considerations"
     ).fetchone()
@@ -162,6 +173,7 @@ def _fail(
                 {
                     "replay_reference": _REPLAY,
                     "reviewer_access_revision": revision,
+                    "reviewer_attempt_id": attempt,
                     "reviewer_engine": engine,
                     "reviewer_model": model,
                     "reviewer_failure": {"attempts": [], "code": code},
@@ -226,6 +238,43 @@ def test_a_failure_at_another_recorded_revision_is_due_at_once() -> None:
     connection = _store()
     latest = _fail(connection, 1_000, 6)
     assert _due(connection, latest, 1_000)
+
+
+def test_a_failure_recorded_after_the_readiness_read_is_not_due_at_once() -> None:
+    """S4 (#2292): a reviewer save to revision 8 and a failed Try again at it,
+    both landing after preparation read the reviewer ready at 7, leave the
+    failure due only by the readiness the save itself queues: the statement
+    reads the live revision, so it is not due at once under the stale 7.
+
+    Negative control: with the live revision left unread (main before
+    #2292), the failure at 8 reads as another recorded revision and is due
+    at once."""
+    connection = _store()
+    connection.execute("UPDATE reviewer_access SET revision=8")
+    latest = _fail(connection, 1_000, 8)
+    assert not _due(connection, latest, 1_000)
+    assert not _due(connection, latest, 1_000 + _HOUR)
+
+
+def test_a_copied_failure_neither_counts_nor_restarts_the_wait() -> None:
+    """S2 (#2292): a failure at 1,000 copied at 1,300 by a Book matching
+    change carries its attempt, so the pace counts one attempt from the
+    original failure: due an hour after it, not two hours after the copy.
+    A failure of its own after the copy counts as the second attempt.
+
+    Negative control: counting every failed comparison from the latest
+    (main before #2292), the copy is not due until 1,300 + 7,200."""
+    connection = _store()
+    attempt = "cover_reviewer_attempt_" + "1" * 64
+    _fail(connection, 1_000, 7, attempt=attempt)
+    copy = _fail(connection, 1_300, 7, attempt=attempt)
+    assert not _due(connection, copy, 1_000 + _HOUR - 1)
+    assert _due(connection, copy, 1_000 + _HOUR)
+    second = _fail(
+        connection, 1_000 + _HOUR, 7, attempt="cover_reviewer_attempt_" + "2" * 64
+    )
+    assert not _due(connection, second, 1_000 + 3 * _HOUR - 1)
+    assert _due(connection, second, 1_000 + 3 * _HOUR)
 
 
 @pytest.mark.parametrize(
@@ -303,6 +352,121 @@ def test_a_credit_refusal_is_due_at_once_and_never_counts_toward_the_pace() -> N
     latest = _fail(connection, at, 7)
     assert not _due(connection, latest, at + _HOUR - 1)
     assert _due(connection, latest, at + _HOUR)
+
+
+_DAY = 86_400
+
+
+def _capped(connection: sqlite3.Connection, day: int, task: str = "cover_observation"):
+    """Record that ``task``'s daily limit refused a question on ``day``."""
+    connection.execute(
+        "INSERT INTO reviewer_task_requests VALUES(?,?,5000,?)",
+        (task, day, day * _DAY + 50),
+    )
+
+
+def test_a_daily_limit_refusal_is_due_once_the_utc_day_has_passed() -> None:
+    """A comparison refused at the daily limit waits for no pace: it is not
+    due on its own day, however long after, and is due from the next UTC
+    midnight (#2773).
+
+    Negative control: an ordinary failure is due by its pace on the day."""
+    connection = _store()
+    at = 3 * _DAY + 100
+    refused = _fail(connection, at, 7, code="daily_limit", case="case-a")
+    failed = _fail(connection, at, 7, case="case-b")
+    assert not _due(connection, refused, at + 2 * _HOUR)
+    assert not _due(connection, refused, 4 * _DAY - 1)
+    assert _due(connection, failed, at + _HOUR)
+    assert _due(connection, refused, 4 * _DAY)
+
+
+def test_a_copied_daily_limit_refusal_waits_no_further_day() -> None:
+    """A Book matching change that copies the refusal the day after, as while
+    the cover service is paused, leaves it due that day (#2292, #2773).
+
+    Negative control: a refusal of its own that day waits for the next."""
+    connection = _store()
+    refused_at = 3 * _DAY + 100
+    copied_at = 4 * _DAY + 100
+    for case, attempt in (("case-a", "attempt-1"), ("case-b", "attempt-2")):
+        _fail(
+            connection,
+            refused_at,
+            7,
+            "synthetic/reviewer",
+            attempt,
+            code="daily_limit",
+            case=case,
+        )
+    copied, own = (
+        _fail(
+            connection,
+            copied_at,
+            7,
+            "synthetic/reviewer",
+            attempt,
+            code="daily_limit",
+            case=case,
+        )
+        for case, attempt in (("case-a", "attempt-1"), ("case-b", "attempt-3"))
+    )
+    assert _due(connection, copied, copied_at)
+    assert not _due(connection, own, copied_at)
+    assert _due(connection, own, 5 * _DAY)
+
+
+def test_while_the_cover_limit_holds_no_failed_answer_is_due() -> None:
+    """While the limit refuses cover questions today, no failed answer is
+    due: not one past its pace, a credit refusal, one at another revision,
+    or a daily limit refusal of an earlier day. The description limit and an
+    earlier day's cover limit hold nothing back (#2773)."""
+    connection = _store()
+    day = 3
+    paced = _fail(connection, day * _DAY, 7, case="case-a")
+    credit = _fail(connection, day * _DAY, 7, code="quota_exhausted", case="case-b")
+    other = _fail(connection, day * _DAY, 6, case="case-c")
+    yesterday = _fail(connection, day * _DAY - 10, 7, code="daily_limit", case="case-d")
+    answers = (paced, credit, other, yesterday)
+    now = day * _DAY + 2 * _HOUR
+    assert [_due(connection, value, now) for value in answers] == [True] * 4
+    _capped(connection, day, "description_rewrite")
+    _capped(connection, day - 1)
+    assert [_due(connection, value, now) for value in answers] == [True] * 4
+    _capped(connection, day)
+    assert [_due(connection, value, now) for value in answers] == [False] * 4
+    assert [_due(connection, value, now + _DAY) for value in answers] == [True] * 4
+
+
+def test_a_daily_limit_refusal_never_counts_toward_the_pace() -> None:
+    """A model failure after a daily limit refusal starts its own count.
+
+    Negative control: after a model failure it is the second in a row and
+    waits two hours."""
+    connection = _store()
+    at = 3 * _DAY
+    _fail(connection, at, 7, code="daily_limit", case="case-a")
+    after_limit = _fail(connection, at + 10, 7, case="case-a")
+    _fail(connection, at, 7, case="case-b")
+    after_failure = _fail(connection, at + 10, 7, case="case-b")
+    assert _due(connection, after_limit, at + 10 + _HOUR)
+    assert not _due(connection, after_failure, at + 10 + _HOUR)
+    assert _due(connection, after_failure, at + 10 + 2 * _HOUR)
+
+
+def test_a_paused_services_check_waits_while_the_cover_limit_holds() -> None:
+    """The check of a paused cover service is not due while the limit holds,
+    so it is never spent on a question the limit refuses (#2279, #2773)."""
+    connection = _store()
+    day = 3
+    oldest = _fail(connection, day * _DAY, 7, code="quota_exhausted")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,?)",
+        (day * _DAY + 10,),
+    )
+    assert _due(connection, oldest, day * _DAY + 100)
+    _capped(connection, day)
+    assert not _due(connection, oldest, day * _DAY + 100)
 
 
 def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_check() -> (

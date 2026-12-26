@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import html
 import json
-import re
 import time
 from collections.abc import Callable
 from datetime import date
@@ -66,12 +65,10 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
     TargetSeries,
-    isbn_family,
     normalize_date_value,
     validate_observed_title,
 )
 
-_ASIN = re.compile(r"^[A-Za-z0-9]{10}$")
 _MISSING = object()
 
 
@@ -485,14 +482,18 @@ def _target_field(
             value, oversized = _target_projection_text(
                 raw, "target scalar", MAX_SCALAR_CHARACTERS
             )
-            if (
-                destination is TargetDestination.ISBN and isbn_family(value) is None
-            ) or (
-                destination is TargetDestination.ASIN and _ASIN.fullmatch(value) is None
-            ):
+            if oversized and destination in {
+                TargetDestination.ISBN,
+                TargetDestination.ASIN,
+            }:
+                # No identifier is that long, so its typed syntax already
+                # refuses it (#2429).
                 raise ValueError("target identifier is malformed")
             if oversized:
                 return TargetField(destination, TargetFieldState.OVERSIZED)
+            # Bounded safe text that is not a valid ISBN or ASIN is still the
+            # current value, as stored: the proposal may offer a valid one in
+            # its place (#2429).
             return TargetField(destination, TargetFieldState.VALUE, value)
         if destination is TargetDestination.DESCRIPTION:
             visible, formatted, lossless = (

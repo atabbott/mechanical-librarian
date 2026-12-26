@@ -1,30 +1,34 @@
-"""One form for text that is searched, whatever its case or Unicode form.
+"""One form for text that is searched and for titles that are put in order.
 
-A title taken from a macOS file name often holds its accents as separate
-marks, and a keyboard types them joined, so the two look the same and differ
-as text (#2556). A stored value and a typed search both take this form.
+An owner types "Rauber" for "Räuber" and looks for "Łuk" among the Ls. A title
+taken from a macOS file name also holds its accents as separate marks, which
+look the same and differ as text (#2556). A stored value and a typed search
+both take this form, so either may state an accent the other leaves out.
 """
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from typing import Final
 
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
+from mechanical_librarian.domain.script_spelling import OPTIONAL_MARKS, PLAIN_LETTERS
 
-# A dotless i, or an i with its dot stated as a mark of its own.
-_TURKISH_I: Final = re.compile("[i\u0131]\u0307*")
+# The accents of Latin, Greek and Cyrillic letters. The marks of other scripts
+# are elsewhere, and there they make another letter: "ガ" is not "カ".
+_ACCENTS: Final = dict.fromkeys((*range(0x0300, 0x0370), *OPTIONAL_MARKS))
+_PLAIN_LETTERS: Final = str.maketrans(PLAIN_LETTERS)
 
 
 def search_fold(value: str) -> str:
-    """Fold case and Unicode form; folding a folded value changes nothing.
+    """Fold case, accents and Unicode form; folding again changes nothing.
 
-    Turkish has four letters where Unicode's default case folding expects two,
-    so ``İ`` and ``ı`` read as a plain ``i``: ``istanbul`` finds ``İstanbul``
-    and ``KIZIL`` finds ``Kızıl``. Every other mark stays, so ``Rauber`` does
-    not find ``Räuber``. The invisible marks spelling uses fold away, so a
-    title spelled with one is found by its plain spelling (#2554).
+    Each accented letter reads as its base letter, so "Rauber" finds "Räuber"
+    and "Öl" sorts with "Ofen". So do Arabic and Hebrew letters with the marks
+    most texts leave out, and the invisible marks spelling uses (#2554).
     """
-    folded = unicodedata.normalize("NFD", without_spelling_marks(value)).casefold()
-    return unicodedata.normalize("NFC", _TURKISH_I.sub("i", folded))
+    plain = without_spelling_marks(value)
+    if plain.isascii():
+        return plain.casefold()
+    bare = unicodedata.normalize("NFD", plain).translate(_ACCENTS).casefold()
+    return unicodedata.normalize("NFC", bare.translate(_PLAIN_LETTERS))

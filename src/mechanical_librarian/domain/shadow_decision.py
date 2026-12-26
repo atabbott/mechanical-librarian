@@ -26,8 +26,10 @@ from mechanical_librarian.domain.proposal_set import (
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
     mark_stripped_title,
+    same_name_letters,
     script_changed_title,
 )
+from mechanical_librarian.domain.script_spelling import article_behind
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.shadow_review_actions import (
     ACTION_POLICY_VERSION,
@@ -38,7 +40,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v31"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v33"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -294,8 +296,10 @@ _RULE_TABLE = {
         "credit_prefixed_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
+        "mark_stripping_contributor_withheld": "refuses_a_chosen_list_without_a_current_name_it_has",
         "mark_stripping_title_refused": True,
         "mark_or_script_withheld_title_abstains_for_the_field": True,
+        "article_behind_title": "refused_and_abstains_for_the_field_unless_the_current_title_is",
         "script_changing_title": "candidate_letters_in_none_of_the_current_title_scripts",
         "degraded_candidate_reasons": [
             "candidate_changes_script",
@@ -303,6 +307,7 @@ _RULE_TABLE = {
             "candidate_promotional_title",
             "candidate_strips_marks",
         ],
+        "article_behind_title_reason": "no_eligible_action",
         "degraded_preservation_refused_in_combination": True,
         "credit_prefixed_contributor": [
             "credit_line_role_by_names",
@@ -772,14 +777,14 @@ def _current_value(proposal: dict[str, object]) -> object:
     )
 
 
-def _incumbent_orders(incumbent: str) -> tuple[str, ...]:
-    """A current name as written and, when it is one person's `Family, Given`,
-    in display order with its own letters, so "Peter Weiss" strips the ß of
-    "Weiß, Peter" as it does of "Peter Weiß" (#2555)."""
-    if comma_inverted_name(incumbent) is None:
-        return (incumbent,)
-    family, given = incumbent.split(",", 1)
-    return (incumbent, f"{given.strip()} {family.strip()}")
+def _name_orders(name: str) -> tuple[str, ...]:
+    """A name as written and, when it is one person's `Family, Given`, in
+    display order with its own letters. So "Peter Weiss" strips the ß of
+    "Weiß, Peter" (#2555), and "Weiss, Peter" that of "Peter Weiß" (#2790)."""
+    if comma_inverted_name(name) is None:
+        return (name,)
+    family, given = name.split(",", 1)
+    return (name, f"{given.strip()} {family.strip()}")
 
 
 def _degraded_candidate_reason(
@@ -801,8 +806,9 @@ def _degraded_candidate_reason(
             type(member) is str
             and type(incumbent) is str
             and any(
-                mark_stripped_letters(spelling, member)
-                for spelling in _incumbent_orders(incumbent)
+                mark_stripped_letters(spelling, offered)
+                for spelling in _name_orders(incumbent)
+                for offered in _name_orders(member)
             )
             for member in value
             for incumbent in current
@@ -823,10 +829,18 @@ def _degraded_candidate_reason(
             return "candidate_strips_marks"
         if script_changed_title(current, value):
             return "candidate_changes_script"
+        # Nor is one in its source's catalogue order, "Tower, The", where the
+        # current title is not (#2790, #2796).
+        if article_behind(value, _TITLE_PART_BOUNDARY) and not article_behind(
+            current, _TITLE_PART_BOUNDARY
+        ):
+            return "no_eligible_action"
     return None
 
 
-_TITLE_RIVAL_REASONS = frozenset({"candidate_strips_marks", "candidate_changes_script"})
+_TITLE_RIVAL_REASONS = frozenset(
+    {"candidate_strips_marks", "candidate_changes_script", "no_eligible_action"}
+)
 
 
 def _changes_title(
@@ -848,8 +862,8 @@ def _changes_title(
 
 
 def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
-    """Name why a changing title candidate was withheld for its marks or
-    script, if one was: it abstains for the whole field rather than leave
+    """Name why a changing title candidate was withheld for its marks, script
+    or article, if one was: it abstains for the whole field rather than leave
     another candidate unopposed (#2555)."""
     current = one_text_form(_current_value(proposal))
     return min(
@@ -861,6 +875,33 @@ def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
             in _TITLE_RIVAL_REASONS
         ),
         default=None,
+    )
+
+
+def _name_rival_withheld(proposal: dict[str, object], action: PolicyAction) -> bool:
+    """Whether the chosen authors or narrators lack a current name that a list
+    withheld for its marks still has. How that list spells a name does not say
+    the person is gone, or that another form of the name is right (#2820)."""
+    chosen = _candidate_for_action(proposal, action)
+    current = _current_value(proposal)
+    if (
+        proposal["destination"] not in {"authors", "narrators"}
+        or chosen is None
+        or type(current) is not list
+    ):
+        return False
+
+    def names(candidate: dict[str, object], person: str) -> bool:
+        return any(
+            same_name_letters(person, member)
+            for member in cast("list[str]", _packet_value(candidate["value"]))
+        )
+
+    missing = [person for person in current if not names(chosen, person)]
+    return bool(missing) and any(
+        any(names(candidate, person) for person in missing)
+        for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+        if _degraded_candidate_reason(proposal, candidate) == "candidate_strips_marks"
     )
 
 
@@ -1469,6 +1510,9 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
                     ShadowDecision.create(action, "owner_link_unqualified", would_admit)
                 )
                 continue
+        if _name_rival_withheld(proposal, action):
+            action = _manual_action(catalogue, proposal_id)
+            reason = "candidate_strips_marks"
         decisions.append(ShadowDecision.create(action, reason))
     if tuple(value.proposal_id for value in decisions) != tuple(
         value["proposal_id"] for value in packet.proposals

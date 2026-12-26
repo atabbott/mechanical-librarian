@@ -477,29 +477,71 @@ _CREDIT_FAILURE_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure.code') "
     "IN ('quota_exhausted','spend_limit_reached')"
 )
-# Whether a failed answer is due by its pace: its comparison and up to four
-# before it, each superseding the last, all failed under the same reviewer
-# engine and model, and the hours since the current one reached 1, 2, 4, 8 or
-# 16 for one to five of them. A sixth failure in a row is asked again only by
-# a reviewer save or Scan now; a new reviewer starts its own count. A credit
-# refusal is no failure of the model, so it ends the run (#2279).
+# Whether a failed answer was refused unsent at the cover comparisons' daily
+# limit (#2773).
+_DAILY_LIMIT_FAILURE_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code') IS 'daily_limit'"
+)
+# Whether the cover comparisons' daily limit refused a question on the UTC day
+# of `:now` (#2773): no failed answer is asked again that day.
+_COVER_CAPPED_SQL = (
+    "EXISTS (SELECT 1 FROM reviewer_task_requests "
+    "WHERE task='cover_observation' AND day=:now/86400 AND reached_at IS NOT NULL)"
+)
+# Whether a failed answer is due by its pace: its comparison and those before
+# it, each superseding the last, all failed under the same reviewer engine and
+# model, come from one to five reviewer attempts, and the hours since the
+# current attempt's first comparison reached 1, 2, 4, 8 or 16 for one to five
+# of them. A comparison that copied a failure, as a Book matching change does,
+# carries the attempt it copied, so it neither counts nor restarts the wait
+# (#2292); one with no attempt id counts as its own. A sixth failed attempt in
+# a row is asked again only by a reviewer save or Scan now; a new reviewer
+# starts its own count. A credit refusal or the daily limit's is no failure of
+# the model, so it ends the run (#2279, #2773).
+_ATTEMPT_SQL = (
+    "coalesce(json_extract({0}.document,'$.reviewer_attempt_id'),{0}.consideration_id)"
+)
+# When the current attempt's first comparison was made: one that copied its
+# failure since carries the same attempt.
+_ATTEMPT_AT_SQL = (
+    "(WITH RECURSIVE same(consideration_id,occurred_at) AS ("
+    "SELECT consideration.consideration_id,consideration.occurred_at UNION ALL "
+    "SELECT earlier.consideration_id,earlier.occurred_at FROM same "
+    "JOIN cover_considerations later "
+    "ON later.consideration_id=same.consideration_id "
+    "JOIN cover_considerations earlier "
+    "ON earlier.consideration_id=later.supersedes_id "
+    "WHERE "
+    + _ATTEMPT_SQL.format("earlier")
+    + " IS "
+    + _ATTEMPT_SQL.format("consideration")
+    + ") SELECT min(occurred_at) FROM same)"
+)
 _FAILED_ANSWER_PACE_SQL = (
-    "(WITH RECURSIVE failed(consideration_id,depth) AS ("
-    "SELECT consideration.consideration_id,1 UNION ALL "
-    "SELECT earlier.consideration_id,failed.depth+1 FROM failed "
+    "(WITH RECURSIVE failed(consideration_id,attempt,attempts,occurred_at) AS ("
+    "SELECT consideration.consideration_id,"
+    + _ATTEMPT_SQL.format("consideration")
+    + ",1,consideration.occurred_at UNION ALL "
+    "SELECT earlier.consideration_id,"
+    + _ATTEMPT_SQL.format("earlier")
+    + ",failed.attempts+("
+    + _ATTEMPT_SQL.format("earlier")
+    + " IS NOT failed.attempt),earlier.occurred_at FROM failed "
     "JOIN cover_considerations later "
     "ON later.consideration_id=failed.consideration_id "
     "JOIN cover_considerations earlier "
     "ON earlier.consideration_id=later.supersedes_id "
-    "WHERE failed.depth<6 "
+    "WHERE failed.attempts<6 "
     "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _CREDIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
+    "AND NOT " + _DAILY_LIMIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND json_extract(earlier.document,'$.reviewer_engine') "
     "IS json_extract(consideration.document,'$.reviewer_engine') "
     "AND json_extract(earlier.document,'$.reviewer_model') "
     "IS json_extract(consideration.document,'$.reviewer_model')) "
-    "SELECT max(depth)<=5 "
-    "AND consideration.occurred_at+(3600<<(max(depth)-1))<=:now FROM failed)"
+    "SELECT max(attempts)<=5 "
+    "AND min(CASE WHEN attempts=1 THEN occurred_at END)"
+    "+(3600<<(max(attempts)-1))<=:now FROM failed)"
 )
 # The pause of the service the ready cover reviewer runs on, `:cover_engine`,
 # at its access revision `:ready` (#2279). A failed answer is asked again of
@@ -516,14 +558,22 @@ _CHECKED_ANSWER_SQL = "consideration.consideration_id IS :check"
 # live `:replay` (another cover policy, observer, contract or Book matching
 # level), or, while a cover reviewer is ready at access revision `:ready`, its
 # answer failed and either was given at another recorded revision, was
-# refused for credit, or is due by its pace. A failure that recorded no
-# revision is due by its pace alone, so it cannot be asked again at every
-# discovery. While the ready reviewer's service is paused (#2279), no failed
+# refused for credit, was refused at the daily limit on an earlier UTC day,
+# or is due by its pace. A failure that recorded no revision is due by its
+# pace alone, so it cannot be asked again at every discovery. While the cover
+# comparisons' daily limit refuses questions today (#2773), no failed answer
+# is due. While the ready reviewer's service is paused (#2279), no failed
 # answer is due but its check (`:check`), once the pause lets one question
-# through. With no live reference or no ready reviewer that half is false.
+# through. With no live reference or no ready reviewer that half is false,
+# and so it is when the live access revision, read in the same statement, is
+# no longer `:ready` (#2292): the save that moved it queues its own
+# comparison request.
 _FAILED_ANSWER_DUE_SQL = (
-    "(:ready IS NOT NULL AND "
+    "(:ready IS NOT NULL AND :ready=coalesce("
+    "(SELECT revision FROM reviewer_access WHERE singleton=1),1) AND "
     + _FAILED_ANSWER_SQL
+    + " AND NOT "
+    + _COVER_CAPPED_SQL
     + " AND CASE WHEN "
     + _ANSWER_HOLD_SQL
     + " IS NOT NULL THEN ("
@@ -531,7 +581,17 @@ _FAILED_ANSWER_DUE_SQL = (
     + "<=:now AND "
     + _CHECKED_ANSWER_SQL
     + ") ELSE (json_extract(consideration.document,'$.reviewer_access_revision') "
-    "!= :ready OR " + _CREDIT_FAILURE_SQL + " OR " + _FAILED_ANSWER_PACE_SQL + ") END)"
+    "!= :ready OR "
+    + _CREDIT_FAILURE_SQL
+    + " OR ("
+    + _DAILY_LIMIT_FAILURE_SQL
+    + " AND "
+    + _ATTEMPT_AT_SQL
+    + "<:now/86400*86400) OR (NOT "
+    + _DAILY_LIMIT_FAILURE_SQL
+    + " AND "
+    + _FAILED_ANSWER_PACE_SQL
+    + ")) END)"
 )
 _COVER_DUE_SQL = (
     "((:replay IS NOT NULL AND "
@@ -783,9 +843,12 @@ def cover_answer_due(
     (#2289): the owner's Scan now or Retry asked for it, or the answer is due
     under the ready reviewer (`_FAILED_ANSWER_DUE_SQL`). Any other requeue (a
     Resume, a matching check, a failed projection's retry) keeps it. The
-    owner's mark is consumed only by the next comparison of the case, in the
+    owner's mark is consumed by the next comparison of the case, in the
     transaction that records it, so a request made while a projection runs
-    past its comparison waits for the next.
+    past its comparison waits for the next; or, when an attempt got no
+    answer and recorded no comparison, by that attempt in a transaction of
+    its own (`meet_cover_reask`, #2292), which also meets a request made
+    while that attempt ran.
 
     The paused cover service's check (`paused_service_check`) is read only
     when it can decide the answer: the case's answer failed and the pause

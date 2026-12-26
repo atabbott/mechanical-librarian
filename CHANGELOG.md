@@ -256,6 +256,15 @@ brackets are GitHub issues.
 - When Anthropic or OpenAI did not offer the checked model to an API key, the
   message could name a different model, if your tasks on that service used
   more than one. It now names the model that was checked (#2761).
+- After you replace or remove a key or change the password while a restore
+  point is kept, Settings offers to delete the restore point, which was taken
+  before the change (#2770).
+- An edit to a work's tags alone in Audiobookshelf is now noticed: the next
+  scan prepares the work again, as it does for an edit to genres, series or
+  other details. Before, the work's page kept the earlier tags until something
+  else about it changed. Every work is prepared again once, at the first scan
+  after this upgrade, because each work's change check now covers its tags.
+  It needs no clean rebuild, ledger migration or command (#2374).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -1112,6 +1121,11 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A current ISBN or ASIN that is not a
+  valid one now shows as it is stored, and a valid one a source states is
+  offered in its place. Automatic makes no such replacement until a sample is
+  checked, and says why. Thirteen digits that do not start 978 or 979 no longer
+  count as an ISBN, in Find this book too (#2429, #2452).
 - **Derived regeneration required.** A rights notice above an ISBN at the back
   of a book, such as "by any means, electronic, mechanical, photocopying",
   no longer names a format, so it no longer stops the file's ISBN being
@@ -1271,6 +1285,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** Cover comparisons and description suggestions each
+  have a daily limit, `review.cover_observation_daily_requests` and
+  `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
+  nothing more is asked until UTC midnight, books are prepared without that
+  advice, and Activity and Settings → Reviewer say so. After midnight each
+  question left out is asked once more (#2773).
 - **Ledger migration.** Write permission now belongs to the Audiobookshelf
   library ID it was given for. If Settings names a different ID for a
   library, on the same server or another, nothing is written there until you
@@ -1412,6 +1432,11 @@ brackets are GitHub issues.
   prepared. The name is kept as spelled, matched and searched without the mark,
   and shown so it cannot rearrange nearby text. EPUB titles keep these marks,
   bar the soft hyphen. Other invisible characters are refused (#2554, #2581).
+- A list of authors or narrators that holds a name with an invisible spelling
+  mark, such as the joiner in a Persian name, can now be changed: a name the
+  field already lists is taken as spelled, and earlier names with such a mark
+  are offered under "Use previous names". Two names that differ only by a mark
+  count as one. A mark in a name you type or change is still refused (#2802).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say
@@ -1653,6 +1678,13 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- **Derived regeneration required.** When a Book matching change copies a
+  failed cover answer into a new comparison, the wait before its next try is
+  counted from the original failure and no longer starts again. After Scan
+  now or Retry, a cover reviewer that cannot be reached or that fails is
+  tried once, then only 1, 2, 4, 8 and 16 hours later or after a reviewer
+  save, instead of at every scan. A
+  reviewer save made during a scan no longer asks it one extra time (#2292).
 - Covers lists a work whose comparison recommends no cover under Choose,
   as the opened work shows it, not under Switch suggested. An audiobook whose
   recording is not admitted and whose cover is missing was listed there (#2281).
@@ -1817,8 +1849,7 @@ brackets are GitHub issues.
   letters are stored in the other Unicode form from the one you type, as
   titles taken from macOS file names often are. `istanbul` also finds
   `İstanbul`, and `KIZIL` finds `Kızıl`. This holds in Library, Covers,
-  Activity and Duplicates. Other accents still count: `Rauber` does not
-  find `Räuber` (#2556).
+  Activity and Duplicates (#2556).
 - A title ending in an ISBN is now compared without it after a tab or any
   other space too. One like "The FortISBN 978..." is left whole: t, n, r, f
   or v before "ISBN" was taken as a separator (#2667).
@@ -2310,7 +2341,9 @@ brackets are GitHub issues.
   "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead, also
   for "Stone_Saga_2", "Stone Saga, Book 2 (Stone Saga)" and, when a series is
   named, "02 - Stone Saga". A title that keeps the book's own name is still
-  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768).
+  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768). A source
+  that writes a space where your title has an invisible joiner, as in Persian,
+  is read the same way.
 - **Derived regeneration required.** A Language field that holds a language's
   own name, such as "Deutsch", "Français" or "日本語", is now read as that
   language. It is respelled as the English name, as codes such as `de` are, and
@@ -2320,6 +2353,29 @@ brackets are GitHub issues.
   longer matches one listed as abridged. A source that lists a radio play in one
   of these languages no longer matches a recording labelled abridged or
   unabridged (#2784).
+- **Derived regeneration required.** A book is now matched when a source spells
+  its title or author another way in the same script, such as "Die Raeuber" for
+  "Die Räuber", "Полет" for "Полёт", "Tower, The" for "The Tower", other quotation
+  marks, or full-width digits. The author must match too. Your own spelling stays
+  and you are not asked about it, though an article is still offered at the front.
+  A name or title that spells out one of your letters never replaces it (#2790).
+- **Derived regeneration required.** Search now ignores accents: `Rauber` finds
+  `Räuber`, `lodz` finds `Łódź` and `oeuvres` finds `Œuvres`. Arabic and Hebrew
+  text with vowel marks is found without them. Titles sort with their base
+  letter, so Ä is listed with A, not after Z. This holds in Library, Covers,
+  Attention, Activity and Duplicates. Titles still show as written (#2794).
+- **Derived regeneration required.** Automatic no longer removes or rewrites an
+  author or narrator when another source still gives the name you have, and was
+  refused only for writing names without their accents. You decide instead
+  (#2820).
+- **Derived regeneration required.** An audiobook whose title is labelled
+  abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
+  recording Audible lists as unabridged, and the reverse, so it no longer takes
+  that recording's title and details. A book labelled wrongly loses its Audible
+  match. Radio plays, dramatised books and books without a label match as before
+  (#2797).
+- **Derived regeneration required.** Automatic no longer moves an article behind
+  a title, as in "Tower, The", because a source lists it that way (#2796).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

@@ -311,18 +311,18 @@ among file, package and Audiobookshelf titles cannot by itself veto stronger
 evidence. A title that differs only by a dropped leading `The`, `A` or `An` is
 the same title. The form with the article is kept or chosen, and the bare form
 is never offered. "The" and "A" still make different titles. Titles and author
-names that differ only by a straight or curly apostrophe are the same, and the
-library's form is kept. Other spelling stays as it is when alternatives are
-formed. Subtitle and series are decided in their own fields. Material conflicts
+names that differ only by a straight or curly apostrophe, or by a spelling
+their script treats alike ("ö" and "oe"), are the same, and the library's form
+is kept. Subtitle and series are decided in their own fields. Material conflicts
 over the work, authors or title go to you. A proposed title that drops accents
 or other marks from the current title is never automatic. Neither is one that
 uses none of the current title's writing systems, such as "Chaika" or "The
-Seagull" for "Чайка". A title with no letters, such as "1984", is unaffected,
-and a title that only adds accents is a replacement. A title withheld for
-either reason still counts as a proposal, so a different replacement title
-beside it is not chosen either and you are asked to decide. Keeping the
-current title is unaffected: when sources support it, it is kept automatically,
-even if one source drops its accents.
+Seagull" for "Чайка", or that moves its article behind ("Tower, The"). A title
+with no letters, such as "1984", is unaffected, and a title that only adds
+accents is a replacement. A title withheld this way still counts, so a
+different replacement beside it is not chosen and you decide.
+Keeping the current title is unaffected: when sources support it, it is kept
+automatically, even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
@@ -375,7 +375,10 @@ On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
 accents is never automatic, and one that adds accents is a replacement. The
 letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
-replaces "Peter Weiß" automatically. A
+replaces "Peter Weiß" automatically. A list withheld this way still counts:
+when another list leaves out a current name that it has, or writes that name
+with other letters ("H. Finch" as "Harold Finch"), neither is chosen and you
+decide. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.
@@ -524,13 +527,16 @@ replacement is a separate option and never uses genres as tags.
 
 ## Identifiers
 
-Valid typed identifiers may be added under ordinary field evidence. A malformed
-ISBN or ASIN in the library is offered no replacement; clear or correct it in
-Audiobookshelf first. Automatic keeps a valid identifier, except that with
-Prefer ISBN-13 it replaces a valid audiobook ISBN only when Audnexus states one
-ISBN for the identified recording, with an ISBN-13 form.
+Valid typed identifiers may be added under ordinary field evidence. A current
+ISBN or ASIN that is not a valid one takes the same evidence, and a valid one
+stated that way is offered as a replacement for you to choose. Automatic makes
+no such ISBN replacement until its
+[qualification record](rich-metadata-qualification.md#separate-records) exists,
+and is never offered an ASIN replacement. Automatic keeps a valid identifier,
+except that with Prefer ISBN-13 it replaces a valid audiobook ISBN only when
+Audnexus states one ISBN for the identified recording, with an ISBN-13 form.
 
-One checksum-valid content ISBN establishes an edition only when an independent
+One valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
 media agree. Several content ISBNs, other-work claims, sources repeating one
 upstream record, and edition, format, narrator, abridgement, dramatisation,
@@ -546,12 +552,12 @@ The file must never label it print, hardcover or paperback, or label it
 unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
 must not state it for another format, such as an audiobook or Kindle. The rule
 takes no ISBN when the back of the book states a different ISBN, or names any
-format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
-digits not starting 978 or 979. No source record carrying it may belong to another book, or go
-unchecked because this work lacks a title or a complete author list. The rule
-never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
-does not write these
-fills until you have checked a
+format on an ISBN's line or the line before it. It never takes a placeholder:
+a repeated digit or 123456789X. No source record carrying it may belong to
+another book, or go unchecked because this work lacks a title or a complete
+author list. The rule replaces a current ISBN only when that ISBN is not a
+valid one. It never covers an audiobook or an ASIN. Automatic does not write
+these fills until you have checked a
 [private random sample](../operations/owner-labels.md#file-stated-isbns) of
 about 40 of them and a
 [qualification record](rich-metadata-qualification.md#separate-records) is

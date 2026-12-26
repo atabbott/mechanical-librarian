@@ -126,10 +126,10 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v91` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v94` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v58` | The proposal policy |
-| `closed-title-creator-publication-work-identity-v7` | The work-identity comparison |
+| `fixed-conservative-v61` | The proposal policy |
+| `closed-title-creator-publication-work-identity-v8` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
 | `level-proposal-set-v2` | The proposal set a wider Book matching level derives beside the live one, with its lineage ([Book matching levels](../operations/metadata-report.md#book-matching-levels-for-other-fields)) |
@@ -137,8 +137,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v31` |
-| `deterministic-shadow-decision-policy-v31` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v33` |
+| `deterministic-shadow-decision-policy-v33` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
@@ -150,7 +150,7 @@ refused.
 | `human-decision-v9` | An owner decision, including `owner_entered`, `withdraw`, `pin` and `unpin` outcomes; it binds the digest of the field offer it was made in (`offered_alternatives_digest`), may name a closed `cause` (`matching_changed`) for the valueless row Book matching writes, and names the decision of the write it follows in its episode (`follows`), which a keep goes back on, records that episode (`episode`), and names the root original an answer the question check carried copies (`carried_from`), whose `settled` application plans nothing |
 | `decision-question-v1` | The two halves of the question an owner answer was given against: the offered values and lineage rules, without proposal ids, and the Audiobookshelf state and value of the answered field |
 | `human-decision-event-v2`, `human-decision-ack-v2` | The decision event, an owner's or one the question check carried, and its acknowledgement |
-| `cover-consideration-v11` | A cover consideration, bound to its report by identity and digest and to the Book matching level it was made under; each candidate names its kind, so the original an automatic switch replaced can be put back, even one the decoder refused, which has no size or preview, and a larger copy of the current cover's own picture can replace it; it stores the would-admit note, which nothing shows, and how many distinct pictures the stage kept |
+| `cover-consideration-v12` | A cover consideration, bound to its report by identity and digest and to the Book matching level it was made under, naming the reviewer attempt its answer came from; each candidate names its kind, so the original an automatic switch replaced can be put back, even one the decoder refused, which has no size or preview, and a larger copy of the current cover's own picture can replace it; it stores the would-admit note, which nothing shows, and how many distinct pictures the stage kept |
 | `cover-identity-report-v4` | Cover identity classification under one Book matching level, with the title-and-author outcome and level reasons |
 | `cover-policy-v2` | The cover policy, including when a current cover may be replaced and whether an edition's cover is preferred |
 | `cover-policy-report-v6` | Cover policy evaluation, embedding the cover identity report; owner readiness and automatic recommendation are independent, and the measured cover rules' outcome and reason are recorded |

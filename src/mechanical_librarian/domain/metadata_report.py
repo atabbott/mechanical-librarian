@@ -105,6 +105,7 @@ from mechanical_librarian.domain.work_identity import (
     CORROBORATED_TITLE_PRODUCTION,
     PRODUCER_CREDIT_SUFFIXES,
     PROVIDER_UNABRIDGED_APPLICATION,
+    SCRIPT_SPELLING_PRODUCTION,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
@@ -144,9 +145,14 @@ if TYPE_CHECKING:
 # iTunes lane keeps every listing that matches, where v89 refused a page of
 # several, so a set v89 kept as refused no longer replays (#2640). v91: an AZW3
 # or MOBI file's header section (`local.kindle`) and the `kindle_header` basis
-# (#751).
-REPORT_SCHEMA = "metadata-report-v91"
-COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
+# (#751). v92: a product whose title or authors another spelling makes equal is
+# admitted (`script_spelling`), so a set v91 refused no longer replays (#2790).
+# v93: an Audible listing keeps whether it is abridged (`recording_cut`), which
+# refuses a set v92 admitted for a title labelled the other way (#2797).
+# v94: thirteen digits are an ISBN only under 978 or 979, and an owner link read
+# by ISBN to one that is not reads `not_an_isbn` (#2452).
+REPORT_SCHEMA = "metadata-report-v94"
+COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v8"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152
@@ -160,6 +166,8 @@ _DRAMATISED_EDITION_STATEMENTS = DRAMA_GENRES | {
     "dramatization",
     "dramatisation",
 }
+# What a listing or a title's label can say of how a recording was cut (#2797).
+RECORDING_CUTS = frozenset({"abridged", "unabridged"})
 # Refused edition identities one WORK lane can add to its observation's
 # retained set (#1355): every rung of the longest ladder, four, each
 # answering at most `MAX_CANDIDATES` products.
@@ -378,6 +386,10 @@ class ProviderEvidenceKind(StrEnum):
     # A recording's bounded structure: chapter count, total runtime, and the
     # per-chapter duration vector the corroboration rules align against.
     CHAPTER_STRUCTURE = "chapter_structure"
+    # Whether a listing says its recording is abridged or unabridged. Audible
+    # calls dramatised recordings unabridged, so this is compared with a
+    # title's own abridged or unabridged label and with nothing else (#2797).
+    RECORDING_CUT = "recording_cut"
 
 
 class DateLinkConfidence(StrEnum):
@@ -2176,10 +2188,7 @@ class ProviderClaim:
         if (
             self.kind is ClaimKind.ISBN
             and self.value is not None
-            and not (
-                _valid_isbn(self.value, "valid_isbn_10")
-                or _valid_isbn(self.value, "valid_isbn_13")
-            )
+            and not valid_isbn(self.value)
         ):
             raise ReportValueError("provider ISBN claim is invalid")
         if (
@@ -2475,6 +2484,11 @@ class ProviderEvidence:
             and self.value not in AUDIOBOOK_MARKETPLACES
         ):
             raise ReportValueError("provider ASIN marketplace is invalid")
+        if (
+            self.kind is ProviderEvidenceKind.RECORDING_CUT
+            and self.value not in RECORDING_CUTS
+        ):
+            raise ReportValueError("provider recording cut is invalid")
         if self.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE:
             if type(self.chapters) is not ProviderChapterStructure or self.value != str(
                 self.chapters.runtime_seconds
@@ -2799,6 +2813,7 @@ class ProviderCandidate:
             # recorded manifestation, exactly as `DURATION` is.
             ProviderEvidenceKind.ASIN_MARKETPLACE,
             ProviderEvidenceKind.CHAPTER_STRUCTURE,
+            ProviderEvidenceKind.RECORDING_CUT,
         }
         work_only = {
             ProviderEvidenceKind.WORK_COVER_ID,
@@ -2822,20 +2837,16 @@ class ProviderCandidate:
             for value in self.evidence
             if value.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
         )
-        # One candidate is one recording, so it has one structure and resolved
-        # in one marketplace. Two of either is a merge fault, and the vector is
-        # also the only unbounded-looking value the document carries.
-        if (
-            sum(
-                value.kind is ProviderEvidenceKind.CHAPTER_STRUCTURE
-                for value in self.evidence
+        # One candidate is one recording, so it has one structure and one cut
+        # and resolved in one marketplace. Two of any is a merge fault, and the
+        # vector is also the only unbounded-looking value the document carries.
+        if any(
+            sum(value.kind is kind for value in self.evidence) > 1
+            for kind in (
+                ProviderEvidenceKind.CHAPTER_STRUCTURE,
+                ProviderEvidenceKind.ASIN_MARKETPLACE,
+                ProviderEvidenceKind.RECORDING_CUT,
             )
-            > 1
-            or sum(
-                value.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
-                for value in self.evidence
-            )
-            > 1
         ):
             raise ReportValueError("provider audio structure evidence is duplicated")
         if (
@@ -4089,10 +4100,23 @@ def recording_variant_conflict(
         if stated is None
         else stated.group(1).casefold()
     )
-    if len(known_formats) > 1 or (
-        local_variant in {"abridged", "unabridged", "full cast"}
-        and known_formats
-        and local_variant not in known_formats
+    listed_cuts = {
+        e.value
+        for e in candidate.evidence
+        if e.kind is ProviderEvidenceKind.RECORDING_CUT
+    }
+    if (
+        len(known_formats) > 1
+        or (
+            local_variant in {"abridged", "unabridged", "full cast"}
+            and known_formats
+            and local_variant not in known_formats
+        )
+        or (
+            local_variant in RECORDING_CUTS
+            and listed_cuts
+            and local_variant not in listed_cuts
+        )
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a
@@ -5788,6 +5812,8 @@ def provider_candidate_set_work_identity_admission(
     def admit(
         tight: Callable[[ProviderCandidate], bool],
         lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+        *,
+        respelled: bool = False,
     ) -> ProviderWorkIdentitySetAdmission:
         before = as_listed(tight)
         return _provider_candidate_set_work_identity_admission(
@@ -5804,11 +5830,42 @@ def provider_candidate_set_work_identity_admission(
             ),
             audiobook=audiobook,
             lifted=lambda candidate: before(candidate) or lifted(candidate),
+            respelled=respelled,
         )
 
+    def another_spelling() -> ProviderWorkIdentitySetAdmission:
+        """The last reading of all: titles spelled another way (#2790).
+
+        It admits none where another product would be admitted alone, so two
+        that tie in an earlier reading still refuse the set.
+        """
+        found = admit(lambda _candidate: False, respelled=True)
+        for other in candidates if found.admitted else ():
+            if (
+                other not in found.candidates
+                and provider_candidate_set_work_identity_admission(
+                    (other,),
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    audiobook=audiobook,
+                    band_claims=band_claims,
+                    corroboration=corroboration,
+                    leading_number=leading_number,
+                    library_languages=library_languages,
+                    echoed_languages=echoed_languages,
+                    narrators=narrators,
+                    lift=True,
+                ).admitted
+            ):
+                return ProviderWorkIdentitySetAdmission(False)
+        return found
+
     unwidened = admit(lambda _candidate: False)
-    if unwidened.admitted or band_claims is None:
+    if unwidened.admitted:
         return unwidened
+    if band_claims is None:
+        return another_spelling()
     # Imported here: the corroboration module imports this one, and it alone
     # owns the tight band (ADR-0064).
     from mechanical_librarian.domain.audiobook_corroboration import (
@@ -5821,7 +5878,7 @@ def provider_candidate_set_work_identity_admission(
 
     local = local_claim_runtime_seconds(band_claims)
     if local is None:
-        return unwidened
+        return another_spelling()
 
     def tight_reading(
         provider_minutes: bool,
@@ -5899,7 +5956,7 @@ def provider_candidate_set_work_identity_admission(
         admission = reading()
         if admission.admitted:
             return admission
-    return admission
+    return another_spelling()
 
 
 def _corroborated_set_admission(
@@ -5952,16 +6009,19 @@ def _corroborated_set_admission(
             if not _provider_candidate_has_work_identity_veto(
                 candidate, lifted=as_listed(candidate) or lifted(candidate)
             )
-            and provider_candidate_work_identity_admission(
-                candidate,
-                local_title,
-                local_authors,
-                dispatch_lineage,
-                audiobook=True,
-                runtime_tight=tight(candidate),
-                leading_number=True,
-                translation_lifted=lifted(candidate),
+            and (
+                admission := provider_candidate_work_identity_admission(
+                    candidate,
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    audiobook=True,
+                    runtime_tight=tight(candidate),
+                    leading_number=True,
+                    translation_lifted=lifted(candidate),
+                )
             ).admitted
+            and not spelled_another_way(admission.transformation)
         )
 
     before = admitted_by(lambda _candidate: False)
@@ -6098,18 +6158,24 @@ def provider_candidate_set_exact_work_identity_admission(
     audiobook: bool = False,
 ) -> ProviderWorkIdentitySetAdmission:
     """Admit one exact candidate work without requiring WORK dispatch lineage."""
-    return _provider_candidate_set_work_identity_admission(
-        candidates,
-        lambda candidate: provider_candidate_exact_work_identity_admission(
-            candidate, local_title, local_authors, audiobook=audiobook
-        ),
-        audiobook=audiobook,
-        lifted=lambda candidate: (
-            listed_exact_reading_admission(
-                candidate, local_title, local_authors
-            ).admitted
-        ),
-    )
+
+    def admit(respelled: bool) -> ProviderWorkIdentitySetAdmission:
+        return _provider_candidate_set_work_identity_admission(
+            candidates,
+            lambda candidate: provider_candidate_exact_work_identity_admission(
+                candidate, local_title, local_authors, audiobook=audiobook
+            ),
+            audiobook=audiobook,
+            lifted=lambda candidate: (
+                listed_exact_reading_admission(
+                    candidate, local_title, local_authors
+                ).admitted
+            ),
+            respelled=respelled,
+        )
+
+    as_spelled = admit(False)
+    return as_spelled if as_spelled.admitted else admit(True)
 
 
 def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
@@ -6121,14 +6187,24 @@ def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
     )
 
 
+def spelled_another_way(lineage: WorkTitleTransformationLineage | None) -> bool:
+    """Whether a product agreed only by another spelling of its script (#2790)."""
+    return lineage is not None and lineage.production == SCRIPT_SPELLING_PRODUCTION
+
+
 def _provider_candidate_set_work_identity_admission(
     candidates: tuple[ProviderCandidate, ...],
     admit_candidate: Callable[[ProviderCandidate], WorkIdentityAdmission],
     *,
     audiobook: bool = False,
     lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+    respelled: bool = False,
 ) -> ProviderWorkIdentitySetAdmission:
     """Apply one semantic admission entry point to an exact candidate set.
+
+    A product that agrees only by another spelling (#2790) is left out unless
+    `respelled` holds, which a caller sets only once every other reading of
+    the set refused, so it never displaces or blocks another product.
 
     A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
@@ -6174,7 +6250,9 @@ def _provider_candidate_set_work_identity_admission(
             blocked_work_identities.add(work_identity)
             continue
         admission = admit_candidate(candidate)
-        if admission.admitted:
+        if admission.admitted and (
+            respelled or not spelled_another_way(admission.transformation)
+        ):
             qualified.setdefault(work_identity, []).append(
                 (candidate, admission.transformation)
             )
@@ -7160,6 +7238,10 @@ class MetadataReport:
             )
             or (outcome == "unavailable" and statuses <= answered)
             or (outcome == "source_disabled" and not statuses <= unasked)
+            # A link read by ISBN to thirteen digits that are no ISBN asks no
+            # source (`authorities` is empty), so it reads only this (#2452).
+            or (outcome == "not_an_isbn")
+            != (lookup.not_an_isbn and outcome != "medium_changed")
             or (outcome == "contradicted" and ProviderStatus.CANDIDATES in statuses)
         ):
             raise ReportValueError("owner link outcome does not replay")
@@ -10790,22 +10872,35 @@ def _sentinel_state(value: str) -> FieldState | None:
     return None
 
 
+def isbn13_check_digit_valid(value: str) -> bool:
+    """Whether thirteen ASCII digits carry a valid EAN-13 check digit.
+
+    Under any prefix: this alone is no ISBN, which also starts 978 or 979
+    (#2452). An owner link stored before that rule is read by it.
+    """
+    if not (len(value) == 13 and value.isascii() and value.isdigit()):
+        return False
+    expected = (
+        10
+        - sum(
+            (1 if index % 2 == 0 else 3) * int(character)
+            for index, character in enumerate(value[:12])
+        )
+        % 10
+    ) % 10
+    return int(value[-1]) == expected
+
+
+def valid_isbn(value: str) -> bool:
+    """Whether `value` is exactly an ISBN-10 or an ISBN-13, as stated."""
+    return _valid_isbn(value, "valid_isbn_10") or _valid_isbn(value, "valid_isbn_13")
+
+
 def _valid_isbn(value: str, checksum: str) -> bool:
-    if (
-        checksum == "valid_isbn_13"
-        and len(value) == 13
-        and value.isascii()
-        and value.isdigit()
-    ):
-        expected = (
-            10
-            - sum(
-                (1 if index % 2 == 0 else 3) * int(character)
-                for index, character in enumerate(value[:12])
-            )
-            % 10
-        ) % 10
-        return int(value[-1]) == expected
+    if checksum == "valid_isbn_13":
+        # Thirteen digits are an ISBN only under the 978 and 979 prefixes;
+        # any other is an EAN-13 product code (#2452).
+        return value.startswith(("978", "979")) and isbn13_check_digit_valid(value)
     if (
         checksum == "valid_isbn_10"
         and len(value) == 10
@@ -10898,6 +10993,7 @@ __all__ = [
     "candidate_asins",
     "provider_candidate_exact_work_identity_admission",
     "provider_candidate_work_identity_admission",
+    "spelled_another_way",
     "provider_candidate_set_exact_work_identity_admission",
     "provider_candidate_set_work_identity_admission",
     "ProviderWorkIdentitySetAdmission",
@@ -10930,12 +11026,14 @@ __all__ = [
     "derive_identifier_evidence",
     "field_evidence_providers",
     "provider_supplies_field_evidence",
+    "isbn13_check_digit_valid",
     "isbn_family",
     "normalize_date_value",
     "normalize_title",
     "publication_date_is_voting",
     "provider_lane_candidate_reference",
     "stable_reference",
+    "valid_isbn",
     "validate_observed_title",
     "WorkLanePayload",
     "surviving_discovery_titles",

@@ -271,8 +271,8 @@ _PAUSED_SQL = "SELECT paused FROM review_preparation_owner_control WHERE singlet
 # Each current case's current cover comparison whose reviewer answer failed
 # and that the owner has not decided (#2289), with its proposal set and
 # whether the answer's pace asks it again at all. Bound to `_END_OF_TIME` as
-# `:now`, the pace's hours always pass, leaving its limit: five failures in a
-# row under one reviewer.
+# `:now`, the pace's hours always pass, leaving its limit: five failed attempts
+# in a row under one reviewer, a copied failure counting none (#2292).
 _COVER_ANSWERS_SQL = (
     "SELECT ml.connection_name,ml.library_name,ml.proposal_set_id,"
     + _FAILED_ANSWER_PACE_SQL

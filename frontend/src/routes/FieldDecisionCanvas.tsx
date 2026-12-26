@@ -281,6 +281,7 @@ export function FieldDecisionCanvas({
         expanded: expandedChoices.has(`${selected.destination}:current`),
         label: '',
         longDescription: isLongDescription(selected.destination, currentShown),
+        note: selected.currentNote ?? null,
         onChoose: () => choose(selected, 'keep_current'),
         pin: pinControl(cardPin(selected, currentCard)),
         pinned: cardPinned(selected, currentCard),

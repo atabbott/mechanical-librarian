@@ -91,6 +91,7 @@ from mechanical_librarian.domain.human_decision import (
     list_union,
     offer_digest,
     owner_entry_admitted,
+    owner_names,
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
@@ -132,6 +133,7 @@ from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
     case_series_names,
+    malformed_identifier,
     subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
@@ -2531,6 +2533,14 @@ class InspectCurrentReviewCase:
         current_cover_consideration = context.current_cover_consideration
         field = {
             "current": target_fields[destination],
+            # The current ISBN or ASIN is stored text that is not a valid one,
+            # so the page says so beside it (#2429).
+            "current_not_valid": destination in {"isbn", "asin"}
+            and malformed_identifier(
+                canonical_target_fields(report.target.fields)[
+                    TargetDestination(destination)
+                ]
+            ),
             "deterministic_disposition": result["outcome"],
             "destination": destination,
             "manual_required": proposal["manual_required"],
@@ -4339,10 +4349,7 @@ def _owner_control(
             "max_items": OWNER_NAMES_MAXIMUM,
             "max_characters": OWNER_TEXT_MAXIMUM,
             "previous": previous
-            if type(previous) is list
-            and previous != current
-            and 1 <= len(previous) <= OWNER_NAMES_MAXIMUM
-            and all(owner_text(item) for item in previous)
+            if previous != current and owner_names(previous)
             else None,
         }
     if (
@@ -5937,7 +5944,11 @@ def owner_link_view(
             raise ReviewWebError("unavailable") from error
         link = {
             "creators": list(target.display_creators),
-            "identifier": _link_identifier(target),
+            # A whole book's link names the number it was read by only to say
+            # that it is not an ISBN (#2452).
+            "identifier": target.identity
+            if state.reason == "not_an_isbn"
+            else _link_identifier(target),
             "link_row_id": current.row_id,
             "paused": state.paused,
             "provider": target.provider,

@@ -143,10 +143,31 @@ PINNED: dict[int, tuple[str, int]] = {
     # A reviewer service refused for credit pauses in its own derived table,
     # reviewer_service_holds (#2279).
     48: ("6aef1564e4f88bc99474edbe8320b0480cc341b71c7660abb0ec1dce75570a65", 2279),
+    # A title or author spelled another way in the same script is matched, and
+    # the library's spelling stands (#2790; metadata-report-v92,
+    # fixed-conservative-v59). A title is never moved behind its article
+    # automatically (#2796; decision policy v32).
+    49: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2790),
+    # A manual revision: the stored search and sort keys fold accents (#2794),
+    # and the volume rule also reads a spelling mark as a space (#2768).
+    50: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2794),
+    # A title labelled abridged or unabridged refuses an Audible listing of the
+    # other cut (#2797; metadata-report-v93, fixed-conservative-v60).
+    51: ("30f96f1efd1687b7bec886fc36485317e9122a171b82b05749d57f23a037c96b", 2797),
+    # A name list refused for its marks still counts against one that leaves a
+    # person out (#2820; deterministic-shadow-decision-policy-v33).
+    52: ("d17d08bef7c772dd96a9b5bb2e48abe37c1a03a708783e442497d6cb900fde72", 2820),
+    # A failed cover answer names the reviewer attempt it came from, so a copy
+    # is paced from that attempt (#2292; cover-consideration-v12).
+    53: ("3c911235fc842e2a97cc2d207ab7c2833669df7e905c305c01eef365a49a446a", 2292),
+    # Thirteen digits are an ISBN only under 978 or 979, and a current ISBN or
+    # ASIN that is not valid is offered a valid one with Automatic held
+    # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
+    54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
     # A manual revision: Automatic never writes an adviser's rewrite holding
     # a link, an address or an invisible character no source holds, so one
     # admitted before the upgrade is retired (#2771).
-    49: ("6aef1564e4f88bc99474edbe8320b0480cc341b71c7660abb0ec1dce75570a65", 2771),
+    55: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2771),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

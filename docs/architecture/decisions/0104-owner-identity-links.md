@@ -298,3 +298,20 @@ asked for the change. The owner accepted these edits on 2026-12-24.
 
 The day before, #2236 changed "(ADR-0099)" in decision 7 to "(ADR-0099,
 superseded by ADR-0115, which keeps this rule)".
+
+## Amendment: a stored link to a number that is not an ISBN (#2429, #2452)
+
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
+
+- Now: "Outcomes are `admitted`, `contradicted`, `unavailable`, `merged`,
+  `missing` and `source_disabled`, in that precedence, and `medium_changed`
+  for a link made for the other medium, which reads nothing."
+- Becomes: "Outcomes are `admitted`, `contradicted`, `unavailable`, `merged`,
+  `missing`, `not_an_isbn` and `source_disabled`, in that precedence, and
+  `medium_changed` for a link made for the other medium, which reads nothing."
+
+`not_an_isbn` is the outcome of a link stored before #2452 whose ISBN is
+thirteen digits outside the 978 and 979 prefixes, whether it is an edition
+link or a Google Books work link. The link still loads, read by its check
+digit, and asks no source. The owner reads "Link needs replacing. The number
+{n} is not an ISBN. Change the link." A new link to such a number is refused.

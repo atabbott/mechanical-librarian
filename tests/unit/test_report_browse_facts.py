@@ -904,7 +904,7 @@ def test_report_insert_projects_exact_folded_facts(tmp_path: Path) -> None:
         # A limited lane under a CANDIDATES aggregate is still limited.
         assert facts["work-0015"] == ("lane limited", "epub", "epub", 1)
         assert facts["work-0000"] == ("strasse und weg", "epub", "epub", 0)
-        assert facts["work-0001"] == ("σίσυφοσ", "epub", "epub", 1)
+        assert facts["work-0001"] == ("σισυφοσ", "epub", "epub", 1)
         assert facts["work-0007"] == ("", "epub", "epub", 0)
         assert facts["recording-0"][1:] == ("m4b", "m4b", 0)
         authors = connection.execute(
@@ -1417,7 +1417,12 @@ def test_a_title_or_author_is_found_in_either_unicode_form(
         ("돌의 탑", "김민수", ("돌의", "민수")),
         ("Мой край", "Андрей Йолкин", ("мой", "йолкин")),
         ("Żółw", "Ćwik", ("żółw", "ćwik")),
-        ("İstanbul", "Işıl", ("istanbul", "IŞIL")),
+        ("İstanbul", "Işıl", ("istanbul", "IŞIL", "isil")),
+        ("L'Été", "Bœuf", ("ete", "boeuf")),
+        ("Łódź", "Sørensen", ("lodz", "sorensen")),
+        ("Полёт", "Королёв", ("полет", "королев")),
+        ("كَلِيلَة", "دِمْنَة", ("كليلة", "دمنة")),
+        ("שִׁיר", "דָּוִד", ("שיר", "דוד")),
     )
     repository = open_repository(tmp_path / "application.sqlite3")
     try:
@@ -1441,8 +1446,9 @@ def test_a_title_or_author_is_found_in_either_unicode_form(
         for report, (_, _, searches) in zip(reports, books, strict=True):
             for typed in searches:
                 assert found(typed) == [report.to_json()], typed
-        # Negative control: a mark left out is still another word.
-        assert found("Rauber") == []
+        # A search finds an accent it leaves out, but not another letter.
+        assert found("Rauber") == [reports[0].to_json()]
+        assert found("カラス") == []
         # The report keeps the title as written.
         document = repository._connection.execute(
             "SELECT document FROM metadata_reports WHERE item_id='work-0000'"

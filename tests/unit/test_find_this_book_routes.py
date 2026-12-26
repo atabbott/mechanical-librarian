@@ -45,7 +45,10 @@ from mechanical_librarian.application.configuration import (
 )
 from mechanical_librarian.application.owner_search import OwnerSearchService
 from mechanical_librarian.application.review_pipeline import PreparationTrigger
-from mechanical_librarian.application.review_web import OWNER_LINK_VIEW_SCHEMA
+from mechanical_librarian.application.review_web import (
+    OWNER_LINK_VIEW_SCHEMA,
+    owner_link_view,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -53,6 +56,7 @@ from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     LocalClaim,
     MetadataReport,
+    OwnerLinkFacts,
     ProviderCandidate,
     ProviderClaim,
     TargetDestination,
@@ -62,6 +66,7 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
 )
 from mechanical_librarian.domain.owner_link import (
+    OwnerLink,
     OwnerLinkAction,
     OwnerLinkScope,
     OwnerLinkTarget,
@@ -449,6 +454,42 @@ def test_the_view_offers_the_work_and_names_no_link_until_one_is_chosen(
         "source": "search",
         "state": "preparing",
         "title": "Current title",
+    }
+
+
+@pytest.mark.parametrize(
+    ("scope", "provider"),
+    [
+        pytest.param(OwnerLinkScope.EDITION, "open_library", id="edition"),
+        # A whole book's link names no identifier, except to say that the
+        # number it was read by is not an ISBN (#2452).
+        pytest.param(OwnerLinkScope.WORK, "google_books", id="gb-work"),
+    ],
+)
+def test_a_stored_ean_link_view_names_the_number(
+    scope: OwnerLinkScope, provider: str
+) -> None:
+    ean = "1234567890128"
+    link = OwnerLink("owner_link_" + "a" * 64, "ebook", scope, provider, ean)
+    target = OwnerLinkTarget(scope, provider, ean, "Dune", ("Frank Herbert",))
+    facts = OwnerLinkFacts(
+        "ebook",
+        scope.value,
+        provider if scope is OwnerLinkScope.WORK else None,
+        ean,
+        "not_an_isbn",
+    )
+    view = owner_link_view(
+        {}, (link, target, facts.to_data(), False), paused=False, next_retry_at=None
+    )
+    assert view["link"] is not None
+    assert {
+        key: view["link"][key] for key in ("identifier", "reason", "scope", "state")
+    } == {
+        "identifier": ean,
+        "reason": "not_an_isbn",
+        "scope": scope.value,
+        "state": "needs_replacing",
     }
 
 

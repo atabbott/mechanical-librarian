@@ -229,6 +229,9 @@ def test_consensus_election_grammar_returns_closed_reversible_matches(
     (
         "Plain Work ASIN B012345678",
         "Plain Work ISBN 9780306406158",
+        # An EAN-13 outside 978 and 979 is no ISBN (#2452).
+        "Plain Work ISBN 1234567890128",
+        "Plain Work [ISBN 1234567890128]",
         "Plain Work 9780306406157",
         # No letter separates or ends the ISBN (#2667).
         "The FortISBN 9780306406157",
@@ -244,6 +247,13 @@ def test_consensus_election_grammar_abstains_outside_or_stacked_patterns(
     title: str,
 ) -> None:
     assert () == work_title_election_matches(title, ())
+
+
+def test_an_explicit_ean_stays_in_the_title() -> None:
+    """Only an ISBN is removed as an explicit identifier (#2452)."""
+    family = WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER
+    for title in ("Plain Work ISBN 1234567890128", "Plain Work [ISBN 1234567890128]"):
+        assert title == apply_work_title_transformation(family, title, ())
 
 
 @pytest.mark.parametrize(
@@ -286,6 +296,7 @@ def test_closed_rule_table_has_one_independent_row_per_family() -> None:
         WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
         WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
+        WorkTitleTransformationFamily.SCRIPT_SPELLING,
         WorkTitleTransformationFamily.INITIALS_FOLD,
         WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION,
     }
@@ -840,6 +851,7 @@ def test_constituent_families_stay_query_only_in_the_rule_table() -> None:
         WorkTitleTransformationFamily.LATIN_COMBINING_MARKS,
         WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME,
         WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX,
+        WorkTitleTransformationFamily.SCRIPT_SPELLING,
         WorkTitleTransformationFamily.INITIALS_FOLD,
         WorkTitleTransformationFamily.CORROBORATED_TITLE_RELATION,
     }

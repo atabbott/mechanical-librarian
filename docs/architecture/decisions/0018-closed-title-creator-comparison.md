@@ -25,7 +25,7 @@ and could increase downstream evidence authority.
 
 ## Decision
 
-`closed-title-creator-publication-work-identity-v7` is the only current
+`closed-title-creator-publication-work-identity-v8` is the only current
 comparison policy. It records a
 truthful deterministic method on every agreement link:
 
@@ -325,3 +325,81 @@ decoration. Two audiobooks with the same abridged title match as they do for
 "(Abridged)". No label is removed from a title: only the English
 " (Unabridged)" may be ignored in matching. The closing words "translation" and
 "adaptation" are not read in other languages.
+
+## Another spelling in the same script (#2790)
+
+- Status: accepted (2026-12-25, by the owner)
+
+A source's title and complete ordered authors may also be the library's in
+another spelling that their script treats as the same
+(`domain/script_spelling.py`). The list is closed:
+
+- a letter spelled out or without its stroke: ä/ae, ö/oe, ü/ue, æ/ae, œ/oe,
+  ø/o and ł/l, as ß/ss already was;
+- quotation marks of another style («…», „…“, 《…》, 「…」 or 『…』 for "…", and
+  ‹…› or ‚…‘ for '…'), 《》 or 『』 around a whole title, and a dropped ¿ or ¡;
+- full-width letters, digits and signs, and half-width katakana;
+- Arabic vowel marks and tatweel, Hebrew points, and ё for е;
+- in a title, a known article behind the last comma: "Turm, Der";
+- in a name written only in Han and kana, its spaces.
+
+Such a pair is admitted through its own production, `script_spelling`, which
+records every field and side that was read another way. The closed comparison
+above, its links and its policy version do not change. A value may drop its
+Latin marks as well ("Cafe Mueller" for "Café Müller"), but marks alone stay
+[ADR-0068](0068-latin-combining-mark-work-identity.md)'s. "Mueller" is never
+"Muller". Every veto applies to the spelling as read, so "（Abridged）" is
+refused as "(Abridged)" is.
+
+A product admitted this way counts only where every other reading of its set,
+the audiobook ones included, admits nothing, and where no other product of the
+set would be admitted alone. So it never displaces or blocks another product.
+On the Audible catalogue's own lane, only the last pass over the pages reads it:
+the one in which the narrator, running time and author can admit a listing. So
+that lane reads no such listing where that rule is off or lacks its evidence.
+
+The rule matches; it never writes. Where a source differs from the library
+only by such a spelling, capital letters and spaces aside, the library's title
+or author name stands and nothing is asked. A source that corrects capital
+letters or spaces alone is offered as before, and so are two more corrections:
+the article in front, and the usual width of a character. A source with the
+article behind, or with full-width letters, does not change a title that has
+neither. Automatic selection treats a title, author or narrator that spells out
+an umlaut or ligature of the current one as it treats one that drops an accent
+(#1283, #2555). It treats every title with its article behind so too, also before
+a subtitle or label ("Tower, The: A Novel"), unless the current title has it
+there: the title is never written, and still counts against another source's
+(#2796). A matched book's other fields follow their own rules.
+
+Romanised names, simplified against traditional Chinese, Russian patronymics
+and Arabic-Indic digits are not matched. Whether two narrators, series or
+duplicates are the same is decided as before.
+
+## What an Audible listing says of the cut (#2797)
+
+- Status: accepted (2026-12-25, by the owner)
+
+Audible states for each product whether it is abridged (`format_type`), in the
+answers already asked for. A title whose own label says abridged or unabridged,
+in any language read above, refuses an Audible product that states the other,
+with the reason `recording_variant_conflict`. So a book labelled wrongly loses
+its Audible match.
+
+The statement is compared with that label and with nothing else. It is kept as
+its own kind of evidence, `recording_cut`, not as an edition statement, because
+Audible lists radio plays and dramatised recordings as unabridged (#2787): they,
+and a "(Full Cast)" title, match as before. Any other value, such as
+`original_recording`, states no cut and is not kept. One source's statement
+never counts for another's record.
+
+## #2452 amendment (2026-12-25)
+
+- Status: accepted (accepted by the owner on 2026-12-25, #2452).
+- Now: "`closed-title-creator-publication-work-identity-v7` is the only
+  current comparison policy."
+- Becomes: "`closed-title-creator-publication-work-identity-v8` is the only
+  current comparison policy."
+
+A title's trailing explicit identifier is cleaned only when it is a valid
+ISBN, and thirteen digits are an ISBN only when they start 978 or 979 (#2452).
+No other step of the relation changes.

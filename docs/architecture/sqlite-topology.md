@@ -108,10 +108,10 @@ a listed switch: about 3 MiB at 10,000 works with no cover writes, 7 MiB with
 a cover write for each, and 61 MiB at 50,000 works with one for each, against
 the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
 
-The repository's connection has these Python SQL functions registered:
+The repository's connection registers these Python SQL functions:
 
-- `ml_casefold` folds the case, spacing and Unicode form of search and browse
-  keys and reads Turkish `İ` and `ı` as `i`.
+- `ml_casefold` folds the case, spacing, Unicode form and accents of search and
+  browse keys (`search_fold`), so titles sort by their base letters.
 - `ml_value_flags` applies the Looks wrong rules to one report.
 - `ml_name_form_key` and `ml_name_form_digest` key a name form.
 - `ml_pin_fingerprint` fingerprints a field's stored result, which a pin is

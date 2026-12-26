@@ -114,6 +114,8 @@ const reviewerFailureCodes = [
   'request_refused',
 ] as const
 export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
+// A cover comparison may also be refused unsent at its daily limit (#2773).
+export type CoverReviewerFailureCode = ReviewerFailureCode | 'daily_limit'
 // The reviewer-access answers are decoded whole (#1690); these are their
 // response-truth types, and the mappers below keep only the named checks.
 export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
@@ -894,6 +896,8 @@ export interface ReviewFieldView {
   // A description's formatted copy, which its card shows in place of the
   // visible text (#1995); names and sentences keep the visible text.
   currentFormatted?: string | null
+  // The note beside a current ISBN or ASIN that is not a valid one (#2429).
+  currentNote?: string | null
   proposedValues: readonly ResponseSchema<'_ProposedValue'>[]
   // Each proposed value's formatted copy, beside it (#1995).
   proposedFormatted?: readonly (string | null)[]
@@ -1050,7 +1054,7 @@ export interface CoverConsiderationView {
     | 'profile contract requires memory_bytes=1073741824'
     | 'profile contract requires process_limit=32'
     | null
-  reviewerFailureCode?: ReviewerFailureCode
+  reviewerFailureCode?: CoverReviewerFailureCode
   supersedesId?: string
   targetFingerprint: string
 }
@@ -3717,6 +3721,12 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
   }
 }
 
+// What the page says beside a current ISBN or ASIN the server read as not a
+// valid one (#2429).
+const notValidNote: Readonly<Partial<Record<string, string>>> = {
+  isbn: 'Not a valid ISBN',
+  asin: 'Not a valid ASIN',
+}
 const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   classification: field.classification,
   classificationCause: field.classification_cause,
@@ -3743,6 +3753,7 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
       : targetValueText(field.current.state, field.current.value),
   currentRaw: field.current.value,
   currentFormatted: field.current.formatted ?? null,
+  currentNote: field.current_not_valid ? (notValidNote[field.destination] ?? null) : null,
   proposedValues: field.proposed_values,
   proposedFormatted: mapProposedFormatted(field),
   choiceContexts: mapChoiceContexts(field.choice_contexts, field.proposed_values.length),
@@ -4019,7 +4030,7 @@ const linkReasonsByState: Readonly<Record<OwnerLinkState, readonly (OwnerLinkRea
   preparation_failed: [null],
   waiting: [null],
   contradicted: ['format', 'runtime', 'narrators', 'variant'],
-  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed'],
+  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed', 'not_an_isbn'],
 }
 // The checks the link view's schema cannot state: a work link names no
 // identifier and a narrower one does, only waiting carries a retry, only
@@ -4373,15 +4384,19 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
   if (reviewerUnavailableReason !== null && reviewerStatus !== 'unavailable')
     throw new ApiError(502, 'invalid_cover_reviewer_unavailable_reason')
   // A reviewer failure code needs the failed status, or the unavailable one
-  // for a question not sent while its service was out of credit (#2279).
+  // for a question not sent while its service was out of credit (#2279) or
+  // at the cover daily limit (#2773), which is never a failed one.
   const reviewerFailureCode = value.reviewer_failure_code
   if (
     reviewerFailureCode !== null &&
-    reviewerStatus !== 'failed' &&
-    !(
-      reviewerStatus === 'unavailable' &&
-      (reviewerFailureCode === 'quota_exhausted' || reviewerFailureCode === 'spend_limit_reached')
-    )
+    (reviewerFailureCode === 'daily_limit'
+      ? reviewerStatus !== 'unavailable'
+      : reviewerStatus !== 'failed' &&
+        !(
+          reviewerStatus === 'unavailable' &&
+          (reviewerFailureCode === 'quota_exhausted' ||
+            reviewerFailureCode === 'spend_limit_reached')
+        ))
   )
     throw new ApiError(502, 'invalid_cover_reviewer_failure_code')
   const recommendedReference = policy === null ? null : policy.recommended_candidate_reference

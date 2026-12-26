@@ -135,6 +135,9 @@ class _ReviewerAccess:
     def paused_services(self, _libraries: object) -> tuple[dict[str, object], ...]:
         return ()
 
+    def daily_limits(self) -> tuple[dict[str, object], ...]:
+        return ()
+
 
 def _reviewer_access(
     _database: Path, _configuration: ApplicationConfiguration

@@ -14,17 +14,21 @@ from mechanical_librarian.domain.edition_words import (
     has_closing_edition_label,
 )
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
     ClaimScope,
     ProviderCandidate,
     ProviderEvidence,
     ProviderEvidenceKind,
+    canonical_provider_evidence,
     recording_variant_conflict,
 )
 from mechanical_librarian.domain.work_identity import (
     admit_provider_work_identity,
     work_title_has_variant_marker,
 )
+from tests.support.audiobook_providers import audio_claim
 from tests.support.audiobook_reports import audio_local_claims, audiobook_candidate
+from tests.support.decision_books import Book, Connection, Record, decide
 
 
 def _recording(statement: str) -> ProviderCandidate:
@@ -92,6 +96,99 @@ def test_a_label_refuses_a_recording_cut_another_way(
     title: str, statement: str, reason: str | None
 ) -> None:
     assert recording_variant_conflict(_recording(statement), (), title) == reason
+
+
+def _listed(cut: str) -> ProviderCandidate:
+    """A recording whose Audible listing states only its cut."""
+    candidate = audiobook_candidate(audio_local_claims())
+    return replace(
+        candidate,
+        evidence=canonical_provider_evidence(
+            [
+                *candidate.evidence,
+                ProviderEvidence(
+                    ProviderEvidenceKind.RECORDING_CUT, cut, ClaimScope.EDITION
+                ),
+            ]
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "title,cut,refused",
+    (
+        ("The Tower (Abridged)", "unabridged", True),
+        ("The Tower (Abridged)", "abridged", False),
+        ("The Tower (Unabridged)", "abridged", True),
+        ("The Tower (Unabridged)", "unabridged", False),
+        ("Der Turm (Gekürzte Lesung)", "unabridged", True),
+        ("Der Turm (Ungekürzt)", "abridged", True),
+        ("The Tower", "abridged", False),
+        # Audible lists a dramatised recording as unabridged (#2787).
+        ("The Tower (Full Cast)", "unabridged", False),
+        ("Der Turm (Hörspiel)", "unabridged", False),
+    ),
+)
+def test_a_listed_cut_is_compared_with_the_titles_own_label_only(
+    title: str, cut: str, refused: bool
+) -> None:
+    assert recording_variant_conflict(_listed(cut), (), title) == (
+        "recording_variant_conflict" if refused else None
+    )
+
+
+def test_a_listed_cut_never_contradicts_a_dramatised_file() -> None:
+    dramatised = audio_claim(ClaimKind.PERFORMANCE_TYPE, "dramatized", 9)
+    assert (
+        recording_variant_conflict(_listed("unabridged"), (dramatised,), "The Tower")
+        is None
+    )
+
+
+def _decided(title: str, cut: str) -> dict[str, object]:
+    record = Record(
+        1,
+        "Twenty-One Lanterns",
+        authors=("Ada Example",),
+        narrators=("Ben Reader",),
+        publisher="Example Audio",
+        asin="B000000001",
+        minutes=600,
+        cut=cut,
+    )
+    return decide(
+        Book(
+            "audiobook",
+            (("title", title), ("authors", ("Ada Example",))),
+            (
+                ("title", title, None),
+                ("creator", "Ada Example", "author"),
+                ("duration", "36000.000", None),
+                ("asin", "B000000001", None),
+            ),
+            (Connection("audible_catalog", "audible_catalog", (record,)),),
+        )
+    ).written()
+
+
+@pytest.mark.parametrize(
+    "title,cut,written",
+    (
+        ("Twenty-One Lanterns (Abridged)", "unabridged", False),
+        ("Twenty-One Lanterns (Gekürzte Lesung)", "unabridged", False),
+        ("Twenty-One Lanterns (Unabridged)", "abridged", False),
+        ("Twenty-One Lanterns (Abridged)", "abridged", True),
+        ("Twenty-One Lanterns", "abridged", True),
+        ("Twenty-One Lanterns (Full Cast)", "unabridged", True),
+        ("Twenty-One Lanterns (Hörspiel)", "unabridged", True),
+    ),
+)
+def test_automatic_writes_nothing_from_an_audible_recording_cut_another_way(
+    title: str, cut: str, written: bool
+) -> None:
+    values = _decided(title, cut)
+    assert (values.get("publisher") == "Example Audio") is written
+    assert written or not values
 
 
 def test_only_an_abridged_label_marks_a_title_variant() -> None:

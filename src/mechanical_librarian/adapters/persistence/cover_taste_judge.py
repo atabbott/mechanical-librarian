@@ -801,7 +801,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 transaction.commit()
                 return None
             self._connection.execute(
-                "INSERT INTO reviewer_task_requests VALUES(?,?,1,NULL) "
+                "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
+                "VALUES(?,?,1,NULL) "
                 "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
                 (_TASK, _day(now)),
             )
@@ -815,7 +816,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
 
     def _stop_day(self, now: int) -> None:
         self._connection.execute(
-            "INSERT INTO reviewer_task_requests VALUES(?,?,0,'unknown_charge') "
+            "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
+            "VALUES(?,?,0,'unknown_charge') "
             "ON CONFLICT(task,day) DO UPDATE SET stopped='unknown_charge'",
             (_TASK, _day(now)),
         )
