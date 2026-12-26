@@ -310,10 +310,10 @@ brackets are GitHub issues.
   the number on the button, and a note says how many are left out. When every
   folder is left out, there is nothing to copy (#2807).
 - **Derived regeneration required.** On an audiobook that already has a
-  subtitle, with Subtitle set to "Use a confirmed split" and the Subtitle field
-  on Ignore, Automatic could cut the title to the first half of "Title:
-  Subtitle" and lose words the subtitle did not say. The title is now yours to
-  decide unless the stored subtitle already says the words it would lose
+  subtitle, with Subtitle set to "Use a confirmed split" and its field on
+  Ignore, Automatic could cut "Title: Subtitle" to its first half and lose
+  words the subtitle did not say. A title whose words would change is now
+  yours to decide, unless the subtitle already says the words it would lose
   (#2838).
 
 ## 0.39.0 — Owner trust (in progress)
