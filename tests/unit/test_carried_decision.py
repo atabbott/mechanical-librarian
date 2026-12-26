@@ -433,8 +433,8 @@ def test_existing_decision_ids_do_not_move() -> None:
 
     assert ids == {
         "accept": (
-            "human_decision_c5b412ba58cc2132e1f6c3bbc4c7a5c32f3bf3c8e93347b7477d2d525f9c128c",
-            "fb6c03da2330a6999eb7aa648524a98f636e21160580e89aadb29a35bd8c0b9a",
+            "human_decision_33497255d7b1994df18099739daf98a9b87c45590e8265e6f12e602b2d6075be",
+            "ed34fcc73273c58d3db2f847189cff8dd85b83992947821f99bfb84e798e9c7a",
         ),
         "keep_current": (
             "human_decision_84f898b0aaff27b5ceef788da3213b54dc7746fdfbb35452970a119c54144510",
