@@ -36,6 +36,7 @@ from mechanical_librarian.application.review_pipeline import (
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_health import (
+    AWAITING_OWNER_QUALIFICATION,
     derive_audio_health,
     hours_minutes,
     media_unreadable_observation,
@@ -3906,9 +3907,14 @@ def _media_health(recorded: MetadataReport) -> list[dict[str, object]]:
     retained report through the same rule, so the case an owner opens and the
     evidence view behind it can never state different things about one
     recording. A report with nothing wrong with it, or nothing audio about it,
-    states an empty list rather than an absent member.
+    states an empty list rather than an absent member. The kinds still awaiting
+    the owner's qualification are derived but not stated here.
     """
-    return [value.to_data() for value in derive_audio_health(recorded)]
+    return [
+        value.to_data()
+        for value in derive_audio_health(recorded)
+        if value.kind not in AWAITING_OWNER_QUALIFICATION
+    ]
 
 
 def _sidecars_set_aside(recorded: MetadataReport) -> list[dict[str, object]]:

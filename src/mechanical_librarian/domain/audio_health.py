@@ -157,6 +157,14 @@ AUDIO_HEALTH_BOUNDS: Final[dict[AudioHealthKind, str]] = {
         "Every file opens and reads within Mechanical Librarian’s limits."
     ),
 }
+# The kinds a work's Media health holds back until the owner-run qualification
+# of #1343 passes on a real library. They now read the part numbers the service
+# parsed rather than its play position, and no retained library could replay
+# them first. `derive_audio_health` still states them, so the file-health
+# listing reads them; only the work's own projection leaves them out.
+AWAITING_OWNER_QUALIFICATION: Final[frozenset[AudioHealthKind]] = frozenset(
+    {AudioHealthKind.TRACK_SEQUENCE_GAP, AudioHealthKind.TRACK_SEQUENCE_DISORDER}
+)
 # One citation per track is the widest an item-wide set observation gets, plus
 # the handful of item-level references a truncation or chapter statement adds.
 MAX_HEALTH_CITATIONS: Final = MAX_AUDIO_TRACKS + 8
@@ -511,6 +519,7 @@ def _stated_local_runtime(claim: LocalClaim) -> bool:
 
 __all__ = [
     "AUDIO_HEALTH_BOUNDS",
+    "AWAITING_OWNER_QUALIFICATION",
     "MAX_HEALTH_CITATIONS",
     "MAX_HEALTH_OBSERVATIONS",
     "AudioHealthError",

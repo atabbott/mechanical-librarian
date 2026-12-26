@@ -14,7 +14,7 @@ from urllib.parse import quote
 import httpx
 
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
-    declared_track_index,
+    declared_part_numbers,
     included_audio_records,
     target_connection_code,
 )
@@ -699,7 +699,7 @@ def _audio_files(
     by `included_audio_records` before the set was counted.
     """
     values: list[TargetFile] = []
-    for value in source:
+    for value, (disc, track) in zip(source, declared_part_numbers(source), strict=True):
         try:
             location = normalize_ebook_location(
                 value, service_path=service_path, item=item
@@ -713,7 +713,8 @@ def _audio_files(
                 location.identity,
                 location.relative_path,
                 location.format,
-                declared_track_index(value),
+                track,
+                disc,
             )
         )
     return tuple(values)

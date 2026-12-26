@@ -301,7 +301,9 @@ def retained_report_as_current(document: str) -> MetadataReport:
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
     empty here, since a v49 report carried no matched record (#1353). v90
     added a Kindle file's header section and its field source: null and
-    absent here, since a v49 report is an EPUB's (#751).
+    absent here, since a v49 report is an EPUB's (#751). v95 added each
+    manifest track's `disc`: null here, since a v49 producer read no disc
+    number (#1343).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -366,6 +368,8 @@ def retained_report_as_current(document: str) -> MetadataReport:
     described(data["providers"])
     if data.get("audio") is not None:
         data["audio"]["discovery_titles"] = []
+        for track in data["audio"]["tracks"]:
+            track["disc"] = None
     for result in data["field_results"]:
         if result["sources"]:
             result["sources"].append(

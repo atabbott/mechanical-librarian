@@ -299,6 +299,16 @@ brackets are GitHub issues.
   only capitals, spacing, punctuation or symbols, such as "Winter's_Ledger" to
   "WINTER'S LEDGER". It decided no title without a split to make, although
   Preview showed the change. Other title changes are decided as before (#2810).
+- When you removed a library's write permission while a change waited to be
+  tried again, the change was closed unchecked, even if it had already been
+  sent. The book is now read first, and Activity says whether the change was
+  written. Nothing is sent without permission, and a change that was not
+  written is written once you give permission again (#2812).
+- In Duplicates, Copy paths listed the folder of a copy you are not keeping
+  even when the copy to keep lies in that folder, so moving the folder would
+  have moved that copy too. Such a folder is now left out of the list and of
+  the number on the button, and a note says how many are left out. When every
+  folder is left out, there is nothing to copy (#2807).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -731,6 +741,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** The audiobook part-number check now reads
+  the disc and track numbers Audiobookshelf parsed from each file's tags and
+  name, and compares them within each disc. It used to read the play position,
+  which always runs 1 to n, so it could not see a missing or repeated part.
+  A work's Media health leaves its findings out until a check on a real
+  library passes (#1343).
 - **Derived regeneration required.** Library has a fourth view, Names. For
   each library it lists the authors, and separately the narrators, stored
   under more than one form of a name: forms that differ only in capital

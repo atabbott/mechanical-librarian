@@ -34,7 +34,6 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     TargetCover,
     TargetNotFoundError,
-    TargetSnapshot,
 )
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
@@ -52,6 +51,9 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.audiobookshelf_targets import (
+    audiobook_snapshot as _audiobook_snapshot,
+)
 from tests.support.audiobookshelf_targets import synthetic_audio_file as _audio_file
 from tests.support.audiobookshelf_targets import target_snapshot
 from tests.support.proposal_evidence import (
@@ -1285,35 +1287,6 @@ def test_credential_and_private_path_target_titles_fail_without_raw_values(
     assert hostile not in str(raised.value)
 
 
-def _audiobook_snapshot(
-    media: dict[str, object], root: dict[str, object] | None = None
-) -> TargetSnapshot:
-    payload = {
-        "id": "item-1",
-        "libraryId": "library-id",
-        "isInvalid": False,
-        "isMissing": False,
-        "mediaType": "book",
-        "media": {"metadata": {"title": "Recorded title"}, **media},
-        **(root or {}),
-    }
-    return AudiobookshelfItemReader(
-        client_factory=lambda: httpx.Client(
-            transport=httpx.MockTransport(
-                lambda _request: httpx.Response(
-                    200,
-                    headers={"content-type": "application/json"},
-                    json=payload,
-                )
-            )
-        ),
-        endpoint="https://example.invalid",
-        library_id="library-id",
-        service_path="/library",
-        maximum_bytes=262_144,
-    ).read("item-1")
-
-
 @pytest.mark.parametrize(
     "root",
     (
@@ -1539,32 +1512,155 @@ def test_excluded_files_are_dropped_before_the_set_is_measured() -> None:
     assert len(snapshot.files) == admitted
 
 
-def test_the_declared_index_is_read_and_an_excluded_file_is_not_in_the_order() -> None:
-    """The order is the service's own list order; `index` is evidence about it.
+def test_the_parsed_numbers_are_read_and_an_excluded_file_is_not_in_the_order() -> None:
+    """The order is the service's own list order; the parsed numbers are evidence.
 
-    An excluded file is not part of the recording Audiobookshelf plays, so it
-    is not part of the item this build reads either.
+    `index` is the play position the service assigns after sorting, so it is
+    not read (#1343). An excluded file is not part of the recording
+    Audiobookshelf plays, so it is not part of the item this build reads
+    either, and it chooses no key.
     """
     snapshot = _audiobook_snapshot(
         {
             "audioFiles": [
-                {**_audio_file("part-1.m4b", inode="inode-1"), "index": 1},
-                {**_audio_file("part-x.m4b", inode="inode-x"), "exclude": True},
-                {**_audio_file("part-2.m4b", inode="inode-2"), "index": 3},
-                _audio_file("part-3.m4b", inode="inode-3"),
+                {
+                    **_audio_file("part-1.m4b", inode="inode-1"),
+                    "index": 1,
+                    "trackNumFromMeta": 1,
+                },
+                {
+                    **_audio_file("part-x.m4b", inode="inode-x"),
+                    "index": 2,
+                    "trackNumFromFilename": 7,
+                    "exclude": True,
+                },
+                {
+                    **_audio_file("part-2.m4b", inode="inode-2"),
+                    "index": 3,
+                    "trackNumFromMeta": 3,
+                },
+                {**_audio_file("part-3.m4b", inode="inode-3"), "index": 4},
             ]
         }
     )
 
-    assert [(value.relative_path, value.sequence) for value in snapshot.files] == [
-        ("part-1.m4b", 1),
-        ("part-2.m4b", 3),
-        ("part-3.m4b", None),
+    assert [
+        (value.relative_path, value.disc, value.sequence) for value in snapshot.files
+    ] == [
+        ("part-1.m4b", None, 1),
+        ("part-2.m4b", None, 3),
+        ("part-3.m4b", None, None),
+    ]
+
+
+# A key the record leaves out, where `None` is the JSON null the service sends.
+_ABSENT = object()
+
+
+def _numbered_parts(
+    parts: tuple[tuple[object, object, object, object], ...],
+) -> list[tuple[int | None, int | None]]:
+    """Read files stating (track tag, disc tag, track name, disc name) numbers."""
+    snapshot = _audiobook_snapshot(
+        {
+            "audioFiles": [
+                {
+                    **_audio_file(f"part-{index}.m4b", inode=f"inode-{index}"),
+                    "index": index,
+                    **{
+                        name: value
+                        for name, value in zip(
+                            (
+                                "trackNumFromMeta",
+                                "discNumFromMeta",
+                                "trackNumFromFilename",
+                                "discNumFromFilename",
+                            ),
+                            part,
+                            strict=True,
+                        )
+                        if value is not _ABSENT
+                    },
+                }
+                for index, part in enumerate(parts, 1)
+            ]
+        }
+    )
+    return [(value.disc, value.sequence) for value in snapshot.files]
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    (
+        (
+            ((1, None, 1, None), (2, None, 1, None), (3, None, 1, None)),
+            [(None, 1), (None, 2), (None, 3)],
+        ),
+        (
+            ((1, None, 1, None), (1, None, 2, None), (1, None, 3, None)),
+            [(None, 1), (None, 2), (None, 3)],
+        ),
+        # Equally many distinct values is a tie, and a tie goes to the tags.
+        (
+            ((1, None, 3, None), (2, None, 2, None), (3, None, 1, None)),
+            [(None, 1), (None, 2), (None, 3)],
+        ),
+        (
+            ((1, 1, None, 2), (1, 2, None, 2)),
+            [(1, 1), (2, 1)],
+        ),
+        # One file without a disc tag refuses the tags; the names state all.
+        (
+            ((1, 1, None, 1), (1, None, None, 2)),
+            [(1, 1), (2, 1)],
+        ),
+        # A disc that steps by two is no disc key, and nothing else states one.
+        (
+            ((1, 1, None, None), (1, 3, None, None)),
+            [(None, 1), (None, 1)],
+        ),
+        (
+            ((1, 1, None, None), (1, None, None, None)),
+            [(None, 1), (None, 1)],
+        ),
+    ),
+    ids=(
+        "track-from-tags",
+        "track-from-names",
+        "track-tie-goes-to-tags",
+        "disc-from-tags",
+        "disc-from-names",
+        "disc-steps-by-two",
+        "disc-missing-from-one-file",
+    ),
+)
+def test_the_part_number_keys_are_chosen_per_set_as_the_service_chooses_them(
+    parts: tuple[tuple[object, object, object, object], ...],
+    expected: list[tuple[int | None, int | None]],
+) -> None:
+    assert _numbered_parts(parts) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    (True, -1, MAX_TRACK_SEQUENCE + 1, 2.5, "3", _ABSENT),
+    ids=("boolean", "negative", "over-bound", "float", "text", "missing"),
+)
+def test_a_malformed_part_number_is_read_as_absent_and_the_item_still_reads(
+    value: object,
+) -> None:
+    """Nothing is ever refused for a number: it is absent before keys are chosen."""
+    assert _numbered_parts(
+        ((value, value, _ABSENT, _ABSENT), (2, value, _ABSENT, _ABSENT))
+    ) == [(None, None), (None, 2)]
+    assert _numbered_parts(((1, 1, value, value), (2, 1, value, value))) == [
+        (1, 1),
+        (1, 2),
     ]
 
 
 @pytest.mark.parametrize(
-    ("index", "sequence"),
+    ("number", "sequence"),
     (
         pytest.param(0, 0, id="first"),
         pytest.param(MAX_TRACK_SEQUENCE, MAX_TRACK_SEQUENCE, id="last"),
@@ -1572,13 +1668,15 @@ def test_the_declared_index_is_read_and_an_excluded_file_is_not_in_the_order() -
         pytest.param(-1, None, id="negative"),
     ),
 )
-def test_only_a_plausible_declared_index_is_read(
-    index: int, sequence: int | None
+def test_only_a_plausible_declared_track_number_is_read(
+    number: int, sequence: int | None
 ) -> None:
-    snapshot = _audiobook_snapshot(
-        {"audioFiles": [{**_audio_file("book.m4b"), "index": index}]}
-    )
-    assert [value.sequence for value in snapshot.files] == [sequence]
+    """Both ends of the bound are read; a number past either is absent.
+
+    The play position `index` is never read (#1343)."""
+    assert _numbered_parts(
+        ((number, _ABSENT, _ABSENT, _ABSENT), (5, _ABSENT, _ABSENT, _ABSENT))
+    ) == [(None, sequence), (None, 5)]
 
 
 @pytest.mark.parametrize("location", ("root", "media", "metadata"))

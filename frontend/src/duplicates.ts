@@ -52,3 +52,18 @@ export const searchFold = (value: string) =>
     .toLowerCase()
     .replace(/[łøđıħŧßæœς]/gu, (letter) => PLAIN_LETTERS[letter] ?? letter)
     .normalize('NFC')
+
+const plain = (path: string) => path.replace(/\/+/gu, '/').replace(/\/$/u, '')
+const folders = (path: string) => {
+  const parts = plain(path).split('/')
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/'))
+}
+
+/** The folders to move, each once, and how many are left out because a copy to
+ * keep lies in them, so that moving one would move that copy as well (#2807). */
+export function foldersToMove(moved: readonly string[], kept: readonly string[]) {
+  const holding = new Set(kept.flatMap(folders))
+  const all = [...new Map(moved.map((path) => [plain(path), path]))]
+  const paths = all.filter(([folder]) => !holding.has(folder)).map(([, path]) => path)
+  return { paths, left: all.length - paths.length }
+}

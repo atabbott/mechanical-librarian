@@ -21,7 +21,7 @@ against disposable state.
   prepare again
   ([clean-state rule](../reference/compatibility.md#the-clean-state-rule)).
 - On Linux, the database parent directory is owned by the process user with no
-  group or other permissions, and there is no `-journal`, `-wal` or `-shm`
+  group or other permissions and no `-journal`, `-wal` or `-shm`
   sidecar. How the database is bound to one file is in
   [SQLite topology](../architecture/sqlite-topology.md#opening-and-file-binding).
 - The artifact-store directory already exists, owned by the process user with
@@ -56,7 +56,7 @@ projection holds title, subtitle, authors, narrators, series, genres,
 publishedYear, publishedDate, publisher, description, isbn, asin, language,
 explicit, tags and cover. Each keeps one state (`value`, `missing`, `null`,
 `empty`, `unloaded`, `malformed` or `oversized`) with list order intact; all
-feed the target fingerprint and the currentness check.
+feed the target fingerprint and currentness check.
 
 - A safe value over its bound is `oversized`; unsafe, private-path,
   credential-shaped or invalid input is `malformed`, though a safe, bounded
@@ -73,8 +73,8 @@ feed the target fingerprint and the currentness check.
   ([ADR-0107](../architecture/decisions/0107-write-description-formatting.md)).
   `restorable` records whether writing its text, or that copy, back would
   lose nothing.
-- Tags come from `media.tags`, falling back to metadata tags only when that
-  field is absent.
+- Tags come from `media.tags`, or metadata tags only when that field is
+  absent.
 - The selected file has an opaque identity, so reordering files does not
   change the target.
 - An audiobook report records its library's declared `library_languages`.
@@ -97,9 +97,9 @@ Every report lists each supported local field in fixed order with one state
 
 Local audiobook evidence covers ASIN, narrators, series and sequence, running
 time, performance type, language, description, embedded chapters, and whether
-embedded cover art exists. Each claim names its surface: embedded tag, sidecar,
-or file and folder names. Chapters are a structured section, not claims.
-Embedded cover art has no cover authority. Audiobookshelf's own `metadata.json`
+embedded cover art exists (no cover authority). Each claim names its surface:
+embedded tag, sidecar, or file and folder names. Chapters are a structured
+section, not claims. Audiobookshelf's own `metadata.json`
 and `metadata.abs` are recorded as present and yield no claim. A sidecar with a
 byte-order mark is read with it, for its claims, and without. Values only the
 second reading finds stay in its manifest entry and never become claims.
@@ -133,7 +133,7 @@ tracks keep both values; disagreeing ASINs each get a discovery lane.
   cut at 255 characters, and an empty result becomes `track-<ordinal>`. Nothing
   is decided from a name.
 - A sidecar named for a track belongs to that track. Other sidecars and folder
-  names belong to the whole item, and only when no other item's audio or ebook
+  names belong to the whole item, only when no other item's audio or ebook
   file shares the folder. An item spanning directories gets none.
 - Adding, removing, reordering, editing or renumbering a track makes the report
   stale. Playing an audiobook does not.
@@ -156,7 +156,7 @@ refuses it. The companion's title is the first alternative search title, with
 basis `companion_title`, unless it folds to the target's own title. When the
 target has no complete title and author set, the companion's title and author
 creators are the search, basis `companion_work`. Both are alternative lanes,
-asked of the Audible catalogue only. Validation replays each of these lanes
+asked of the Audible catalogue only. Validation replays these lanes
 from the stored companion, and refuses a Hardcover observation that lacks the
 ISBN lane the plan had room for.
 
@@ -186,10 +186,14 @@ is decoded
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
 ISO common encryption is invisible to the probe and goes unstated. A chapter
 mismatch is stated only where identity was settled by chapters. A shortfall is
-stated once per edition, and not if another provider compared the same
+stated once per edition, and not if another provider compared that
 edition and found none. No observation refuses an item. Where the evidence
-needed is absent nothing is stated and Library shows no Media health section,
-which is not an all-clear.
+needed is absent, nothing is stated and Library shows no Media health section:
+not an all-clear.
+`track_sequence_gap` and `track_sequence_disorder` read the disc and track
+numbers Audiobookshelf parsed from tags and file names, not its play position,
+and compare them within each disc. A work's Media health omits both until a
+check on a real library passes.
 
 ## Provider discovery
 
@@ -251,10 +255,10 @@ records `insufficient_input`.
 
 An ASIN from the item's own tags, associated sidecar or path is this
 recording's identifier, so an answer keeps edition scope as returned unless its
-running time or variant names another recording. Every fed ASIN (carried,
-promoted, asserted, Hardcover lead or hint) obtains evidence but never settles
-identity alone: it admits only through the runtime gate below, and an
-answer naming another work keeps only its ASIN and leaves no proposal.
+running time or variant names another recording. Every fed ASIN obtains
+evidence but never settles identity alone: it admits only through the runtime
+gate below, and an answer naming another work keeps only its ASIN and leaves
+no proposal.
 
 A carried edition is dropped only once a lookup answered, none verified it and
 none failed. A verified carried ASIN is the one proposed. The owner's current ASIN is never
@@ -290,7 +294,7 @@ the link or its anchor admitted decides nothing automatically.
 A work lane asks at most three rungs — normalized, subtitle-stripped,
 punctuation-folded — and stops on `candidates`. `candidate_limit_exceeded`
 triggers one narrowing retry and ends the ladder; Hardcover skips that retry
-when it would send the author list it just sent. On an audiobook plan a fully
+when it would resend its last author list. On an audiobook plan a fully
 refused rung moves on, and an exhausted lane records each rung as
 `exhausted_dispatch`; Open Library and iTunes ask an audiobook only the first
 rung, with no narrowing retry. An ebook plan stops at the first rung with products; when
@@ -326,7 +330,7 @@ never from its families alone:
 | `band_initials_fold` | dotted initials folded | tight band only |
 | `band_corroborated_title_relation` | corroborated title relation, alone | tight band, plus narrator or series agreement |
 
-An admitted production records its `production` and its `applications`
+An admitted production records its `production` and `applications`
 (family, field, ordinal and side) beside the dispatch lineage. Replay
 recomputes admission and refuses lineage that is not a production.
 
@@ -391,7 +395,7 @@ where the exact band found nothing.
 - **Band-first:** if several products admit, one is in the tight band and the
   rest are outside the loose band, the tight one is kept unless it conflicts.
 - **Corroborated:** if nothing admits on any lane, one product may admit when
-  it is in the tight band, its title is related to the lane title, its narrator
+  in the tight band, its title is related to the lane title, its narrator
   or series number agrees, and nothing contradicts it. Related means equal
   after folding, equal with the subtitle joined, one a contiguous run of the
   other, or sharing at least half their words. Of several, each must state a
@@ -400,7 +404,7 @@ where the exact band found nothing.
   corroborate an ASIN lane. It must end within a second of the item's stated
   runtime, unless a one-file item's only track has a `duration_unstated`
   observation. Both tables need at least five non-uniform chapters, each within
-  two seconds and the total within 90 seconds. Otherwise each side may
+  two seconds and the total within 90. Otherwise each side may
   leave out one opening and one closing chapter, together at most 600 seconds,
   and one side may merge two neighbouring chapters at an end where neither left
   one out. At least seven positions must then align, every unmerged pair within
@@ -485,7 +489,7 @@ retryability and a saturating count — never values, bodies or credentials.
 
 Every provider asks the
 [provider-response store](../architecture/sqlite-topology.md#provider-response-database)
-before it sends a request
+before sending a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
 An answer held for the same request counts against the same ceilings and passes
 the same decoder and parser as a live one. Only the pacing wait and the request
@@ -500,7 +504,7 @@ fetch time of the held answer that served it, or now when it goes live.
   [searched again](#after-the-report); that search and every
   [provider recovery](provider-recovery.md) retry ask live and replace or
   remove what is held.
-- A held answer the decoder or the adapter refuses when it is reused is
+- A held answer the decoder or the adapter refuses on reuse is
   removed, and that request next goes live.
 - With the store lost or refused, every request goes live.
 
@@ -542,8 +546,8 @@ cover is compared for an admitted recording. With no admitted recording, a
 portrait or square cover, at most twice as tall as wide, bound to the witnessed
 work is offered as an owner choice when the current cover is empty, or was read
 and is under 300 pixels on its shorter edge; every other cover stays evidence.
-The cover packet, which the gallery shows, then holds only the current cover
-and those offered covers. While no recording is admitted no
+The cover packet the gallery shows then holds only the current cover and
+those offered. While no recording is admitted no
 cover is ranked, recommended or `selectable`, whatever its identity, so none is
 automatic: cover admission and its validation refuse such an audiobook.
 Choosing an unverified offered cover confirms the match. The review API marks
@@ -570,7 +574,7 @@ empty, and any other unread cover is not written over.
 
 An EPUB whose cover declaration is malformed keeps an `absent` cover source.
 When it declares a cover another way, `local.cover_recovery` records the
-attempt: `authority` is `shadow`, `fallbacks` names the fallbacks that
+attempt: `authority` is `shadow`, `fallbacks` names those that
 resolved, in the order `epub2_meta_cover_item`, `guide_cover_reference`,
 `cover_image_wrapper`, and `refusal` is null when they agree on one local image
 or else one closed code (such as `cover_recovery_unresolved`,
@@ -590,7 +594,7 @@ Narrators, dates, publisher, identifiers, language and the explicit flag
 never read the level.
 
 Where a field is left to the owner and the level would offer other
-alternatives, review shows the level's alternatives under the
+alternatives, review shows them under the
 live proposal, each naming the rule that admitted it
 (`work_identity:<level>`). Title, subtitle and series are offered together or
 not at all. Where the level would have decided a field the live set leaves to
@@ -629,7 +633,7 @@ per book so about a ninetieth of the library comes due daily, never within
 seven days of being prepared
 ([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
 A search whose proposals equal the current ones keeps the case, its answers
-and its report; one whose proposals differ is prepared again.
+and its report; otherwise the book is prepared again.
 Providers are compared
 [query by query](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-a-failed-search-is-compared-source-by-source-2357).
 If one that answered in the kept report fails by

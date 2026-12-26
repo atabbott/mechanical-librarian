@@ -7369,8 +7369,8 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     "revoked, expected",
     [
         (None, ("retryable", "not_applied")),
-        ("title", ("stale", "retry_exhausted")),
-        ("subtitle", ("stale", "retry_exhausted")),
+        ("title", ("stale", "consent")),
+        ("subtitle", ("stale", "consent")),
     ],
     ids=["consented", "title_revoked", "subtitle_revoked"],
 )
@@ -7818,6 +7818,49 @@ def test_audiobook_pair_sent_before_a_regeneration_is_read_back_with_its_compani
         assert audiobook_pair.patches() == []
     finally:
         after.close()
+
+
+@pytest.mark.parametrize("field", ("title", "subtitle"))
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [
+        ({}, ("stale", "consent")),
+        (
+            {"title": "Synthetic Journey", "subtitle": "A Tale of Courage"},
+            ("verified", None),
+        ),
+        ({"title": "Synthetic Journey"}, ("stale", "third_value")),
+    ],
+    ids=["holds_the_values_from_before", "holds_the_change", "holds_half"],
+)
+def test_audiobook_pair_sent_before_either_permission_ended_is_read_back(
+    audiobook_pair, landed, outcome, field
+):
+    """A pair sent once, its outcome unknown, is read back with its subtitle
+    when either field's permission is removed, and is not sent again (#2812)."""
+    pair = audiobook_pair
+    operation = pair.plan()
+    plan_id, clock = operation.plan.plan_id, pair.env.clock
+    pair.repo.claim_field_effect(plan_id, "planned", "1" * 64, clock())
+    pair.repo.transition_field_effect(plan_id, "claimed", "applying", clock())
+    pair.repo.transition_field_effect(
+        plan_id, "applying", "retryable", clock(), "target_failure"
+    )
+    pair.case.detail["media"]["metadata"].update(landed)
+    consent = (
+        operation.plan.consent
+        if field == "title"
+        else operation.plan.subtitle_companion.consent
+    )
+
+    assert pair.repo.revoke_field_effect_consent(consent.consent_id, clock()) == 1
+
+    kept = pair.repo.get_field_effect(plan_id)
+    assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+    assert pair.service.recover_startup()[0] == 1
+    read = pair.repo.get_field_effect(plan_id)
+    assert (read.state, read.failure) == outcome
+    assert pair.patches() == []
 
 
 def test_audiobook_pair_keep_on_the_companion_subtitle_writes_it_back(

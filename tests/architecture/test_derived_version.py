@@ -182,6 +182,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # owner asked, so only the owner's is left out of the upgrade notice's
     # count (#2833).
     59: ("efc931a6c46dc54b3e5b3fee8cccb058d4b84ec6c0bd7b877b138aafd80e9399", 2833),
+    # Each manifest track states its declared disc, and its sequence is the
+    # declared track number, not the play position (#1343; metadata-report-v95).
+    60: ("1249b24ff67559e135dc2803066c60259d9d7f46e1d1dee3beecae02ad9f1407", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

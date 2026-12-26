@@ -60,6 +60,10 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   backlog and check what write permission covers at that scale. Ebooks held
   only as AZW3 or MOBI files become works. A read-only view lists the works
   held more than once and the copy to keep.
+- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
+  files and files the library never indexed. It changes none of them. The
+  audiobook part-number check now detects a missing or repeated part, and
+  shows no findings until a check on a real library passes.
 - 0.36.0 Standing owner instructions. You can stop new proposals for one field
   of one work. You can also keep a genre list for each library, and Mechanical
   Librarian maps each source's genres onto it.
@@ -76,8 +80,6 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   view shows what each series is missing.
 - 0.34.0 Living library. When works arrive after the first install, Mechanical
   Librarian tells you what happened to them.
-- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
-  files and files the library never indexed. It changes none of them.
 
 ## 1.0.0 first public release
 

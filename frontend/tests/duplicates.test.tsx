@@ -722,6 +722,116 @@ const many = Array.from({ length: 30 }, (_, i) => {
   })
 })
 
+describe('folders that hold a copy to keep (#2807)', () => {
+  const shared = (n: string, paths: string[]) =>
+    group(n, `Work ${n}`, {
+      recommended: `${n}0`,
+      members: paths.map((path, i) => member(`${n}${String(i)}`, { path })),
+    })
+  const select = async (user: ReturnType<typeof userEvent.setup>, ...titles: string[]) => {
+    for (const title of titles)
+      await user.click(within(await list()).getByRole('checkbox', { name: `Select ${title}` }))
+  }
+
+  it('leaves a shared folder out of the copied list, the count and the list by hand', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => {
+      throw new DOMException('denied', 'NotAllowedError')
+    })
+    const groups = [
+      shared('a', ['/books/same', '/books/same', '/books/other']),
+      // This folder holds the copy to keep; the last one only starts alike.
+      shared('b', ['/books/outer/inner', '/books/outer/', '/books/outer/inn']),
+    ]
+    open(duplicatesHttp(duplicatesRead({ groups })))
+    await select(user, 'Work a')
+    expect(
+      screen.getByText(
+        '1 folder is not in the list, because moving it would also move a copy to keep. Look at the files in that folder yourself.',
+      ),
+    ).toBeVisible()
+    await select(user, 'Work b')
+    const button = screen.getByRole('button', { name: 'Copy 2 paths' })
+    expect(button).toHaveAccessibleDescription(
+      '2 folders are not in the list, because moving them would also move a copy to keep. Look at the files in those folders yourself.',
+    )
+    await user.click(button)
+    const safe = '/books/other\n/books/outer/inn'
+    expect(write).toHaveBeenCalledExactlyOnceWith(safe)
+    expect(screen.getByRole('textbox', { name: /did not allow copying/u })).toHaveValue(safe)
+  })
+
+  it('still protects the copy to keep of a work the search hides', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const groups = [
+      {
+        ...shared('a', ['/books/a', '/books/Inbox', '/books//old/a/', '/books/old/a']),
+        title: 'Harbour',
+      },
+      shared('b', ['/books/Inbox/b', '/books/old/b']),
+    ]
+    open(duplicatesHttp(duplicatesRead({ groups })))
+    await user.type(
+      await screen.findByRole('searchbox', { name: 'Search title or author' }),
+      'harbour',
+    )
+    await waitFor(async () => expect(within(await list()).getAllByRole('button')).toHaveLength(1))
+    await select(user, 'Harbour')
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/old/a')
+    expect(screen.getByText(/^1 folder is not in the list/u)).toBeVisible()
+  })
+
+  it('offers no copy when every folder holds a copy to keep', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          groups: [
+            shared('a', ['/books/same', '/books/same']),
+            shared('b', ['/books/b', '/books/both', '/books/b']),
+          ],
+        }),
+      ),
+    )
+    await select(user, 'Work a')
+    const button = screen.getByRole('button', { name: 'Copy paths' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAccessibleDescription(
+      'No paths to copy, because moving the folder would also move a copy to keep. Look at the files in that folder yourself.',
+    )
+    await user.click(button)
+    expect(write).not.toHaveBeenCalled()
+    expect(copyNote()).toBeEmptyDOMElement()
+    // Another work's safe folder can still be copied.
+    await select(user, 'Work b')
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/both')
+  })
+
+  it('checks the copies to keep on every page, and again when Keep changes', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const first = shared('a', ['/books/a', '/books/shared'])
+    const last = shared('z', ['/books/z', '/books/shared'])
+    open(duplicatesHttp(duplicatesRead({ groups: [first, ...many, last] })))
+    await select(user, 'Work a')
+    expect(screen.getByRole('button', { name: 'Copy 1 path' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /Next/u }))
+    await user.click(within(await list()).getByRole('button', { name: /^Work z/u }))
+    await user.click(within(await detail('Work z')).getByRole('radio', { name: 'Copy 2 Keep' }))
+    // The folder to move for one work is now the one to keep for the other.
+    const button = screen.getByRole('button', { name: 'Copy paths' })
+    await user.click(button)
+    expect(write).not.toHaveBeenCalled()
+    await user.click(within(await detail('Work z')).getByRole('radio', { name: 'Copy 1 Keep' }))
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/shared')
+  })
+})
+
 describe('the form a search is compared in (#2794)', () => {
   it.each([
     ['Die Räuber', 'rauber'],
