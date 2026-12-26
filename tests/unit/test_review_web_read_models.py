@@ -3548,15 +3548,7 @@ def test_an_audiobook_case_states_its_media_health_beside_its_fields() -> None:
     )
 
 
-def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
-    web: ReviewWebContext[FakeReviewRepository],
-) -> None:
-    """Until the owner-run qualification of #1343 passes, a work never states them.
-
-    The derivation still states them, so the file-health listing that reads it
-    keeps them; only the work's own section, on both surfaces that carry it,
-    leaves them out.
-    """
+def test_the_kinds_awaiting_the_owners_qualification_are_named() -> None:
     assert {kind.value for kind in AWAITING_OWNER_QUALIFICATION} == {
         "runtime_longer_than_every_edition",
         "runtime_short_of_every_edition",
@@ -3564,45 +3556,66 @@ def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
         "track_sequence_gap",
     }
 
-    def short(library: str, item: str) -> MetadataReport:
-        return asserted_asin_report(
-            provider_duration="72000.000",
-            local_asin="B0SYNE7P1K",
-            library=library,
-            item=item,
-        )
 
-    for build, held, shown in (
+def _short_of_the_edition(library: str, item: str) -> MetadataReport:
+    return asserted_asin_report(
+        provider_duration="72000.000",
+        local_asin="B0SYNE7P1K",
+        library=library,
+        item=item,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "held", "shown"),
+    (
         (
             numbered_audiobook_report,
             {"track_sequence_gap", "track_sequence_disorder"},
             "container_unexpected",
         ),
-        (short, {"runtime_short_of_every_edition"}, "runtime_short_of_provider"),
-    ):
-        recorded = build(library="ebooks", item="item-11")
-        assert {value.kind.value for value in derive_audio_health(recorded)} == {
-            *held,
-            shown,
-        }
-        web.repository.browse_without_cases[:] = [recorded]
-        web.login()
+        (
+            _short_of_the_edition,
+            {"runtime_short_of_every_edition"},
+            "runtime_short_of_provider",
+        ),
+    ),
+    ids=("track_sequence", "running_time"),
+)
+def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
+    web: ReviewWebContext[FakeReviewRepository],
+    build: Callable[..., MetadataReport],
+    held: set[str],
+    shown: str,
+) -> None:
+    """Until the owner-run qualification of #1343 passes, a work never states them.
 
-        response = web.client.get(
-            "/api/v1/library/report?connection=primary&library=ebooks&item=item-11"
-        )
+    The derivation still states them, so the file-health listing that reads it
+    keeps them; only the work's own section, on both surfaces that carry it,
+    leaves them out.
+    """
+    recorded = build(library="ebooks", item="item-11")
+    assert {value.kind.value for value in derive_audio_health(recorded)} == {
+        *held,
+        shown,
+    }
+    web.repository.browse_without_cases[:] = [recorded]
+    web.login()
 
-        assert response.status_code == 200, response.text
-        assert [value["kind"] for value in response.json()["media_health"]] == [shown]
-        report = build(library="audio", item="item-1")
-        case = ReviewCase.create(evaluate_report(report), report)
-        detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
-            case.review_case_id
-        )
-        assert [
-            value["kind"]
-            for value in cast(list[dict[str, Any]], detail["media_health"])
-        ] == [shown]
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-11"
+    )
+
+    assert response.status_code == 200, response.text
+    assert [value["kind"] for value in response.json()["media_health"]] == [shown]
+    report = build(library="audio", item="item-1")
+    case = ReviewCase.create(evaluate_report(report), report)
+    detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+        case.review_case_id
+    )
+    assert [
+        value["kind"] for value in cast(list[dict[str, Any]], detail["media_health"])
+    ] == [shown]
 
 
 def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(

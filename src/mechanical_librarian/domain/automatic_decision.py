@@ -120,6 +120,13 @@ def audiobook_split_requested(members: tuple[ShadowFieldOutcome, ...]) -> bool:
     )
 
 
+def audiobook_split_held(members: tuple[ShadowFieldOutcome, ...]) -> bool:
+    """Whether title and subtitle are both left to the owner, because a split is
+    asked for and the two cannot be decided together (#2846)."""
+    pair = tuple(member for member in members if member.destination in {"title", "subtitle"})
+    return audiobook_split_requested(pair) and audiobook_title_subtitle_bundle(pair) is None
+
+
 class AutomaticDecisionError(ValueError):
     """Automatic authority is incomplete, stale, or outside its envelope."""
 

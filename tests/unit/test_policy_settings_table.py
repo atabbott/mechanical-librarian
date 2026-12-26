@@ -32,6 +32,7 @@ from mechanical_librarian.domain.cover_qualification_policy import (
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
+    ResolvedMetadataPolicy,
     human_review_destinations,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -236,22 +237,9 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
         selected_options={"subtitle": option},
         selected_destinations={"subtitle": subtitle},
     )
-    draft = MetadataPolicyProfile.create(
-        "Draft", dict(policy.options), dict(policy.destinations)
-    )
-    ignored = MetadataPolicyProfile.create(
-        "Ignored",
-        dict(policy.options),
-        {**dict(policy.destinations), **{field: "ignore" for field in FIELDS}},
-    )
-    (library,) = preview_policy(
-        draft,
-        (report.target.library,),
-        {},
-        _Capture((report,), ignored),
-    ).libraries
     previewed = {
-        row.destination: _previewed_write(row) for row in library.comparisons[0].fields
+        row.destination: _previewed_write(row)
+        for row in _preview_against_ignored(policy, report)
     }
 
     outcome = ShadowOutcomeSet.from_json(repository.persist_shadow_outcome(case_id, 4))
@@ -377,6 +365,70 @@ def test_a_title_that_repeats_an_ignored_subtitle_is_decided_alone(
     report = synthetic_audiobook_bibliographic_report(target_subtitle=stored)
     decided = _decided_beside_a_split(tmp_path, report, subtitle)
     assert decided == ({"title"} if subtitle == "ignore" else set())
+
+
+@pytest.mark.parametrize(
+    ("title", "subtitle"),
+    (
+        ("automatic", "automatic"),
+        ("automatic", "ask"),
+        ("automatic", "ignore"),
+        ("ask", "automatic"),
+    ),
+)
+@pytest.mark.parametrize("layout", ("preserve", "title_and_subtitle"))
+@pytest.mark.parametrize("stored", (None, "Another Subtitle", "A Tale of Courage"))
+def test_preview_leaves_a_split_automatic_holds_back_to_the_owner(
+    tmp_path: Path, stored: str | None, layout: str, title: str, subtitle: str
+) -> None:
+    """Preview says Automatic writes exactly the title and subtitle it decides. A
+    title it holds back is left to the owner, with its value (#2846)."""
+    report = synthetic_audiobook_bibliographic_report(target_subtitle=stored)
+    repository = open_repository(tmp_path / "state.sqlite3")
+    case_id, policy = publish_audiobook_preview(
+        repository,
+        report,
+        (),
+        selected_options={"title_layout": layout, "subtitle": "corroborated_split"},
+        selected_destinations={"title_layout": title, "subtitle": subtitle},
+    )
+    repository.persist_shadow_outcome(case_id, 4)
+    decided = {
+        decision.destination
+        for document in repository.get_review_case_decisions(case_id)
+        for decision in (AutomaticDecision.from_json(document),)
+        if decision.outcome == "candidate"
+    }
+    repository.close()
+    rows = {
+        row.destination: row
+        for row in _preview_against_ignored(policy, report)
+        if row.destination in {"title", "subtitle"}
+    }
+
+    assert {name for name, row in rows.items() if _previewed_write(row)} == decided
+    if "title" not in decided:
+        shown = rows["title"].draft
+        assert (shown.outcome, shown.desired_value, shown.reason) == (
+            "suggested",
+            "Synthetic Journey",
+            None,
+        )
+
+
+def _preview_against_ignored(
+    policy: ResolvedMetadataPolicy, report: MetadataReport
+) -> tuple[PolicyFieldComparison, ...]:
+    """The rows Preview shows for this policy in place of one that ignores all."""
+    options, destinations = dict(policy.options), dict(policy.destinations)
+    ignored = {**destinations, **{field: "ignore" for field in FIELDS}}
+    (library,) = preview_policy(
+        MetadataPolicyProfile.create("Draft", options, destinations),
+        (report.target.library,),
+        {},
+        _Capture((report,), MetadataPolicyProfile.create("Ignored", options, ignored)),
+    ).libraries
+    return library.comparisons[0].fields
 
 
 def _decided_beside_a_split(
