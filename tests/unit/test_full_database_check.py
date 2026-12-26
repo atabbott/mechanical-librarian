@@ -32,6 +32,10 @@ from tests.support.field_effects import _current_case, _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
 from tests.support.prepared_library import prepared
 
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux binds the database file"
+)
+
 FIELDS = ("title", "subtitle", "publisher")
 
 

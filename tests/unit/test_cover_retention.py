@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import threading
 from pathlib import Path
 
@@ -191,6 +192,9 @@ def test_a_verified_automatic_switch_keeps_the_original_privately(
     assert not effects.recovery.exists(planned.plan.plan_id)
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux binds the database file"
+)
 def test_keeping_the_original_costs_no_second_database_check(
     effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
