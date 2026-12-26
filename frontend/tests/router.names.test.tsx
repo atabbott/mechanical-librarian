@@ -539,6 +539,27 @@ describe('Library → Names route (#1522)', () => {
     )
   })
 
+  it('keeps an open group’s spellings on screen and inert while another page reads (#2808)', async () => {
+    const user = userEvent.setup()
+    const http = connected(namesHttp())
+    http.getNameGroups.mockImplementation(async (at) =>
+      at.cursor === 'second'
+        ? new Promise<never>(() => undefined)
+        : page(at, [ada], { next: 'second' }),
+    )
+    const { router } = renderRoute(entry, http)
+    await user.click(firstOf(within(await groupsList()).getAllByRole('button')))
+    await screen.findByRole('region', { name: 'Forms in this group' })
+    const next = { lens: 'all', view: 'names', cursor: 'second', page: 2, group: ada.token }
+    await act(() => router.navigate({ to: '/library', search: next as never }))
+    const detail = await screen.findByRole('region', { name: 'Forms in this group' })
+    const spelling = within(detail).getByRole('button', { name: /^O'Hara, Ada/u })
+    await waitFor(() => expect(spelling).toHaveAttribute('aria-disabled', 'true'))
+    await user.click(spelling)
+    expect(http.getNameWorks).not.toHaveBeenCalled()
+    expect(within(detail).getByText('Choose a form to see its works.')).toBeVisible()
+  })
+
   it('reads its summary, groups and works again when the library topic invalidates them', async () => {
     const user = userEvent.setup()
     const http = connected(namesHttp())

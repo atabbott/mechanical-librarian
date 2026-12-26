@@ -320,7 +320,7 @@ def test_a_title_never_loses_a_subtitle_the_split_does_not_write(
     layout: str,
     subtitle: str,
 ) -> None:
-    """Half a split is never decided, whatever Subtitle is set to (#2810)."""
+    """Half a split is never decided for a book without a subtitle (#2810)."""
     report = synthetic_audiobook_bibliographic_report(
         title=current, source_title=source_title, source_subtitle=source_subtitle
     )
