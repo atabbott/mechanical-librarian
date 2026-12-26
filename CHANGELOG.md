@@ -271,10 +271,10 @@ brackets are GitHub issues.
   answer: the cover is tried again 1, 2, 4, 8 and 16 hours later, or after a
   reviewer save, Scan now or Retry, like a refused key (#2327).
 - While a reviewer service was paused for credit or a spending limit, a check
-  that failed before it was sent (service unreachable, or an internal fault)
-  stayed due, so every library poll prepared one cover again. That cover is
-  now tried 1, 2, 4, 8 and 16 hours after each such failure in a row, then
-  daily, and Activity and Settings → Reviewer show that time (#2831).
+  that an internal fault stopped before it was sent stayed due, so every
+  library poll prepared one cover again. That cover is now tried 1, 2, 4, 8
+  and 16 hours after each such failure in a row, then daily, and Activity and
+  Settings → Reviewer show that time (#2831).
 
 ## 0.39.0 — Owner trust (in progress)
 
