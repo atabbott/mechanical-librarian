@@ -571,6 +571,78 @@ describe('Library → Duplicates (#1342)', () => {
     expect(within(await side()).getByText('1 work selected.')).toBeVisible()
   })
 
+  it('keeps the last level’s groups on screen and inert while another level reads (#2808)', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const settle: { ok: (read: DuplicatesView) => void; fail: (error: Error) => void }[] = []
+    const http = duplicatesHttp(() => new Promise((ok, fail) => settle.push({ ok, fail })))
+    http.getDuplicates.mockImplementationOnce(async () => duplicatesRead())
+    const { router } = open(http)
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Night Ferry' }))
+    await pickMatch(user, 'Same title and every author')
+    await waitFor(() => expect(settle).toHaveLength(1))
+    const address = router.state.location.search
+    const works = await list()
+    const compared = await detail('Harbour of Glass')
+    const selecting = screen.getByRole('group', { name: 'Several works at once' })
+    for (const region of [works, compared, selecting])
+      expect(region).toHaveAttribute('aria-busy', 'true')
+    const kept = within(compared)
+      .getAllByRole('radio')
+      .map((radio) => (radio as HTMLInputElement).checked)
+    const row = within(works).getByRole('button', { name: /^Night Ferry/u })
+    const retained = [
+      ...within(works).getAllByRole('checkbox'),
+      ...within(works).getAllByRole('button'),
+      ...within(selecting).getAllByRole('checkbox'),
+      ...within(selecting).getAllByRole('button'),
+      ...within(compared).getAllByRole('radio'),
+      ...within(compared).getAllByRole('button', { name: 'Copy path' }),
+      screen.getByRole('button', { name: 'Copy 1 path' }),
+      screen.getByRole('button', { name: 'Clear selection' }),
+    ]
+    for (const control of retained) {
+      expect(control).toHaveAttribute('aria-disabled', 'true')
+      await user.click(control)
+    }
+    row.focus()
+    await user.keyboard('{Enter} ')
+    expect(row).toHaveFocus()
+    expect(write).not.toHaveBeenCalled()
+    expect(router.state.location.search).toEqual(address)
+    expect(screen.getByText('1 work selected.')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
+    expect(
+      within(compared)
+        .getAllByRole('radio')
+        .map((radio) => (radio as HTMLInputElement).checked),
+    ).toEqual(kept)
+    // Match and the search still answer, and going back shows that level’s
+    // own groups at once, read again behind them.
+    await user.type(screen.getByRole('searchbox', { name: 'Search title or author' }), 'ferry')
+    await waitFor(async () => expect(within(await list()).getAllByRole('button')).toHaveLength(1))
+    await user.clear(screen.getByRole('searchbox', { name: 'Search title or author' }))
+    await pickMatch(user, 'Same title and any author')
+    await waitFor(async () => expect(await list()).not.toHaveAttribute('aria-busy'))
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(settle).toHaveLength(2))
+    act(() => settle[1]?.ok(duplicatesRead()))
+    // A failed read is read again, and its answer can be acted on.
+    await pickMatch(user, 'Same title and every author')
+    await waitFor(() => expect(settle).toHaveLength(3))
+    act(() => settle[2]?.fail(new ApiError(500, 'internal_error')))
+    await user.click(
+      within(await screen.findByRole('alert')).getByRole('button', { name: 'Reload' }),
+    )
+    await waitFor(() => expect(settle).toHaveLength(4))
+    act(() => settle[3]?.ok(duplicatesRead()))
+    const again = screen.findByRole('checkbox', { name: 'Select Night Ferry' })
+    expect(await again).toBeChecked()
+    await user.click(await again)
+    expect(await again).not.toBeChecked()
+  })
+
   it('on a phone keeps Match in the list column, the notes after it, and an open group alone', async () => {
     phone(true)
     const user = userEvent.setup()
