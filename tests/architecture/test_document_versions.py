@@ -42,7 +42,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v58",
+        "fixed-conservative-v60",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -184,7 +184,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_LIBRARY_SCHEMA",
-        "review-library-v13",
+        "review-library-v14",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -290,7 +290,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v90",
+        "metadata-report-v93",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
@@ -310,7 +310,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v31",
+        "deterministic-shadow-decision-policy-v33",
     ),
     (
         "mechanical_librarian.application.cover_observation",
@@ -333,6 +333,11 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "epub-inspection-v3",
     ),
     (
+        "mechanical_librarian.domain.kindle_inspection",
+        "KINDLE_INSPECTION_SCHEMA",
+        "kindle-inspection-v1",
+    ),
+    (
         "mechanical_librarian.domain.cover_qualification",
         "COVER_ELECTION_QUALIFICATION_SCHEMA",
         "cover-election-qualification-v2",
@@ -340,12 +345,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.adapters.persistence.catalogue",
         "CATALOGUE_SCHEMA",
-        "catalogue-v5",
+        "catalogue-v6",
     ),
     (
         "mechanical_librarian.application.operations",
         "OPERATIONAL_STATUS_SCHEMA",
-        "operational-status-v5",
+        "operational-status-v6",
     ),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v11"),
     (

@@ -142,8 +142,10 @@ where the active policy and safety posture qualify them
 decision, plan, write or deletion.
 
 - **When it runs.** On first start, then
-  `review.library_polling_interval_seconds` (default 900) after each scan
-  that completes. A library whose scan ends with failures, because its
+  `review.library_polling_interval_seconds` (default 300) after each scan
+  that completes. A scan reads a work's details again only when the work is
+  new or its row in Audiobookshelf's list changed, and reads every work at
+  least once a day. A library whose scan ends with failures, because its
   discovery failed or its works were still changing after three
   rediscoveries, is scanned again by itself 1 hour later, then 2, 4, 8 and
   16 hours apart, then every 24 hours, never sooner than the polling
@@ -269,6 +271,13 @@ body is refused before parsing.
 - "Use previous value" and the names entry's previous names are offered only
   while the field reads its latest verified write's value, and never when the
   value that write replaced was empty: emptying the field is that choice.
+- In a names value, a name the field already lists (current, proposed by a
+  source or previous) is taken as it is spelled, even with an invisible
+  spelling mark such as a Persian joiner, a soft hyphen or a direction mark, so
+  names can be added beside it or reordered, and previous names with such a
+  mark are offered. A mark in a name the owner types or changes is still
+  `owner_value_invalid`. Two names that differ only by such a mark count as one
+  name, so a list with both is refused the same way.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised
@@ -382,6 +391,19 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   model, then no more.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
+- A reviewer service that refuses for lack of credit, or at a spending limit
+  set on its account, is paused for every task: nothing more is sent to it,
+  and books are prepared without its advice. Activity and Settings → Reviewer
+  name the service. One question is let through 1, 2, 4, 8 and 16 hours after
+  successive refusals, then once a day. While a cover comparison is waiting
+  for that service, it is asked at that time by itself and both pages show the
+  time. With none waiting, no time is shown and the next question the service
+  is asked after that time is the one let through. Any answer ends the pause,
+  and so does a reviewer settings save; Check again in Settings → Reviewer
+  checks the saved key, and a passed check ends it too. Each comparison left
+  without an answer is then asked again, and each description rewrite that
+  failed on that service is asked again once. These refusals do not count
+  toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison. It is asked again unless the same picture is offered
   and Audiobookshelf still has the cover it was chosen over. It is also asked

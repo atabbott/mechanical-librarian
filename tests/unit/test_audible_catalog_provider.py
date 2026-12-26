@@ -1105,6 +1105,28 @@ def _stated_product(**stated: Any) -> tuple[Any, int]:
 
 
 @pytest.mark.parametrize(
+    ("stated", "read"),
+    [
+        ({"format_type": "unabridged"}, ["unabridged"]),
+        ({"format_type": "abridged"}, ["abridged"]),
+        ({"format_type": "original_recording"}, []),
+        ({"format_type": None}, []),
+        ({"format_type": ["abridged"]}, []),
+        ({}, []),
+    ],
+)
+def test_a_listing_keeps_only_whether_it_is_abridged(
+    stated: dict[str, object], read: list[str]
+) -> None:
+    candidate, refused = _stated_product(**stated)
+    cuts = _evidence(candidate, ProviderEvidenceKind.RECORDING_CUT)
+    assert [cut.value for cut in cuts] == read
+    assert all(cut.scope is d.ClaimScope.EDITION for cut in cuts)
+    assert not _evidence(candidate, ProviderEvidenceKind.EDITION_STATEMENT)
+    assert refused == 0
+
+
+@pytest.mark.parametrize(
     ("narrators", "read", "refused"),
     [
         (

@@ -37,7 +37,7 @@ once. The word says nothing else
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v5`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v6`:
 readiness, aggregate counts, bounded stage timing and typed incidents. The
 counts cover every incident, including any past the 64 listed, and
 `summary.needs_owner` follows the same rule as `/health/owner`. An
@@ -52,10 +52,21 @@ is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
-retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
+retried, it is `write_stopped`, which needs you (#2245). A write closed for any other
+cause, such as one that could not be confirmed after a restart, is history and
+is not listed (#2608). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
+
+A library whose scan failed is listed with scope `library` and the failure's
+code as its cause: `library_too_large`, `library_unavailable` and
+`response_too_large` need you, because the scan fails the same way until you
+act, while `response_unreadable`, `catalogue_unavailable`, `persistence` and
+`unknown` are automatic recovery, since the next scan can succeed (#2688).
+Either clears when a scan of that library succeeds, and neither is listed
+while a new scan of it runs. Each failed library is scanned again by itself,
+less and less often, down to once a day, and Scan now scans it at once.
 
 ## Activity
 
@@ -183,9 +194,9 @@ exception text, credential or path; a traceback can.
 | `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `checking`, as soon as the database is known to need a regeneration, a ledger migration or an index update and before the whole database is checked; `refused`, when a container start found the server's open refusing this build's database for its content and is about to regenerate it; `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it); or `regenerated`, once the run is saved. The check changes nothing in the database. It can take minutes on a large library and is where a start uses the most memory. A database that is up to date logs no line. After `checking`, an index update logs its `derived_index_update` line, a regeneration logs `started`, and a start that waits logs `upgrade_waiting`. `refused` comes after `checking` and before `started`, and only on such a start. A start stopped during the check logs only `checking`. An interrupted run logs `started` and no `regenerated`. Never a count, title or path. |
 | `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped`, `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`) or `reset` (the upgrade resets records it cannot keep and waits for the owner password on the page). |
 | `store_set_aside` | A container start found a database other than the application database in another build's schema, and moved it to `/data/set-aside/`; the server creates a fresh one when it next opens that store. `store` is `catalogue`, `provider_recovery`, `review_sessions`, `provider_responses`, `reviewer_answers` or `cover_downloads`. |
-| `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier. `store` is one of the `store_set_aside` values. Never a path or a date. |
+| `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier, counted as [Upgrades](upgrades.md) says. `store` is one of the `store_set_aside` values. Never a path or a date. |
 | `restore_point_delete` | Delete restore point in Settings passed the Host, Origin, session, build and CSRF checks and reached the delete; a request those checks refuse writes none. `outcome` is `deleted`, `absent` (nothing was kept), `changed` (the restore point changed since the page read it), `unsafe` (the folder is not a private folder Mechanical Librarian made, or holds something it did not make) or `failed`. |
-| `restore_point_lapse` | The server deleted, or tried to delete, the restore point 30 days after its newest copy was taken. `outcome` is `deleted`, `changed` (it changed during the delete), `unsafe` (the folder is not one Mechanical Librarian made) or `failed`; it tries again within an hour. Never a path or a date. |
+| `restore_point_lapse` | The server deleted, or tried to delete, the restore point on its day, 30 days after its newest copy was taken or reached the volume (see [the restore point](upgrades.md#the-restore-point)). `outcome` is `deleted`, `changed` (it changed during the delete), `unsafe` (the folder is not one Mechanical Librarian made) or `failed`; it tries again within an hour. Never a path or a date. |
 | `reviewer_answer_store` | The reviewer-answer store could not be used, so a request was sent or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept answer failed its check and was deleted) or `answer_refused` (a kept answer failed admission, was deleted and the request was sent). It carries only `reviewer_task`, when known. |
 | `cover_download_store` | The cover-download store could not be used, so a cover was downloaded or a download was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept cover failed its check and was deleted) or `copy_refused` (the decoder refused a kept cover, which was deleted and downloaded). |
 | `owner_search` | A Find this book search finished or was refused. `adapter` is the source, `lane` is `title_authors`, `isbn` or `asin`, `outcome` is `cards` or the refusal code, `cards` and `dropped` count the results shown and left out, and `more` is 1 when the source had more. Never the query, a title or a record identity. |

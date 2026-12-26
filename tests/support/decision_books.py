@@ -132,6 +132,8 @@ class Record:
     genres: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     minutes: int | None = None
+    # What Audible and Audnexus state of every recording (#2797).
+    cut: str | None = "unabridged"
 
 
 @dataclass(frozen=True)
@@ -457,6 +459,7 @@ def _audible(records: tuple[Record, ...], request: httpx.Request) -> httpx.Respo
             "publisher_name": record.publisher,
             "release_date": record.date,
             "runtime_length_min": record.minutes,
+            "format_type": record.cut,
             "is_adult_product": False,
         }
 
@@ -507,7 +510,7 @@ def _audnexus(records: tuple[Record, ...], request: httpx.Request) -> httpx.Resp
             else record.date + "T00:00:00.000Z",
             "isbn": record.isbn,
             "runtimeLengthMin": record.minutes,
-            "formatType": "unabridged",
+            "formatType": record.cut,
             "isAdult": False,
             "genres": [
                 *({"name": name, "type": "genre"} for name in record.genres),

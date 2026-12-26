@@ -119,6 +119,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     database_parent,
     delete_restore_point,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -164,6 +165,9 @@ from mechanical_librarian.adapters.persistence.schema import (
     _validate_schema,
 )
 from mechanical_librarian.adapters.persistence.setup_state import SetupStateStore
+from mechanical_librarian.adapters.persistence.store_set_aside import (
+    restamp_set_aside,
+)
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
@@ -174,6 +178,7 @@ from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
     CatalogueError,
 )
+from mechanical_librarian.application.configuration import LibraryConfiguration
 from mechanical_librarian.application.cover_consideration import (
     CoverCurrentnessFacts,
     cover_currentness_facts,
@@ -336,6 +341,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         # reports safely.
         _register_casefold(connection)
         self._setup_serialization_lock = RLock()
+        # The Audiobookshelf library Settings names for each library, bound
+        # by composition; until then no permission is checked against one.
+        self._consent_library_ids: dict[tuple[str, str], str] | None = None
         self._browse_failure_lock = RLock()
         self._browse_unavailable_exception_classes: tuple[str, ...] = ()
         self._binding = binding
@@ -490,6 +498,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            consent_library_ids=lambda: self._consent_library_ids,
         )
         # Each injected callable resolves through this repository at call time,
         # so tests substituting a seam here still bite (review_preparation.py).
@@ -615,6 +624,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_cover_policy_reference=(lambda: self._current_cover_authority[0]),
             current_cover_replay_reference=(lambda: self._current_cover_authority[1]),
             taste_switching=lambda: self.cover_taste_switching(),
+            consent_library_ids=lambda: self._consent_library_ids,
             require_owner_cover=lambda document, artifact: (
                 self._cover_considerations.require_owner_cover(document, artifact)
             ),
@@ -1056,6 +1066,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def field_effect_consent_is_current(self, consent: EffectConsent) -> bool:
         return self._field_effects.field_effect_consent_is_current(consent)
+
+    def bind_consent_library_ids(
+        self,
+        libraries: Iterable[LibraryConfiguration],
+        adopted_at: int | None = None,
+    ) -> None:
+        """Check write permission against the library Settings names (#2418).
+
+        ``adopted_at`` is given only for the Settings a process starts with,
+        which bind any permission an earlier build kept.
+        """
+        self._consent_library_ids = {
+            (library.connection, library.name): library.library_id
+            for library in libraries
+        }
+        if adopted_at is not None:
+            self._field_effects.adopt_consent_libraries(adopted_at)
 
     def field_effect_consent_envelope_identity(self, library: str) -> str:
         return self._field_effect_activity.field_effect_consent_envelope_identity(
@@ -1823,7 +1850,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         cover_policy_reference: str | None = None,
         cover_replay_reference: str | None = None,
-        cover_ready_revision: int | None = None,
+        cover_ready_reviewer: tuple[int, str] | None = None,
     ) -> None:
         self._review_preparation.complete_review_discovery(
             action,
@@ -1833,7 +1860,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             completed_at,
             cover_policy_reference=cover_policy_reference,
             cover_replay_reference=cover_replay_reference,
-            cover_ready_revision=cover_ready_revision,
+            cover_ready_reviewer=cover_ready_reviewer,
         )
 
     def advance_review_pipeline_action(
@@ -2443,13 +2470,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None, requested_at: int
+        self,
+        replay_reference: str,
+        ready_reviewer: tuple[int, str] | None,
+        requested_at: int,
     ) -> int:
         """Queue each current cover due to be compared again after a reviewer
         save (#2289); returns how many works were queued."""
         if (
             re.fullmatch(r"cover_replay_[0-9a-f]{64}", replay_reference) is None
-            or (ready_revision is not None and not non_negative_integer(ready_revision))
+            or (
+                ready_reviewer is not None
+                and not non_negative_integer(ready_reviewer[0])
+            )
             or not non_negative_integer(requested_at)
         ):
             raise MetadataReportError("cover comparison request is invalid")
@@ -2459,7 +2492,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             queued = request_cover_comparison(
                 self._connection,
                 replay_reference,
-                ready_revision,
+                ready_reviewer,
                 updated_at=requested_at,
             )
             transaction.commit()
@@ -3045,7 +3078,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self,
         action: PipelineAction,
         replay_reference: str | None,
-        ready_revision: int | None,
+        ready_reviewer: tuple[int, str] | None,
         now: int,
     ) -> bool:
         """Whether this projection asks its case's failed cover answer again
@@ -3058,7 +3091,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 action.action_id,
                 action.review_case_id,
                 replay_reference,
-                ready_revision,
+                ready_reviewer,
                 now,
             )
         except sqlite3.Error as error:
@@ -3665,8 +3698,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._regeneration_notice
 
     # The restore point `regenerate-derived` keeps beside the database, its
-    # day, its delete from Settings (#2164) and the server's own delete on
-    # that day (#2187). None touches the database.
+    # day, its delete from Settings (#2164), the server's own delete on that
+    # day (#2187) and its restamp after a clock step (#2769). None touches
+    # the database.
     def restore_point_revision(self) -> str | None:
         with database_parent(self._connection, self._binding) as parent:
             return None if parent is None else restore_point_revision(parent)
@@ -3696,6 +3730,17 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 now,
                 (lambda: None) if binding is None else binding.require_current,
             )
+
+    def restamp_kept_copies(self) -> None:
+        """After a clock step forward, start the restore point's copies and
+        the set-aside copies beside the database counting from now (#2769).
+        A failure in one still renews the other, then raises."""
+        with database_parent(self._connection, self._binding) as parent:
+            if parent is not None:
+                try:
+                    restamp_restore_point(parent)
+                finally:
+                    restamp_set_aside(parent)
 
     def setup_state_store(self) -> SetupStateStore:
         """The setup-only composition is the sole caller of this incomplete-state port."""

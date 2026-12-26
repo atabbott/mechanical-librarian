@@ -131,6 +131,32 @@ PINNED: dict[int, tuple[str, int]] = {
     # another language refuses what the English one does (#2784;
     # fixed-conservative-v58).
     44: ("2b155779a3c16da2940e1103687243a57abc0128f43f7deae323bd5d8dda6823", 2784),
+    # Activity's change numbers: triggers stamp each changed row of a table
+    # that changes in place, so a refresh reads only those rows (#2756).
+    45: ("c777d7da01cfeffb021bbff907f46291547e113f31573fd9c9da8ac07f08d7ef", 2756),
+    # AZW3 and MOBI ebooks are read from their own header (#751;
+    # metadata-report-v91).
+    46: ("0537ab90278bb3063d5f3031350f5d6d5a1dbbd1b3cee559c760a93f465c8c9e", 751),
+    # An audiobook in more than one file that could not be read in time has its
+    # own failure reason (#2597).
+    47: ("f4ce3140920d12d105148f081622fcaa527ca830e32b8a658a11fcf108260bfa", 2597),
+    # A reviewer service refused for credit pauses in its own derived table,
+    # reviewer_service_holds (#2279).
+    48: ("6aef1564e4f88bc99474edbe8320b0480cc341b71c7660abb0ec1dce75570a65", 2279),
+    # A title or author spelled another way in the same script is matched, and
+    # the library's spelling stands (#2790; metadata-report-v92,
+    # fixed-conservative-v59). A title is never moved behind its article
+    # automatically (#2796; decision policy v32).
+    49: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2790),
+    # A manual revision: the stored search and sort keys fold accents (#2794),
+    # and the volume rule also reads a spelling mark as a space (#2768).
+    50: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2794),
+    # A title labelled abridged or unabridged refuses an Audible listing of the
+    # other cut (#2797; metadata-report-v93, fixed-conservative-v60).
+    51: ("30f96f1efd1687b7bec886fc36485317e9122a171b82b05749d57f23a037c96b", 2797),
+    # A name list refused for its marks still counts against one that leaves a
+    # person out (#2820; deterministic-shadow-decision-policy-v33).
+    52: ("d17d08bef7c772dd96a9b5bb2e48abe37c1a03a708783e442497d6cb900fde72", 2820),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -165,6 +191,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
         (_APPLICATION + "cover_observation", "OUTPUT_SCHEMA_VERSION"),
         (_DOMAIN + "shadow_review", "PACKET_SCHEMA"),
         (_DOMAIN + "epub_inspection", "EPUB_INSPECTION_SCHEMA"),
+        (_DOMAIN + "kindle_inspection", "KINDLE_INSPECTION_SCHEMA"),
         (_DOMAIN + "cover_qualification", "COVER_ELECTION_QUALIFICATION_SCHEMA"),
     }
 )

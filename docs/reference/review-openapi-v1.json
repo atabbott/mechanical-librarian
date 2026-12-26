@@ -1548,7 +1548,7 @@
             "default": {
               "diagnostic_timings_enabled": false,
               "graceful_shutdown_seconds": 30,
-              "library_polling_interval_seconds": 900,
+              "library_polling_interval_seconds": 300,
               "session_lifetime_seconds": 2592000
             }
           }
@@ -1985,7 +1985,9 @@
                   "response_too_large",
                   "timed_out",
                   "data_policy_refused",
-                  "image_limit_exceeded"
+                  "image_limit_exceeded",
+                  "spend_limit_reached",
+                  "request_refused"
                 ],
                 "type": "string"
               },
@@ -2010,7 +2012,9 @@
               "response_too_large",
               "timed_out",
               "data_policy_refused",
-              "image_limit_exceeded"
+              "image_limit_exceeded",
+              "spend_limit_reached",
+              "request_refused"
             ],
             "title": "State",
             "type": "string"
@@ -2170,7 +2174,7 @@
             "type": "integer"
           },
           "library_polling_interval_seconds": {
-            "default": 900,
+            "default": 300,
             "maximum": 86400.0,
             "minimum": 60.0,
             "title": "Library Polling Interval Seconds",
@@ -2490,6 +2494,10 @@
             "title": "Lapsed Consents",
             "type": "array"
           },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
           "waiting": {
             "$ref": "#/components/schemas/_ActivityWaitingReasons"
           }
@@ -2499,6 +2507,7 @@
           "capabilities",
           "configured_libraries",
           "lapsed_consents",
+          "paused",
           "waiting"
         ],
         "title": "_ActivityConsentState",
@@ -2848,6 +2857,7 @@
           },
           "reason": {
             "enum": [
+              "library_changed",
               "library_unresolved",
               "policy_changed"
             ],
@@ -3814,6 +3824,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -5157,7 +5169,9 @@
                   "response_too_large",
                   "timed_out",
                   "data_policy_refused",
-                  "image_limit_exceeded"
+                  "image_limit_exceeded",
+                  "spend_limit_reached",
+                  "request_refused"
                 ],
                 "type": "string"
               },
@@ -5912,6 +5926,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -6451,6 +6467,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -9849,7 +9867,7 @@
             "title": "Query"
           },
           "schema_version": {
-            "const": "review-library-v13",
+            "const": "review-library-v14",
             "title": "Schema Version",
             "type": "string"
           }
@@ -10028,6 +10046,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -10886,6 +10906,7 @@
                   "unreadable_media",
                   "parser_refused",
                   "multi_file_budget_exceeded",
+                  "multi_file_time_exceeded",
                   "missing_required_input",
                   "malformed_retained_data",
                   "internal_failure",
@@ -13020,6 +13041,7 @@
               "unreadable_media",
               "parser_refused",
               "multi_file_budget_exceeded",
+              "multi_file_time_exceeded",
               "missing_required_input",
               "malformed_retained_data",
               "internal_failure",
@@ -13467,6 +13489,14 @@
             "default": false,
             "title": "Recovery Required",
             "type": "boolean"
+          },
+          "reviewer_pauses": {
+            "items": {
+              "$ref": "#/components/schemas/_ReviewerPause"
+            },
+            "maxItems": 3,
+            "title": "Reviewer Pauses",
+            "type": "array"
           },
           "schema_version": {
             "const": "review-preparation-v3",
@@ -14530,7 +14560,8 @@
                   "local_audiobook_unabridged",
                   "provider_associated_series_suffix",
                   "author_prefix_then_underscores",
-                  "latin_combining_marks"
+                  "latin_combining_marks",
+                  "script_spelling"
                 ],
                 "type": "string"
               },
@@ -14797,6 +14828,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -14966,7 +14999,8 @@
               "embedded_tag",
               "sidecar",
               "path",
-              "prior_admission"
+              "prior_admission",
+              "kindle_header"
             ],
             "title": "Basis",
             "type": "string"
@@ -15320,6 +15354,10 @@
             "title": "Corroboration Sources",
             "type": "array"
           },
+          "cover_choice_written": {
+            "title": "Cover Choice Written",
+            "type": "boolean"
+          },
           "cover_consideration": {
             "anyOf": [
               {
@@ -15644,6 +15682,7 @@
           "restore_unavailable",
           "pin",
           "change_written",
+          "cover_choice_written",
           "pin_control",
           "proposed_values",
           "proposed_formatted",
@@ -15657,6 +15696,49 @@
           "uncertainty"
         ],
         "title": "_ReviewField",
+        "type": "object"
+      },
+      "_ReviewerPause": {
+        "additionalProperties": false,
+        "description": "A reviewer service paused after it refused for credit (#2279):\n`next_check_at` is when its next question goes through, null when no\nfailed cover comparison a projection will reach waits on it.",
+        "properties": {
+          "next_check_at": {
+            "anyOf": [
+              {
+                "maximum": 8640000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
+          "reason": {
+            "enum": [
+              "quota_exhausted",
+              "spend_limit_reached"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "service": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "openrouter"
+            ],
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "reason",
+          "next_check_at"
+        ],
+        "title": "_ReviewerPause",
         "type": "object"
       },
       "_ReviewerRevisionRequest": {
@@ -16637,6 +16719,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -16887,6 +16971,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",

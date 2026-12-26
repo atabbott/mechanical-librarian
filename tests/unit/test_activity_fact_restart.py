@@ -382,7 +382,10 @@ def test_the_start_up_check_removes_a_witness_whose_row_is_gone(
         assert shares and max(shares) <= 2
         assert swept and max(swept) <= 2
         reader.initialize_activity_facts()
-        assert whole and not set(whole) & check.append_only
+        # Each table that may change in place is read from its change
+        # numbers, so the final step reads none whole (#2108).
+        assert check.marked
+        assert not set(whole) & (check.append_only | check.marked)
         _assert_served_exactly(ledger.root, ledger.path, reader, store)
     finally:
         reader.close()
@@ -410,7 +413,10 @@ def test_a_restored_older_database_keeps_every_append_only_mark(
         assert check is not None
         assert set(check.marks) == check.append_only
         reader.initialize_activity_facts()
-        assert whole and not set(whole) & check.append_only
+        # Each table that may change in place is read from its change
+        # numbers, so the final step reads none whole (#2108).
+        assert check.marked
+        assert not set(whole) & (check.append_only | check.marked)
         current = store.contents()
         assert current is not None
         assert set(newer.facts) - set(current.facts)
@@ -478,7 +484,10 @@ def test_rows_added_while_a_restored_table_is_swept_keep_its_mark(
         assert check is not None
         assert set(check.marks) == check.append_only
         reader.initialize_activity_facts()
-        assert whole and not set(whole) & check.append_only
+        # Each table that may change in place is read from its change
+        # numbers, so the final step reads none whole (#2108).
+        assert check.marked
+        assert not set(whole) & (check.append_only | check.marked)
         _assert_served_exactly(ledger.root, ledger.path, reader, store)
     finally:
         reader.close()

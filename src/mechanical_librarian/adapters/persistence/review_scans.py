@@ -597,7 +597,11 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 f"COALESCE(SUM(CASE WHEN {_BLOCKED_SQL} THEN 1 ELSE 0 END),0),"
                 f"COALESCE(SUM(CASE WHEN {_RECORDED_SQL} THEN 1 ELSE 0 END),0),"
                 f"COALESCE(SUM(CASE WHEN {_NOT_MATCHED_SQL} THEN 1 ELSE 0 END),0),"
-                f"{_STAGE_COUNT_SQL} "
+                f"{_STAGE_COUNT_SQL},"
+                # The failed works that wait for the owner, by the rule
+                # status reads them with (#2198, ADR-0114).
+                "COALESCE(SUM(CASE WHEN w.state='failed' AND w.failure_code IS NOT NULL "
+                "AND w.failed_retry_at IS NULL THEN 1 ELSE 0 END),0) "
                 "FROM review_preparation_scans s "
                 "LEFT JOIN review_preparation_work w ON w.scan_id=s.scan_id "
                 f"WHERE ({scope}) AND s.scan_id=(SELECT selected.scan_id "
@@ -641,6 +645,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     None if run is None else run[0],
                     row[0] in enrolled,
                     row[7],
+                    row[13 + len(_STAGE_BUCKETS)],
                 )
                 for row in rows
             }

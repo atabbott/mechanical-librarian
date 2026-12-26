@@ -14,6 +14,7 @@ secrets, and builds the cover-consideration service; nothing here does.
 
 from __future__ import annotations
 
+import queue
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -71,12 +72,14 @@ from mechanical_librarian.application.review_pipeline import (
     _log_storage_failure,
     audio_inspection_failure_code,
     inspection_failure_code,
+    kindle_inspection_failure_code,
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.epub_inspection import EpubInspectionOutcome
+from mechanical_librarian.domain.kindle_inspection import KindleInspectionOutcome
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     MetadataReport,
@@ -145,7 +148,7 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
         self,
         action: PipelineAction,
         replay_reference: str | None,
-        ready_revision: int | None,
+        ready_reviewer: tuple[int, str] | None,
         now: int,
     ) -> bool: ...
 
@@ -186,7 +189,7 @@ class ReviewPipelineStages:
         prepare_description: DescriptionPreparation | None = None,
         observation_repository_factory: Callable[[], ReviewPipelineRepository]
         | None = None,
-        cover_observation_ready: Callable[[], int | None] | None = None,
+        cover_observation_ready: Callable[[], tuple[int, str] | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
         self._retry_after_remaining = retry_after_remaining
@@ -209,6 +212,18 @@ class ReviewPipelineStages:
         self._drain_outbox = drain_outbox
         self._discovery_lock = discovery_lock
         self._clock = clock
+        # A scan reuses only catalogue entries read since these stages' first
+        # scan, so the first scan after a start, an upgrade or a settings save
+        # reads every item, even one an outgoing generation read (#2373).
+        self._catalogue_reads_valid_from: int | None = None
+        # Items whose fresh read disagreed with their catalogue entry. A
+        # track reorder changes no list row, so the rescan that follows reads
+        # them again rather than handing back the same entry (#2373). Kept in
+        # memory: after a start nothing read earlier is reused anyway. A queue,
+        # so a work's read adds to it without waiting on a lock.
+        self._catalogue_reads_doubted: queue.SimpleQueue[tuple[str, str, str]] = (
+            queue.SimpleQueue()
+        )
 
     def pipeline(
         self,
@@ -265,9 +280,10 @@ class ReviewPipelineStages:
 
     def cover_comparison(
         self, repository: ReviewPipelineRepository
-    ) -> tuple[str, int | None] | None:
+    ) -> tuple[str, tuple[int, str] | None] | None:
         """The live cover replay reference and the ready reviewer's access
-        revision, which discovery holds each current cover against (#2289).
+        revision and service, which discovery holds each current cover
+        against (#2289).
 
         Reading them composes the cover service over ``repository`` and reads
         reviewer access, either of which may fail: a reviewer save between
@@ -291,7 +307,25 @@ class ReviewPipelineStages:
             repository = self._catalogue(True)
             try:
                 service = RefreshCurrentCatalogue(self._catalogue_reader, repository)
-                service.refresh_library(self._configuration, connection, library)
+                now = self._clock()
+                if self._catalogue_reads_valid_from is None:
+                    self._catalogue_reads_valid_from = now
+                # Taken out before the read and put back only if it fails, so
+                # a doubt raised while the read runs is kept for the next one.
+                doubted = self._take_doubts(connection, library)
+                try:
+                    service.refresh_library(
+                        self._configuration,
+                        connection,
+                        library,
+                        now=now,
+                        valid_from=self._catalogue_reads_valid_from,
+                        read_again=frozenset(doubted),
+                    )
+                except BaseException:
+                    for item in doubted:
+                        self._catalogue_reads_doubted.put((connection, library, item))
+                    raise
                 snapshot = repository.snapshot(
                     batch_catalogue_fingerprint(self._configuration)
                 )
@@ -306,6 +340,23 @@ class ReviewPipelineStages:
                 raise ReviewPipelineError("catalogue_unavailable") from error
             finally:
                 repository.close()
+
+    def _take_doubts(self, connection: str, library: str) -> set[str]:
+        """Take the doubted items of one library out, leaving the others."""
+        taken: set[str] = set()
+        others: list[tuple[str, str, str]] = []
+        while True:
+            try:
+                key = self._catalogue_reads_doubted.get_nowait()
+            except queue.Empty:
+                break
+            if key[:2] == (connection, library):
+                taken.add(key[2])
+            else:
+                others.append(key)
+        for key in others:
+            self._catalogue_reads_doubted.put(key)
+        return taken
 
     def extract(
         self,
@@ -322,6 +373,10 @@ class ReviewPipelineStages:
         except CredentialError as error:
             raise self._credential_failure(error, action) from error
         except (CurrentnessError, TargetNotFoundError) as error:
+            if action.item_id is not None:
+                self._catalogue_reads_doubted.put(
+                    (action.connection, action.library, action.item_id)
+                )
             raise ReviewPipelineError("stale") from error
         except ReportStorageError as error:
             # A briefly busy application database retries the work later; any
@@ -333,6 +388,10 @@ class ReviewPipelineStages:
             if type(error.outcome) is EpubInspectionOutcome:
                 raise ReviewPipelineError(
                     inspection_failure_code(error.outcome)
+                ) from error
+            if type(error.outcome) is KindleInspectionOutcome:
+                raise ReviewPipelineError(
+                    kindle_inspection_failure_code(error.outcome)
                 ) from error
             if type(error.outcome) is AudioInspectionOutcome:
                 # A composed item that stopped on one track says which one:

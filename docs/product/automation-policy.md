@@ -311,18 +311,18 @@ among file, package and Audiobookshelf titles cannot by itself veto stronger
 evidence. A title that differs only by a dropped leading `The`, `A` or `An` is
 the same title. The form with the article is kept or chosen, and the bare form
 is never offered. "The" and "A" still make different titles. Titles and author
-names that differ only by a straight or curly apostrophe are the same, and the
-library's form is kept. Other spelling stays as it is when alternatives are
-formed. Subtitle and series are decided in their own fields. Material conflicts
+names that differ only by a straight or curly apostrophe, or by a spelling
+their script treats alike ("ö" and "oe"), are the same, and the library's form
+is kept. Subtitle and series are decided in their own fields. Material conflicts
 over the work, authors or title go to you. A proposed title that drops accents
 or other marks from the current title is never automatic. Neither is one that
 uses none of the current title's writing systems, such as "Chaika" or "The
-Seagull" for "Чайка". A title with no letters, such as "1984", is unaffected,
-and a title that only adds accents is a replacement. A title withheld for
-either reason still counts as a proposal, so a different replacement title
-beside it is not chosen either and you are asked to decide. Keeping the
-current title is unaffected: when sources support it, it is kept automatically,
-even if one source drops its accents.
+Seagull" for "Чайка", or that moves its article behind ("Tower, The"). A title
+with no letters, such as "1984", is unaffected, and a title that only adds
+accents is a replacement. A title withheld this way still counts, so a
+different replacement beside it is not chosen and you decide.
+Keeping the current title is unaffected: when sources support it, it is kept
+automatically, even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
@@ -375,7 +375,10 @@ On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
 accents is never automatic, and one that adds accents is a replacement. The
 letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
-replaces "Peter Weiß" automatically. A
+replaces "Peter Weiß" automatically. A list withheld this way still counts:
+when another list leaves out a current name that it has, or writes that name
+with other letters ("H. Finch" as "Harold Finch"), neither is chosen and you
+decide. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.

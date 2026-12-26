@@ -234,8 +234,8 @@ Rows show title, authors, library and format, never internal keys. Long titles
 wrap within two lines. A work whose report recorded its library's cover shows
 it, and others show a spine of initials. Search covers title, authors,
 library, Audiobookshelf item ID and format, and takes wildcards literally. It
-finds text in either case and either Unicode form of its letters, and reads
-Turkish `İ` and `ı` as `i`; other accents count. A
+finds text in either case, with or without accents or Arabic and Hebrew vowel
+marks. Titles sort by base letter: `Ä` with `A`. A
 work without a case opens a summary with no decision controls. Could not
 finish rows with no report do not open. A prepared audiobook with no case
 counts as recorded, and its summary shows its evidence
@@ -430,6 +430,7 @@ running times names it:
 - a series name and book number after a colon are removed
 - an author's name at the start is removed and underscores are read as spaces
 - accents are ignored
+- different spellings such as “ö” and “oe” are read as the same
 - the title is close and the narrator or series position agrees
 
 For a series name, the sentence quotes it and says the source lists the
@@ -591,8 +592,10 @@ A change to the libraries, their fields' write support or permission, or the
 active policy clears your choice and says why. Cancel or leaving clears it too.
 Confirming grants only the libraries you included. If the libraries, their
 fields, the policy or the backup check changed since, it grants nothing and
-says so. Library and Activity state a lapsed permission, and neither says no
-action is needed while no library has permission
+says so. Permission belongs to the Audiobookshelf library ID it was given for.
+A different ID in Settings lapses it until you give permission again, and a
+new server address for the same ID keeps it. Library and Activity state a
+lapse, and neither says no action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
 Waiting for permission leaves out an automatic field choice decided under
@@ -649,11 +652,11 @@ Each library lists its languages by name, the first marked Preferred, with
 buttons to move or remove each and a picker to add one, up to eight.
 
 Reviewer key checks and tests apply at once, outside Save settings. Services
-holds one key per service; Remove first names the tasks it turns off. Tasks
-gives each task one model: off, a lab family with its prices, or an OpenRouter
+holds one key each; Remove first names the tasks it turns off. Tasks
+gives each one model: off, a lab family with its prices, or an OpenRouter
 model with its picker and cost per 1,000 works. Replacing a key keeps every
-choice
-([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
+choice ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
+A service paused for credit offers Check again.
 
 In Access and diagnostics, Sign out other browsers and, in store mode, Owner
 password sign out every other browser at once

@@ -22,14 +22,14 @@ status line that says who accepted it and when.
 | [0008](0008-transient-epub-opening-parser.md) | accepted | Parse EPUB openings in the transient child |
 | [0009](0009-durable-epub-opening-evidence.md) | superseded by 0012; schema rules by 0013 | Bind EPUB opening evidence to inventory snapshots |
 | [0010](0010-0-4-neutral-evidence-baseline.md) | accepted | Set the clean-state neutral evidence baseline |
-| [0011](0011-isolated-epub-inspector.md) | accepted | Keep EPUB inspection private to an isolated child |
+| [0011](0011-isolated-epub-inspector.md) | accepted; amendment accepted 2026-12-25 | Keep EPUB inspection private to an isolated child |
 | [0012](0012-metadata-report-activation.md) | accepted; schema policy superseded by 0013 | Activate the two-table metadata-report runtime |
 | [0013](0013-pre-release-clean-schema.md) | accepted; superseded for the application database from the C-minus cutover by 0108; amended by 0103, 0104 and 0105 | Require clean schemas until the first production release |
 | [0014](0014-review-case-admission.md) | accepted; amended by 0105 and 0108 | Admit immutable review cases atomically |
 | [0015](0015-isolated-shadow-reviewer.md) | superseded by 0016 | Isolate one qualification-only shadow reviewer |
 | [0016](0016-freeze-explainable-shadow-reviewer.md) | partly superseded by 0019 and 0026 | Freeze explainable publication-date shadow review |
 | [0017](0017-bounded-failure-diagnostics.md) | accepted | Bound provider and reviewer failure diagnostics |
-| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878 and #2784; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
+| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790 and #2797; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
 | [0019](0019-publication-date-precision-comparison.md) | accepted | Compare publication dates by precision |
 | [0020](0020-field-specific-acceptable-outcomes.md) | accepted; language rule superseded by 0065 | Model acceptable outcomes per field |
 | [0021](0021-coherent-bibliographic-combinations.md) | accepted; amended by 0075 and 0097 | Bind dependent advice to coherent combinations |
@@ -49,7 +49,7 @@ status line that says who accepted it and when.
 | [0036](0036-qualified-decision-only-automatic-policy.md) | accepted | Qualify decision-only automatic policy defaults |
 | [0037](0037-origin-neutral-guarded-field-effects.md) | accepted; amended by 0085 | Use one guarded field-effect boundary for every origin |
 | [0038](0038-bounded-single-container-operations.md) | accepted; partly superseded by 0072 | Bound operational evidence inside the container |
-| [0039](0039-continuous-guarded-application.md) | accepted; amended by 0085 and 0108; #2184 amendment accepted 2026-12-14; amendment accepted 2026-12-24 | Apply guarded changes continuously without target CAS |
+| [0039](0039-continuous-guarded-application.md) | accepted; amended by 0085 and 0108; #2184 amendment accepted 2026-12-14; amendment accepted 2026-12-24; #2772 amendment accepted 2026-12-25 | Apply guarded changes continuously without target CAS |
 | [0040](0040-source-only-contributor-workbench.md) | accepted; partly superseded by 0050 | Separate the runtime launcher from the contributor workbench |
 | [0041](0041-contract-contained-reviewer-kernel.md) | accepted; partly superseded by 0045, 0050, 0062 and 0109 | Contract the contained-reviewer kernel |
 | [0042](0042-compose-authenticated-browser-operations.md) | accepted | Compose authenticated browser operations before transport |
@@ -76,7 +76,7 @@ status line that says who accepted it and when.
 | [0063](0063-isolated-audiobook-inspector.md) | accepted; multi-file exclusion superseded by 0066; amendment accepted 2026-12-24 | Read audiobook evidence through two isolated children |
 | [0064](0064-audiobook-provider-evidence-vocabularies.md) | accepted; amended by 0088; amendment accepted 2026-12-24 | Admit audiobook evidence vocabularies and corroboration rules |
 | [0065](0065-language-equivalence-classes.md) | accepted; amended for display names, automatic respelling, tag case and own names | Group language codes by base and script |
-| [0066](0066-multi-file-audiobook-composition.md) | accepted | Compose multi-file audiobooks into one evidence set |
+| [0066](0066-multi-file-audiobook-composition.md) | accepted; amendment accepted 2026-12-25 | Compose multi-file audiobooks into one evidence set |
 | [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24 | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted; amended by 0089; amendment accepted 2026-12-24 | Form audiobook review cases and caseless terminals |
@@ -118,7 +118,7 @@ status line that says who accepted it and when.
 | [0105](0105-going-back-after-a-write.md) | accepted 2026-12-07; amended by 0107 and 0108 | Go back after a write: clear a field, enter names, and keep a written work's case for 30 days |
 | [0106](0106-show-description-formatting.md) | accepted 2026-12-07; amended by 0107 | Show a description's formatting from a closed set of tags |
 | [0107](0107-write-description-formatting.md) | accepted 2026-12-07; amendment accepted 2026-12-24 | Write a description's formatting from a closed set of tags |
-| [0108](0108-ledger-and-derived-state.md) | accepted; plain-index amendment accepted 2026-12-09; upgrade-on-start amendment accepted 2026-12-11; restore-point, read-back, consent and Resume amendments accepted 2026-12-14; three-stores amendment accepted 2026-12-15; kept-answers and upgrade-notice amendments accepted 2026-12-16; chosen-cover amendment accepted; reset-step amendment accepted 2026-12-24; no-comparison cover amendment accepted 2026-12-24; hand-edit amendment accepted 2026-12-24; regenerate-on-start and altered-ledger amendments accepted 2026-12-25; amended by 0112; three amendments accepted 2026-12-24 | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
+| [0108](0108-ledger-and-derived-state.md) | accepted; plain-index amendment accepted 2026-12-09; upgrade-on-start amendment accepted 2026-12-11; restore-point, read-back, consent and Resume amendments accepted 2026-12-14; three-stores amendment accepted 2026-12-15; kept-answers and upgrade-notice amendments accepted 2026-12-16; chosen-cover amendment accepted; reset-step amendment accepted 2026-12-24; no-comparison cover amendment accepted 2026-12-24; hand-edit amendment accepted 2026-12-24; regenerate-on-start and altered-ledger amendments accepted 2026-12-25; amended by 0112; three amendments accepted 2026-12-24; restore-point-time amendment accepted 2026-12-25 | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
 | [0109](0109-direct-lab-reviewer-access.md) | accepted; two amendments accepted 2026-12-24 | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted; #2365 amendment accepted 2026-12-24 | Qualify reviewer model families on a frozen private case pack |
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |

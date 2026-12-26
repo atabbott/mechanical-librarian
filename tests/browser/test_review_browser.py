@@ -1570,6 +1570,8 @@ def _server(
         openrouter_key_configured=False,
         openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
     )
+    # No service is paused for credit (#2279).
+    unconfigured_reviewer.paused_services.return_value = ()
     # No lab key and no task on a lab, at the same revision (#2056).
     unconfigured_reviewer.read_labs.return_value = (
         ReviewerLabAccessView.model_validate_json(
@@ -2448,12 +2450,21 @@ def _open_library_view(page: Page, view: str) -> None:
         page.get_by_role("link", name=view, exact=True).click()
 
 
+def _opened(address: str) -> re.Pattern[str]:
+    """`address`, with or without the search its page writes into it.
+
+    The workspace adds its defaults to the address once it starts, so an exact
+    address holds only until then. Any other search opens another view.
+    """
+    return re.compile(f"^{re.escape(address)}(\\?lens=all(&subview=evidence)?)?$")
+
+
 def _login(page: Page, origin: str) -> None:
     page.route("**/favicon.ico", lambda route: route.fulfill(status=204, body=""))
     page.goto(f"{origin}/login")
     page.get_by_label("Password").fill(_PASSWORD)
     page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url(f"{origin}/library")
+    page.wait_for_url(_opened(f"{origin}/library"))
     # Library opens only once its consent read, and the settings read that
     # names libraries, have answered; it sends its own settings read as it
     # opens. Returning earlier lets those reads land in a route or a hold the
@@ -2822,7 +2833,7 @@ def test_remembered_owner_session_survives_profile_and_server_restart() -> None:
                 )
                 page.get_by_label("Password").fill(new_password)
                 page.get_by_role("button", name="Sign in").click()
-                page.wait_for_url(f"{origin}/library")
+                page.wait_for_url(_opened(f"{origin}/library"))
                 expect(
                     page.get_by_role("heading", name="Works", exact=True)
                 ).to_be_visible()
@@ -8250,6 +8261,7 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                                 "connections": [],
                                 "presentation": None,
                                 "provider_throttling": None,
+                                "reviewer_pauses": [],
                             }
                         )
                         return
@@ -8271,6 +8283,7 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                             "libraries": [],
                             "connections": [],
                             "provider_throttling": None,
+                            "reviewer_pauses": [],
                             "presentation": {
                                 "run_id": expected_run_id,
                                 "state": state,
@@ -10078,7 +10091,7 @@ def test_sign_in_failures_are_specific_and_recoverable() -> None:
                     )
                     password.fill(_PASSWORD)
                     sign_in.click()
-                    page.wait_for_url(f"{origin}/library")
+                    page.wait_for_url(_opened(f"{origin}/library"))
                     assert errors == []
             browser.close()
 
@@ -10121,7 +10134,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                 page.goto(origin + deep_link)
                 page.wait_for_url(f"{origin}/login?next=%2Freview%2F{case_id}")
                 sign_in(page)
-                page.wait_for_url(origin + deep_link)
+                page.wait_for_url(_opened(origin + deep_link))
                 expect(page.locator("#main-content")).to_have_attribute(
                     "data-restored-path", deep_link
                 )
@@ -10130,7 +10143,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                 assert opened.status == 303
                 assert opened.headers["location"] == "/library"
                 page.goto(origin + "/")
-                page.wait_for_url(re.compile(re.escape(origin) + r"/library(\?.*)?$"))
+                page.wait_for_url(_opened(f"{origin}/library"))
                 assert errors == []
 
                 # #2109: a link opened from another site, a local file or a
@@ -10151,7 +10164,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                     link_request.value.all_headers()["sec-fetch-site"] == "cross-site"
                 )
                 linked.wait_for_url(re.compile(re.escape(origin) + r"/(review|login)"))
-                assert linked.url == origin + deep_link
+                assert _opened(origin + deep_link).search(linked.url)
                 expect(linked.locator("#main-content")).to_have_attribute(
                     "data-restored-path", deep_link
                 )
@@ -10177,7 +10190,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                         "(form, next) => { form.dataset.next = next }", refused
                     )
                     sign_in(page)
-                    page.wait_for_url(f"{origin}/library")
+                    page.wait_for_url(_opened(f"{origin}/library"))
 
 
 def test_sign_in_and_setup_paint_the_saved_or_system_theme_first() -> None:

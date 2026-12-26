@@ -54,6 +54,7 @@ from mechanical_librarian.domain.cover_taste import (
     TasteJudgeFailure,
     TasteProfile,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import MetadataReport
 
 _TASK = "cover_taste_judge"
@@ -456,8 +457,11 @@ def _preview_answer(
 
 def _recording_decides(report_document: str) -> bool:
     """Whether a switch could be Automatic's: never beside a recording only the
-    owner's link keeps (#2220), as `_cover_admission_basis` refuses it."""
+    owner's link keeps (#2220), nor on an AZW3 or MOBI work (#751), as
+    `_cover_admission_basis` refuses them."""
     report = MetadataReport.from_json(report_document)
+    if automatic_excluded_format(report.file.format):
+        return False
     return report.audio is None or recording_identity_decides(report)
 
 

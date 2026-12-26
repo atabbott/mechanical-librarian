@@ -287,7 +287,10 @@ class _WorkspaceProbe:
             self._page.goto(f"{origin}/login")
             self._page.get_by_label("Password").fill("synthetic password")
             self._page.get_by_role("button", name="Sign in").click()
-            self._page.wait_for_url(f"{origin}/library")
+            # Library adds its defaults to its own address once it starts.
+            self._page.wait_for_url(
+                re.compile(f"^{re.escape(origin)}/library(\\?.*)?$")
+            )
 
         page = self._page
         page.goto(f"{origin}/library?lens=all")

@@ -127,6 +127,7 @@ from mechanical_librarian.domain.metadata_report import (
     isbn_family,
     normalize_date_value,
     provider_candidate_work_identity_admission,
+    spelled_another_way,
     title_key,
     validate_observed_title,
 )
@@ -755,13 +756,16 @@ class HardcoverMetadataProvider(SchemaRejections):
                     None
                     if shaped is None
                     else lambda candidate: (
-                        provider_candidate_work_identity_admission(
-                            candidate,
-                            lookup.title or "",
-                            lookup.authors,
-                            WorkDispatchLineage.from_query(shaped),
-                            audiobook=lookup.audio is not None,
+                        (
+                            admission := provider_candidate_work_identity_admission(
+                                candidate,
+                                lookup.title or "",
+                                lookup.authors,
+                                WorkDispatchLineage.from_query(shaped),
+                                audiobook=lookup.audio is not None,
+                            )
                         ).admitted
+                        and not spelled_another_way(admission.transformation)
                     )
                 ),
             )

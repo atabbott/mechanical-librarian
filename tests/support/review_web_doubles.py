@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Generic, NoReturn, TypeVar, cast
+from typing import Any, Generic, Literal, NoReturn, TypeVar, cast
 
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
@@ -28,6 +28,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -384,6 +385,9 @@ class FakeReviewRepository:
             lambda parent: lapse_restore_point(parent, now, lambda: None), False
         )
 
+    def restamp_kept_copies(self) -> None:
+        self._restore_point(restamp_restore_point, None)
+
     def regeneration_notice_store(self) -> RegenerationNoticeStore:
         return self
 
@@ -583,16 +587,17 @@ class FakeReviewRepository:
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool:
+    ) -> bool | Literal["overall_limit"]:
         self.failures = [
             value for value in self.failures if value[0] >= now - window_seconds
         ]
-        permitted = len(self.failures) < global_maximum and (
+        own = (
             sum(client == client_digest for _, client in self.failures) < client_maximum
         )
+        permitted = len(self.failures) < global_maximum and own
         if permitted:
             self.failures.append((now, client_digest))
-        return permitted
+        return "overall_limit" if not permitted and own else permitted
 
     def create_review_session(
         self,
@@ -1681,6 +1686,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 "capabilities",
                 "configured_libraries",
                 "lapsed_consents",
+                "paused",
                 "waiting",
             )
         }

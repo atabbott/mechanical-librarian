@@ -40,6 +40,7 @@ from mechanical_librarian.domain.metadata_report import (
     creator_list_relation,
     isbn_family,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.validation import bounded_integer, optional, text
 from mechanical_librarian.domain.work_identity import (
     _balanced_typographic,
@@ -286,7 +287,7 @@ def find_duplicates(
                 decided,
                 key=lambda group: (
                     _TIER_ORDER[group.tier],
-                    group.members[0].title.casefold(),
+                    search_fold(group.members[0].title),
                     group.key,
                 ),
             )
@@ -369,7 +370,7 @@ def _pairs(
     return tuple(
         sorted(
             pairs,
-            key=lambda pair: (pair.ebook.title.casefold(), pair.ebook.identity),
+            key=lambda pair: (search_fold(pair.ebook.title), pair.ebook.identity),
         )
     )
 

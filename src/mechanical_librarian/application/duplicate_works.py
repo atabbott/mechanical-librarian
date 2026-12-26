@@ -4,7 +4,7 @@ A copy is a current catalogue entry whose folder is seen: its library is
 mounted and the service states the item's path. Its identity facts are the
 catalogue's; the edition facts, running time, narrators and content digest
 come only from a current report for its current file, so a copy not prepared
-(an AZW3, an item needing attention, one not read yet) is compared on what
+(a PDF, an item needing attention, one not read yet) is compared on what
 the catalogue states. Every other current entry is left out and counted. Groups are computed
 on each read; nothing is stored. "Resolved since the last scan" is kept on
 this instance only: the last group set it computed for each level, which a

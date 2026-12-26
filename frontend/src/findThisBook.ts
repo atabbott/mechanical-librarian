@@ -202,8 +202,9 @@ export const stateLine = (
   }
 }
 
+// An AZW3 or MOBI file is an ebook as an EPUB is (#751).
 export const mediumOf = (mediaKind: string): 'ebook' | 'audiobook' =>
-  mediaKind === 'epub' ? 'ebook' : 'audiobook'
+  ['epub', 'azw3', 'mobi'].includes(mediaKind) ? 'ebook' : 'audiobook'
 
 // Results (§6).
 export const resultCount = (count: number) =>

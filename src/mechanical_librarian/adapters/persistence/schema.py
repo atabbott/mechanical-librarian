@@ -128,7 +128,6 @@ from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
     COVER_TASTE_VERDICT_SCHEMA,
 )
-from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
     COVER_SELECTION_AUTHORITY_SCHEMA,
@@ -429,7 +428,8 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return search_fold(" ".join(without_spelling_marks(value).split()))
+    # Folding can drop a letter between two spaces, so spaces are joined last.
+    return " ".join(search_fold(value).split())
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -1098,8 +1098,8 @@ _REVIEW_WORK_SQL = (
     "state TEXT NOT NULL CHECK(state IN ('queued','delayed','running','complete','failed','stale')), attempt INTEGER NOT NULL DEFAULT 0 CHECK(attempt BETWEEN 0 AND 3), recovery_attempt INTEGER NOT NULL DEFAULT 0 CHECK(recovery_attempt BETWEEN 0 AND 3), retry_not_before INTEGER NOT NULL DEFAULT 0 CHECK(retry_not_before>=0), "
     "report_id TEXT REFERENCES metadata_reports(report_id), recovery_source_report_id TEXT REFERENCES metadata_reports(report_id), proposal_set_id TEXT REFERENCES proposal_sets(proposal_set_id), review_case_id TEXT REFERENCES review_cases(review_case_id), "
     "outcome TEXT CHECK(outcome IS NULL OR outcome IN ('case','no_case','evidence_only')), "
-    "failure_code TEXT CHECK(failure_code IS NULL OR failure_code IN ('provider','configuration','authentication','stale','transient','projection','failed','currentness','persistence','unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','missing_required_input','malformed_retained_data','internal_failure','item_no_media','item_unreadable','item_oversized','unknown')), "
-    "failure_root TEXT CHECK(failure_root IS NULL OR (typeof(failure_root)='text' AND length(CAST(failure_root AS BLOB)) BETWEEN 1 AND 64 AND ((failure_code='authentication' AND failure_root NOT GLOB '*[^a-z0-9_-]*' AND substr(failure_root,1,1) GLOB '[a-z]') OR (failure_code IN ('unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded') AND (failure_root GLOB 'track_[1-9]' OR failure_root GLOB 'track_[1-9][0-9]' OR failure_root GLOB 'track_[1-9][0-9][0-9]'))))), "
+    "failure_code TEXT CHECK(failure_code IS NULL OR failure_code IN ('provider','configuration','authentication','stale','transient','projection','failed','currentness','persistence','unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded','missing_required_input','malformed_retained_data','internal_failure','item_no_media','item_unreadable','item_oversized','unknown')), "
+    "failure_root TEXT CHECK(failure_root IS NULL OR (typeof(failure_root)='text' AND length(CAST(failure_root AS BLOB)) BETWEEN 1 AND 64 AND ((failure_code='authentication' AND failure_root NOT GLOB '*[^a-z0-9_-]*' AND substr(failure_root,1,1) GLOB '[a-z]') OR (failure_code IN ('unsupported_media','unreadable_media','parser_refused','multi_file_budget_exceeded','multi_file_time_exceeded') AND (failure_root GLOB 'track_[1-9]' OR failure_root GLOB 'track_[1-9][0-9]' OR failure_root GLOB 'track_[1-9][0-9][0-9]'))))), "
     "presentation_recovery_cycle_id TEXT CHECK(presentation_recovery_cycle_id IS NULL OR (presentation_recovery_cycle_id GLOB 'preparation_cycle_[0-9a-f]*' AND length(presentation_recovery_cycle_id)=82)), "
     "presentation_recovery_stage TEXT CHECK(presentation_recovery_stage IS NULL OR presentation_recovery_stage IN ('extraction','provider','proposal','admission','projection')), "
     "presentation_recovery_outcome TEXT CHECK(presentation_recovery_outcome IS NULL OR presentation_recovery_outcome IN ('ready','failed')), "
@@ -1605,6 +1605,18 @@ _FIELD_EFFECT_CONSENTS_SQL = (
     "consent_id TEXT PRIMARY KEY NOT NULL CHECK(consent_id GLOB 'effect_consent_[0-9a-f]*' AND length(consent_id)=79), "
     "current INTEGER NOT NULL CHECK(current IN (0,1)), updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
     "document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 4096))"
+)
+# The Audiobookshelf library each library's write permission was given for
+# (ADR-0039, #2418): set when the owner grants it, or at the first start
+# (or write) after an upgrade from a build that kept none. Permission reads as lapsed
+# while Settings names another library id. Ledger.
+FIELD_EFFECT_CONSENT_LIBRARIES_SQL = (
+    "CREATE TABLE field_effect_consent_libraries ("
+    "connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), "
+    "library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), "
+    "library_id TEXT CHECK(library_id IS NULL OR (typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128)), "
+    "bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), "
+    "PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
 )
 _FIELD_EFFECTS_SQL = (
     "CREATE TABLE field_effects ("
@@ -2173,6 +2185,10 @@ _OWNER_SETTINGS_SQL = "CREATE TABLE owner_settings (singleton INTEGER PRIMARY KE
 _OWNER_SETTING_SECRETS_SQL = "CREATE TABLE owner_setting_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(length(field_id) BETWEEN 1 AND 128),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
 _REVIEWER_ACCESS_SQL = f"CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='{REVIEWER_ACCESS_SCHEMA}'))"
 _REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+# A reviewer service paused for every task after it refused for credit or a
+# spending limit (#2279). Derived: it binds the access revision it was refused
+# at, so any reviewer save ends it, and a regeneration loses only a pause.
+_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000))"
 _BUILTIN_POLICY = MetadataPolicyProfile.builtin()
 _SETUP_POLICY_DRAFT_ROW = (_BUILTIN_POLICY.policy_id, _BUILTIN_POLICY.canonical_json)
 _SETUP_POLICY_STATE_ROW = (1, _BUILTIN_POLICY.policy_id, 1, 0, "automatic")
@@ -2586,6 +2602,63 @@ _ATTENTION_FACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+# Activity's change numbers (ADR-0117, #2108): each row of a table the
+# Activity facts store would otherwise read whole is stamped, on every insert
+# and update, with the next number of this derived table, which is never
+# deleted from, so a refresh reads only the rows stamped since its last read.
+# Deletes and replacements fire no stamp; the store's count check finds them.
+# A WITHOUT ROWID table is stamped by its primary key, and only on insert: its
+# updates and deletes are refused.
+CHANGE_NUMBERS_SQL = (
+    "CREATE TABLE change_numbers (change_number INTEGER PRIMARY KEY NOT NULL, "
+    "source TEXT NOT NULL, row NOT NULL, UNIQUE(source,row))"
+)
+CHANGE_NUMBERS_NO_DELETE_SQL = (
+    "CREATE TRIGGER change_numbers_no_delete BEFORE DELETE ON change_numbers "
+    "BEGIN SELECT RAISE(ABORT, 'change numbers are kept'); END"
+)
+CHANGE_NUMBERED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "field_effect_no_changes": ("decision_id", ("insert",)),
+    "field_effects": ("rowid", ("insert", "update")),
+    "description_advice_attempts": ("rowid", ("insert", "update")),
+    "metadata_policy_transitions": ("rowid", ("insert", "update")),
+    "metadata_policy_resolutions": ("rowid", ("insert", "update")),
+    "current_cover_considerations": ("rowid", ("insert", "update")),
+}
+
+
+def _change_number_trigger_sql(table: str, operation: str, row: str) -> str:
+    return (
+        f"CREATE TRIGGER {table}_change_number_{operation} AFTER "
+        f"{operation.upper()} ON {table} BEGIN INSERT INTO change_numbers"
+        "(change_number,source,row) VALUES((SELECT coalesce(max(change_number),0)+1 "
+        f"FROM change_numbers),'{table}',NEW.{row}) ON CONFLICT(source,row) "
+        "DO UPDATE SET change_number=excluded.change_number; END"
+    )
+
+
+# Table -> trigger name -> statement.
+CHANGE_NUMBER_TRIGGERS: dict[str, dict[str, str]] = {
+    table: {
+        f"{table}_change_number_{operation}": _change_number_trigger_sql(
+            table, operation, row
+        )
+        for operation in operations
+    }
+    for table, (row, operations) in CHANGE_NUMBERED.items()
+}
+_CHANGE_NUMBER_OBJECTS: tuple[tuple[str, str, str | None], ...] = (
+    ("table", "change_numbers", CHANGE_NUMBERS_SQL),
+    ("index", "sqlite_autoindex_change_numbers_1", None),
+    ("trigger", "change_numbers_no_delete", CHANGE_NUMBERS_NO_DELETE_SQL),
+    *(
+        ("trigger", name, sql)
+        for triggers in CHANGE_NUMBER_TRIGGERS.values()
+        for name, sql in triggers.items()
+    ),
+)
+
+
 def _create_attention_facts(connection: sqlite3.Connection) -> None:
     """Create #1232's objects and derive every fact from the current rows.
 
@@ -2608,8 +2681,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 8
-DERIVED_VERSION = 44
+LEDGER_FORMAT_VERSION = 10
+DERIVED_VERSION = 52
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2877,6 +2950,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(FIELD_EFFECT_HOLD_STEPS_SQL)
     connection.execute(_FIELD_EFFECT_AUTHORITIES_SQL)
     connection.execute(_FIELD_EFFECT_CONSENTS_SQL)
+    connection.execute(FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
     connection.execute(_FIELD_EFFECTS_SQL)
     connection.execute(_FIELD_EFFECTS_DECISION_INDEX_SQL)
     connection.execute(_FIELD_EFFECTS_COMPANION_DECISION_INDEX_SQL)
@@ -2899,6 +2973,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_SETTING_SECRETS_SQL)
     connection.execute(_REVIEWER_ACCESS_SQL)
     connection.execute(_REVIEWER_ACCESS_SECRETS_SQL)
+    connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -2969,6 +3044,10 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_LINKS_IMPORT_INDEX_SQL)
     connection.execute(_CURRENT_OWNER_LINKS_SQL)
     connection.execute(REVIEWER_REQUESTS_SQL)
+    # After every seed row, so a fresh schema stamps none (#2108).
+    for _kind, _name, created in _CHANGE_NUMBER_OBJECTS:
+        if created is not None:
+            connection.execute(created)
     _create_ledger_state(connection)
     connection.commit()
 
@@ -3260,6 +3339,11 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("table", "field_effect_authorities", _FIELD_EFFECT_AUTHORITIES_SQL),
         ("table", "field_effect_cleanups", _FIELD_EFFECT_CLEANUPS_SQL),
         ("table", "field_effect_consents", _FIELD_EFFECT_CONSENTS_SQL),
+        (
+            "table",
+            "field_effect_consent_libraries",
+            FIELD_EFFECT_CONSENT_LIBRARIES_SQL,
+        ),
         ("table", "field_effect_events", _FIELD_EFFECT_EVENTS_SQL),
         ("table", "field_effect_no_changes", _FIELD_EFFECT_NO_CHANGES_SQL),
         ("table", "field_effects", _FIELD_EFFECTS_SQL),
@@ -3362,6 +3446,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "owner_settings", _OWNER_SETTINGS_SQL),
         ("table", "reviewer_access", _REVIEWER_ACCESS_SQL),
         ("table", "reviewer_access_secrets", _REVIEWER_ACCESS_SECRETS_SQL),
+        ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3376,6 +3461,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_metadata_policy_transition_items_1", None),
         ("index", "sqlite_autoindex_owner_setting_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
+        ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",
@@ -3593,6 +3679,7 @@ LEDGER_TABLES = frozenset(
         "field_effect_actions",
         "field_effect_authorities",
         "field_effect_cleanups",
+        "field_effect_consent_libraries",
         "field_effect_consents",
         "field_effect_control",
         "field_effect_events",
@@ -3641,7 +3728,9 @@ LEDGER_VIEWS = frozenset({"current_owner_links"})
 # --- The build's partition and startup's ledger check (ADR-0108, #2040) ------
 _Object = tuple[str, str, str, str | None]  # type, name, owning table, sql
 _DERIVED_ON_LEDGER = frozenset(
-    name for kind, name, _ in _ATTENTION_FACT_OBJECTS if kind == "trigger"
+    name
+    for kind, name, _ in (*_ATTENTION_FACT_OBJECTS, *_CHANGE_NUMBER_OBJECTS)
+    if kind == "trigger"
 )
 
 
@@ -4018,6 +4107,7 @@ def _expected_schema_objects() -> list[tuple[str, str, str | None]]:
             *_question_check_objects(),
             ("table", "reviewer_requests", REVIEWER_REQUESTS_SQL),
             ("index", "sqlite_autoindex_reviewer_requests_1", None),
+            *_CHANGE_NUMBER_OBJECTS,
         )
     )
 

@@ -104,6 +104,10 @@ describe('the running-time and title sentences', () => {
       'latin_combining_marks',
       'The matched recording’s title and author names match this audiobook’s once accents are ignored.',
     ],
+    [
+      'script_spelling',
+      'The matched recording’s title and author names match this audiobook’s once different spellings such as “ö” and “oe” are read as the same.',
+    ],
   ] as const)('reads %s', (titleMatch, sentence) => {
     renderBasis(basis({ titleMatch, seriesName: null }))
     expect(note()).toHaveTextContent(`${sentence} ${runtimeLine}`)

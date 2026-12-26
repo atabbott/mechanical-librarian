@@ -158,6 +158,11 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A library whose scan fails until you act now makes `/health/owner` answer
+  `503 needs_owner` and shows in the status as owner action needed: the
+  libraries together pass 10,000 books, Audiobookshelf no longer has the
+  library, or an answer was over the Audiobookshelf response limit. Before,
+  both said all was well (#2688).
 - A choice you made on a field and that is not yet written is still written
   after you set the field to Ignore, as long as Audiobookshelf still holds the
   value you saw; it used to read as decided and never be written. A title,
@@ -251,6 +256,9 @@ brackets are GitHub issues.
 - When Anthropic or OpenAI did not offer the checked model to an API key, the
   message could name a different model, if your tasks on that service used
   more than one. It now names the model that was checked (#2761).
+- After you replace or remove a key or change the password while a restore
+  point is kept, Settings offers to delete the restore point, which was taken
+  before the change (#2770).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -656,11 +664,21 @@ brackets are GitHub issues.
   several times, now once where it can. With 50,000 writes waiting on a test
   library of 10,000 works, the count took 0.9 to 1.0 s, now 0.6 to 0.7 s. Counts
   and which write goes next are the same, and no rebuild is needed (#2709).
+- **Derived regeneration required.** After a saved change, Activity checks again
+  only what changed, not every write, policy change, cover consideration and
+  description attempt: about 75 milliseconds instead of about 1 second at
+  10,000 works. Pages, counts and search results are the same. A change outside
+  the product is still found by the background check. The start regenerates on
+  its own; you run nothing (#2756).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
   logs `store_set_aside` and starts it fresh. What it held is asked for or
   downloaded again (#2244).
+- A restore point and a set-aside folder are kept 30 days from the later of
+  when they were made and when they reached the volume, and from a forward jump
+  of the clock the server sees, so a clock that was behind no longer deletes
+  them early (#2769).
 
 ## 0.36.0 — Standing owner instructions (in progress)
 
@@ -694,6 +712,16 @@ brackets are GitHub issues.
 
 ## 0.33.0 — First library (in progress)
 
+- **Derived regeneration required.** AZW3 and MOBI ebooks are now prepared.
+  Only the file's header is read: its title, authors, publisher, description,
+  ISBN, publication date and language, never its text, images or cover.
+  Review shows these values as Kindle file metadata. The book is searched for
+  by the title and authors Audiobookshelf has and, when the header's differ,
+  by the header's too. The header's ISBN is shown but is not searched for on
+  its own. Every change to these books waits for you until the qualification
+  that covers them has been run (#1482). A file whose header cannot be read
+  is listed as Media too complex to read, or as Unreadable media if it could
+  not be opened or it changed while it was read (#751).
 - Activity's Waiting for permission, and the prepared changes the permission
   offer counts, no longer include an automatic field choice decided under
   rules that a newer version has since changed. Permission never writes one.
@@ -1246,6 +1274,24 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** Write permission now belongs to the Audiobookshelf
+  library ID it was given for. If Settings names a different ID for a
+  library, on the same server or another, nothing is written there until you
+  give permission again, and Activity says why. A new server address with
+  the same library ID keeps permission, and so does this upgrade (#2418).
+- **Ledger migration.** A scan of 1,000 unchanged works sends Audiobookshelf
+  12 requests instead of 1,012. It reads a work's details again only when the
+  work is new or its row in the library list changed. Every work is still read
+  at least once a day, and on the first scan after a start or a settings save.
+  Scans run every 5 minutes by default, not 15. The start converts your stored
+  settings and keeps a saved interval, such as 900 seconds. It moves the old
+  catalogue database aside and starts a new one (#2373).
+- **Derived regeneration required.** A reviewer service out of credit or at
+  its spending limit is paused: books are prepared without its advice, and
+  Activity and Settings → Reviewer say so, with Check again. While a cover
+  comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
+  daily. Once the service answers, the covers and descriptions it left are
+  asked again. Any other refusal reads "refused the request" (#2279).
 - Tooling: a read-only workbench script says whether a copied install has
   finished its work and whether anything waits for you. It also counts, per
   library and medium, the questions asked per 100 books, the automatic
@@ -1335,6 +1381,14 @@ brackets are GitHub issues.
   "The file is too complex for Mechanical Librarian to read." with the advice
   to replace the file. It now reads "Preparation stopped before the review
   was ready." and says to scan the library again (#2573).
+- **Derived regeneration required.** An audiobook in more than one file whose
+  files cannot be read within ten minutes now says "Audiobook took too long to
+  read", and asks you to check their storage and how busy the machine is. It
+  used to say the audiobook had too many files, audio or tag text (#2597).
+- [Deployment](docs/operations/deployment.md#resource-limits) now gives the
+  least machine: 1 GiB of memory and half a processor core, with 2 GiB and one
+  core recommended. It also gives the storage speed an audiobook in more than
+  one file needs (#2597).
 - An open page now shows that a book's preparation ended with its report, as
   when no source matched it, even if the read that follows the save fails.
   Before, the page showed the old state until the next Library update or
@@ -1361,6 +1415,11 @@ brackets are GitHub issues.
   prepared. The name is kept as spelled, matched and searched without the mark,
   and shown so it cannot rearrange nearby text. EPUB titles keep these marks,
   bar the soft hyphen. Other invisible characters are refused (#2554, #2581).
+- A list of authors or narrators that holds a name with an invisible spelling
+  mark, such as the joiner in a Persian name, can now be changed: a name the
+  field already lists is taken as spelled, and earlier names with such a mark
+  are offered under "Use previous names". Two names that differ only by a mark
+  count as one. A mark in a name you type or change is still refused (#2802).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say
@@ -1766,8 +1825,7 @@ brackets are GitHub issues.
   letters are stored in the other Unicode form from the one you type, as
   titles taken from macOS file names often are. `istanbul` also finds
   `İstanbul`, and `KIZIL` finds `Kızıl`. This holds in Library, Covers,
-  Activity and Duplicates. Other accents still count: `Rauber` does not
-  find `Räuber` (#2556).
+  Activity and Duplicates (#2556).
 - A title ending in an ISBN is now compared without it after a tab or any
   other space too. One like "The FortISBN 978..." is left whole: t, n, r, f
   or v before "ISBN" was taken as a separator (#2667).
@@ -2253,7 +2311,9 @@ brackets are GitHub issues.
   "Stone Saga", and "Turmsaga, Band 2" "Turmsaga". You are asked instead, also
   for "Stone_Saga_2", "Stone Saga, Book 2 (Stone Saga)" and, when a series is
   named, "02 - Stone Saga". A title that keeps the book's own name is still
-  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768).
+  tidied: "Stormfall (Stone Saga, Book 2)" becomes "Stormfall" (#2768). A source
+  that writes a space where your title has an invisible joiner, as in Persian,
+  is read the same way.
 - **Derived regeneration required.** A Language field that holds a language's
   own name, such as "Deutsch", "Français" or "日本語", is now read as that
   language. It is respelled as the English name, as codes such as `de` are, and
@@ -2269,6 +2329,29 @@ brackets are GitHub issues.
   "(Abridged)" this way no longer matches a recording its source lists as
   unabridged, and "(Unabridged)" matches the same title without the label. The
   same holds for edition statements and a file's performance tag (#2819).
+- **Derived regeneration required.** A book is now matched when a source spells
+  its title or author another way in the same script, such as "Die Raeuber" for
+  "Die Räuber", "Полет" for "Полёт", "Tower, The" for "The Tower", other quotation
+  marks, or full-width digits. The author must match too. Your own spelling stays
+  and you are not asked about it, though an article is still offered at the front.
+  A name or title that spells out one of your letters never replaces it (#2790).
+- **Derived regeneration required.** Search now ignores accents: `Rauber` finds
+  `Räuber`, `lodz` finds `Łódź` and `oeuvres` finds `Œuvres`. Arabic and Hebrew
+  text with vowel marks is found without them. Titles sort with their base
+  letter, so Ä is listed with A, not after Z. This holds in Library, Covers,
+  Attention, Activity and Duplicates. Titles still show as written (#2794).
+- **Derived regeneration required.** Automatic no longer removes or rewrites an
+  author or narrator when another source still gives the name you have, and was
+  refused only for writing names without their accents. You decide instead
+  (#2820).
+- **Derived regeneration required.** An audiobook whose title is labelled
+  abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
+  recording Audible lists as unabridged, and the reverse, so it no longer takes
+  that recording's title and details. A book labelled wrongly loses its Audible
+  match. Radio plays, dramatised books and books without a label match as before
+  (#2797).
+- **Derived regeneration required.** Automatic no longer moves an article behind
+  a title, as in "Tower, The", because a source lists it that way (#2796).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
@@ -2350,6 +2433,19 @@ brackets are GitHub issues.
 - While no write permission is given, a library check that finds nothing new no
   longer makes the server evaluate every waiting change again. On 10,000 books
   that took over two minutes of CPU after each check (#2653).
+- Status lines now say only what is true in their state. The masthead says a
+  source is limiting lookups when no lookup waits behind it (#2600). A removed
+  library's failed work says to add the library back in Settings → Libraries
+  (#2603). A write stopped because its permission ended says so (#2606). A
+  write already under way while writes are paused says it finishes (#2607). A
+  cover choice that was written and checked says so (#2611). Policy says when
+  Automatic is paused or held (#2614). Sign-in, setup, the upgrade page and
+  changing the password say when the limit over every device was reached
+  (#2616). While writes are paused, Activity and Library say prepared changes
+  wait for Resume writes (#2260), and with no library holding permission, Activity says writes are
+  off. The masthead no longer asks for you over a book that is tried again by
+  itself (#2803). Status no longer lists a write that could not be confirmed
+  after a restart as planned work (#2608).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

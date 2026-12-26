@@ -7,8 +7,10 @@ admission carries a work's active hold to its successor case, and its
 Amendment 1 has every owner answer but a withdrawal set a hold.
 Issue #1370 amends consent across an owner's policy activation: see
 [Consent across policy activation](#consent-across-policy-activation).
-Issue #2184 amends consent across upgrades: see
+Issue #2184 amends consent across upgrades, and #2772 adds its item 5: see
 [Consent across upgrades](#consent-across-upgrades).
+Issue #2418 amends consent across a changed library: see
+[Consent across a changed library](#consent-across-a-changed-library).
 Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
@@ -211,9 +213,54 @@ Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 4. Each ledger format records its destination set and envelope schema, and
    the ledger pin covers them, so a build that changes either ships a
    migration and therefore a run.
+5. A consent names one action, `apply_field`. It covers setting a field and
+   the owner clearing one ([ADR-0105](0105-going-back-after-a-write.md)). A
+   build that adds another kind of write to a destination, such as emptying
+   a field without the owner's own answer, asks the owner for consent to
+   that kind before its first write. An upgrade run never grants it, unlike
+   a destination the build adds (point 2). Writes already consented to go on
+   meanwhile. Accepted by the owner on 2026-12-25 (#2772).
 
 This replaces, for later builds, the lapse ADR-0071 describes when a
 destination is added.
+
+### Consent across a changed library
+
+Amended by #2418, because a consent followed a configured library to
+whichever Audiobookshelf library ID Settings later named for it.
+
+1. The authority scope a consent is given for includes the Audiobookshelf
+   library ID the library names when the consent is granted.
+2. While Settings or the configuration file names another library ID for
+   that library, on the same server or another, the consent reads as lapsed
+   with reason `library_changed`. Activity states the lapse and its reason,
+   and the applier neither plans nor claims under the consent.
+3. The endpoint is not part of the scope. The owner's answers and pins also
+   follow the library's items to a new address, and Audiobookshelf library
+   IDs are unique per library, so a new address for the same library ID
+   keeps the consent.
+4. An owner's grant binds the consent to the library ID named then and
+   retires the consent it replaces. Plans waiting under the retired consent
+   are superseded as under any replaced consent.
+5. Naming the original library ID again before a new grant makes the
+   earlier consent current again, since nothing was withdrawn.
+6. A consent kept from a build before this one has no binding. When the
+   process starts, the Settings it starts with, never a Settings change's
+   candidate, bind each such consent to the library ID they name, for
+   every configured library that holds a current consent. A current
+   consent for a library those Settings do not name is bound to no
+   library: nothing records the library it was given for, so it reads as
+   lapsed whichever library ID Settings later name for that library, even
+   the original one, until the owner grants again. A claim still binds an
+   unbound consent as a backstop, but it never replaces a binding,
+   including a binding to no library; only a grant does. Binding only at
+   the next claim
+   would let a library with nothing to write keep its permission after
+   Settings point it at another library. One case remains: a
+   configuration file edited while the product is stopped across the
+   upgrade binds the edited ID, since nothing records the earlier one.
+7. The binding is per connection and library, not per consent, so a policy
+   activation and an upgrade carry keep it.
 
 ### Server errors around a write
 

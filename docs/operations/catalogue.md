@@ -29,6 +29,17 @@ need a configuration file.
 - A configuration change makes the catalogue report `catalogue requires
   refresh`; it never adapts a current generation silently.
 
+Every scan reads Audiobookshelf's list of the library's works. It reads a
+work's details again only when the work is new or its row in the list changed.
+A scan compares the row because renaming a tag, genre, author, series or
+narrator across the library changes the row but does not move the work's
+`updatedAt`. Reordering a work's tracks changes neither, so every work's
+details are also read again at least once a day. When preparing a work finds
+that its files have changed since the catalogue last read them, the next scan
+reads that work's details again without waiting for the daily read. Every
+work is read on the first scan after Mechanical Librarian starts or settings
+are saved, and after a settings change that affects how the catalogue is read.
+
 The database accepts only its exact current schema
 ([current versions](../reference/compatibility.md#current-versions)). When a
 build changes it, the container moves the old file to `/data/set-aside/` as it
@@ -52,7 +63,7 @@ changed bytes never reuse stale evidence.
 Each entry also keeps Audiobookshelf's `addedAt` time and, when its media was
 read, its media size in bytes (the ebook file, or the sum of the audio files
 Audiobookshelf plays) and format, even for an item that is not prepared, such
-as an AZW3. An entry in a mounted library keeps the mount's name whatever its
+as a PDF. An entry in a mounted library keeps the mount's name whatever its
 classification; only an eligible entry is prepared. None of these is part of
 the fingerprint, so none prepares an item again;
 [Duplicates](../product/duplicates.md) reads them to compare copies.

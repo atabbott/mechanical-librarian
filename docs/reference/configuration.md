@@ -496,7 +496,7 @@ environment.
 | `tls_private_key_file` | Absolute path or `null` | `null` |
 | `trusted_proxy_ips` | 0–16 IP addresses | `[]` |
 | `session_lifetime_seconds` | 300–2,592,000 | 2,592,000 (30 days) |
-| `library_polling_interval_seconds` | 60–86,400 | 900 |
+| `library_polling_interval_seconds` | 60–86,400 | 300 |
 | `graceful_shutdown_seconds` | 1–300 | 30 |
 | `diagnostic_timings_enabled` | Boolean | `false` |
 | `cover_reviewer_profile_file` | Absolute path or `null` | `null` |
