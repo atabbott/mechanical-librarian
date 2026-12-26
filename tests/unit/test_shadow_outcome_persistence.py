@@ -2049,19 +2049,20 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                 is None
             )
         if scenario == "exact_title":
+            corrupt_proposals = {
+                value["destination"]: value
+                for value in json.loads(json.dumps(case.proposals))
+            }
             corrupt_case = SimpleNamespace(
                 proposal_set_id=case.proposal_set_id,
                 report_id=case.report_id,
                 review_case_id=case.review_case_id,
                 target=case.target,
                 target_fingerprint=case.target_fingerprint,
-                proposals=json.loads(json.dumps(case.proposals)),
+                proposal=corrupt_proposals.get,
             )
-            proposal = next(
-                value
-                for value in corrupt_case.proposals
-                if value["proposal_id"] == decision.proposal_id
-            )
+            proposal = corrupt_proposals[decision.destination]
+            assert proposal["proposal_id"] == decision.proposal_id
             alternatives = proposal["result"]["alternatives"]
             preservation = [
                 value
