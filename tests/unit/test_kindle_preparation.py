@@ -361,6 +361,75 @@ def test_the_header_title_and_authors_are_asked_when_they_differ() -> None:
     assert MetadataReport.from_json(report.to_json()) == report
 
 
+@pytest.mark.parametrize(
+    ("title", "authors"),
+    [
+        ("Target Title", ("Ada Exam\u200cple",)),
+        ("Target Ti\u200ctle", ("Ada Example",)),
+        ("Target Ti\u00adtle", ("Ada Example",)),
+    ],
+    ids=["joiner_in_author", "joiner_in_title", "soft_hyphen_in_title"],
+)
+def test_a_header_that_differs_only_by_a_spelling_mark_asks_once(
+    title: str, authors: tuple[str, ...]
+) -> None:
+    """Names and titles are compared without spelling marks (#2554)."""
+    selected = TargetFile("a" * 64, "book.azw3", "azw3")
+    sent: list[dict[str, object]] = []
+    plain: list[dict[str, object]] = []
+
+    marked = MetadataReport.from_json(
+        _service(selected, _result(_values(title, authors)), sent).run("item-1", 0)
+    )
+    _service(selected, _result(_values("Target Title")), plain).run("item-1", 0)
+
+    assert sent == plain
+    assert MetadataReport.from_json(marked.to_json()) == marked
+
+
+def test_two_header_authors_that_differ_only_by_a_spelling_mark_ask_nothing() -> None:
+    """One author stated twice names no author set, as for an EPUB."""
+    selected = TargetFile("a" * 64, "book.azw3", "azw3")
+    authors = ("Ada Example", "Ada Exam\u200cple")
+    sent: list[dict[str, object]] = []
+
+    _service(selected, _result(_values(authors=authors)), sent).run("item-1", 0)
+
+    assert "Header Title" not in {
+        title
+        for body in sent
+        for title in cast("dict[str, list[str]]", body["variables"])["titles"]
+    }
+
+
+def test_the_header_title_is_read_without_its_soft_hyphens() -> None:
+    """As an EPUB's title is (#2522): the owner is offered the title as it
+    reads, and a source that states it so agrees."""
+    selected = TargetFile("a" * 64, "book.azw3", "azw3")
+    report = MetadataReport.from_json(
+        _service(selected, _result(_values("Hea\u00adder Title")), []).run("item-1", 0)
+    )
+
+    (claim,) = (
+        claim
+        for claim in report.local_claims
+        if claim.basis == KINDLE_HEADER_BASIS and claim.kind is ClaimKind.TITLE
+    )
+    assert (claim.observed, claim.canonical) == (
+        "Hea\u00adder Title",
+        "Header Title",
+    )
+    (offered,) = (
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.TITLE
+    )
+    values = {alternative.value.value for alternative in offered.alternatives}
+    assert "Header Title" in values
+    assert "Hea\u00adder Title" not in values
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
 def test_a_header_lane_candidate_from_another_work_is_refused() -> None:
     # The header lane admits against the title and authors it asked with, as
     # every alternative lane does: a different book answered to it is

@@ -1111,8 +1111,8 @@ _REVIEW_FIELD_ATTENTION_SQL = (
     + _CURRENT_COVER_ATTENTION_AUTHORITY_SQL
     + _REVIEW_FIELD_ATTENTION_CLEAR_SQL
 )
-_EPUB_INAPPLICABLE_ATTENTION_SQL = (
-    " AND NOT (json_extract(mr.document,'$.file.format')='epub' "
+_EBOOK_INAPPLICABLE_ATTENTION_SQL = (
+    " AND NOT (json_extract(mr.document,'$.file.format') IN ('epub','azw3','mobi') "
     "AND result.destination IN ('narrators','explicit'))"
 )
 # A work is in attention when any one of its fields is. `destination` is NOT
@@ -1125,11 +1125,11 @@ _REVIEW_ATTENTION_SQL = (
     "result.review_case_id=rc.review_case_id AND result.destination<>'cover' AND "
     + _REVIEW_FIELD_ATTENTION_REASON_SQL
     + _REVIEW_FIELD_ATTENTION_CLEAR_SQL
-    + _EPUB_INAPPLICABLE_ATTENTION_SQL
+    + _EBOOK_INAPPLICABLE_ATTENTION_SQL
     + ") OR EXISTS (SELECT 1 FROM review_case_field_facts result WHERE "
     "result.review_case_id=rc.review_case_id AND result.destination='cover' AND "
     + _REVIEW_FIELD_ATTENTION_SQL
-    + _EPUB_INAPPLICABLE_ATTENTION_SQL
+    + _EBOOK_INAPPLICABLE_ATTENTION_SQL
     + "))"
 )
 _LIBRARY_DISPLAY_SEARCH_SQL = (
@@ -1200,7 +1200,7 @@ _ATTENTION_FACT_SOURCE_SQL = (
         + " AND "
         + _STORED_COVER_ATTENTION_AUTHORITY_SQL
         + _REVIEW_FIELD_ATTENTION_CLEAR_SQL
-        + _EPUB_INAPPLICABLE_ATTENTION_SQL
+        + _EBOOK_INAPPLICABLE_ATTENTION_SQL
     )
 )
 # The live remainder of `_CURRENT_COVER_ATTENTION_AUTHORITY_SQL` over one
@@ -1345,7 +1345,7 @@ __all__ = [
     "_CURRENT_LIBRARY_FROM_SQL",
     "_CURRENT_REVIEW_CASE_COUNT_SQL",
     "_CURRENT_REVIEW_FROM_SQL",
-    "_EPUB_INAPPLICABLE_ATTENTION_SQL",
+    "_EBOOK_INAPPLICABLE_ATTENTION_SQL",
     "_LANDED_IN_EPISODE_SQL",
     "_LANDED_LAST_SQL",
     "_LANDED_SQL",
@@ -1393,7 +1393,7 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
         "COALESCE(NULLIF(e.title,''),'Preparation unavailable') AS display_title,"
         "COALESCE(e.authors,'[]') AS display_authors,"
         # Only a preparable entry's format is a media kind: an entry that is
-        # not keeps its own (a PDF, an AZW3) for Duplicates (#1342).
+        # not keeps its own (a PDF, a KFX) for Duplicates (#1342).
         "COALESCE(CASE WHEN e.classification='singular-supported' THEN e.format END,"
         "CASE WHEN e.has_audio=1 THEN 'audio' ELSE 'unknown' END) AS display_format "
         if catalogue_attached

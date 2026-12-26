@@ -50,7 +50,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     canonical_asin,
     isbn_family,
-    normalize_title,
+    normalize_file_title,
 )
 
 # The EPUB package's language grammar, applied to the header's language.
@@ -125,7 +125,7 @@ def _value_claim(value: KindleHeaderValue) -> LocalClaim | None:
     text = value.text
     record = value.record
     if record in {KindleRecord.LONG_TITLE, KindleRecord.FULL_NAME}:
-        canonical = normalize_title(text)
+        canonical = normalize_file_title(text)
         return _claim(ClaimKind.TITLE, text, canonical or None)
     if record is KindleRecord.AUTHOR:
         return _claim(ClaimKind.CREATOR, text, _plain(text) or None)

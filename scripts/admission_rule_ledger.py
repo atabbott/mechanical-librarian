@@ -135,7 +135,7 @@ _UNBLOCKED_OUTCOMES = frozenset({"propose_change", "acceptable_choice", "keep"})
 _POSITIVE_RELATIONS = frozenset({"accepted", "associated", "recording_associated"})
 _CONTRADICTION_EVIDENCE = "edition_work_relation_contradiction"
 _REFUSING_DISPOSITIONS = frozenset({"abstention", "manual", "conflict", "unsupported"})
-_EPUB_INAPPLICABLE = frozenset({"narrators", "explicit"})
+_EBOOK_INAPPLICABLE = frozenset({"narrators", "explicit"})
 _DESTINATIONS = tuple(value.value for value in TargetDestination)
 _ALL = frozenset(_DESTINATIONS)
 _SAFETY_CAUSE = "automatic_safety_suspended"
@@ -258,7 +258,7 @@ class Case:
 
     def applicable(self, destinations: frozenset[str]) -> frozenset[str]:
         present = destinations & frozenset(self.results)
-        return present - _EPUB_INAPPLICABLE if self.epub else present
+        return present - _EBOOK_INAPPLICABLE if self.medium == "ebook" else present
 
     def reasons(self, destination: str) -> frozenset[str]:
         result = self.results.get(destination, {})
@@ -2363,13 +2363,13 @@ per_case = ("SELECT rc.review_case_id,result.destination,"
             "ON result.review_case_id=rc.review_case_id,"
             "json_each(rc.document,'$.results') canonical_result WHERE "
             "json_extract(canonical_result.value,'$.destination')=result.destination AND "
-            + predicate + R._EPUB_INAPPLICABLE_ATTENTION_SQL)
+            + predicate + R._EBOOK_INAPPLICABLE_ATTENTION_SQL)
 constant = getattr(report_module, "_STORED_ATTENTION_FIELD_ROWS_SQL", None)
 if constant is None:
     constant = report_module._ATTENTION_FIELD_ROWS_SQL
 excluded = constant
-if R._EPUB_INAPPLICABLE_ATTENTION_SQL not in constant:
-    excluded = constant + R._EPUB_INAPPLICABLE_ATTENTION_SQL
+if R._EBOOK_INAPPLICABLE_ATTENTION_SQL not in constant:
+    excluded = constant + R._EBOOK_INAPPLICABLE_ATTENTION_SQL
 path = quote(os.path.abspath(sys.argv[2]), safe="/")
 connection = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
 connection.execute("PRAGMA query_only=ON")

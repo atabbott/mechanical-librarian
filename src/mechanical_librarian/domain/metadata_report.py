@@ -435,6 +435,11 @@ _SOURCE_CLAIM_BASES: Mapping[FieldSource, frozenset[str]] = MappingProxyType(
 CLAIM_BASES = frozenset(
     basis for bases in _SOURCE_CLAIM_BASES.values() for basis in bases
 )
+# A book file's own title is read without its soft hyphens (#2522, #751).
+_FILE_TITLE_BASES = (
+    _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+    | _SOURCE_CLAIM_BASES[FieldSource.KINDLE_HEADER]
+)
 # An owner link's identifier (#1477, ADR-0104) is a claim too, but only as a
 # lane input: like a companion EPUB's claims it never enters a report's local
 # claims, so it has no owner-facing source and is never a field value.
@@ -1986,7 +1991,7 @@ class LocalClaim:
             != normalize_title(
                 # A book file's title reads without its soft hyphens (#2522).
                 self.observed.replace(SOFT_HYPHEN, "")
-                if self.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                if self.basis in _FILE_TITLE_BASES
                 else self.observed
             )
         ):
@@ -5005,14 +5010,14 @@ def kindle_header_payload(
         not title
         or not 1 <= len(authors) <= MAX_EPUB_CREATOR_AUTHORS
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     if (
         asserted is not None
         and _closed_title_equal(title, asserted.title)
-        and sorted(value.casefold() for value in authors)
-        == sorted(value.casefold() for value in asserted.authors)
+        and sorted(title_key(value) for value in authors)
+        == sorted(title_key(value) for value in asserted.authors)
     ):
         return None
     return WorkLanePayload(
@@ -8910,7 +8915,7 @@ def comparison_links(
                 # soft hyphens (#2522).
                 claim.observed.replace(SOFT_HYPHEN, "")
                 if claim.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
-                and claim.basis in _SOURCE_CLAIM_BASES[FieldSource.EPUB]
+                and claim.basis in _FILE_TITLE_BASES
                 else claim.observed,
             )
         ) is not ComparisonMethod.NONE:

@@ -33,7 +33,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ATTENTION_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _CURRENT_REVIEW_FROM_SQL,
-    _EPUB_INAPPLICABLE_ATTENTION_SQL,
+    _EBOOK_INAPPLICABLE_ATTENTION_SQL,
     _LIBRARY_DISPLAY_SEARCH_SQL,
     _REVIEW_ATTENTION_SQL,
     _REVIEW_FIELD_ATTENTION_SQL,
@@ -266,7 +266,7 @@ _ORACLE_ATTENTION_SQL = (
     "result.destination AS destination,"
     "CASE WHEN "
     + _oracle_browse_scalar_sql(_REVIEW_FIELD_ATTENTION_SQL)
-    + _oracle_browse_scalar_sql(_EPUB_INAPPLICABLE_ATTENTION_SQL)
+    + _oracle_browse_scalar_sql(_EBOOK_INAPPLICABLE_ATTENTION_SQL)
     + " THEN 1 ELSE 0 END AS attention,"
     "ml_casefold(COALESCE(scalars.title,'')) "
     "AS title_order,c.library_name AS library_name,c.item_id AS item_id "
@@ -313,7 +313,7 @@ _ORACLE_ATTENTION_COUNT_SQL = (
     + " JOIN review_case_field_facts result "
     "ON result.review_case_id=rc.review_case_id WHERE "
     + _REVIEW_FIELD_ATTENTION_SQL
-    + _EPUB_INAPPLICABLE_ATTENTION_SQL
+    + _EBOOK_INAPPLICABLE_ATTENTION_SQL
     + _ORACLE_REVIEW_SEARCH_SQL
 )
 

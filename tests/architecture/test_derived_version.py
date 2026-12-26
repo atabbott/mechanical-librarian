@@ -136,13 +136,13 @@ PINNED: dict[int, tuple[str, int]] = {
     45: ("c777d7da01cfeffb021bbff907f46291547e113f31573fd9c9da8ac07f08d7ef", 2756),
     # AZW3 and MOBI ebooks are read from their own header (#751;
     # metadata-report-v91).
-    46: ("b1a53dd99a5655d0d6c4a71672d7259133a385303391f76cb35750d014e522ff", 751),
+    46: ("0537ab90278bb3063d5f3031350f5d6d5a1dbbd1b3cee559c760a93f465c8c9e", 751),
     # An audiobook in more than one file that could not be read in time has its
     # own failure reason (#2597).
-    47: ("5f1271fa2bcb0165b3a31f2b527c54e5744410e302c553a203d3a90b92993b28", 2597),
+    47: ("f4ce3140920d12d105148f081622fcaa527ca830e32b8a658a11fcf108260bfa", 2597),
     # A reviewer service refused for credit pauses in its own derived table,
     # reviewer_service_holds (#2279).
-    48: ("6769c71f047109c70bf2ae8263ed42fe259196af6b3b81a6fe4004b190f4f2b0", 2279),
+    48: ("6aef1564e4f88bc99474edbe8320b0480cc341b71c7660abb0ec1dce75570a65", 2279),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
