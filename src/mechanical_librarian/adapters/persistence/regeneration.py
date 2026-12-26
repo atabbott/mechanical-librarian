@@ -70,8 +70,8 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     _UNCLOSED,
     ANSWER_OWNERS_SQL,
     EARLIER_ANSWER_OWNERS_SQL,
-    answer_written_sql,
     close_resume_over_answer,
+    every_answer_written_sql,
 )
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     BACKUP_DIRECTORY,
@@ -818,7 +818,7 @@ def _record_sql(owners: str) -> str:
     return (
         "SELECT answer.connection_name,answer.library_name,answer.item_id,"
         "answer.destination,answer.source,"
-        + answer_written_sql("answer.answer_id", owners)
+        + every_answer_written_sql("answer.answer_id", owners)
         + ","
         + _KEPT_SQL
         + ",CASE WHEN answer.destination='cover' THEN EXISTS (SELECT 1 FROM "
