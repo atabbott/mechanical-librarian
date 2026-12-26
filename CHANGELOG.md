@@ -731,6 +731,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** The audiobook part-number check now reads
+  the disc and track numbers Audiobookshelf parsed from each file's tags and
+  name, and compares them within each disc. It used to read the play position,
+  which always runs 1 to n, so it could not see a missing or repeated part.
+  A work's Media health leaves its findings out until a check on a real
+  library passes (#1343).
 - **Derived regeneration required.** Library has a fourth view, Names. For
   each library it lists the authors, and separately the narrators, stored
   under more than one form of a name: forms that differ only in capital

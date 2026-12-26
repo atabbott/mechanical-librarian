@@ -1695,14 +1695,16 @@ def test_a_track_edit_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
     assert fingerprint(item(1)) != fingerprint(item(2))
 
 
-def test_a_declared_index_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
+def test_a_part_number_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
     """A renumbered set is a set whose report no longer states its order.
 
-    The declared index becomes each track's `sequence`, and with it the track
-    manifest and the gap and disorder observations composed from it.  Nothing
-    else moves when only the index does, so a fingerprint reading revisions
-    alone would leave the published order stale.  One file declares no order
-    at all, so its shape is the v34 one and cannot carry an index.
+    The parsed track and disc numbers become each track's `sequence` and
+    `disc`, and with them the track manifest and the gap and disorder
+    observations composed from them.  Nothing else moves when only a number
+    does, so a fingerprint reading revisions alone would leave the published
+    order stale.  The play position (`index`) always runs 1..n and decides
+    nothing, so it no longer moves the fingerprint (#1343).  One file declares
+    no order at all, so its shape is the v34 one and carries no numbers.
     """
 
     def fingerprint(detail: dict[str, object]) -> str | None:
@@ -1714,25 +1716,29 @@ def test_a_declared_index_alone_moves_a_multi_file_audiobook_fingerprint() -> No
             detail,
         ).source_fingerprint
 
-    def indexed(name: str, index: int) -> dict[str, object]:
+    def numbered(name: str, index: int, track: int, disc: int) -> dict[str, object]:
         record = _audio_record(name)
-        record["index"] = index
+        record.update(index=index, trackNumFromMeta=track, discNumFromMeta=disc)
         return record
 
-    def three(second_index: int) -> dict[str, object]:
+    def three(
+        *, second_index: int = 2, second_track: int = 2, second_disc: int = 1
+    ) -> dict[str, object]:
         return _audio_item(
             [
-                indexed("part-1.m4b", 1),
-                indexed("part-2.m4b", second_index),
-                indexed("part-3.m4b", 3),
+                numbered("part-1.m4b", 1, 1, 1),
+                numbered("part-2.m4b", second_index, second_track, second_disc),
+                numbered("part-3.m4b", 3, 3, 2),
             ]
         )
 
-    def one(index: int) -> dict[str, object]:
-        return _audio_item([indexed("book.m4b", index)])
+    def one(index: int, track: int, disc: int) -> dict[str, object]:
+        return _audio_item([numbered("book.m4b", index, track, disc)])
 
-    assert fingerprint(three(2)) != fingerprint(three(9))
-    assert fingerprint(one(1)) == fingerprint(one(9))
+    assert fingerprint(three()) != fingerprint(three(second_track=9))
+    assert fingerprint(three()) != fingerprint(three(second_disc=2))
+    assert fingerprint(three()) == fingerprint(three(second_index=9))
+    assert fingerprint(one(1, 1, 1)) == fingerprint(one(9, 9, 9))
 
 
 def test_an_excluded_track_is_not_part_of_the_admitted_item() -> None:
@@ -2150,7 +2156,9 @@ def test_single_medium_fingerprints_keep_their_exact_earlier_values() -> None:
                     {**_audio_record("part-2.m4b"), "index": 2},
                 ]
             ),
-            "442879632157a9c6de57d20f71dcb8df4920c6a611495e8207c4c78f433b35f4",
+            # Restated once: each entry is {"disc", "metadata", "track"}, no
+            # longer `index`, so every multi-file fingerprint moved (#1343).
+            "6d30fda6427d87434c389ca6c0e441a053b47ffc1be2a0b1c3daeae894302f7d",
             id="several_tracks",
         ),
         pytest.param(

@@ -290,3 +290,45 @@ revalidation outruns the wall. The owner reads that the files could not be read
 within ten minutes, and is asked to check their storage and how busy the
 machine is. The other bounds of clause 7 keep `multi_file_budget_exceeded`.
 `MULTI_FILE_WALL_SECONDS` stays 600, and nothing else in clause 7 changes.
+
+## Declared part numbers (#1343)
+
+Clauses 1 and 9 describe `index` and stay as decided text. Audiobookshelf
+sorts a set and then numbers it 1 to n as `index`, so `index` is the play
+position and cannot show a missing or repeated part. `TargetFile.sequence` is
+now the track number Audiobookshelf parsed for the file, and `TargetFile.disc`
+is its disc number.
+
+Audiobookshelf parses a disc number and a track number from each file's tags
+and from its name. One of each is chosen per set, over the included files, by
+the rule Audiobookshelf uses for its own sort keys
+(`AudioFileScanner.runSmartTrackOrder`, v2.39.0):
+
+- Disc: the tag number when every file states one and the sorted values never
+  step by more than 1, else the file-name number under the same test, else
+  none.
+- Track: the file-name number when it has more distinct values than the tag
+  number, else the tag number.
+
+A value that is not an integer from 0 to 100,000 is absent before the choice,
+and refuses nothing. A single file states no part numbers.
+
+Track numbers are compared within each disc, and a set with no disc number is
+one group. A set that states no track number states neither kind.
+
+- `track_sequence_gap` names every unnumbered track and, on each disc, the
+  first track in file order that states the number after a hole. A disc's
+  first number is not judged.
+- `track_sequence_disorder` names a track whose number is not above the
+  previous numbered track of its disc, or whose disc is below the previous
+  stated disc. A repeated number is disorder only.
+
+Each entry of a multi-file catalogue fingerprint is
+`{"disc", "metadata", "track"}`, where it held `index`. The single-file shape
+is unchanged. The publication guard compares each track's `sequence` and
+`disc`. A changed track or disc number moves the fingerprint and re-prepares
+the item. A changed `index` alone no longer moves it.
+
+`AWAITING_OWNER_QUALIFICATION` (`domain/audio_health.py`) holds both kinds out
+of a work's Media health until the owner-run qualification on a real library
+passes. `derive_audio_health` still states them.
