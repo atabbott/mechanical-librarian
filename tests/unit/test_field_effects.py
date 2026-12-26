@@ -4011,6 +4011,10 @@ def test_a_refusal_at_any_stage_names_the_cases_it_changed(
     result = effects.service.apply(plan_id, affected)
 
     assert (result.state, result.failure) == outcome
+    if stage == "withdrawn_read_back":  # no restart happened here (#2839)
+        assert failure_reason(result.failure, result.state) == (
+            "The change could not be confirmed, and a later check failed"
+        )
     assert affected == {"case-a", "case-b"}
     assert result.affected_review_case_ids == ("case-a", "case-b")
 

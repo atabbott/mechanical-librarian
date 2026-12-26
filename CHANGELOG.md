@@ -309,6 +309,10 @@ brackets are GitHub issues.
   have moved that copy too. Such a folder is now left out of the list and of
   the number on the button, and a note says how many are left out. When every
   folder is left out, there is nothing to copy (#2807).
+- Activity said "The change could not be confirmed after a restart" for any
+  change it could not check later, also when the check followed a policy you
+  activated or a write permission you removed. It now says "The change could
+  not be confirmed, and a later check failed" (#2839).
 
 ## 0.39.0 — Owner trust (in progress)
 
