@@ -59,8 +59,6 @@ _SAME_WORK_SQL = (
     "AND {0}.item_id={1}.item_id"
 )
 _NOT_IN_SQL = "NOT EXISTS (SELECT 1 FROM {0} WHERE " + _SAME_WORK_SQL + ")"
-
-
 # Works the current catalogue keeps a reason not to prepare.
 _EXCLUDED_SQL = (
     "excluded AS MATERIALIZED (SELECT e.connection AS connection,"

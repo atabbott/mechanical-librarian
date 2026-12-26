@@ -626,8 +626,9 @@ def pending_owner_link(
 
     The current link's target, or None where the link was withdrawn, and why
     the work's latest preparation could not finish, if it could not: its
-    failure code and root, as Library's row reads them. It answers exactly when the owner's decisions are
-    refused `link_changed`. The caller holds the read transaction.
+    failure code and root, as Library's row reads them. It answers exactly when
+    the owner's decisions are refused `link_changed`. The caller holds the read
+    transaction.
     """
     if owner_link_bound(connection, review_case_id):
         return None

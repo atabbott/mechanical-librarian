@@ -561,10 +561,10 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
     Every connection that inserts a report fires the browse-fact trigger, and
     every connection that validates facts recomputes them, through the fold
     and the value flags (#1334), the name form key and token (#1522) and the
-    media-health kinds (#1343). Every connection that writes an input of the attention facts reads a pin's
-    fingerprint (ADR-0108), and every one that derives a case's field facts
-    reads its offer rule (#2252). One that lacks them fails with `no such
-    function` and writes or accepts nothing.
+    media-health kinds (#1343). Every connection that writes an input of the
+    attention facts reads a pin's fingerprint (ADR-0108), and every one that
+    derives a case's field facts reads its offer rule (#2252). One that lacks
+    them fails with `no such function` and writes or accepts nothing.
     """
     connection.create_function("ml_casefold", 1, _review_casefold, deterministic=True)
     connection.create_function(

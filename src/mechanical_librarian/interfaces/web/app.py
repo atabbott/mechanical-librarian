@@ -2533,7 +2533,7 @@ class _FileHealthPreparation(_ClosedModel):
 
 class _FileHealthExcluded(_ClosedModel):
     reason: _ExcludedFileKind
-    # The file type that is not prepared, where one is the reason.
+    # The catalogue's file type for the item, null where it states none.
     format: str | None = Field(max_length=16)
 
 

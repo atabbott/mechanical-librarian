@@ -76,7 +76,7 @@ class FileHealthWork:
     observations: tuple[AudioHealthObservation, ...] = ()
     # The failed preparation's work id, status and cause.
     stopped: tuple[str, str, str | None] | None = None
-    # The catalogue's reason, and the format it names when there is one.
+    # The catalogue's reason, and the item's format where the entry states one.
     excluded: tuple[str, str | None] | None = None
 
 
