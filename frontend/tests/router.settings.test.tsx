@@ -28,7 +28,7 @@ import type {
   SettingsWrite,
 } from '../src/api/http'
 import { coverReviewerLabel } from '../src/labels'
-import { formatWhen } from '../src/dates'
+import { formatDate, formatWhen } from '../src/dates'
 import {
   createHttp as createBaseHttp,
   idlePreparation,
@@ -4069,5 +4069,282 @@ describe('suggestion model (#1372 PR 4b)', () => {
       expect(http.selectReviewer).toHaveBeenLastCalledWith(null, 3, undefined, 'cover_taste_judge'),
     )
     await waitFor(() => expect(taskSelect('Suggestions')).toHaveValue('off'))
+  })
+})
+
+// After a key or the password is replaced while a restore point is kept,
+// Settings offers its delete, since the copy keeps the earlier value (#2770).
+describe('restore point offer after a replaced key or password', () => {
+  const deletesAt = 1_900_000_000
+  const day = formatDate(deletesAt, new Date())
+  const cost = 'Without it you cannot put back the database from before that upgrade.'
+  const keyLine = `The restore point holds your keys as they were before the upgrade, until ${day}. ${cost}`
+  const passwordLine = `Until ${day}, a database put back from the restore point uses the password from before the upgrade. ${cost}`
+  const offer = () => screen.queryByRole('region', { name: 'Restore point notice' })
+  const kept = (http: ReviewHttp) => {
+    http.getRestorePoint = vi.fn(async () => ({ revision: 'a'.repeat(64), deletes_at: deletesAt }))
+  }
+  const savingHttp = () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.writeSettings = vi.fn(async (request: SettingsWrite) => ({
+      ...view(),
+      document: savedDocument(request.document),
+    }))
+    return http
+  }
+  const replaceHardcoverKey = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: 'Replace Hardcover API key' }))
+    await user.type(screen.getByLabelText('Replacement Hardcover API key'), 'new-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+  }
+
+  it('offers the delete after a saved key replacement and opens the question in Access', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    const { router } = renderRoute('/settings?group=providers', http)
+    await replaceHardcoverKey(user)
+
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+
+    // Nothing is deleted from the offer: it opens the row's own question.
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ group: 'access' }))
+    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+    await waitFor(() => expect(question).toHaveFocus())
+    expect(offer()).not.toBeInTheDocument()
+    expect(http.deleteRestorePoint).not.toHaveBeenCalled()
+    // Keeping it there does not bring the offer back.
+    await user.click(screen.getByRole('button', { name: 'Keep restore point' }))
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it('offers nothing for a new key, or when no restore point is kept', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    renderRoute('/settings?group=providers', http)
+    await replaceHardcoverKey(user)
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalled())
+    expect(offer()).not.toBeInTheDocument()
+
+    cleanup()
+    const fresh = savingHttp()
+    kept(fresh)
+    fresh.getSettings = vi.fn(async () => ({
+      ...view(),
+      secrets: view().secrets.filter((item) => item.field_id !== 'provider.hardcover.key'),
+    }))
+    renderRoute('/settings?group=providers', fresh)
+    await user.type(await screen.findByLabelText('New Hardcover API key'), 'first-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it('offers the delete after a password change, and Keep closes it', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Change password' }))
+    await user.type(
+      screen.getByLabelText('Current password', { selector: 'input' }),
+      'old horse battery',
+    )
+    await user.type(
+      screen.getByLabelText('New password', { selector: 'input' }),
+      'correct horse battery staple',
+    )
+    await user.type(
+      screen.getByLabelText('Confirm new password', { selector: 'input' }),
+      'correct horse battery staple',
+    )
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(passwordLine)
+    await user.click(within(region).getByRole('button', { name: 'Keep restore point' }))
+    expect(offer()).not.toBeInTheDocument()
+    // Focus goes to the section, never to the page.
+    expect(window.document.querySelector('.settings-route')).toHaveFocus()
+    expect(http.deleteRestorePoint).not.toHaveBeenCalled()
+  })
+
+  it('offers nothing while the restore point question is already open', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    expect(screen.getByText('Delete the restore point? It cannot be undone.')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    await user.type(
+      screen.getByLabelText('Current password', { selector: 'input' }),
+      'old horse battery',
+    )
+    for (const label of ['New password', 'Confirm new password'])
+      await user.type(
+        screen.getByLabelText(label, { selector: 'input' }),
+        'correct horse battery staple',
+      )
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    expect(
+      await screen.findByText('Password changed. Every other browser was signed out.'),
+    ).toBeVisible()
+    expect(offer()).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['was refused', new ApiError(409, 'restore_point_unsafe'), /so nothing was deleted/],
+    ['got no answer', new AmbiguousMutationError(), 'No answer came back. Try again.'],
+  ])(
+    'offers the delete for a key replaced after a delete that %s',
+    async (_case, failure, line) => {
+      const user = userEvent.setup()
+      const http = savingHttp()
+      kept(http)
+      http.deleteRestorePoint = vi.fn(async () => {
+        throw failure
+      })
+      renderRoute('/settings?group=access', http)
+      await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+      await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
+      expect(await screen.findByText(line)).toBeVisible()
+
+      await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+      await replaceHardcoverKey(user)
+      const region = await screen.findByRole('region', { name: 'Restore point notice' })
+      await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+      // The question replaces the earlier failure.
+      const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+      await waitFor(() => expect(question).toHaveFocus())
+      expect(screen.queryByText(line)).not.toBeInTheDocument()
+      expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('waits while a delete is sending, then offers it if the delete fails', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    let refuse: (error: Error) => void = () => undefined
+    http.deleteRestorePoint = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          refuse = reject
+        }),
+    )
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+    await replaceHardcoverKey(user)
+    expect(offer()).not.toBeInTheDocument()
+    act(() => refuse(new ApiError(409, 'restore_point_unsafe')))
+    expect(await screen.findByRole('region', { name: 'Restore point notice' })).toBeVisible()
+    expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
+  })
+
+  it('offers the delete when its question was left open in another section', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+    await replaceHardcoverKey(user)
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+    await waitFor(() => expect(question).toHaveFocus())
+  })
+
+  it('offers the delete when an OpenRouter key removal has no answer', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.clearOpenRouter = vi.fn(async () => {
+      throw new AmbiguousMutationError()
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('OpenRouter'))
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    await user.click(row.getByRole('button', { name: 'Confirm remove OpenRouter key' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+  })
+
+  it('offers the delete when a key save has no answer', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    http.writeSettings = vi.fn(async () => {
+      throw new AmbiguousMutationError()
+    })
+    renderRoute('/settings?group=providers', http)
+    await user.click(await screen.findByRole('button', { name: 'Replace Hardcover API key' }))
+    await user.type(screen.getByLabelText('Replacement Hardcover API key'), 'new-secret-abcd')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+  })
+
+  it.each([
+    ['a replaced key', 'Anthropic', true],
+    ['a first key', 'OpenAI', false],
+  ])('offers the delete after a reviewer key only for %s', async (_case, service, offers) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    const anthropicOnly = { anthropic: true, openai: false, openrouter: false }
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(3, { keys_configured: anthropicOnly }))
+    http.configureLab = vi.fn(async () =>
+      labsAt(4, { keys_configured: { anthropic: true, openai: true, openrouter: false } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow(service))
+    if (offers) await user.click(row.getByRole('button', { name: 'Replace key' }))
+    await user.type(row.getByLabelText(`${service} API key`), 'sk-synthetic')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    await waitFor(() => expect(http.configureLab).toHaveBeenCalledOnce())
+    if (offers) {
+      const region = await screen.findByRole('region', { name: 'Restore point notice' })
+      expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    } else {
+      expect(await row.findByText('Key saved')).toBeVisible()
+      expect(offer()).not.toBeInTheDocument()
+    }
+  })
+
+  it('offers the delete after a reviewer key is removed', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    kept(http)
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.clearLab = vi.fn(async () => labsAt(4))
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    await user.click(row.getByRole('button', { name: 'Confirm remove Anthropic key' }))
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
+    // The removed key's row keeps focus.
+    await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
   })
 })

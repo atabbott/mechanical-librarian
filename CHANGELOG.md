@@ -256,6 +256,9 @@ brackets are GitHub issues.
 - When Anthropic or OpenAI did not offer the checked model to an API key, the
   message could name a different model, if your tasks on that service used
   more than one. It now names the model that was checked (#2761).
+- After you replace or remove a key or change the password while a restore
+  point is kept, Settings offers to delete the restore point, which was taken
+  before the change (#2770).
 
 ## 0.39.0 — Owner trust (in progress)
 

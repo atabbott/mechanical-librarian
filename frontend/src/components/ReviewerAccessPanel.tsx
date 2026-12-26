@@ -602,8 +602,15 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
   )
 }
 
-export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
-  const access = useReviewerAccess(http)
+export const ReviewerAccessPanel = ({
+  http,
+  onKeyReplaced,
+}: {
+  http: ReviewHttp
+  /** Called once a saved key is replaced or removed (#2770). */
+  onKeyReplaced?: () => void
+}) => {
+  const access = useReviewerAccess(http, onKeyReplaced)
   const pauses = usePreparation().data?.reviewer_pauses ?? []
   const { query, labs: labsQuery, accessRetryTrigger } = access
   // Until both views are read, their loading line, failure and Reload share

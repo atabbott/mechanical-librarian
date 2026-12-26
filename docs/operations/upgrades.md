@@ -328,6 +328,10 @@ While the container is stopped, delete it by hand. The container user (UID
 sudo rm -r regeneration-backup
 ```
 
+After you replace or remove a key or change the owner password while the
+restore point is kept, Settings offers to delete it, since it was taken before
+the change; nothing is deleted until you confirm.
+
 ### After a regeneration
 
 Preparation reads every configured library from the start, reusing stored
