@@ -146,7 +146,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # A failed cover answer names the reviewer attempt it came from, so a copy
     # is paced from that attempt (#2292; cover-consideration-v12).
     # The bundle that carries #2292 gives it its final number and digest.
-    52: ("0c32f822501f2bfdd36741710ccddce3fb54346addef1b4d5fa88b77c8f04d40", 2292),
+    53: ("0c32f822501f2bfdd36741710ccddce3fb54346addef1b4d5fa88b77c8f04d40", 2292),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
