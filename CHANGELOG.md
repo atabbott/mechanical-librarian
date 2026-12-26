@@ -158,6 +158,11 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A library whose scan fails until you act now makes `/health/owner` answer
+  `503 needs_owner` and shows in the status as owner action needed: the
+  libraries together pass 10,000 books, Audiobookshelf no longer has the
+  library, or an answer was over the Audiobookshelf response limit. Before,
+  both said all was well (#2688).
 - A choice you made on a field and that is not yet written is still written
   after you set the field to Ignore, as long as Audiobookshelf still holds the
   value you saw; it used to read as decided and never be written. A title,
@@ -704,6 +709,16 @@ brackets are GitHub issues.
 
 ## 0.33.0 — First library (in progress)
 
+- **Derived regeneration required.** AZW3 and MOBI ebooks are now prepared.
+  Only the file's header is read: its title, authors, publisher, description,
+  ISBN, publication date and language, never its text, images or cover.
+  Review shows these values as Kindle file metadata. The book is searched for
+  by the title and authors Audiobookshelf has and, when the header's differ,
+  by the header's too. The header's ISBN is shown but is not searched for on
+  its own. Every change to these books waits for you until the qualification
+  that covers them has been run (#1482). A file whose header cannot be read
+  is listed as Media too complex to read, or as Unreadable media if it could
+  not be opened or it changed while it was read (#751).
 - Activity's Waiting for permission, and the prepared changes the permission
   offer counts, no longer include an automatic field choice decided under
   rules that a newer version has since changed. Permission never writes one.
@@ -1268,6 +1283,12 @@ brackets are GitHub issues.
   Scans run every 5 minutes by default, not 15. The start converts your stored
   settings and keeps a saved interval, such as 900 seconds. It moves the old
   catalogue database aside and starts a new one (#2373).
+- **Derived regeneration required.** A reviewer service out of credit or at
+  its spending limit is paused: books are prepared without its advice, and
+  Activity and Settings → Reviewer say so, with Check again. While a cover
+  comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
+  daily. Once the service answers, the covers and descriptions it left are
+  asked again. Any other refusal reads "refused the request" (#2279).
 - Tooling: a read-only workbench script says whether a copied install has
   finished its work and whether anything waits for you. It also counts, per
   library and medium, the questions asked per 100 books, the automatic
@@ -1357,6 +1378,14 @@ brackets are GitHub issues.
   "The file is too complex for Mechanical Librarian to read." with the advice
   to replace the file. It now reads "Preparation stopped before the review
   was ready." and says to scan the library again (#2573).
+- **Derived regeneration required.** An audiobook in more than one file whose
+  files cannot be read within ten minutes now says "Audiobook took too long to
+  read", and asks you to check their storage and how busy the machine is. It
+  used to say the audiobook had too many files, audio or tag text (#2597).
+- [Deployment](docs/operations/deployment.md#resource-limits) now gives the
+  least machine: 1 GiB of memory and half a processor core, with 2 GiB and one
+  core recommended. It also gives the storage speed an audiobook in more than
+  one file needs (#2597).
 - An open page now shows that a book's preparation ended with its report, as
   when no source matched it, even if the read that follows the save fails.
   Before, the page showed the old state until the next Library update or
@@ -2366,6 +2395,19 @@ brackets are GitHub issues.
 - While no write permission is given, a library check that finds nothing new no
   longer makes the server evaluate every waiting change again. On 10,000 books
   that took over two minutes of CPU after each check (#2653).
+- Status lines now say only what is true in their state. The masthead says a
+  source is limiting lookups when no lookup waits behind it (#2600). A removed
+  library's failed work says to add the library back in Settings → Libraries
+  (#2603). A write stopped because its permission ended says so (#2606). A
+  write already under way while writes are paused says it finishes (#2607). A
+  cover choice that was written and checked says so (#2611). Policy says when
+  Automatic is paused or held (#2614). Sign-in, setup, the upgrade page and
+  changing the password say when the limit over every device was reached
+  (#2616). While writes are paused, Activity and Library say prepared changes
+  wait for Resume writes (#2260), and with no library holding permission, Activity says writes are
+  off. The masthead no longer asks for you over a book that is tried again by
+  itself (#2803). Status no longer lists a write that could not be confirmed
+  after a restart as planned work (#2608).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

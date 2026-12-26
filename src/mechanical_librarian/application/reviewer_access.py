@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from importlib.resources import files
 from threading import RLock
 from typing import (
@@ -25,6 +27,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     TasteJudgeReply,
 )
 from mechanical_librarian.application.reviewer_contracts import (
+    CREDIT_REFUSALS,
     OpenRouterAccountStatus,
     OpenRouterPublicFailure,
     OpenRouterReviewerError,
@@ -155,6 +158,21 @@ class ReviewerAccessRepositoryError(RuntimeError):
     """Value-free persistence contract failure."""
 
 
+CreditRefusal = Literal["quota_exhausted", "spend_limit_reached"]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewerHold:
+    """A service paused for every task after it refused for credit or a
+    spending limit (#2279): how many checks it has refused, and when the next
+    question may go through."""
+
+    engine: ReviewerEngine
+    reason: CreditRefusal
+    refusals: int
+    next_check_at: int
+
+
 class ReviewerAccessRepository(Protocol):
     def read(self) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]: ...
 
@@ -169,6 +187,32 @@ class ReviewerAccessRepository(Protocol):
         secret: tuple[ReviewerEngine, str] | None = None,
         clear: ReviewerEngine | None = None,
     ) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]: ...
+
+    # The pauses (#2279), each bound to the access revision it was refused
+    # at: one at any other revision is no pause.
+    def holds(self) -> tuple[ReviewerHold, ...]: ...
+
+    def cover_check_waits(
+        self,
+        revision: int,
+        engine: ReviewerEngine,
+        now: int,
+        libraries: Collection[tuple[str, str]] | None,
+    ) -> bool: ...
+
+    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
+
+    def record_refusal(
+        self,
+        engine: ReviewerEngine,
+        reason: CreditRefusal,
+        revision: int,
+        now: int,
+        *,
+        checked: bool,
+    ) -> None: ...
+
+    def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
 
 class OpenRouterClient(Protocol):
@@ -416,7 +460,10 @@ class ReviewerAccessOperations:
         lab_factory: LabFactory | None = None,
         taste_daily_requests: int = 8,
         judge_daily_requests: int = 5_000,
+        clock: Callable[[], float] = time.time,
     ) -> None:
+        # The pause pace's clock (#2279), the one preparation reads.
+        self._clock = clock
         self._taste_daily_requests = taste_daily_requests
         self._judge_daily_requests = judge_daily_requests
         self._command_lock = RLock()
@@ -674,10 +721,12 @@ class ReviewerAccessOperations:
         self, *, expected_revision: int, api_key: str
     ) -> ReviewerAccessView:
         """Check and save only the OpenRouter key, keeping every choice. The
-        probe is of the model a task already uses, else the measured one."""
+        probe is of the model a task already uses, else the measured one. An
+        empty key checks the saved one again, which ends a pause (#2279)."""
+        document, saved_key = self._snapshot()
+        api_key = api_key or saved_key or ""
         if not credential(api_key):
             raise ReviewerAccessApplicationError("reviewer_access_invalid")
-        document, _key = self._snapshot()
         self._require_expected(document, expected_revision)
         task, model = next(
             (
@@ -804,6 +853,7 @@ class ReviewerAccessOperations:
             raise ReviewerAccessApplicationError("not_configured")
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable")
+        self._refuse_while_paused("openrouter")
         try:
             client = self._openrouter_factory(key, selection.model)
         except Exception:
@@ -839,6 +889,7 @@ class ReviewerAccessOperations:
         key = keys.get(selection.engine)
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable")
+        self._refuse_while_paused(selection.engine)
         try:
             client = self._lab_client(selection.engine, key, model)
         except Exception:
@@ -1197,12 +1248,14 @@ class ReviewerAccessOperations:
         return self._dispatch_cover_observation()
 
     def _dispatch_cover_observation(
-        self, task: ReviewerTask = "cover_observation"
+        self,
+        task: ReviewerTask = "cover_observation",
+        expected: tuple[int, str, str, bytes] | None = None,
     ) -> ReviewerDispatch:
         document, keys = self._keys()
         lab = _lab(getattr(document, task))
         if lab is not None:
-            return self._lab_dispatch(document.revision, keys, lab, task)
+            return self._lab_dispatch(document.revision, keys, lab, task, expected)
         selection = _openrouter(getattr(document, task))
         key = keys.get("openrouter")
         if selection is None:
@@ -1224,15 +1277,16 @@ class ReviewerAccessOperations:
             or document.description_metadata.model != selection.model
         ):
             raise ReviewerAccessApplicationError("model_unavailable", identity)
+        paused = self._admit("openrouter", identity)
+        checked = False
         try:
+            # The runner reads `checked` when it asks, after `_hand_out`.
             dispatch = self._openrouter_dispatch(
-                document.revision, key, selection.model, task
+                document.revision, key, selection.model, task, lambda: checked
             )
         except Exception:
             raise ReviewerAccessApplicationError("unreachable", identity) from None
-        if not self._repository.revision_is_current(document.revision):
-            dispatch.close()
-            raise ReviewerAccessApplicationError("access_changed", identity)
+        checked = self._hand_out(identity, paused, dispatch.close, expected)
         return dispatch
 
     def _lab_dispatch(
@@ -1241,6 +1295,7 @@ class ReviewerAccessOperations:
         keys: dict[ReviewerEngine, str],
         selection: LabTaskSelection,
         task: ReviewerTask,
+        expected: tuple[int, str, str, bytes] | None,
     ) -> ReviewerDispatch:
         """One lab request for the task, on the family's pinned model, with
         the mapping and key from the caller's one snapshot."""
@@ -1250,6 +1305,8 @@ class ReviewerAccessOperations:
         key = keys.get(selection.engine)
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable", identity)
+        paused = self._admit(selection.engine, identity)
+        checked = False
         try:
             client = self._lab_client(selection.engine, key, model)
         except Exception:
@@ -1263,21 +1320,31 @@ class ReviewerAccessOperations:
             images: tuple[tuple[str, str, bytes], ...],
         ) -> str:
             try:
-                if task == "description_rewrite":
-                    return client.run_description(profile, instruction, packet, schema)
-                return client.run(profile, instruction, packet, schema, images)
+                return self._answer(
+                    selection.engine,
+                    revision,
+                    checked,
+                    lambda: (
+                        client.run_description(profile, instruction, packet, schema)
+                        if task == "description_rewrite"
+                        else client.run(profile, instruction, packet, schema, images)
+                    ),
+                )
             finally:
                 client.close()
 
-        if not self._repository.revision_is_current(revision):
-            client.close()
-            raise ReviewerAccessApplicationError("access_changed", identity)
+        # `run` reads `checked` when it asks, after `_hand_out`.
+        checked = self._hand_out(identity, paused, client.close, expected)
         return ReviewerDispatch(
             revision, selection.engine, model, profile, run, client.close
         )
 
-    def dispatch_description_rewrite(self) -> ReviewerDispatch:
-        return self._dispatch_cover_observation("description_rewrite")
+    def dispatch_description_rewrite(
+        self, expected: tuple[int, str, str, bytes] | None = None
+    ) -> ReviewerDispatch:
+        """The description question, refused unless it is still asked of
+        ``expected``, the identity its request was prepared for."""
+        return self._dispatch_cover_observation("description_rewrite", expected)
 
     def current_description_rewrite_identity(
         self,
@@ -1320,20 +1387,151 @@ class ReviewerAccessOperations:
             ),
         )
 
-    def cover_observation_ready(self) -> int | None:
-        """The access revision while a cover reviewer is selected with its
-        key saved, else None (#2289). Preparation asks a failed cover answer
-        again only while it is ready; recognising a reviewer that cannot
-        answer for another reason (#2279) belongs here."""
+    def cover_observation_ready(self) -> tuple[int, ReviewerEngine] | None:
+        """The access revision and the service it runs on while a cover
+        reviewer is selected with its key saved, else None (#2289).
+        Preparation asks a failed cover answer again only while it is ready,
+        of that service, whichever service gave the answer: while that
+        service is paused (#2279), only its due check."""
         document, keys = self._keys()
-        lab = _lab(document.cover_observation)
-        if lab is not None:
-            engine: ReviewerEngine = lab.engine
-        elif _openrouter(document.cover_observation) is not None:
-            engine = "openrouter"
-        else:
+        engine = _cover_engine(document, keys)
+        return None if engine is None else (document.revision, engine)
+
+    # --- Pauses (#2279) ---------------------------------------------------------
+
+    def _hold(self, engine: ReviewerEngine) -> ReviewerHold | None:
+        holds = cast(
+            "tuple[ReviewerHold, ...]", self._serialized(self._repository.holds)
+        )
+        return next((hold for hold in holds if hold.engine == engine), None)
+
+    def _refuse_while_paused(self, engine: ReviewerEngine) -> None:
+        """A taste build or judgement waits while its service is paused, but
+        never takes the check. So its own refusal starts no pause: on a
+        service only taste uses, no later question would end it."""
+        hold = self._hold(engine)
+        if hold is not None:
+            raise ReviewerAccessApplicationError(hold.reason)
+
+    def _admit(
+        self, engine: ReviewerEngine, identity: tuple[int, str, str, bytes]
+    ) -> CreditRefusal | None:
+        """Why the service is paused, while its check is due; None while it
+        is not paused. Before its check is due the question is refused
+        without being sent, and nothing is built for it."""
+        hold = self._hold(engine)
+        if hold is None:
             return None
-        return document.revision if engine in keys else None
+        if hold.next_check_at > int(self._clock()):
+            raise ReviewerAccessApplicationError(hold.reason, identity)
+        return hold.reason
+
+    def _hand_out(
+        self,
+        identity: tuple[int, str, str, bytes],
+        paused: CreditRefusal | None,
+        close: Callable[[], None],
+        expected: tuple[int, str, str, bytes] | None,
+    ) -> bool:
+        """Hand out a question that is built: refused, and closed, if access
+        changed or it is not the question ``expected``; while its service is
+        paused, it takes the due check now, so one that fails before it is
+        sent never spends it, or is refused if another question took it.
+        Whether it is the check. A store that fails meanwhile closes it too."""
+        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
+        try:
+            current = self._repository.revision_is_current(revision)
+        except BaseException:
+            close()
+            raise
+        if not current or (expected is not None and identity != expected):
+            close()
+            raise ReviewerAccessApplicationError("access_changed", identity)
+        if paused is None:
+            return False
+        now = int(self._clock())
+        try:
+            claimed = cast(
+                "bool",
+                self._serialized(
+                    lambda: self._repository.claim_hold(engine, revision, now)
+                ),
+            )
+        except BaseException:
+            close()
+            raise
+        if claimed:
+            return True
+        close()
+        raise ReviewerAccessApplicationError(paused, identity)
+
+    def _answer(
+        self,
+        engine: ReviewerEngine,
+        revision: int,
+        checked: bool,
+        ask: Callable[[], str],
+    ) -> str:
+        """One question's answer: a credit refusal pauses the service (or, for
+        its check, paces it on), and any answer ends its pause. Recording is
+        best effort and never replaces the question's own outcome."""
+        try:
+            answer = ask()
+        except OpenRouterReviewerError as error:
+            if error.code in CREDIT_REFUSALS:
+                reason = cast("CreditRefusal", error.code)
+                self._best_effort(
+                    lambda: self._repository.record_refusal(
+                        engine, reason, revision, int(self._clock()), checked=checked
+                    )
+                )
+            raise
+        self._best_effort(
+            lambda: self._repository.release_hold(engine, revision, int(self._clock()))
+        )
+        return answer
+
+    def _best_effort(self, write: Callable[[], object]) -> None:
+        try:
+            self._serialized(write)
+        except Exception:  # noqa: BLE001 - the question's outcome stands
+            return
+
+    def paused_services(
+        self, libraries: Collection[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, object], ...]:
+        """Each paused service, why, and when its next question goes through:
+        none for a service that asks about no cover, or whose failed cover
+        answers no projection will reach, which only its next question or a
+        check of its key ends. ``libraries``, the (connection, library) pairs
+        Settings lists, leaves out the answers of a removed library."""
+        document, keys = self._keys()
+        holds = cast(
+            "tuple[ReviewerHold, ...]", self._serialized(self._repository.holds)
+        )
+        covers = _cover_engine(document, keys)
+        checked = (
+            covers is not None
+            and any(hold.engine == covers for hold in holds)
+            and cast(
+                "bool",
+                self._serialized(
+                    lambda: self._repository.cover_check_waits(
+                        document.revision, covers, int(self._clock()), libraries
+                    )
+                ),
+            )
+        )
+        return tuple(
+            {
+                "service": hold.engine,
+                "reason": hold.reason,
+                "next_check_at": (
+                    hold.next_check_at if hold.engine == covers and checked else None
+                ),
+            }
+            for hold in holds
+        )
 
     def revision_is_current(self, revision: int) -> bool:
         return cast(
@@ -1392,6 +1590,7 @@ class ReviewerAccessOperations:
         key: str,
         model: str,
         task: ReviewerTask = "cover_observation",
+        checked: Callable[[], bool] = lambda: False,
     ) -> ReviewerDispatch:
         client = self._openrouter_factory(key, model)
 
@@ -1403,9 +1602,16 @@ class ReviewerAccessOperations:
             images: tuple[tuple[str, str, bytes], ...],
         ) -> str:
             try:
-                if task == "description_rewrite":
-                    return client.run_description(profile, instruction, packet, schema)
-                return client.run(profile, instruction, packet, schema, images)
+                return self._answer(
+                    "openrouter",
+                    revision,
+                    checked(),
+                    lambda: (
+                        client.run_description(profile, instruction, packet, schema)
+                        if task == "description_rewrite"
+                        else client.run(profile, instruction, packet, schema, images)
+                    ),
+                )
             finally:
                 client.close()
 
@@ -1421,6 +1627,20 @@ class ReviewerAccessOperations:
             run,
             client.close,
         )
+
+
+def _cover_engine(
+    document: ReviewerAccessDocument, keys: dict[ReviewerEngine, str]
+) -> ReviewerEngine | None:
+    """The service the cover reviewer runs on, while its key is saved."""
+    lab = _lab(document.cover_observation)
+    if lab is not None:
+        engine: ReviewerEngine = lab.engine
+    elif _openrouter(document.cover_observation) is not None:
+        engine = "openrouter"
+    else:
+        return None
+    return engine if engine in keys else None
 
 
 def _openrouter_failure_status(
@@ -1451,6 +1671,8 @@ def _public_openrouter_failure(error: OpenRouterReviewerError) -> ReviewerAccess
 
 
 __all__ = [
+    "CreditRefusal",
+    "ReviewerHold",
     "ReviewerAccessApplicationError",
     "ReviewerAccessOperations",
     "ReviewerAccessFailure",

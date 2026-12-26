@@ -96,7 +96,7 @@ rule for everything else.
 | Container engine | Docker Engine 25 or newer with Compose v2.24.4 or newer. |
 | Python | 3.13, 3.14 or 3.15. The image ships Python 3.15, and a checkout's `.python-version` pins `uv run` to it. |
 | Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
-| Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB) or audiobooks. Media is read through read-only mounts and never written. |
+| Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB, AZW3 or MOBI) or audiobooks. Media is read through read-only mounts and never written. |
 | Metadata providers | The built-in adapters listed in [Configuration](configuration.md): Hardcover, Inventaire, Open Library and Google Books for ebooks; Audible, Audnexus and AudioSilo for audiobooks; iTunes Search for ebook corroboration and audiobook covers. |
 | Browser | The bundled React workspace served by the container. |
 
@@ -126,7 +126,7 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v90` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v91` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
 | `fixed-conservative-v58` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v7` | The work-identity comparison |
@@ -170,6 +170,7 @@ refused.
 | `catalogue-v6` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
+| `kindle-inspection-v1` | The isolated AZW3 and MOBI header inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
 | `cold-start-report-v11` | The read-only [cold-start report](../operations/cold-start-report.md) |
 | `settled-library-report-v1` | The read-only [settled-library report](../operations/settled-library-report.md) |
@@ -192,7 +193,7 @@ discarded and written again, so it never needs a clean rebuild.
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v13`, `review-preparation-v3`, `review-case-detail-v21`,
+`review-library-v14`, `review-preparation-v3`, `review-case-detail-v21`,
 `review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v8`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except

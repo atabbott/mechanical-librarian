@@ -37,6 +37,7 @@ from mechanical_librarian.domain.audio_inspection import (
 )
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
+    PREPARED_EBOOK_FORMATS,
     ReportValueError,
     audio_set_identity,
     canonical_json,
@@ -441,11 +442,14 @@ def _entry(
             classification = "needs-attention"
             file_identity = service_path = format_value = mount_name = None
         else:
-            if location.format != "epub":
+            # An EPUB, AZW3 or MOBI is prepared; an AZW3 or MOBI from its
+            # own header (#751).
+            if location.format not in PREPARED_EBOOK_FORMATS:
                 classification = "needs-attention"
                 file_identity = service_path = None
-                # An AZW3 or PDF is not prepared, but the Duplicates view
-                # still compares it by its format and size (#1342).
+                # A PDF or another ebook format is not prepared, but the
+                # Duplicates view still compares it by its format and size
+                # (#1342).
                 format_value = location.format
                 size = location.size
             else:

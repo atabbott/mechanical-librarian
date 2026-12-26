@@ -59,7 +59,10 @@ ENTRY_POINTS = {
     "audio_child.py": 269,
     # Three lines answer pixels past the address-space limit as oversized.
     "cover_child.py": 119,
-    "epub_child.py": 653,
+    # 660 since #751 reads a Kindle header as a capability of this child:
+    # two imports, the widened report type and one dispatch to the adapter
+    # reader (straight-line wiring, no decision of its own).
+    "epub_child.py": 660,
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
     # question check into the container entry point (owner raised, 2026-11-26).
@@ -198,7 +201,9 @@ CEILING = {
     # one keyword (straight-line wiring). Then +9 since #2418 binds each
     # library's Audiobookshelf ID for the consent check and marks the
     # Settings a process starts with: one call and a keyword per generation.
-    "composition.py": 3302,
+    # Then +4 since #751 composes the Kindle header inspector beside the EPUB
+    # one: one import and one keyword.
+    "composition.py": 3306,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -249,8 +254,8 @@ RESIDUAL: dict[str, int | None] = {
     # 187 since #1064 binds each provider factory to the response store.
     # 190 since #1353 passes the scheduled search's two marks and refresh flag.
     # 195 since #2151 passes the observer the cover-download store and the
-    # same refresh flag.
-    _C + "run_metadata_report_loaded": 197,
+    # same refresh flag. 198 since #751 passes the Kindle header inspector.
+    _C + "run_metadata_report_loaded": 198,
     # Chooses an adapter class per provider configuration; needs the adapters.
     # 107 since #1064 passes each adapter its response reuse.
     _C + "_metadata_provider": 107,

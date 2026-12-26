@@ -52,12 +52,16 @@ const check = ({
 // A refusal the server gave, as the line under the form. `invalid_password`
 // falls to the last line: the checks above already passed the same rule, so
 // the browser cannot say which part the server refused.
+// `throttled_all` is the limit over every device, which this one may not have
+// reached itself (#2616).
 const refusalLine = (error: unknown): Problem => ({
   kind: 'line',
   text:
     error instanceof ApiError && error.code === 'throttled'
       ? 'Too many password attempts from this device. Wait five minutes, then try again.'
-      : refusalCopy(error, notChanged),
+      : error instanceof ApiError && error.code === 'throttled_all'
+        ? 'Too many password attempts in the last five minutes. Wait five minutes, then try again.'
+        : refusalCopy(error, notChanged),
 })
 
 const PasswordField = ({
