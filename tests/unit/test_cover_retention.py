@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import threading
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.field_effect_fakes import PrivateCoverRecoveryStore
+from mechanical_librarian.adapters.field_effect_runtime import DurableBackupReadiness
 from mechanical_librarian.adapters.persistence import retained_covers
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
@@ -188,6 +190,33 @@ def test_a_verified_automatic_switch_keeps_the_original_privately(
     assert _removals(effects) == []
     # The recovery copy is discharged as before; only the retained copy stays.
     assert not effects.recovery.exists(planned.plan.plan_id)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux binds the database file"
+)
+def test_keeping_the_original_costs_no_second_database_check(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The original is recorded between the two runs of the guards, by a save
+    the kept check follows (#2654)."""
+    checks: list[tuple[object, ...] | None] = []
+    activity = effects.repository._field_effect_activity
+    check = activity._fresh_database_quick_check
+
+    def counted() -> tuple[object, ...] | None:
+        checks.append(check())
+        return checks[-1]
+
+    monkeypatch.setattr(activity, "_fresh_database_quick_check", counted)
+    service = _service(effects, RetainedCoverStore(_root(effects)))
+    monkeypatch.setattr(service, "_backup", DurableBackupReadiness(effects.repository))
+    planned = _automatic_plan(effects, service)
+
+    assert service.apply(planned.plan.plan_id).state == "verified"
+
+    assert (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+    assert checks == [("ok",)]
 
 
 def test_an_owner_cover_decision_and_an_automatic_fill_retain_nothing(

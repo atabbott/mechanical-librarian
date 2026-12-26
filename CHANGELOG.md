@@ -309,6 +309,16 @@ brackets are GitHub issues.
   have moved that copy too. Such a folder is now left out of the list and of
   the number on the button, and a note says how many are left out. When every
   folder is left out, there is nothing to copy (#2807).
+- **Derived regeneration required.** On an audiobook that already has a
+  subtitle, with Subtitle set to "Use a confirmed split" and its field on
+  Ignore, Automatic could cut "Title: Subtitle" to its first half and lose
+  words the subtitle did not say. A title whose words would change is now
+  yours to decide, unless the subtitle already says the words it would lose
+  (#2838).
+- Activity said "The change could not be confirmed after a restart" for any
+  change it could not check later, also when the check followed a policy you
+  activated or a write permission you removed. It now says "The change could
+  not be confirmed, and a later check failed" (#2839).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -2567,6 +2577,12 @@ brackets are GitHub issues.
   it, instead of three or four times. On a synthetic library, the whole pass
   over 10,000 waiting changes after a start fell from about 138 to 103 seconds
   of processor time, a quarter less. Every answer is the same (#2829).
+- On a large library, changes reach Audiobookshelf sooner. Mechanical
+  Librarian read its whole database twice before each write. It now reads it
+  before the first write after a start, when another program's change shows,
+  and when the last check is 15 minutes old. For that long it can miss damage
+  from a silently failing disk, or from a program that writes into the file
+  during a save (#2654).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

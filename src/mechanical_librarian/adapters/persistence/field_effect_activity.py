@@ -604,9 +604,9 @@ def _effect_signal(
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
     cover among them, is read on its own and never reaches here. Any other
-    stop, such as a write that could not be confirmed after a restart
-    (`restart_readback`), is closed: nothing plans it again as it stands, so
-    status leaves it out rather than call it planned work (#2608).
+    stop, such as a write whose later read failed (`restart_readback`), is
+    closed: nothing plans it again as it stands, so status leaves it out
+    rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -4614,27 +4614,36 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._connection.execute("PRAGMA quick_check").fetchone(),
             )
         uri = f"{Path(database[2]).resolve().as_uri()}?mode=ro"
-        with closing(
-            sqlite3.connect(
-                uri,
-                uri=True,
-                isolation_level=None,
-                timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
-            )
-        ) as verifier:
-            return cast(
-                "tuple[object, ...] | None",
-                verifier.execute("PRAGMA quick_check").fetchone(),
-            )
+        binding = self._binding
+        started = None if binding is None else binding.start_full_check()
+        row: tuple[object, ...] | None = None
+        try:
+            with closing(
+                sqlite3.connect(
+                    uri,
+                    uri=True,
+                    isolation_level=None,
+                    timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
+                )
+            ) as verifier:
+                row = verifier.execute("PRAGMA quick_check").fetchone()
+        finally:
+            if binding is not None:
+                binding.finish_full_check(started, passed=row == ("ok",))
+        return row
 
-    def _field_effect_backup_ready_once(self, *, fresh: bool) -> bool:
+    def _field_effect_backup_ready_once(
+        self, *, fresh: bool, for_write: bool = False
+    ) -> bool:
         try:
             with self._activity_page_cache_lock:
-                return self._serialized(lambda: self._backup_ready_local(fresh=fresh))
+                return self._serialized(
+                    lambda: self._backup_ready_local(fresh=fresh, for_write=for_write)
+                )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
-    def _backup_ready_local(self, *, fresh: bool) -> bool:
+    def _backup_ready_local(self, *, fresh: bool, for_write: bool = False) -> bool:
         """Read under the cache lock, admission and physical connection owner."""
         data_version = self._connection.execute("PRAGMA data_version").fetchone()
         if (
@@ -4644,6 +4653,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or data_version[0] < 0
         ):
             return False
+        if for_write and self._binding is not None and self._binding.full_check_holds():
+            return not self._connection.in_transaction
         revision = (data_version[0], self._connection.total_changes)
         if (
             not fresh
@@ -4665,6 +4676,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         try:
             return self._retry_activity_busy(
                 lambda: self._field_effect_backup_ready_once(fresh=fresh)
+            )
+        except FieldEffectError:
+            return False
+
+    def field_effect_write_backup_ready(self) -> bool:
+        """The same proof for the write about to be claimed.
+
+        A full check that passed answers for it while the database file shows
+        this process's own commits alone, for at most 15 minutes (ADR-0039,
+        #2654). Otherwise this runs the full check.
+        """
+        try:
+            return self._retry_activity_busy(
+                lambda: self._field_effect_backup_ready_once(fresh=True, for_write=True)
             )
         except FieldEffectError:
             return False
