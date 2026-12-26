@@ -3411,6 +3411,62 @@ def test_the_reports_work_grows_with_the_answers_not_their_square(owners: str) -
     assert work[1] < 6 * work[0], work
 
 
+def _cache_size(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA cache_size").fetchone()[0])
+
+
+def test_only_the_commands_connection_holds_the_larger_page_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run reads whole tables again and again, so its own connection keeps
+    64 MiB of pages; nothing of that reaches its private copy, the server's
+    connections, open beside it in the same process or opened after it, nor
+    the file (#2853)."""
+    path = _fresh(tmp_path / "data")
+    server = _fresh(tmp_path / "server")
+    _another_build(path)
+    with closing(sqlite3.connect(":memory:")) as plain:
+        default = _cache_size(plain)
+    assert default != -64 * 1024
+    root = open_repository(server, create=False)
+    session = SQLiteRegenerationStore(path, lambda: 1_700_000_000).admit()
+    try:
+        assert _cache_size(session._connection) == -64 * 1024
+        dependent = open_repository(server, create=False, authority=root.authority)
+        try:
+            assert _cache_size(root._connection) == default
+            assert _cache_size(dependent._connection) == default
+        finally:
+            dependent.close()
+    finally:
+        session.close()
+        root.close()
+    digest = regeneration._table_digest
+    compared: set[int] = set()
+
+    def table_digest(connection: sqlite3.Connection, *table: Any) -> str:
+        compared.add(_cache_size(connection))
+        return digest(connection, *table)
+
+    monkeypatch.setattr(regeneration, "_table_digest", table_digest)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert compared == {-64 * 1024, default}
+    root = open_repository(path, create=False)
+    try:
+        dependent = open_repository(path, create=False, authority=root.authority)
+        try:
+            assert _cache_size(root._connection) == default
+            assert _cache_size(dependent._connection) == default
+        finally:
+            dependent.close()
+    finally:
+        root.close()
+    for file in (path, path.parent / "regeneration-backup" / "epoch-0.sqlite3"):
+        with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True)) as reader:
+            assert _cache_size(reader) == default
+
+
 # --- The list beside each copy (#2187) ---------------------------------------
 
 

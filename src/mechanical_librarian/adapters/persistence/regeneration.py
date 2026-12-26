@@ -550,6 +550,10 @@ class SQLiteRegenerationStore:
                 "PRAGMA journal_mode=DELETE",
                 "PRAGMA synchronous=EXTRA",
                 "PRAGMA busy_timeout=5000",
+                # The run reads every table several times: 64 MiB of pages,
+                # where SQLite's own 2 read most of them from the file again.
+                # It is this connection's alone and goes with it (#2853).
+                "PRAGMA cache_size=-65536",
             ):
                 connection.execute(pragma)
             held = None
