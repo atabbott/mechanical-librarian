@@ -1483,6 +1483,7 @@ describe('owner settings route', () => {
     await waitFor(() => expect(row.queryByText(/press Check again/u)).toBeNull())
     expect(row.getByText('Key saved')).toBeVisible()
     // Checking the saved key replaced nothing, so nothing is offered (#2770).
+    expect(http.getRestorePoint).not.toHaveBeenCalled()
     expect(screen.queryByRole('region', { name: 'Restore point notice' })).toBeNull()
   })
 
