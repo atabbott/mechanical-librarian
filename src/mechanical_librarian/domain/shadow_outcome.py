@@ -1223,6 +1223,36 @@ def _decision_field_outcome(
     return field_outcome
 
 
+_SPLIT_LEAVES_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_preserve"
+_SPLIT_FILLS_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_fill"
+
+
+def _title_letters(title: object) -> str:
+    """A title's letters and digits in their comparison form."""
+    if type(title) is not str:
+        return ""
+    return "".join(
+        character for character in title_identity_key(title) if character.isalnum()
+    )
+
+
+def _title_may_be_split(
+    title: ShadowFieldOutcome | None, current: object, proposal: ProposalSet
+) -> bool:
+    """Whether the elected title changes the current one's letters or digits, so
+    it may be the title half of a split and lose the subtitle (#2810). Only a
+    change of case, spacing or punctuation certainly loses nothing."""
+    if title is None or title.candidate_id is None:
+        return False
+    return any(
+        _title_letters(alternative.value.to_data()["value"]) != _title_letters(current)
+        for result in proposal.results
+        if result.destination.value == "title"
+        for alternative in result.alternatives
+        if alternative.alternative_id == title.candidate_id
+    )
+
+
 def _rich_and_subtitle_outcomes(
     case: ReviewCase,
     routing: _RichRouting,
@@ -1232,6 +1262,7 @@ def _rich_and_subtitle_outcomes(
     catalogue_sha256: str,
     media_kind: str,
     title_layout_subtitle: ShadowFieldOutcome | None,
+    title_may_be_split: bool,
 ) -> list[ShadowFieldOutcome]:
     """The rich-field outcomes, then the subtitle's governing outcome."""
     rich, rich_fields, rich_routes = (
@@ -1275,6 +1306,11 @@ def _rich_and_subtitle_outcomes(
         )
     ):
         subtitle_destination, subtitle_option = rich_routes["subtitle"]
+        if subtitle_option == _SPLIT_LEAVES_SUBTITLE and title_may_be_split:
+            # The subtitle keeps its value because it is ignored or the split is
+            # not confirmed, not because there is nothing to split. The option
+            # names the fill the title needs, and so holds the title back.
+            subtitle_option = _SPLIT_FILLS_SUBTITLE
         fields.append(
             _rich_field_outcome(
                 rich["subtitle"],
@@ -1430,6 +1466,14 @@ class ShadowOutcomeSet:
                 catalogue_sha256=decisions.catalogue_sha256,
                 media_kind=media_kind,
                 title_layout_subtitle=title_layout_subtitle,
+                title_may_be_split=_title_may_be_split(
+                    next(
+                        (field for field in fields if field.destination == "title"),
+                        None,
+                    ),
+                    current_values["title"],
+                    proposal,
+                ),
             )
         )
         core = {

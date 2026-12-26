@@ -1769,14 +1769,25 @@ def _word_loses_marks(current: str, candidate: str) -> bool:
     """Whether a word of the current title that carries a mark appears in the
     candidate only without it, so words the candidate adds around it cannot
     hide the loss: "Die Rauber: Ein Schauspiel" for "Die Räuber". A word of
-    one letter is left to the whole-title runs, so a translation's "A" is not
-    read as the French "à": "A Journey to Paris" for "Voyage à Paris"."""
-    theirs = _words(candidate)
-    for word in _words(current):
-        if len(word) < 2 or not any(marks for _, marks in word):
+    one letter counts only between the words it stands beside, so "Voyage a
+    Paris: Roman" drops the mark of "Voyage à Paris" (#2809) while a
+    translation's "A" is not read as the French "à": "A Journey to Paris"."""
+    ours, theirs = _words(current), _words(candidate)
+    for index, word in enumerate(ours):
+        if not any(marks for _, marks in word):
             continue
-        bases = [base for base, _ in word]
-        same = [other for other in theirs if [base for base, _ in other] == bases]
+        start, end = (
+            (index, index + 1) if len(word) > 1 else (max(index - 1, 0), index + 2)
+        )
+        phrase = [[base for base, _ in part] for part in ours[start:end]]
+        if len(word) < 2 and len(phrase) < 2:
+            continue
+        same = [
+            theirs[at + index - start]
+            for at in range(len(theirs) - len(phrase) + 1)
+            if [[base for base, _ in part] for part in theirs[at : at + len(phrase)]]
+            == phrase
+        ]
         if same and not any(_clusters_keep_marks(word, other) for other in same):
             return True
     return False

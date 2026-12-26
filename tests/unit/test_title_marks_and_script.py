@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application.metadata_policy import preview_policy
+from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.proposal_set import (
     mark_stripped_letters,
     mark_stripped_member,
@@ -22,6 +24,7 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from tests.support.decision_books import decide, generated_book
 from tests.support.evidence_led_titles import isbn_title_report, publish_title_case
+from tests.support.policy_preview import BUILTIN, _Capture
 from tests.support.proposal_evidence import (
     _fields,
     _report,
@@ -54,6 +57,11 @@ def _title_outcomes(
     (
         pytest.param("Die Räuber", "Die Rauber", id="german_marks"),
         pytest.param("Die Räuber", "Die Rauber: Ein Schauspiel", id="added_words"),
+        pytest.param("Voyage à Paris", "Voyage a Paris", id="one_letter"),
+        pytest.param(
+            "Voyage à Paris", "Voyage a Paris: Roman", id="one_letter_added_words"
+        ),
+        pytest.param("À la recherche", "A la recherche: Roman", id="first_letter"),
         pytest.param("Kırmızı", "Kirmizi", id="turkish_dotless_i"),
         pytest.param("ガラスの塔", "カラスの塔", id="japanese_voicing"),
         pytest.param("Чайка", "Chaika", id="russian_script"),
@@ -65,6 +73,35 @@ def test_one_source_never_takes_marks_or_script_from_a_title(
     tmp_path: Path, current: str, source: str
 ) -> None:
     assert _title_outcomes(tmp_path, current, source) == []
+
+
+@pytest.mark.parametrize(
+    "source,write",
+    (
+        ("Voyage a Paris: Roman", None),
+        ("Voyage à Paris: Roman", "Voyage à Paris: Roman"),
+    ),
+)
+def test_preview_names_no_title_that_drops_a_one_letter_accent(
+    source: str, write: str | None
+) -> None:
+    report = isbn_title_report(current="Voyage à Paris", titles=(source,))
+    active, draft = (
+        MetadataPolicyProfile.create(
+            mode,
+            dict(BUILTIN.options),
+            {**dict(BUILTIN.destinations), "title_layout": mode},
+        )
+        for mode in ("ignore", "automatic")
+    )
+    (library,) = preview_policy(
+        draft, (report.target.library,), {}, _Capture((report,), active)
+    ).libraries
+    (title,) = (
+        row.draft for row in library.comparisons[0].fields if row.destination == "title"
+    )
+    changed = title.outcome == "projected" and title.desired_value != "Voyage à Paris"
+    assert (title.desired_value if changed else None) == write
 
 
 @pytest.mark.parametrize(
@@ -153,7 +190,16 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
         ("Die Räuber", "Räuber und Rauber", False),
         # A one-letter word alone is another language's word, not a lost mark.
         ("Voyage à Paris", "A Journey to Paris", False),
+        ("À", "A Journey to Paris", False),
         ("À la recherche", "A la recherche", True),
+        # Between the same words it is that word, whatever is added (#2809).
+        ("Voyage à Paris", "Voyage a Paris: Roman", True),
+        ("Voyage à Paris (epub)", "Le Voyage a Paris", True),
+        ("À la recherche", "A la recherche du temps perdu", True),
+        ("Aller à", "Aller a: Roman", True),
+        ("Voyage à Paris", "Voyage à Paris: Roman", False),
+        ("Voyage a Paris", "Voyage à Paris: Roman", False),
+        ("Voyage à Paris", "Voyage à Paris, ou Voyage a Paris", False),
         # A spelling mark inside the word neither splits it nor hides the loss.
         ("Die R\u00e4u\u00adber", "Die Rauber: Ein Schauspiel", True),
         ("Die R\u00e4u\u200dber", "Die Rauber", True),

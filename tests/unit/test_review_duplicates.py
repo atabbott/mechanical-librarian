@@ -5,12 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+import pytest
+
 from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidate,
     DuplicateCandidates,
     DuplicateWorks,
     member_key,
 )
+from mechanical_librarian.domain.duplicate_works import DUPLICATE_LEVELS
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 ANY = WorkIdentityLevel.TITLE_AND_CREATOR
@@ -200,6 +203,41 @@ def test_a_moved_copy_not_yet_prepared_holds_the_work_back_from_resolved() -> No
     store.left_out = [("primary", "ebooks", "b-moved")]
     store.left_out_titles = ["Synthetic Work"]
     assert _read(works)["resolved"] == []
+
+
+@pytest.mark.parametrize("level", tuple(DUPLICATE_LEVELS))
+def test_a_matching_item_that_becomes_unseen_withdraws_a_resolved_work(
+    level: WorkIdentityLevel,
+) -> None:
+    """The groups stay the same, so each read checks the entry again (#2813)."""
+    store = _Store(
+        [
+            _candidate("one"),
+            _candidate("two"),
+            _candidate("three", title="Other work"),
+            _candidate("four", title="Other work"),
+        ]
+    )
+    works = DuplicateWorks(store, {})
+    _read(works, level)
+    store.members = [store.members[0], store.members[2]]
+
+    def resolved() -> list[str]:
+        return [work["title"] for work in _read(works, level)["resolved"]]
+
+    assert resolved() == ["Other work", "Synthetic work"]
+    store.left_out = [("primary", "ebooks", "elsewhere")]
+    store.left_out_titles = ["Unrelated work"]
+    assert resolved() == ["Other work", "Synthetic work"]
+    store.left_out = [("primary", "ebooks", "two")]
+    store.left_out_titles = ["Synthetic work"]
+    assert resolved() == ["Other work"]
+    # Seen to be gone after all, so one copy is left again.
+    store.left_out, store.left_out_titles = [], []
+    assert resolved() == ["Other work", "Synthetic work"]
+    # No copy is left of the first work.
+    del store.members[0]
+    assert resolved() == ["Other work"]
 
 
 def test_a_copy_not_read_says_so_and_nothing_is_recommended() -> None:
