@@ -3931,7 +3931,7 @@ describe('mapReportDetail', () => {
   })
 
   it('accepts every media-health kind and refuses one outside the vocabulary', async () => {
-    expect(MEDIA_HEALTH_KINDS).toHaveLength(13)
+    expect(MEDIA_HEALTH_KINDS).toHaveLength(15)
     for (const kind of MEDIA_HEALTH_KINDS) {
       const mapped = await readReport(
         detail({ media_health: [{ ...detail().media_health[0], kind }] }),
@@ -4026,9 +4026,9 @@ describe('mapCaseDetail media health', () => {
   const observation = {
     bound: 'A complete recording runs within 1 min 30 s of the edition’s stated running time.',
     cited: ['local_abc123', 'audible-product-B0SYNE7P1K'],
-    expected: '20 h stated by the matched edition',
+    expected: '20 h stated by this edition',
     kind: 'runtime_short_of_provider',
-    observed: '12 h of local audio, 8 h shorter than the matched edition',
+    observed: '12 h of local audio, 8 h shorter than this edition',
     tracks: [],
   }
   const detail = async (media_health: unknown) => {

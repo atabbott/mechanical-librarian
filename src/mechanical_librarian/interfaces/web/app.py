@@ -1870,6 +1870,8 @@ class _ReviewCounts(_ClosedModel):
 
 _MediaHealthKind: TypeAlias = Literal[
     "runtime_short_of_provider",
+    "runtime_short_of_every_edition",
+    "runtime_longer_than_every_edition",
     "chapter_structure_mismatch",
     "track_sequence_gap",
     "track_sequence_disorder",
@@ -1901,7 +1903,7 @@ class _MediaHealthObservation(_ClosedModel):
     expected: str | None = Field(default=None, max_length=256)
     # Closed on the wire so a client can switch on `kind` exhaustively and a
     # value outside the vocabulary fails validation here rather than reaching
-    # a reader as a statement it cannot render. The thirteen values are
+    # a reader as a statement it cannot render. The values are
     # transcribed rather than taken from `AudioHealthKind` because this model
     # validates strictly, which would demand enum members where the projection
     # hands it strings; `tests/unit/test_review_web_read_models.py` pins this
