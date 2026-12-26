@@ -318,6 +318,9 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def pending_retained_cover_removals(
@@ -391,6 +394,9 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
 
 __all__ = [

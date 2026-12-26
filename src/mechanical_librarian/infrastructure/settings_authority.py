@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Final, Literal, TypeVar
 
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     StrictStr,
     ValidationError,
@@ -23,12 +22,15 @@ from mechanical_librarian.application.configuration import (
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
     ReportLimits,
+    ReviewBootstrapUnavailable,
     ReviewWebConfiguration,
+    StartupVariablesRefused,
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.domain.owner_settings import SettingsView
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.infrastructure.configuration import (
+    _Closed,
     _read_regular,
     _reject_number,
     _unique_object,
@@ -37,12 +39,116 @@ from mechanical_librarian.infrastructure.configuration import (
 
 ReviewBootstrapSchemaVersion = Literal["review-bootstrap-v2"]
 REVIEW_BOOTSTRAP_SCHEMA: Final[ReviewBootstrapSchemaVersion] = "review-bootstrap-v2"
+REVIEW_BOOTSTRAP_PATH: Final = Path("/run/secrets/review-bootstrap.json")
+
+# The store-mode bootstrap as environment variables, read only when no
+# bootstrap file is mounted. The prefix is a closed set: a name under it that
+# is not one of these is refused rather than ignored.
+VARIABLE_PREFIX: Final = "ML_"
+ORIGIN_VARIABLE: Final = VARIABLE_PREFIX + "ORIGIN"
+TRUSTED_PROXIES_VARIABLE: Final = VARIABLE_PREFIX + "TRUSTED_PROXIES"
+TLS_CERTIFICATE_VARIABLE: Final = VARIABLE_PREFIX + "TLS_CERTIFICATE_FILE"
+TLS_PRIVATE_KEY_VARIABLE: Final = VARIABLE_PREFIX + "TLS_PRIVATE_KEY_FILE"
+MOUNT_VARIABLE_PREFIX: Final = VARIABLE_PREFIX + "MOUNT_"
+_MOUNT_NAME: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+_PRINTABLE_NAME: Final = re.compile(r"[A-Za-z0-9_]*")
+# The repository's own build and test harness names, which a developer's
+# shell or CI may export where the application also runs. They are not
+# settings and never reach a container from the supplied compose.yaml, so the
+# closed set passes over them rather than refusing them. A test keeps this
+# list equal to the ML_ names the repository uses.
+DEVELOPMENT_VARIABLES: Final = frozenset(
+    {
+        "ML_BROWSER_SCREENSHOT_DIR",
+        "ML_FRONTEND_OUT_DIR",
+        "ML_FRONTEND_PREBUILT_DIR",
+        "ML_GENERATED_DTO_PATH",
+        "ML_OPENAPI_PATH",
+        "ML_PROBE_TOKEN",
+        "ML_RACE_ORDERS",
+        "ML_RACE_SEEDS",
+        "ML_REACT_ASSET_DIR",
+        "ML_SCREENSHOT_DIR",
+        "ML_VISUAL_CAPTURE_DIR",
+        "ML_WRITE_WIRE_FIXTURES",
+    }
+)
+_TRANSPORT_VARIABLES: Final = (
+    ORIGIN_VARIABLE,
+    TRUSTED_PROXIES_VARIABLE,
+    TLS_CERTIFICATE_VARIABLE,
+    TLS_PRIVATE_KEY_VARIABLE,
+)
+_FIELD_VARIABLES: Final = {
+    "canonical_origin": ORIGIN_VARIABLE,
+    "trusted_proxy_ips": TRUSTED_PROXIES_VARIABLE,
+    "tls_certificate_file": TLS_CERTIFICATE_VARIABLE,
+    "tls_private_key_file": TLS_PRIVATE_KEY_VARIABLE,
+}
+
+# Each names a variable and never its value: pydantic's own text quotes the
+# input, so it is never shown or chained.
+#
+# One refusal is raised, the first of these that applies:
+#   1. a name under the prefix that cannot be printed (UNPRINTABLE_VARIABLE);
+#   2. a variable beside the bootstrap path (BOTH_SOURCES, or UNCHECKED_PATH
+#      when the path could not be looked up);
+#   3. in name order, a name the prefix does not hold (INVALID_MOUNT_NAME
+#      under the mount prefix, UNKNOWN_VARIABLE otherwise);
+#   4. in mount-name order, a mount value that is not one or two absolute
+#      paths (INVALID_MOUNT_VALUE);
+#   5. the model's first complaint about one field (MISSING_ORIGIN,
+#      TOO_MANY_MOUNTS or INVALID_VARIABLE);
+#   6. the transport rule across the address variables: the proxies alone
+#      when the address is usable and they are not (INVALID_VARIABLE), an
+#      https address with neither proxies nor TLS files (HTTPS_WITHOUT_PROXY_OR_TLS),
+#      then the only variable present (INVALID_VARIABLE) or all of them
+#      (INVALID_TRANSPORT).
+UNKNOWN_VARIABLE: Final = (
+    "{variable} is not a setting Mechanical Librarian reads, so correct its "
+    "name or remove it."
+)
+INVALID_MOUNT_NAME: Final = (
+    "Rename {variable}. After {prefix}, write up to 64 capital letters, digits "
+    "and underscores, starting with a letter, such as {prefix}BOOKS."
+)
+INVALID_MOUNT_VALUE: Final = (
+    "Write {variable} as the path Audiobookshelf reports, a colon, then the "
+    "path in the container, such as /library/books:/media/books. Leave :ro off."
+)
+HTTPS_WITHOUT_PROXY_OR_TLS: Final = (
+    "{origin} is an https:// address. Also set {proxies} for a reverse proxy, "
+    "or both {certificate} and {key} for direct HTTPS."
+)
+MISSING_ORIGIN: Final = (
+    "Set {variable} in compose.yaml to the exact address your browser uses for "
+    "Mechanical Librarian."
+)
+INVALID_VARIABLE: Final = (
+    "Mechanical Librarian cannot use the value of {variable}, so check it "
+    "against docs/reference/configuration.md."
+)
+INVALID_TRANSPORT: Final = (
+    "Mechanical Librarian cannot use its address settings as they are, so "
+    "check each of these against docs/reference/configuration.md: {variables}."
+)
+TOO_MANY_MOUNTS: Final = "Set at most 32 {prefix}<NAME> variables."
+BOTH_SOURCES: Final = (
+    "{variable} is set and {path} is mounted, so keep the variables or the "
+    "file and remove the other."
+)
+UNCHECKED_PATH: Final = (
+    "{variable} is set, but Mechanical Librarian cannot tell whether a file is "
+    "mounted at {path}. Remove what is mounted there, or correct that mount and "
+    "remove the variables."
+)
+# Fixed, because a name that cannot be printed is not echoed.
+UNPRINTABLE_VARIABLE: Final = (
+    f"An {VARIABLE_PREFIX} variable name has a character other than A to Z, "
+    "0 to 9 or an underscore. Correct the name or remove the variable."
+)
 
 _Configuration = TypeVar("_Configuration")
-
-
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class BootstrapMount(_Closed):
@@ -93,7 +199,168 @@ def load_review_bootstrap(path: Path) -> ReviewBootstrap:
         )
         return ReviewBootstrap.model_validate(source)
     except (OSError, UnicodeError, ValueError, ValidationError, RecursionError):
-        raise ConfigurationError("review bootstrap is unavailable") from None
+        raise ReviewBootstrapUnavailable("review bootstrap is unavailable") from None
+
+
+def _prefixed_names(environment: Mapping[str, str]) -> list[str]:
+    """The names under the prefix, sorted; refuses one that cannot be printed.
+
+    The repository's development names are left out, as if unset.
+    """
+    names = sorted(
+        name
+        for name in environment
+        if name.startswith(VARIABLE_PREFIX) and name not in DEVELOPMENT_VARIABLES
+    )
+    if any(not _PRINTABLE_NAME.fullmatch(name) for name in names):
+        raise StartupVariablesRefused(UNPRINTABLE_VARIABLE)
+    return names
+
+
+def _transport_accepts(origin: str, proxies: tuple[str, ...]) -> bool:
+    """Whether the transport rule takes this address behind these proxies."""
+    try:
+        ReviewWebConfiguration(
+            canonical_origin=origin,
+            owner_password_hash_file="/data/.owner-verifier-store",
+            trusted_proxy_ips=proxies,
+        )
+    except ConfigurationError:
+        return False
+    return True
+
+
+def _transport_refusal(
+    environment: Mapping[str, str], proxies: Sequence[str], present: Sequence[str]
+) -> str:
+    """Which address variable the transport rule refused, as far as one is.
+
+    Decided by asking the rule about the address and the proxies apart, never
+    from the text of its refusal.
+    """
+    origin = environment[ORIGIN_VARIABLE]
+    if _transport_accepts(origin, ("127.0.0.1",)):
+        if proxies and not _transport_accepts(
+            "http://localhost", tuple(sorted(proxies))
+        ):
+            return INVALID_VARIABLE.format(variable=TRUSTED_PROXIES_VARIABLE)
+        if (
+            origin.startswith("https://")
+            and not proxies
+            and TLS_CERTIFICATE_VARIABLE not in present
+            and TLS_PRIVATE_KEY_VARIABLE not in present
+        ):
+            return HTTPS_WITHOUT_PROXY_OR_TLS.format(
+                origin=ORIGIN_VARIABLE,
+                proxies=TRUSTED_PROXIES_VARIABLE,
+                certificate=TLS_CERTIFICATE_VARIABLE,
+                key=TLS_PRIVATE_KEY_VARIABLE,
+            )
+    if len(present) == 1:
+        return INVALID_VARIABLE.format(variable=present[0])
+    return INVALID_TRANSPORT.format(variables=", ".join(present))
+
+
+def review_bootstrap_from_environment(
+    environment: Mapping[str, str],
+) -> ReviewBootstrap:
+    """The bootstrap the container's variables state, under the file's rules.
+
+    Beyond the file's rules, both paths of a mount must be absolute, so a
+    value such as ``/library/books:/media/books:ro`` is refused here rather
+    than read with ``ro`` as its container path.
+    """
+    names = _prefixed_names(environment)
+    # Ordered by the mount name each one becomes, which "_" sorts differently
+    # once lowercased.
+    mounts = sorted(
+        (
+            name
+            for name in names
+            if name.startswith(MOUNT_VARIABLE_PREFIX)
+            and _MOUNT_NAME.fullmatch(name.removeprefix(MOUNT_VARIABLE_PREFIX))
+        ),
+        key=str.lower,
+    )
+    for name in names:
+        if name in _TRANSPORT_VARIABLES or name in mounts:
+            continue
+        if name.startswith(MOUNT_VARIABLE_PREFIX):
+            raise StartupVariablesRefused(
+                INVALID_MOUNT_NAME.format(variable=name, prefix=MOUNT_VARIABLE_PREFIX)
+            )
+        raise StartupVariablesRefused(UNKNOWN_VARIABLE.format(variable=name))
+    source: dict[str, object] = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA}
+    for field, name in _FIELD_VARIABLES.items():
+        if name in environment:
+            source[field] = environment[name]
+    # The proxies are one comma-separated value; only a blank one is none.
+    stated = environment.get(TRUSTED_PROXIES_VARIABLE, "")
+    proxies = [item.strip() for item in stated.split(",")] if stated.strip() else []
+    if TRUSTED_PROXIES_VARIABLE in environment:
+        source["trusted_proxy_ips"] = proxies
+    entries = []
+    for name in mounts:
+        service_path, separator, container_path = environment[name].rpartition(":")
+        if not separator:
+            service_path = container_path
+        if not (service_path.startswith("/") and container_path.startswith("/")):
+            raise StartupVariablesRefused(INVALID_MOUNT_VALUE.format(variable=name))
+        entries.append(
+            {
+                "name": name.removeprefix(MOUNT_VARIABLE_PREFIX).lower(),
+                "service_path": service_path,
+                "container_path": container_path,
+                "read_only": True,
+            }
+        )
+    if entries:
+        source["mounts"] = entries
+    try:
+        return ReviewBootstrap.model_validate(source)
+    except ValidationError as error:
+        first = error.errors()[0]
+        location = first["loc"]
+        present = [name for name in _TRANSPORT_VARIABLES if name in names]
+        if not location:
+            message = _transport_refusal(environment, proxies, present)
+        elif location == ("mounts",):
+            message = TOO_MANY_MOUNTS.format(prefix=MOUNT_VARIABLE_PREFIX)
+        elif location[0] == "mounts":
+            message = INVALID_VARIABLE.format(variable=mounts[int(location[1])])
+        elif first["type"] == "missing":
+            message = MISSING_ORIGIN.format(variable=ORIGIN_VARIABLE)
+        else:
+            message = INVALID_VARIABLE.format(
+                variable=_FIELD_VARIABLES[str(location[0])]
+            )
+        raise StartupVariablesRefused(message) from None
+
+
+def resolve_review_bootstrap(
+    environment: Mapping[str, str], path: Path = REVIEW_BOOTSTRAP_PATH
+) -> ReviewBootstrap:
+    """The mounted bootstrap file, or the variables when nothing is there.
+
+    Only a genuinely absent path selects the variables; any other answer,
+    a dangling link or an unreadable directory included, leaves the file in
+    charge, where its own checks refuse it. A variable beside a file is
+    refused before the file is read, so neither silently wins; when the path
+    could not be looked up at all, the refusal says only that.
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return review_bootstrap_from_environment(environment)
+    except OSError:
+        checked = False
+    else:
+        checked = True
+    names = _prefixed_names(environment)
+    if names:
+        refusal = BOTH_SOURCES if checked else UNCHECKED_PATH
+        raise StartupVariablesRefused(refusal.format(variable=names[0], path=path))
+    return load_review_bootstrap(path)
 
 
 def store_runtime_configuration(
@@ -198,6 +465,8 @@ def resolve_startup_configuration(
 __all__ = [
     "ReviewBootstrap",
     "load_review_bootstrap",
+    "resolve_review_bootstrap",
     "resolve_startup_configuration",
+    "review_bootstrap_from_environment",
     "store_runtime_configuration",
 ]

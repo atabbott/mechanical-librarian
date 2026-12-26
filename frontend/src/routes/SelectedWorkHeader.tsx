@@ -4,13 +4,13 @@
 // History (#1477, L1). Moved out of the Library route under the route-size
 // rule (#1903).
 import { Link } from '@tanstack/react-router'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import type { LibraryCoverView, LibrarySearch, MediaKind, WorkAddress } from '../api/http'
 import { BookMark } from '../components/BookMark'
 import type { ReviewField } from '../fieldDecision'
-import { WORK_ACTIONS } from '../findThisBook'
+import { menuShift, WORK_ACTIONS } from '../findThisBook'
 import { mediaKindLabels } from '../labels'
 import { normalizeDetailSearch } from '../router'
 import { FindThisBookEntry } from './FindThisBook'
@@ -22,7 +22,36 @@ function MoreMenu({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLUListElement>(null)
   const list = useId()
+  // The list opens from More's own edge. More can sit anywhere along a wrapped
+  // row of actions, so the list is moved back where it would leave the screen
+  // or the header, whose workspace cuts off what lies outside it.
+  useLayoutEffect(() => {
+    const shown = menu.current
+    if (!open || !shown) return
+    const place = () => {
+      shown.style.translate = ''
+      const box = shown.getBoundingClientRect()
+      if (box.width === 0) return
+      const root = document.documentElement
+      const gap = parseFloat(getComputedStyle(root).fontSize)
+      const header = shown.closest('.selected-work-header')?.getBoundingClientRect()
+      const shift = menuShift(
+        box.left,
+        box.right,
+        Math.max(gap, header?.left ?? 0),
+        Math.min(root.clientWidth - gap, header?.right ?? Infinity),
+      )
+      if (shift !== 0) shown.style.translate = `${String(shift)}px 0`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('resize', place)
+      shown.style.translate = ''
+    }
+  }, [open])
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
@@ -62,7 +91,7 @@ function MoreMenu({ children }: { children: ReactNode }) {
       >
         More
       </button>
-      <ul id={list} className="work-more-list" hidden={!open}>
+      <ul id={list} ref={menu} className="work-more-list" hidden={!open}>
         <li
           onClick={(event) => {
             // A choice in the list closes it.
@@ -140,10 +169,15 @@ export function SelectedWorkHeader({
     >
       <BookMark title={identity.title} cover={cover} />
       <div>
-        <h2>{identity.title}</h2>
+        <h2>
+          <bdi>{identity.title}</bdi>
+        </h2>
         <p>
-          {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'} ·{' '}
-          {identity.libraryDisplayName ?? identity.library} · {mediaKindLabels[identity.mediaKind]}
+          <bdi>
+            {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'}
+          </bdi>{' '}
+          · {identity.libraryDisplayName ?? identity.library} ·{' '}
+          {mediaKindLabels[identity.mediaKind]}
         </p>
       </div>
       <dl className="selected-work-status" aria-hidden={countsHeld || undefined}>

@@ -365,6 +365,14 @@ _DRAMATISED = target_performance_claims(
             None,
         ),
         ((), "", None, ("dramatized",), None),
+        # A genre tag outside the three drama genres states no performance.
+        (
+            (audio_claim(ClaimKind.GENRE, "dramatized", 3),),
+            "",
+            None,
+            ("unabridged",),
+            None,
+        ),
     ),
     ids=(
         "title_abridged",
@@ -378,6 +386,7 @@ _DRAMATISED = target_performance_claims(
         "both_dramatised",
         "local_full_cast",
         "plain_local",
+        "genre_that_is_no_drama_genre",
     ),
 )
 def test_a_dramatisation_never_matches_a_reading(

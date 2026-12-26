@@ -34,18 +34,18 @@ import { SettingsPathText } from './SettingsPathText'
 
 type DiscoveryFailure = NonNullable<PreparationView['libraries'][number]['discovery_failure']>
 const notRecorded =
-  'Mechanical Librarian could not record this library’s books. Scan now to try again.'
+  'Mechanical Librarian could not record this library’s works. Scan now to try again.'
 // Why a library's discovery stopped (#2013), said under its name in place of
 // its state. Item failures never set it, so their library keeps its state line.
 const discoveryFailureLines = {
   library_unavailable:
     'Audiobookshelf no longer has this library. Check it in Settings → Libraries.',
   library_too_large:
-    'This library would take the catalogue past 10,000 books. Remove a library in Settings → Libraries.',
+    'This library would take the catalogue past 10,000 works. Remove a library in Settings → Libraries.',
   response_too_large:
     'An answer from Audiobookshelf was over the Audiobookshelf response limit. Raise it in Settings → Background work, or check this library in Audiobookshelf, then scan it again.',
   response_unreadable:
-    'Mechanical Librarian could not read Audiobookshelf’s book list for this library. Scan now to try again.',
+    'Mechanical Librarian could not read this library’s list of works from Audiobookshelf. Scan now to try again.',
   catalogue_unavailable: notRecorded,
   persistence: notRecorded,
   unknown: notRecorded,
@@ -390,8 +390,8 @@ export const BackgroundActivity = ({
           <h2>{data.recovery_required ? 'Preparation stopped' : 'Background activity'}</h2>
           {data.recovery_required ? (
             <p role="status">
-              Restart the Mechanical Librarian service to resume preparation. Prepared works can
-              still be reviewed.
+              Restart Mechanical Librarian to resume preparation. Prepared works can still be
+              reviewed.
             </p>
           ) : null}
           {data.libraries.map((item) => (
@@ -413,8 +413,10 @@ export const BackgroundActivity = ({
            * schedule they do not control is documented in
            * `docs/operations/provider-recovery.md`. Said once, below the list,
            * because Retry shows only on a library whose run had failures.
+           * While paused no scan is scheduled and Scan now is refused, so
+           * nothing is tried again until Resume (#2602).
            */}
-          {!data.recovery_required ? (
+          {!data.recovery_required && !data.paused ? (
             <small className="activity-backup-note">
               Works that could not finish are tried again after an hour, then less often. Scan now
               tries them at once.

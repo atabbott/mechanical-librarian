@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -32,7 +33,12 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    claim_text,
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
@@ -68,6 +74,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     MAX_FIELD_VALUE_LENGTH,
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
@@ -92,9 +99,10 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
     normalize_date_value,
-    normalize_title,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -1084,9 +1092,18 @@ def _owner_search_record(
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
-    """Map Open Library's non-success statuses; the session owns 503."""
+    """Map Open Library's non-success statuses; the session owns 503.
+
+    A 429 is never retried here; the wait it names is kept for recovery.
+    """
     if facts.status_code == 429:
-        return ProviderFailure(ProviderStatus.RATE_LIMITED, category="http_429")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED,
+            category="http_429",
+            retry_after=retry_after_seconds(
+                facts.headers.get("retry-after"), now=facts.now
+            ),
+        )
     if facts.status_code in {500, 502, 504}:
         return ProviderFailure(
             ProviderStatus.UNAVAILABLE,
@@ -1304,13 +1321,16 @@ def _candidate(
                 for character in value
                 if character.isdigit() or character in "Xx"
             ).upper()
-            if isbn_family(compact) is None:
-                raise ValueError("edition ISBN is malformed")
+            # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip that
+            # value alone. Another invalid ISBN is kept as malformed (#2734).
+            if isbn_family(compact) is None and isbn13_check_digit_valid(compact):
+                continue
             edition_isbns.append(compact)
     if requested_family is not None and requested_family not in {
         family for value in edition_isbns if (family := isbn_family(value)) is not None
     }:
         raise ValueError("edition ISBN family is missing")
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for compact in sorted(set(edition_isbns)):
         add(
             ClaimKind.ISBN,
@@ -1320,7 +1340,9 @@ def _candidate(
         )
     edition_applicability = _edition_applicability(
         tuple(
-            provider_isbn_applicability(value, local_claims) for value in edition_isbns
+            provider_isbn_applicability(value, local_claims)
+            for value in edition_isbns
+            if isbn_family(value) is not None
         )
     )
     add(ClaimKind.ASIN, None, ClaimScope.EDITION, state=FieldState.UNSUPPORTED)
@@ -1589,9 +1611,12 @@ def _candidate(
     ):
         if field in edition and edition[field] is not None:
             try:
-                evidence.append(
-                    ProviderEvidence(kind, _description(edition[field]), scope)  # type: ignore[arg-type]  # reason: `_description` unwraps an untrusted provider member, so its value stays `object`; `ProviderEvidence` validates it and this `try` already absorbs ValueError/EvidenceValueError for a non-string payload.
+                described = claim_text(
+                    ClaimKind.DESCRIPTION,
+                    _description(edition[field]),
+                    MAX_SCALAR_CHARACTERS,
                 )
+                evidence.append(ProviderEvidence(kind, described, scope))
             except (ValueError, EvidenceValueError):
                 pass
     for field, kind in (
@@ -1767,7 +1792,11 @@ def _canonical_discovery_results(
             and claim.role == "author"
         )
         if not creators or len(creators) != len(
-            {claim.value.casefold() for claim in creators if claim.value is not None}
+            {
+                without_spelling_marks(claim.value).casefold()
+                for claim in creators
+                if claim.value is not None
+            }
         ):
             continue
         work_claim_content = {
@@ -1997,11 +2026,13 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(value, "provider claim value", maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -2341,17 +2372,23 @@ def _string_list(value: object, maximum: int) -> tuple[str, ...]:
     return values
 
 
-def _optional_string_list(value: object, maximum: int) -> tuple[str, ...]:
-    """Validate the collection bound before retaining valid source members."""
+def _optional_string_list(
+    value: object, maximum: int, *, positional: bool = False
+) -> tuple[str, ...]:
+    """Validate the collection bound before retaining valid source members.
+
+    A positional list is read beside another by index, so it keeps every repeat.
+    """
     if type(value) is not list or len(value) > maximum:
         return ()
-    values: list[str] = []
+    members = StatedMembers[str]()
     for item in value:
         try:
-            values.append(_text(item))
+            text = _text(item)
+            members.add(text if positional else item, text)
         except (ValueError, EvidenceValueError):
             continue
-    return tuple(values)
+    return members.values
 
 
 def _leading_strings(value: object) -> tuple[str, ...]:
@@ -2464,14 +2501,14 @@ def _by_statement_projection(value: object) -> tuple[tuple[str, ...], int]:
             return (), 1
     if type(value) is not list or len(value) > _MAX_VALUES:
         return (), 1
-    values: list[str] = []
+    members = StatedMembers[str]()
     rejected = 0
     for member in value:
         try:
-            values.append(_text(member))
+            members.add(member, _text(member))
         except (ValueError, EvidenceValueError):
             rejected += 1
-    return tuple(values), rejected
+    return members.values, rejected
 
 
 def _by_statement_values(value: object) -> tuple[str, ...]:
@@ -2492,8 +2529,8 @@ def _series_projection(
         return (), (), FieldState.OVERSIZED
 
     malformed = type(raw_series) is not list or type(raw_sequences) is not list
-    series = _optional_string_list(raw_series, _MAX_VALUES)
-    sequences = _optional_string_list(raw_sequences, _MAX_VALUES)
+    series = _optional_string_list(raw_series, _MAX_VALUES, positional=True)
+    sequences = _optional_string_list(raw_sequences, _MAX_VALUES, positional=True)
     if type(raw_series) is list and len(series) != len(raw_series):
         malformed = True
     if type(raw_sequences) is list and len(sequences) != len(raw_sequences):
@@ -2729,7 +2766,7 @@ def _search_authors(names: object, keys: object) -> tuple[tuple[str, str | None]
     for index, raw_name in enumerate(names):
         try:
             name = _text(raw_name)
-            normalized = normalize_title(name).casefold()
+            normalized = title_key(name)
         except (ValueError, EvidenceValueError):
             continue
         if normalized in seen:
@@ -2819,7 +2856,9 @@ def _author_identity(key: str) -> str:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 __all__ = [

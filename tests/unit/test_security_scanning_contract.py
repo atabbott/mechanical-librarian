@@ -195,6 +195,17 @@ def test_the_weekly_audit_runs_the_gate_scan_on_main() -> None:
     assert "  schedule:\n    - cron: " in workflow
     assert "pull_request" not in workflow and "push:" not in workflow
     assert _audit_command(SCHEDULED_AUDIT) == _audit_command(PUBLIC_GATE)
+    # The frontend lockfile is audited weekly too, through the same register
+    # the gate applies to it.
+    assert "python3 ../scripts/verify_npm_advisories.py" in workflow
+    assert "working-directory: frontend" in workflow
+    # Its toolchain pin is the gate's, so Renovate's grouped bump moves both.
+    node_pin = r'^\s+node-version: "(\d+\.\d+\.\d+)"$'
+    weekly = re.findall(node_pin, workflow, re.MULTILINE)
+    assert len(weekly) == 1
+    assert set(weekly) == set(
+        re.findall(node_pin, PUBLIC_GATE.read_text(encoding="utf-8"), re.MULTILINE)
+    )
 
 
 def test_the_scanner_is_pinned_by_image_digest() -> None:

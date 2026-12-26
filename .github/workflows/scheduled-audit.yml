@@ -1,9 +1,10 @@
 name: Scheduled dependency audit
 
-# The public gate audits `uv.lock` on every pull request and push to `main`.
-# A quiet repository raises no such event, so an advisory published against a
-# released closure would go unseen; this weekly run of the same scan on `main`
-# fails instead. The scanner pin matches the gate's, and Renovate moves both.
+# The public gate audits `uv.lock` and the frontend lockfile on every pull
+# request and push to `main`. A quiet repository raises no such event, so an
+# advisory published against a released closure would go unseen; this weekly
+# run of the same two audits on `main` fails instead. The scanner and toolchain
+# pins match the gate's, and Renovate moves both.
 on:
   schedule:
     - cron: "23 5 * * 1"
@@ -35,3 +36,17 @@ jobs:
           scan source
           --lockfile=uv.lock
           --config=osv-scanner.toml
+
+      - name: Install the exact frontend toolchain
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.0"
+
+      - name: Install the manifest-pinned npm
+        run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
+
+      - name: Audit the locked frontend dependency closure
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          python3 ../scripts/verify_npm_advisories.py

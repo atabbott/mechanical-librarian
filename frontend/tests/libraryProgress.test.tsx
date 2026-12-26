@@ -269,6 +269,58 @@ describe('ActivityLibraryProgress', () => {
     )
   })
 
+  it('keeps Try again and its focus while the page reads the counts again (#2330)', async () => {
+    const http = createHttp()
+    const reads: {
+      resolve: (view: LibraryProgressView) => void
+      reject: (error: Error) => void
+    }[] = []
+    http.getLibraryProgress = vi.fn(
+      () =>
+        new Promise<LibraryProgressView>((resolve, reject) => {
+          reads.push({ resolve, reject })
+        }),
+    )
+    const { queryClient } = mount('/activity', { http })
+    const region = await card()
+    await waitFor(() => expect(reads).toHaveLength(1))
+    reads[0]?.reject(new Error('unavailable'))
+    const retry = await within(region).findByRole('button', { name: 'Try again' })
+    retry.focus()
+
+    // One background read fails too, and the next one answers.
+    void queryClient.invalidateQueries({ queryKey: ['library'] })
+    await waitFor(() => expect(reads).toHaveLength(2))
+    await new Promise((settled) => setTimeout(settled, 20))
+    expect(retry).toHaveFocus()
+    expect(region).toHaveTextContent('Library progress could not be loaded.')
+    reads[1]?.reject(new Error('unavailable'))
+    await new Promise((settled) => setTimeout(settled, 20))
+    expect(retry).toHaveFocus()
+
+    void queryClient.invalidateQueries({ queryKey: ['library'] })
+    await waitFor(() => expect(reads).toHaveLength(3))
+    await new Promise((settled) => setTimeout(settled, 20))
+    expect(retry).toHaveFocus()
+    reads[2]?.resolve(libraryProgress)
+    await waitFor(() => expect(region).toHaveTextContent('0 of 1 work settled · 1 needs you'))
+    expect(within(region).getByRole('heading', { name: 'Library progress' })).toHaveFocus()
+  })
+
+  it('shows the counts loading when the owner presses Try again', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getLibraryProgress = vi
+      .fn<ReviewHttp['getLibraryProgress']>()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementation(() => new Promise(() => undefined))
+    mount('/activity', { http })
+    const region = await card()
+    await user.click(await within(region).findByRole('button', { name: 'Try again' }))
+    expect(await within(region).findByText('Counting works…')).toBeVisible()
+    expect(within(region).queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
   it('offers Reload when the tab is on an earlier build', async () => {
     const http = createHttp()
     http.getLibraryProgress = vi.fn(async () => {

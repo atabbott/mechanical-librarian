@@ -77,12 +77,13 @@ licence files.
   paths, a `PATCH` on `/api/items/{id}/media`, or a `POST` on
   `/api/items/{id}/cover`. The Hardcover token goes only to the fixed GraphQL
   URL. An optional Google Books API key, from the provider's secret file or a
-  stored owner credential, goes only to the fixed Google Books URL as the `key`
-  query parameter. Every other provider client, and the raw-cover read, is
-  credential-free. Each reviewer engine builds its own client
-  (`adapters/reviewers/transport.py`), pinned to `https://openrouter.ai`,
-  `https://api.anthropic.com` or `https://api.openai.com` with redirects
-  refused and `trust_env=False`; it alone carries that service's key.
+  stored owner credential, goes only to the fixed Google Books URL in the
+  `X-Goog-Api-Key` header, never in the URL. Every other provider client, and
+  the raw-cover read, is credential-free. Each reviewer engine builds its own
+  client (`adapters/reviewers/transport.py`), pinned to
+  `https://openrouter.ai`, `https://api.anthropic.com` or
+  `https://api.openai.com` with redirects refused and `trust_env=False`; it
+  alone carries that service's key.
 
   HTTPX performs a write; it does not authorise one. Consent, backup
   readiness, exact-current plan validation, read-back verification and audit
@@ -111,8 +112,12 @@ licence files.
   `RLIMIT_NPROC` 1 and `RLIMIT_CORE` 0, replaces the `socket` entry points, and
   on Linux applies the shared parser confinement
   ([parsers](../architecture/parser-confinement.md)); byte and pixel
-  caps bound the input first. `application/cover_packet_semantics.py` only
-  decodes one digest-verified, report-bound preview and treats
+  caps bound the input first. An image whose decoded pixels do not fit the
+  address space answers `oversized`: JPEG and PNG fit at the 16,777,216-pixel
+  cap, but a WebP fits only up to about 10 million pixels (3100 by 3100 reads,
+  3200 by 3200 does not), so a larger one is not read.
+  `application/cover_packet_semantics.py` only decodes one digest-verified,
+  report-bound preview and treats
   decompression-bomb and unidentified-image errors as rejection. Pillow gets no
   path, network, credential, database or write authority.
 
@@ -126,12 +131,14 @@ use synthetic credentials, disposable databases and loopback HTTPS.
   build its wheel, with no network from any gate command. `setuptools` is the
   build backend and produces the shipped artifact, so review its updates as
   build changes.
-- **Playwright** drives the browser tier: `tests/browser/` launches the pinned
-  release's own headless Chromium, the only third-party binary a gate starts.
-  `scripts/verify_playwright_browser.py` records its tree digest and, before
-  launch, refuses an unsupported platform or an unreadable, absent, empty or
-  symlinked payload. The browser reaches only loopback review servers built
-  from synthetic fixtures and gets no apply port.
+- **Playwright** drives the two browser tiers. `tests/browser/` launches the
+  pinned release's own headless Chromium, the only third-party binary a
+  required browser check starts; `tests/engines/` launches its Firefox and
+  WebKit builds in a check that is not required.
+  `scripts/verify_playwright_browser.py` records Chromium's tree digest and,
+  before launch, refuses an unsupported platform or an unreadable, absent,
+  empty or symlinked payload. Every page a test opens is served over loopback
+  from synthetic fixtures, never from a real library.
 - **Coverage** (Apache-2.0) measures line and branch execution for the
   test-value audit in [testing strategy](testing-strategy.md). Only a
   maintainer runs it, by hand. Its `.pth` hook traces subprocesses only when
@@ -146,7 +153,9 @@ use synthetic credentials, disposable databases and loopback HTTPS.
   `PYTHONPATH` names `mutants/src`.
 
   Neither coverage nor mutmut is a gate or ships, and neither has a threshold
-  or score. The container installs with `uv sync --frozen --no-dev`.
+  or score. The container installs with `uv sync --frozen --no-dev` and
+  compiles what it installed, and the standard library, to bytecode in the
+  image, because the running container cannot write any.
 - **HTTPX2** is the in-process ASGI transport for `TestClient`; without it,
   `starlette.testclient` warns and `scripts/qualify_exact_artifact.py` fails.
   It is a separate distribution and import name from the runtime `httpx`, and
@@ -182,6 +191,77 @@ The browser tests carry one test-only face,
 `d61157a5b9caa6c2f73aba7a5ff9d13ae4ca1b19d50a5a85745518f012a23e57`), so one
 wrapping test does not depend on host fonts. Its provenance and licence are in
 `tests/browser/fonts/LICENSE`. `tests/` never ships.
+
+## Third-party notices
+
+The `notices` stage of the `Dockerfile`, on the final stage's base image, runs
+`scripts/write_third_party_notices.py` (standard library only) and writes two
+files to `/opt/mechanical-librarian/licenses/`, as ADR-0116 decision 7
+requires. `THIRD-PARTY-NOTICES.txt` holds every component's licence text,
+each distinct text once, except a Debian package's, whose entry names the
+package's `/usr/share/doc/<package>/copyright` file in the image. `third-party-inventory.json` lists each component
+with its licence, text source and whether it is in the image. The same inputs
+give the same bytes. The sections, in order:
+
+- **FFmpeg.** The `ffprobe` build, with the URL and SHA-256 of its source
+  release, its `COPYING.LGPLv2.1` and `LICENSE.md`, and the Independent JPEG
+  Group notice and acknowledgement its libjpeg-derived DCT code needs. The
+  stage runs `ffprobe -L` and `-buildconf`, requires LGPL version 2.1 and
+  refuses `--enable-gpl`, `--enable-nonfree` or `--enable-version3`.
+- **Inter.** The OFL-1.1 text described above.
+- **Browser interface packages.** A Vite plugin,
+  `frontend/scripts/third-party-notices.mjs`, records every module in the
+  built bundle and the licence file at each package's root. It fails the
+  frontend build on a module it cannot attribute or a package without a
+  licence file. It writes `frontend/build-notices/browser-packages.json`,
+  outside `dist/`, which the asset bundle check keeps to the manifest and
+  assets. Vite inlines a stylesheet's `@import` where the plugin cannot see
+  it, so a frontend test fails if own CSS imports a package.
+- **Python packages.** Every distribution in the virtual environment
+  (`/opt/mechanical-librarian`), and the base image's own `pip`. Texts come
+  from `.dist-info/licenses/` (PEP 639), else the legacy licence-named files.
+  A file there or in the base image's site-packages that no RECORD lists must
+  match a short reviewed list: virtualenv's activation scripts,
+  `_virtualenv.py` and `_virtualenv.pth`, which uv writes and which get
+  virtualenv's MIT licence, or files without code such as `pyvenv.cfg` and
+  the `python` links.
+- **Code built into Python packages.** A distribution with compiled code (any
+  ELF file it installs) needs a row in the script's reviewed table. Each
+  library in its `<package>.libs/`, as in `pillow.libs/`, must map to a
+  heading of the package's licence. pydantic-core's crates come from the
+  CycloneDX SBOM in its wheel (PEP 770); each is downloaded from
+  static.crates.io and checked against the SBOM's SHA-256. Build-only crates,
+  compile-time macros and two crates built only for UEFI or WebAssembly
+  targets are listed as not in the image, with the reason; any other crate
+  counts as in the image, so the list errs towards too many. Its binary also
+  contains the Rust standard library. The rustc commit it names must be in a
+  reviewed table giving the Rust release and its `rust-src` archive's SHA-256;
+  the archive, from static.rust-lang.org, is checked against both. The library
+  gets the Rust project's `COPYRIGHT`, `LICENSE-MIT` and `LICENSE-APACHE`,
+  and compiler_builtins also libm's musl-derived notices;
+  each crate `std` depends on in its `Cargo.lock` gets its own licence files
+  from `library/vendor/`, unless a reviewed table says why x86_64 Linux does
+  not link it. Every crate path the binary names must belong to a crate listed
+  as in the image. libffi (static in `cffi`) and libargon2 (in
+  `argon2-cffi-bindings`) have no notice in their wheels; their texts, and
+  virtualenv's, are kept under `scripts/third_party_notice_texts/` with a
+  provenance header.
+- **Python interpreter.** The stage downloads CPython's source release from
+  www.python.org and checks it against the base image's `PYTHON_SHA256`. It
+  takes `LICENSE`, the incorporated-software section of `Doc/license.rst`, and
+  the texts a reviewed table maps the `sbom.spdx.json` packages to.
+- **Debian packages.** Every installed package in the dpkg status file must
+  have `/usr/share/doc/<package>/copyright`; each entry links to its source on
+  snapshot.debian.org.
+
+The image build therefore needs network access to static.crates.io,
+static.rust-lang.org and www.python.org. When an update adds a native
+distribution, a vendored library, an unmapped SBOM package, a crate without a
+licence, a file no package lists or a new Rust toolchain (for example after
+a pydantic-core update), the build stops and names it. Review the licence, or
+the new standard library's crates, then add the row to the table in
+`scripts/write_third_party_notices.py`. An empty or blank licence file also
+stops the build, because it gives no notice.
 
 ## Frontend build graph
 
@@ -273,7 +353,8 @@ unmerged; revert a merged one as a defect.
 digest-pinned OSV-Scanner on every pull request and push to `main`, failing
 on any known advisory in runtime or development dependencies;
 `.github/workflows/public-gate.yml` has the command, and
-`.github/workflows/scheduled-audit.yml` reruns it weekly on `main`. Frontend checks are in
+`.github/workflows/scheduled-audit.yml` reruns it weekly on `main`, together
+with the frontend advisory check below. Frontend checks are in
 [what merging proves](../../CONTRIBUTING.md#what-merging-proves).
 
 The only way to hold a failure open is an `osv-scanner.toml` entry naming one
@@ -298,9 +379,8 @@ not look up OpenSSF Scorecard results, and it does not check advisories: those s
 register.
 
 CodeQL's default setup analyses Python, TypeScript and workflows on every
-pull request and push. The owner adds `dependency-review` and the CodeQL
-checks to the default-branch ruleset; until then they report but do not block
-a merge.
+pull request and push. The default-branch ruleset requires `dependency-review`
+and CodeQL's `Analyze` checks to pass before a merge.
 
 Not covered: triage and fixes, extra secret scanning, SBOMs and container
 image scanning.
@@ -315,8 +395,8 @@ deployment or registry secret; all dependencies are public.
 Beyond the update policy above:
 
 - only the `pep621` (Python, with `uv.lock`), `npm`, `dockerfile` and
-  `github-actions` managers are enabled, plus one `custom.regex` manager for
-  the gate's OSV scanner image;
+  `github-actions` managers are enabled, plus `custom.regex` managers for the
+  gate's OSV scanner image and the `Dockerfile`'s FFmpeg version;
 - Renovate pull requests get no Actions secrets or deployment authority;
 - the gate scans `uv.lock` against OSV on every pull request and push to
   `main` (see the scanning boundary in

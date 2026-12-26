@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -303,6 +304,73 @@ def test_a_failed_removal_stays_pending_and_restart_recovery_retries_it(
     assert _removals(effects) == [(planned.plan.plan_id, "unverified", "completed", 2)]
 
 
+class _PendingRemovals:
+    """Two pending removals, in the order they are due."""
+
+    def __init__(self) -> None:
+        self.settled: list[tuple[str, str]] = []
+
+    def record_retained_cover(
+        self, plan_id: str, original_digest: str, byte_count: int, retained_at: int
+    ) -> None:
+        raise AssertionError("a removal pass keeps nothing")
+
+    def pending_retained_cover_removals(
+        self, limit: int, now: int
+    ) -> tuple[tuple[str, str, bool], ...]:
+        return ("first", "a" * 64, False), ("second", "b" * 64, False)
+
+    def complete_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
+        self.settled.append((plan_id, "completed"))
+
+    def fail_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
+        self.settled.append((plan_id, "failed"))
+
+
+class _FirstStuck:
+    """Kept files whose first original cannot be removed."""
+
+    def __init__(self) -> None:
+        self.removed: list[str] = []
+
+    def keep(self, digest: str, original: bytes) -> None:
+        raise AssertionError("a removal pass keeps nothing")
+
+    def remove(self, digest: str) -> None:
+        if digest == "a" * 64:
+            raise OSError("synthetic removal failure")
+        self.removed.append(digest)
+
+
+def test_an_original_that_cannot_be_removed_does_not_hold_back_the_next() -> None:
+    files, records = _FirstStuck(), _PendingRemovals()
+    retention = CoverRetention(files, records, lambda _plan: None, lambda: 10)
+    assert retention.run_removals() == 1
+    assert files.removed == ["b" * 64]
+    assert records.settled == [("first", "failed"), ("second", "completed")]
+
+
+def test_one_cleanup_pass_counts_recovery_copies_and_kept_originals_together(
+    effects: _EffectEnvironment,
+) -> None:
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    # An owner's written cover whose recovery copy could not be removed.
+    owner = _plan(effects, "cover", "cover_" + OLD_DIGEST, NEW, "b")
+    effects.recovery.fail_remove_next = True
+    assert service.apply(owner.plan.plan_id).state == "verified"
+    # A switch that ended unverified leaves its kept original to remove.
+    switch = _automatic_plan(effects, service, work_id="book-2")
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    assert service.apply(switch.plan.plan_id).state == "stale"
+
+    assert service.run_pending_cleanups() == 2
+    assert not effects.recovery.exists(owner.plan.plan_id)
+    assert _removals(effects) == [(switch.plan.plan_id, "unverified", "completed", 1)]
+
+
 def test_an_original_another_binding_still_needs_is_not_removed(
     effects: _EffectEnvironment,
 ) -> None:
@@ -422,6 +490,73 @@ def test_the_store_refuses_bytes_that_do_not_match_their_digest(tmp_path: Path) 
     with pytest.raises(ValueError):
         store.keep("not-a-digest", OLD)
     assert list(root.iterdir()) == []
+
+
+def test_keeping_again_refuses_a_pipe_swapped_in_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open file is checked again: a pipe put under the name after the
+    check by name is refused instead of blocking the keep."""
+    root = tmp_path / "retained"
+    store = RetainedCoverStore(root)
+    digest = hashlib.sha256(OLD).hexdigest()
+    store.keep(digest, OLD)
+    path = root / f"{digest}.retained"
+    checked_by_name = store._require_private_file
+
+    def swap_after_the_check(information: os.stat_result) -> None:
+        checked_by_name(information)
+        if not stat.S_ISFIFO(path.lstat().st_mode):
+            path.unlink()
+            os.mkfifo(path, 0o600)
+
+    monkeypatch.setattr(store, "_require_private_file", swap_after_the_check)
+    refused: list[ValueError] = []
+
+    def keep() -> None:
+        try:
+            store.keep(digest, OLD)
+        except ValueError as error:
+            refused.append(error)
+
+    keeper = threading.Thread(target=keep, daemon=True)
+    keeper.start()
+    keeper.join(5)
+    waiting = keeper.is_alive()
+    if waiting:
+        # A writer that comes and goes ends the keep this test left waiting.
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        keeper.join()
+    assert not waiting
+    assert 1 == len(refused)
+
+
+def test_the_store_refuses_a_pipe_under_an_original_name_without_waiting(
+    tmp_path: Path,
+) -> None:
+    """Only a private regular file is an original; a pipe has no writer to wait for."""
+    root = tmp_path / "retained"
+    store = RetainedCoverStore(root)
+    digest = hashlib.sha256(OLD).hexdigest()
+    os.mkfifo(root / f"{digest}.retained", 0o600)
+    refused: list[ValueError] = []
+
+    def read() -> None:
+        try:
+            store.read(digest)
+        except ValueError as error:
+            refused.append(error)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(5)
+    waiting = reader.is_alive()
+    if waiting:
+        # A writer that comes and goes ends the read this test left waiting.
+        os.close(os.open(root / f"{digest}.retained", os.O_WRONLY | os.O_NONBLOCK))
+        reader.join()
+    assert not waiting
+    assert 1 == len(refused)
 
 
 def test_the_store_bounds_total_bytes_and_keeping_again_is_a_no_op(

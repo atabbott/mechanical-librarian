@@ -26,7 +26,15 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import regeneration, schema
+from mechanical_librarian.adapters.persistence import (
+    ledger_migrations,
+    regeneration,
+    schema,
+)
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -35,6 +43,7 @@ from mechanical_librarian.application.metadata_policy import PolicyContentionErr
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -46,13 +55,21 @@ from mechanical_librarian.application.regenerate_derived import (
     LibraryReport,
     Outcome,
     Reason,
+    ResetPending,
+    Waiting,
+    WorkField,
     regenerate_derived,
+    upgrade_on_start,
 )
 from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationSupervisor,
 )
 from mechanical_librarian.bootstrap import container
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
+)
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support.field_effects import effects  # noqa: F401  # reason: the companion pair's fixture asks for it.
 from tests.support.genre_reports import genre_report
@@ -69,6 +86,7 @@ from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import accept, prepared, regenerate
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
 from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
+from tests.unit.test_ledger_fixture import _copy
 
 GENRES = {"kind": "list", "value": ["Fantasy"]}
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "derived" / "pre-cutover-mutated.sql"
@@ -375,16 +393,16 @@ def test_an_earlier_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
 
 def test_an_altered_ledger_object_refuses_with_its_own_line(tmp_path: Path) -> None:
     """Refused before anything else, as startup refuses it (S1 precedence),
-    but in the command's own words (copy R10), never startup's internal
-    text."""
+    in the command's own words (copy R10), which a start prints too for the
+    same case (#2379)."""
     path = _fresh(tmp_path / "data")
     rewrite(path, "ALTER TABLE owner_links ADD COLUMN planted TEXT")
-    with pytest.raises(MetadataReportError) as startup:
+    with pytest.raises(LedgerAltered) as startup:
         open_repository(path, create=False)
     _, lines, outcome = _refuses_unchanged(path)
     assert outcome.refusal is regeneration.Refusal.LEDGER_ALTERED
     assert lines == [cli.REFUSALS[regeneration.Refusal.LEDGER_ALTERED]]
-    assert str(startup.value) not in lines[0]
+    assert lines == [str(startup.value)]
 
 
 def test_a_ledger_row_its_check_refuses_is_not_admitted(tmp_path: Path) -> None:
@@ -401,6 +419,25 @@ def test_a_ledger_row_its_check_refuses_is_not_admitted(tmp_path: Path) -> None:
     # Any failure the command names no other way prints R9, never its own text.
     assert (outcome.kind, outcome.message) == ("failed", None)
     assert lines == [cli.FAILED]
+
+
+def test_a_ledger_row_whose_parent_is_missing_is_not_admitted(tmp_path: Path) -> None:
+    """Admission checks every ledger table's foreign keys before it can say
+    that a database of this build has nothing to regenerate (ADR-0108,
+    "Admission")."""
+    path = _fresh(tmp_path / "data")
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute(
+            "INSERT INTO regeneration_set_aside(regeneration_id,position,kind) "
+            "VALUES(1,1,'policy_settled')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    _, lines, outcome = _refuses_unchanged(path)
+    assert (outcome.kind, lines) == ("failed", [cli.FAILED])
 
 
 def test_a_database_that_fails_the_integrity_check_refuses(tmp_path: Path) -> None:
@@ -572,8 +609,9 @@ def test_a_volume_with_room_never_reads_the_held_copy(
     assert _run(path)[0] == 0
 
 
+@pytest.mark.parametrize("exact", [False, True], ids=["plenty", "exactly_enough"])
 def test_without_the_credit_at_the_gate_the_copy_is_replaced_after_the_new_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exact: bool
 ) -> None:
     """Admission needed the held copy's bytes, but the volume had room by the
     time the run checked again: the held copy is replaced by the rename, as
@@ -581,14 +619,13 @@ def test_without_the_credit_at_the_gate_the_copy_is_replaced_after_the_new_one(
     path = _fresh(tmp_path / "data")
     _another_build(path)
     held = _held_after_a_stopped_run(path, monkeypatch)
-    free, _ = _fits_only_with(path, held, monkeypatch)
+    free, needed = _fits_only_with(path, held, monkeypatch)
+    room = needed if exact else 1 << 40
     measures = iter([free])
     monkeypatch.setattr(
         regeneration.os,
         "fstatvfs",
-        lambda _descriptor: SimpleNamespace(
-            f_bavail=next(measures, 1 << 40), f_frsize=1
-        ),
+        lambda _descriptor: SimpleNamespace(f_bavail=next(measures, room), f_frsize=1),
     )
     real_unlink = os.unlink
     removed: list[Any] = []
@@ -660,6 +697,22 @@ def _swapped_before_the_copy(held: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     return held
 
 
+def _linked(held: Path, _monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The copy itself, reached through a link under its name."""
+    elsewhere = held.parents[2] / "elsewhere.sqlite3"
+    held.rename(elsewhere)
+    held.symlink_to(elsewhere)
+    return held
+
+
+def _folder_linked(held: Path, _monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The restore point folder itself, reached through a link."""
+    elsewhere = held.parents[2] / "elsewhere"
+    held.parent.rename(elsewhere)
+    held.parent.symlink_to(elsewhere)
+    return held
+
+
 @pytest.mark.parametrize(
     "spoil",
     [
@@ -669,6 +722,8 @@ def _swapped_before_the_copy(held: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
         _not_sqlite,
         _swapped_before_the_gate,
         _swapped_before_the_copy,
+        _linked,
+        _folder_linked,
     ],
     ids=[
         "another_epoch",
@@ -677,6 +732,8 @@ def _swapped_before_the_copy(held: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
         "not_sqlite",
         "swapped_before_the_gate",
         "swapped_before_the_copy",
+        "linked",
+        "folder_linked",
     ],
 )
 def test_a_held_copy_that_does_not_qualify_refuses_for_space_and_is_kept(
@@ -698,6 +755,22 @@ def test_a_held_copy_that_does_not_qualify_refuses_for_space_and_is_kept(
     assert lines == [_no_space_line(outcome)]
     assert sorted(os.listdir(kept.parent)) == _pair(kept)
     assert _sha(kept) == before
+
+
+def test_a_folder_under_the_held_copys_name_refuses_for_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a regular file is a held copy: a folder under its name counts for
+    nothing, so the free-space refusal stands."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    held = _held_after_a_stopped_run(path, monkeypatch)
+    held.unlink()
+    held.mkdir(mode=0o700)
+    free, needed = _fits_only_with(path, held, monkeypatch)
+    _, lines, outcome = _refuses_unchanged(path)
+    assert (outcome.kind, outcome.free, outcome.needed) == ("no_space", free, needed)
+    assert lines == [_no_space_line(outcome)]
 
 
 def _scratch_entries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -943,9 +1016,10 @@ def test_a_failure_the_command_does_not_name_prints_only_its_one_line(
     assert exited.value.code == 1
     printed = capsys.readouterr()
     assert printed.out == cli.FAILED + "\n"
-    # Nothing on stderr but the value-free line a regeneration logs as it
-    # starts (#2155), once it reached the backup.
-    assert printed.err in {"", _STARTED_LINE}
+    # Nothing on stderr but the value-free lines a regeneration logs as
+    # admission checks the database (#2574) and as it starts (#2155), once
+    # it reached the backup.
+    assert printed.err in {"", _CHECKING_LINE, _CHECKING_LINE + _STARTED_LINE}
     assert _sha(path) == before
     assert _no_scratch_left(path)
 
@@ -1077,7 +1151,8 @@ def test_a_plain_index_difference_is_updated_in_place(
     status, lines, _ = _run(path)
     assert (status, lines) == (0, [cli.INDEXES_UPDATED])
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
     assert _objects(path) == expected
     assert (_ledger(path), _derived(path)) == (ledger, derived)
@@ -1101,6 +1176,8 @@ def test_a_plain_index_difference_is_updated_in_place(
         "CREATE INDEX planted ON human_decisions(destination)",
         "CREATE INDEX planted ON review_cases(report_id,review_case_id); "
         "CREATE UNIQUE INDEX planted_unique ON review_cases(review_case_id,report_id)",
+        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+        "UPDATE ledger_meta SET derived_schema_digest='" + "0" * 64 + "'",
     ],
     ids=[
         "derived_table",
@@ -1109,6 +1186,8 @@ def test_a_plain_index_difference_is_updated_in_place(
         "unique_index",
         "ledger_table_index",
         "planted_unique_beside_plain",
+        "another_derived_version",
+        "another_derived_schema",
     ],
 )
 def test_only_a_plain_index_difference_is_updated_in_place(
@@ -1125,6 +1204,24 @@ def test_only_a_plain_index_difference_is_updated_in_place(
     )
     status, lines, outcome = _run(path)
     assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    assert _regenerations(path) == 1
+    assert opens(path)
+
+
+def test_a_pending_migration_beside_a_plain_index_difference_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier ledger whose only visible difference is a plain index is
+    migrated and regenerated, not updated in place."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    chain(monkeypatch, identity(_FORMAT), current=_FORMAT + 1)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchone() == (_FORMAT + 1,)
     assert _regenerations(path) == 1
     assert opens(path)
 
@@ -1161,6 +1258,7 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     capsys.readouterr()
     status, _, outcome = _run(path, retire_pending=True)
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        _CHECKING,
         {"event": "derived_index_update", "outcome": "full"},
         *_REGENERATION_EVENTS,
     ]
@@ -1324,6 +1422,27 @@ def test_the_restore_point_is_private_verified_and_restorable(tmp_path: Path) ->
     assert sorted(os.listdir(directory)) == ["epoch-1.files", "epoch-1.sqlite3"]
     # Recovery and the next open ignore the directory.
     open_repository(path, create=False, recover_stale_bindings=True).close()
+
+
+def test_a_regenerations_copy_replaces_an_earlier_one_before_the_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new copy replaces any earlier one as it is taken (ADR-0108, step
+    5): a run that then stops in its transaction holds the database as it
+    stands, not the one of an earlier epoch beside it. The run that goes
+    ahead says that a restore point was replaced; the first had none."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert cli.REPLACED not in _run(path)[1]
+    _another_build(path)
+    with monkeypatch.context() as patched:
+        _fails_in_the_transaction(
+            patched, "_revoke_authorities", sqlite3.OperationalError("disk I/O error")
+        )
+        assert _run(path)[2].refusal is regeneration.Refusal.ROLLED_BACK
+    backup = path.parent / "regeneration-backup" / "epoch-1.sqlite3"
+    assert sorted(os.listdir(backup.parent)) == _pair(backup)
+    assert cli.REPLACED in _run(path)[1]
 
 
 @pytest.mark.parametrize(
@@ -1505,6 +1624,10 @@ _REGENERATION_EVENTS = [
     {"event": "derived_regeneration", "outcome": "regenerated"},
 ]
 _STARTED_LINE = '{"event":"derived_regeneration","outcome":"started"}\n'
+# Admission logs `checking` before its dry run, once it finds a run is
+# needed (#2574).
+_CHECKING = {"event": "derived_regeneration", "outcome": "checking"}
+_CHECKING_LINE = '{"event":"derived_regeneration","outcome":"checking"}\n'
 
 
 def _stage(owner: OwnerStore, plan_id: str, state: str) -> None:
@@ -1824,6 +1947,89 @@ def test_a_waiting_item_names_what_it_can_see_offline(tmp_path: Path) -> None:
     assert lines[1].endswith("Preparation is paused. " + cli.READ_ACTIVITY)
 
 
+def test_a_waiting_item_names_a_suspended_field_and_connection(
+    tmp_path: Path,
+) -> None:
+    """Each suspension the item meets is named, the field's and then the
+    connection's (ADR-0108, step 2); another field's is not."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    path = _resume_after_a_regeneration(root)
+    with closing(open_repository(path, create=False)) as repository:
+        for scope, destination in (
+            ("destination", "authors"),
+            ("destination", "genres"),
+            ("connection", "authors"),
+        ):
+            repository.suspend_field_effect_capability(
+                scope=scope,
+                connection="primary",
+                destination=destination,
+                reason="insufficient_permission",
+                changed_at=31,
+            )
+    _another_build(path)
+    _, lines, outcome = _refuses_unchanged(path)
+    assert [item.causes for item in outcome.items] == [
+        (Cause.FIELD_SUSPENDED, Cause.CONNECTION_SUSPENDED)
+    ]
+    assert lines[1] == (
+        "Resume automatic handling is waiting for its scan. Writes to this field "
+        "are suspended. This connection is suspended. " + cli.READ_ACTIVITY
+    )
+
+
+@pytest.mark.parametrize(
+    ("library", "causes", "action"),
+    [
+        ("ebooks", (), cli.READ_ACTIVITY),
+        ("another", (Cause.LIBRARY_NOT_CONFIGURED,), cli.ADD_LIBRARY_BACK),
+    ],
+    ids=["still_configured", "no_longer_configured"],
+)
+def test_the_stored_settings_say_whether_a_waiting_items_library_is_configured(
+    tmp_path: Path, library: str, causes: tuple[Cause, ...], action: str
+) -> None:
+    """In store mode the libraries are the stored settings' own: an item in
+    one they no longer name can only finish once it is added back."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    path = _resume_after_a_regeneration(root)
+    settings = OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": 1,
+            "connections": [
+                {"name": "primary", "endpoint": "https://library.example.invalid"}
+            ],
+            "libraries": [
+                {
+                    "name": library,
+                    "connection": "primary",
+                    "library_id": "library-1",
+                    "media_kind": "ebook",
+                }
+            ],
+        }
+    )
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO owner_settings(singleton,revision,document) VALUES(1,1,?)",
+            (_canonical_json(settings.model_dump()),),
+        )
+        connection.executemany(
+            "INSERT INTO owner_setting_secrets(field_id,value) VALUES(?,?)",
+            (
+                ("connection.primary.key", "synthetic-target-key"),
+                ("owner.password.verifier", "$argon2id$synthetic"),
+            ),
+        )
+    _another_build(path)
+    _, lines, outcome = _refuses_unchanged(path)
+    assert [item.causes for item in outcome.items] == [causes]
+    assert lines[1].endswith(action)
+
+
 def test_open_resume_and_processing_policy_predicates() -> None:
     """The gate's Resume and policy reads, on rows put straight in: a failed
     request is not open, a closed one is not, and only the active
@@ -1910,7 +2116,8 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
 class _Session:
     """A session that admits a database of another build and records what
     the run wrote. `plain_only` makes its only difference plain indexes,
-    whose update reports `updated` tables, or None for a full volume."""
+    whose update reports `updated` tables, or None for a full volume;
+    `space` is the bytes free and needed the run reads after admission."""
 
     def __init__(
         self,
@@ -1918,11 +2125,13 @@ class _Session:
         *,
         plain_only: bool = False,
         updated: int | None = 1,
+        space: tuple[int, int] = (1, 0),
     ) -> None:
         self.inspection = inspection
         self.written: list[str] = []
         self.plain_only = plain_only
         self.updated = updated
+        self.space = space
 
     def up_to_date(self) -> bool:
         return False
@@ -1935,7 +2144,7 @@ class _Session:
         return self.updated
 
     def free_space(self) -> tuple[int, int]:
-        return 1, 0
+        return self.space
 
     def store_libraries(self) -> None:
         return None
@@ -1950,6 +2159,9 @@ class _Session:
         assert inspection is self.inspection
         self.written.append(f"regenerate retire_pending={retire_pending}")
 
+    def rebuilt_at_start(self) -> bool:
+        return False
+
     def close(self) -> None:
         pass
 
@@ -1958,7 +2170,11 @@ class _Store:
     def __init__(self, session: _Session) -> None:
         self.session = session
 
-    def admit(self) -> _Session:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> _Session:
+        assert refused is False
+        self.checking = checking
         return self.session
 
 
@@ -2030,6 +2246,55 @@ def test_the_decision_rule(
         assert session.written == []
     if kind == "report":
         assert outcome.reports == (report,)
+
+
+@pytest.mark.parametrize(
+    ("retirable", "space", "expected", "line"),
+    [
+        (
+            (),
+            (5_000_000, 9_000_000),
+            Outcome("no_space", free=5_000_000, needed=9_000_000, backup_held=True),
+            cli.NO_SPACE.format(free=cli._size(5_000_000), needed=cli._size(9_000_000))
+            + " "
+            + cli.NO_SPACE_HELD,
+        ),
+        (
+            (_RESUME,),
+            (1, 0),
+            Outcome(
+                "report", items=(_RESUME,), reports=(_ONLY_LIST_1,), backup_held=True
+            ),
+            cli.REPLACES,
+        ),
+        (
+            (),
+            (1, 0),
+            Outcome("regenerated", reports=(_ONLY_LIST_1,), backup_held=True),
+            cli.REPLACED,
+        ),
+    ],
+    ids=["short_after_admission", "report", "regenerated"],
+)
+def test_each_outcome_names_the_restore_point_the_run_replaces(
+    retirable: tuple[BlockingItem, ...],
+    space: tuple[int, int],
+    expected: Outcome,
+    line: str,
+) -> None:
+    """A volume short once admitted, the report and a run that went ahead
+    each carry what the run read, the restore point already held included,
+    and say it; a short volume writes nothing."""
+    session = _Session(Inspection(retirable, (_ONLY_LIST_1,), True), space=space)
+    outcome = regenerate_derived(
+        _Store(session), retire_pending=False, configuration=_store_mode
+    )
+    assert outcome == expected
+    lines: list[str] = []
+    cli.render(outcome, lines.append)
+    assert line + "\n" in lines
+    if expected.kind != "regenerated":
+        assert session.written == []
 
 
 @pytest.mark.parametrize(
@@ -2122,6 +2387,90 @@ def test_an_unwritten_answer_is_reported_and_the_run_goes_ahead(
         cli.UPPER_LIMITS,
         cli.REGENERATED_AS_LISTED,
     ]
+
+
+def test_the_report_counts_every_written_answer_and_names_each_unwritten_one(
+    owner: OwnerStore,
+) -> None:
+    """Each library's list 2 counts all of its written answers, and list 1
+    holds the item key and destination of each one not yet written."""
+    for destination, value in (
+        ("genres", GENRES),
+        ("title", {"kind": "text", "value": "A chosen title"}),
+    ):
+        owner.write(owner.decide("owner_entered", value, destination=destination))
+    owner.decide(
+        "owner_entered",
+        {"kind": "list", "value": ["A Chosen Author"]},
+        destination="authors",
+    )
+    target = owner.case.target
+    status, lines, outcome = _run(_closed(owner))
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    (report,) = outcome.reports
+    assert (report.connection, report.library, report.written, report.unwritten) == (
+        target["connection"],
+        target["library"],
+        2,
+        (WorkField(str(target["item"]), "authors"),),
+    )
+
+
+def test_the_audit_row_adds_up_every_librarys_lists(tmp_path: Path) -> None:
+    """The audit row holds the count of every list (ADR-0108, step 6): over
+    all the libraries the report names, not one of them."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    fields = tuple(WorkField(f"item-{n}", "genres") for n in range(3))
+    reports = (
+        LibraryReport(
+            "home",
+            "Audiobooks",
+            unwritten=fields[:1],
+            written=2,
+            authored=fields[:1],
+            covers=fields[:2],
+            stopped=fields[:2],
+            readback=1,
+        ),
+        LibraryReport(
+            "home",
+            "Books",
+            unwritten=fields,
+            written=5,
+            authored=fields[:2],
+            covers=fields[:1],
+            stopped=fields,
+            readback=3,
+        ),
+    )
+    session = SQLiteRegenerationStore(path, lambda: 1_700_000_000).admit()
+    try:
+        session.back_up()
+        session.regenerate(
+            retire_pending=False, inspection=Inspection((), reports, False)
+        )
+    finally:
+        session.close()
+    counts = _counts(path)
+    assert {
+        name: counts[name]
+        for name in (
+            "answers_unwritten",
+            "answers_written",
+            "authored_unwritten",
+            "covers_unwritten",
+            "stopped_for_owner",
+            "writes_kept_for_readback",
+        )
+    } == {
+        "answers_unwritten": 4,
+        "answers_written": 7,
+        "authored_unwritten": 3,
+        "covers_unwritten": 3,
+        "stopped_for_owner": 5,
+        "writes_kept_for_readback": 4,
+    }
 
 
 def test_a_stopped_write_is_reported_and_the_run_goes_ahead(
@@ -2782,6 +3131,66 @@ def test_an_answer_is_written_by_its_companion_write_or_its_own_rows() -> None:
     assert written == [1, 1, 0]
 
 
+@pytest.mark.parametrize("stored", [3, _FORMAT], ids=["format_3", "this_format"])
+def test_a_carried_description_is_written_by_the_write_of_the_one_it_carries(
+    stored: int,
+) -> None:
+    """From ledger format 3 on, a description's question row names the one it
+    was carried from (#2153), so the report reads it as written once any of
+    its chain is. On rows put straight in."""
+    connection = sqlite3.connect(":memory:")
+    schema._register_casefold(connection)
+    schema._create_schema(connection)
+    for (name,) in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger'"
+    ).fetchall():
+        connection.execute(f'DROP TRIGGER "{name}"')
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("UPDATE ledger_meta SET ledger_format_version=?", (stored,))
+    chosen, carried = ("human_decision_" + tag * 64 for tag in ("a", "b"))
+    case, report = "review_case_" + "0" * 64, "report_" + "0" * 64
+    for ordinal, (decision, carried_from) in enumerate(
+        ((chosen, None), (carried, chosen)), start=1
+    ):
+        connection.execute(
+            "INSERT INTO owner_authored_descriptions(decision_id,review_case_id,"
+            "candidate_id,idempotency_digest,document,connection_name,library_name,"
+            "item_id,candidate_document,ordinal,episode) VALUES(?,?,?,?,'{}','home',"
+            "'Books','item-1','{}',?,0)",
+            (
+                decision,
+                case,
+                "description_candidate_" + "0" * 64,
+                str(ordinal) * 64,
+                ordinal,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO owner_authored_description_questions(decision_id,"
+            "offer_digest,seen_target_digest,carried_from) VALUES(?,?,?,?)",
+            (decision, "0" * 64, "0" * 64, carried_from),
+        )
+    connection.execute(
+        "INSERT INTO field_effect_no_changes(decision_id,review_case_id,report_id,"
+        "connection_name,library_name,work_id,destination,target_fingerprint,"
+        "target_version,origin,occurred_at,event_id) VALUES(?,?,?,'home','Books',"
+        "'item-1','description','0','0','human',1,'event')",
+        (chosen, case, report),
+    )
+    connection.execute(
+        "INSERT INTO owner_field_answers(connection_name,library_name,item_id,"
+        "destination,source,answer_id,ordinal,outcome,value_document,recorded_at,"
+        "review_case_id,episode,carry_eligible,offer_digest,seen_target_digest) "
+        "VALUES('home','Books','item-1','description','authored_description',?,2,"
+        "'authored','null',1,?,0,1,?,?)",
+        (carried, case, "0" * 64, "0" * 64),
+    )
+    ((*_key, written, _kept, _halves),) = connection.execute(
+        regeneration._record_sql(regeneration._ledger_owners(connection))
+    ).fetchall()
+    assert written == 1
+
+
 # --- The list beside each copy (#2187) ---------------------------------------
 
 
@@ -2920,6 +3329,48 @@ def test_a_listing_failure_leaves_a_copy_that_keeps_every_file(
     assert opens(path)
 
 
+def test_a_replaced_copys_list_never_stands_beside_a_new_copy_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the new copy's list cannot be written, the replaced copy's is
+    gone too: it names too few files, and a copy without a list keeps every
+    file (#2187)."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    held = _held_after_a_stopped_run(path, monkeypatch)
+    monkeypatch.setattr(
+        regeneration,
+        "restore_point_list",
+        _fails_with(OSError(errno.EACCES, "unreadable")),
+    )
+    assert _run(path)[0] == 0
+    assert os.listdir(held.parent) == [held.name]
+
+
+def test_a_list_written_in_parts_is_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The system may take only part of a write; the rest follows, once."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    (path.parent / "artifacts").mkdir(mode=0o700, exist_ok=True)
+    (path.parent / "artifacts" / ("a" * 64)).write_bytes(b"cover")
+    real_write = os.write
+    sizes: list[int] = []
+
+    def write(descriptor: int, data: bytes) -> int:
+        assert len(sizes) < 2, "the list was written again"
+        part = data if sizes else data[: len(data) // 2]
+        sizes.append(real_write(descriptor, part))
+        return sizes[-1]
+
+    monkeypatch.setattr(regeneration.os, "write", write)
+    assert _run(path)[0] == 0
+    monkeypatch.undo()
+    listed = path.parent / "regeneration-backup" / "epoch-0.files"
+    assert json.loads(listed.read_bytes())["artifacts"] == ["a" * 64]
+
+
 def test_the_replaced_copys_list_goes_before_the_new_copy_is_renamed_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2966,6 +3417,63 @@ def test_a_failed_removal_after_the_update_keeps_its_copy(
     monkeypatch.setattr(regeneration.os, "unlink", unlink)
     assert _run(path)[:2] == (0, [cli.INDEXES_UPDATED])
     assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
+    assert _run(path)[1] == [cli.NOTHING_TO_DO]
+
+
+def _copy_cannot_be_removed(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_unlink = os.unlink
+
+    def unlink(name: Any, *arguments: Any, **keywords: Any) -> None:
+        if name == "epoch-0.sqlite3":
+            raise OSError(errno.EIO, "lost")
+        real_unlink(name, *arguments, **keywords)
+
+    monkeypatch.setattr(regeneration.os, "unlink", unlink)
+
+
+def _folder_turns_unsafe(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another file is put in the folder while the transaction runs."""
+    real = regeneration._validate_schema
+
+    def validate(connection: sqlite3.Connection) -> None:
+        real(connection)
+        (directory / "notes.txt").write_bytes(b"")
+
+    monkeypatch.setattr(regeneration, "_validate_schema", validate)
+
+
+@pytest.mark.parametrize(
+    ("full", "failure", "line"),
+    [
+        (True, _copy_cannot_be_removed, cli.REGENERATED),
+        (True, _folder_turns_unsafe, cli.REGENERATED),
+        (False, _folder_turns_unsafe, cli.INDEXES_UPDATED),
+    ],
+    ids=["regeneration_unlink", "regeneration_unsafe", "index_update_unsafe"],
+)
+def test_a_failed_removal_after_a_saved_run_is_not_its_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    full: bool,
+    failure: Callable[[Path, pytest.MonkeyPatch], None],
+    line: str,
+) -> None:
+    """What a saved run leaves to remove, the earlier copies after a
+    regeneration that began as an index update and its own copy after an
+    index update, may fail to go: the run still says what it saved, and the
+    copy stays."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _run(path)[0] == 0
+    directory = path.parent / "regeneration-backup"
+    _change(path, _PLAIN_ONLY)
+    if full:
+        _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
+    failure(directory, monkeypatch)
+    status, lines, _ = _run(path)
+    assert (status, lines[-1]) == (0, line)
+    assert {"epoch-0.sqlite3", "epoch-1.sqlite3"} <= set(os.listdir(directory))
+    assert opens(path)
     assert _run(path)[1] == [cli.NOTHING_TO_DO]
 
 
@@ -3127,3 +3635,353 @@ def test_a_report_whose_release_fails_prints_failed_and_shows_again(
     assert _command() == 1
     assert capsys.readouterr().out.endswith(cli.GO_AHEAD + "\n")
     assert _aliases(path) == []
+
+
+# --- A commit whose last step fails (crash finding C) ---------------------------
+
+# How the session's `COMMIT` fails: before it saves anything, with the
+# transaction still open for the run's own ROLLBACK (SQLite itself would
+# already have rolled it back); once it has written the database, unable to
+# delete the journal, which a later read then finds hot and rolls back, as
+# SQLite does when that delete fails; or after the change is saved and the
+# journal is gone. With the journal left, the read after it can fail too,
+# so the rollback it starts may not finish (second review of #2416).
+_BEFORE, _JOURNAL_LEFT, _SAVED = "before", "journal_left", "saved"
+_REREAD_FAILS = "reread_fails"
+# The commit, if the run reaches it, saves nothing, and the run's own
+# ROLLBACK fails too, leaving its journal for the next run.
+_ROLLBACK_FAILS = "rollback_fails"
+
+
+class _CommitFails:
+    """The session's connection, whose first `COMMIT` raises SQLite's I/O
+    error as `failure` says."""
+
+    def __init__(
+        self, connection: sqlite3.Connection, journal: Path, failure: str
+    ) -> None:
+        self._connection = connection
+        self._journal = journal
+        self._failure = failure
+        self.failed = False
+        self.reread = False
+        self._unrolled: Path | None = None
+
+    def execute(self, statement: str, *parameters: Any) -> sqlite3.Cursor:
+        if statement == "COMMIT" and not self.failed:
+            self.failed = True
+            if self._failure in {_JOURNAL_LEFT, _REREAD_FAILS}:
+                # A second name keeps the journal through the commit's delete.
+                kept = self._journal.with_name(self._journal.name + "-kept")
+                os.link(self._journal, kept)
+                self._connection.execute(statement)
+                os.rename(kept, self._journal)
+            elif self._failure == _SAVED:
+                self._connection.execute(statement)
+            raise sqlite3.OperationalError("disk I/O error")
+        if self._failure == _REREAD_FAILS and self.failed and not self.reread:
+            # The read that would roll the hot journal back fails before it
+            # writes a page; a real one can fail part way through.
+            self.reread = True
+            raise sqlite3.OperationalError("disk I/O error")
+        if self._failure == _ROLLBACK_FAILS and statement == "ROLLBACK":
+            self._unrolled = self._journal.with_name(self._journal.name + "-kept")
+            os.link(self._journal, self._unrolled)
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._connection.execute(statement, *parameters)
+
+    def close(self) -> None:
+        self._connection.close()
+        if self._unrolled is not None:
+            os.rename(self._unrolled, self._journal)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+
+def _commit_fails(monkeypatch: pytest.MonkeyPatch, failure: str) -> list[_CommitFails]:
+    """Each admitted session's first `COMMIT` fails as `failure` says."""
+    admit = SQLiteRegenerationStore.admit
+    wrapped: list[_CommitFails] = []
+
+    def failing(store: SQLiteRegenerationStore, **keywords: Any) -> Any:
+        session = admit(store, **keywords)
+        alias = session._binding.alias_path
+        journal = store._database.parent / f"{alias.name}-journal"
+        wrapped.append(_CommitFails(session._connection, journal, failure))
+        session._connection = wrapped[-1]  # type: ignore[assignment]
+        return session
+
+    monkeypatch.setattr(SQLiteRegenerationStore, "admit", failing)
+    return wrapped
+
+
+def _needs(path: Path, change: str | None) -> None:
+    if change is None:
+        _another_build(path)
+    else:
+        _change(path, change)
+
+
+_RUNS = pytest.mark.parametrize(
+    ("change", "line"),
+    [(_PLAIN_ONLY, cli.INDEXES_UPDATED), (None, cli.REGENERATED)],
+    ids=["index_update", "regeneration"],
+)
+
+
+@_RUNS
+@pytest.mark.parametrize(
+    "failure", [_BEFORE, _JOURNAL_LEFT], ids=[_BEFORE, _JOURNAL_LEFT]
+)
+def test_a_commit_whose_change_is_not_kept_says_the_database_is_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str | None,
+    line: str,
+    failure: str,
+) -> None:
+    """A commit that could not delete its journal has written the database,
+    and the run said it was unchanged while the file kept the change (crash
+    finding C). The run now reads the database again, which rolls the
+    journal back, so what it says is true; the next run does the work."""
+    path = _fresh(tmp_path / "data")
+    _needs(path, change)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, failure)
+        assert _command() == 1
+    (connection,) = wrapped
+    assert connection.failed
+    printed = capsys.readouterr()
+    assert printed.out == cli.REFUSALS[regeneration.Refusal.ROLLED_BACK] + "\n"
+    assert "Traceback" not in printed.err
+    assert _sha(path) == before
+    assert not list(path.parent.glob(".metadata-report-*"))
+    assert _command() == 0
+    assert line + "\n" in capsys.readouterr().out
+
+
+@_RUNS
+def test_a_commit_that_fails_after_its_change_is_saved_says_it_was_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str | None,
+    line: str,
+) -> None:
+    """The change is saved, so "the database is unchanged" would be false:
+    the run's own line, the one that says it could not finish closing, and
+    exit 0, as `upgrades.md` says of a saved run; the next run has nothing
+    to do."""
+    path = _fresh(tmp_path / "data")
+    _needs(path, change)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _SAVED)
+        assert _command() == 0
+    (connection,) = wrapped
+    assert connection.failed
+    printed = capsys.readouterr()
+    assert printed.out == line + "\n" + cli.NOT_CLOSED + "\n"
+    assert "Traceback" not in printed.err
+    # The events are the run's own too, after the check's line (#2574), with
+    # the tables it updated.
+    assert [json.loads(event) for event in printed.err.splitlines()] == [
+        _CHECKING,
+        *(
+            _REGENERATION_EVENTS
+            if change is None
+            else [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
+        ),
+    ]
+    assert _sha(path) != before
+    assert opens(path)
+    assert _command() == 0
+    assert capsys.readouterr().out == cli.NOTHING_TO_DO + "\n"
+
+
+@pytest.mark.parametrize(
+    ("failure", "waits"),
+    [(_JOURNAL_LEFT, True), (_SAVED, False)],
+    ids=[_JOURNAL_LEFT, _SAVED],
+)
+def test_a_start_whose_commit_fails_waits_only_if_nothing_was_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, waits: bool
+) -> None:
+    """The waiting page says nothing was changed, so the start shows it only
+    when that is true; with the change saved it goes on to serve. Either
+    way the next run finds the database current or brings it there."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, failure)
+        waiting = upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+    (connection,) = wrapped
+    assert connection.failed
+    assert (waiting, _sha(path) == before) == (
+        (Waiting.STOPPED, True) if waits else (None, False)
+    )
+    assert _run(path, retire_pending=True)[2].kind == (
+        "regenerated" if waits else "nothing_to_do"
+    )
+    assert opens(path)
+
+
+def test_a_rollback_that_could_not_finish_is_finished_by_the_next_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commit leaves its journal and the read that would roll it back
+    fails too. Deleting that journal at close left the file with the change,
+    or half rolled back, while the run said it was unchanged (second review
+    of #2416). The journal is kept with its alias, an ordinary open refuses
+    the folder, and the next run rolls it back before anything else, so the
+    database is the one the run said it kept; then it does the work."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _REREAD_FAILS)
+        assert _command() == 1
+    (connection,) = wrapped
+    assert connection.failed and connection.reread
+    printed = capsys.readouterr()
+    assert printed.out == cli.REFUSALS[regeneration.Refusal.ROLLED_BACK] + "\n"
+    assert "Traceback" not in printed.err
+    kept = sorted(path.parent.glob(".metadata-report-binding-*"))
+    assert [name.name.endswith("-journal") for name in kept] == [False, True]
+    assert not opens(path)
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert not list(path.parent.glob(".metadata-report-*"))
+    assert _command() == 0
+    assert cli.REGENERATED + "\n" in capsys.readouterr().out
+    assert opens(path)
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["at_commit", "in_the_work"])
+def test_a_run_whose_rollback_fails_saved_nothing_and_leaves_its_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    finished: bool,
+) -> None:
+    """The commit, or a step before it, fails and so does the rollback after
+    it. Nothing was saved, so the run never says it was, and the journal
+    stays with its alias: deleting it could leave the database half rolled
+    back. The next run rolls it back before anything else."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _ROLLBACK_FAILS)
+        if not finished:
+            _fails_in_the_transaction(
+                patched, "_recreate_derived", sqlite3.OperationalError("disk I/O error")
+            )
+        assert _command() == 1
+    (connection,) = wrapped
+    assert connection.failed is finished
+    assert capsys.readouterr().out == cli.FAILED + "\n"
+    kept = sorted(path.parent.glob(".metadata-report-binding-*"))
+    assert [name.name.endswith("-journal") for name in kept] == [False, True]
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert _aliases(path) == []
+    assert _command() == 0
+    assert opens(path)
+
+
+def test_a_start_whose_rollback_could_not_finish_waits_and_the_next_start_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The waiting page says nothing was changed, which holds once the next
+    run rolls the kept journal back; the next start then brings the
+    database to this build."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _REREAD_FAILS)
+        waiting = upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+    (connection,) = wrapped
+    assert connection.failed and connection.reread
+    assert waiting is Waiting.STOPPED
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_001),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+        is None
+    )
+    assert opens(path)
+
+
+# --- A pending reset (#2156) ----------------------------------------------------
+
+
+_RESET_WORDS = ("the test shelf and its labels", "notes you made on test items")
+
+
+def test_the_reset_outcome_names_what_it_resets_and_where_to_finish() -> None:
+    out = io.StringIO()
+    outcome = Outcome("reset", reset=ResetPending(_RESET_WORDS, "d" * 64))
+    assert cli.render(outcome, out.write) == 1
+    assert out.getvalue().splitlines() == [
+        "Nothing was changed. This upgrade resets what it cannot keep:",
+        "  the test shelf and its labels",
+        "  notes you made on test items",
+        "Your settings, write permissions, API keys and owner password are kept.",
+        "Start the container, then finish the upgrade on its page with the owner "
+        "password. To keep everything as it is, start the previous build.",
+    ]
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["plain", "flag"])
+def test_a_pending_reset_stops_the_command_with_nothing_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """The command never resets, with or without the flag: it names what
+    the upgrade resets and exits 1, with no restore point and the database
+    unchanged; the waiting page is where the owner confirms it."""
+    path = _copy(tmp_path / "data")
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=("cover_taste_profile_versions", "cover_taste_builds"),
+            reset_words=_RESET_WORDS,
+        ),
+        current=current + 1,
+    )
+    status, lines, outcome = _refuses_unchanged(path, retire_pending=retire_pending)
+    assert (status, outcome.kind) == (1, "reset")
+    assert lines == [
+        cli.RESETS,
+        *(f"  {word}" for word in _RESET_WORDS),
+        cli.RESET_KEEPS,
+        cli.RESET_FINISH,
+    ]
+    assert not (path.parent / "regeneration-backup").exists()

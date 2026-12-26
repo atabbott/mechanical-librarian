@@ -180,7 +180,7 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
             <div key={key}>
               <dt>{row.term}</dt>
               <dd>
-                {row.value}
+                <bdi>{row.value}</bdi>
                 <small>{row.note}</small>
               </dd>
             </div>
@@ -190,7 +190,9 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
       {data.evidenceTruncated ? (
         <p role="status">Only the first {String(data.evidence.length)} values are shown.</p>
       ) : null}
-      {data.mediaHealth.length ? <MediaHealth observations={data.mediaHealth} /> : null}
+      {data.mediaHealth.length || data.sidecarsSetAside.length ? (
+        <MediaHealth observations={data.mediaHealth} setAside={data.sidecarsSetAside} />
+      ) : null}
       <p className="library-work-cover-presence">
         {data.coverPresent
           ? `Embedded cover art is present${
@@ -207,7 +209,7 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
           <ol>
             {data.chapters.map((chapter) => (
               <li key={chapter.ordinal}>
-                {chapter.title ?? `Chapter ${String(chapter.ordinal)}`}
+                <bdi>{chapter.title ?? `Chapter ${String(chapter.ordinal)}`}</bdi>
                 <small>{chapterSpan(chapter.startMilliseconds, chapter.endMilliseconds)}</small>
               </li>
             ))}
@@ -257,9 +259,11 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
       <header className="selected-work-header" tabIndex={-1} data-route-focus="true">
         <BookMark title={work.title} cover={work.cover} />
         <div>
-          <h2>{work.title}</h2>
+          <h2>
+            <bdi>{work.title}</bdi>
+          </h2>
           <p>
-            {authorLine(work)} · {work.libraryDisplayName ?? work.library} ·{' '}
+            <bdi>{authorLine(work)}</bdi> · {work.libraryDisplayName ?? work.library} ·{' '}
             {mediaKindLabels[work.mediaKind]}
           </p>
         </div>
@@ -269,7 +273,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
         {summary?.reason ?? 'Nothing to decide for this work.'}
       </p>
       {work.preparation ? (
-        <aside className="comparison-notice" aria-label="Preparation condition">
+        <aside className="comparison-notice" aria-label="Preparation notice">
           <p>
             <strong>
               {preparationStatusLabels[work.preparation.status]}
@@ -294,7 +298,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
                     {field.value}
                   </FormattedDescription>
                 ) : field.state === 'value' ? (
-                  valueText(field.destination, field.value)
+                  <bdi>{valueText(field.destination, field.value)}</bdi>
                 ) : (
                   field.value
                 )}

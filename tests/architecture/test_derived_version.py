@@ -62,6 +62,114 @@ PINNED: dict[int, tuple[str, int]] = {
     16: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2239),
     17: ("4ecb8fa2dcfc12bd1c54a882097c6cd8e8656bcd9d54f1af13e66c0f1f0649a4", 2251),
     18: ("2f0ce63bf7c04202a002c0519dc3554f561ffafbbb44043b42890bce8e584946", 2289),
+    19: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2364),
+    # A manual revision: an undersized cover takes a copy of its own art before
+    # other art (#2381).
+    20: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2381),
+    # A manual revision: a tag list with a tag that only the book linked
+    # through Find this book supports is left to the owner, so an earlier
+    # build's planned tag write is decided again (#2331).
+    21: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2331),
+    22: ("dceb9c8ea806424ecb538b02a91198e259bfb8fbc2c152cafb7ef014ea9d7c59", 2252),
+    23: ("a1e82018f0e875cd455d5c9a0ecd42ea80bd9b0e970992bb124622a0356d8a3d", 2439),
+    24: ("9733a4594eef173433d7a2cf17f8a610e4cf473a11b17fb272dd3b1c235a1cf9", 1522),
+    25: ("947ca3839c716fa0abf94aed8779de88fd1dc19421913903170ecb7b146b95c7", 2253),
+    26: ("0db0471013529006ae2cbabcd68253028c7094a37985a74f31187a0e4caeb042", 1878),
+    # A manual revision: an omnibus never takes one member volume's cover
+    # (#2385).
+    27: ("0db0471013529006ae2cbabcd68253028c7094a37985a74f31187a0e4caeb042", 2385),
+    28: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2367),
+    # A manual revision: the audio reader keeps a chapter whose cut title ends
+    # in a space, and reads some files and covers it refused before (#2406).
+    29: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2406),
+    # A manual revision: an apostrophe after a decomposed letter, and a volume
+    # that names its place in a series, meet their record, so a report an
+    # earlier build stored can hold another answer (#2543, #2545).
+    30: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2543),
+    # A manual revision: a series label or bracketed volume written in another
+    # language asks or refuses, as an English one does (#2557, #2562).
+    31: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2557),
+    32: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2522),
+    # A manual revision: the search fold reads a title in either Unicode form
+    # and Turkish letters as a plain i (#2556), and a title's trailing ISBN is
+    # set off by whitespace, never by a letter (#2667).
+    33: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2556),
+    # A manual revision: a value a source repeats with a stray space is kept
+    # once, and a library title stored with separate accent characters no
+    # longer stops its report, so a report an earlier build stored can hold
+    # another answer (#2636).
+    34: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2636),
+    35: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2634),
+    # A manual revision: text stored with separate accents or doubled spaces is
+    # compared in one form, so a stored report can hold another answer (#2670).
+    # One record behind two connections no longer agrees with itself (#2697).
+    36: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2670),
+    # A rights notice above an ISBN at the back of a book names no format, and
+    # an ISBN-10's check character may be a lower-case x (#2525, #2452).
+    37: ("0b7265e30812daa73eb8b59f8de2695fee1b39ea1c6a1bd18f344b6d21477158", 2525),
+    # A manual revision: the other apostrophe (#2638), a fuller library date
+    # (#2674) and a source description with line breaks (#2637) decide
+    # differently over the same answers. So does a title whose article stands
+    # beside a label (#2724).
+    38: ("0b7265e30812daa73eb8b59f8de2695fee1b39ea1c6a1bd18f344b6d21477158", 2638),
+    # An audiobook takes up to five matching iTunes listings' covers as covers
+    # of one book (#2640; metadata-report-v90).
+    39: ("3dc2b5cee63645ba3968bd05a9ee8fbe330d35e384cbf1889311467fb409bee1", 2640),
+    # A title that loses the current title's accents or marks, or all of its
+    # writing systems, is never automatic (#2555; decision policy v31).
+    40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
+    # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
+    # subtitle not split from the title follows its own setting (#2722, #2729).
+    41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
+    # A title or author that holds an invisible spelling mark is kept as spelled
+    # and compared without it (#2554, #2581; comparison policy -v7).
+    42: ("3458d97062ceef9b5478f9788466c661cbd1ce0073e352f98e362600a7917dc8", 2554),
+    # An ISBN-linked title that would leave a volume with only its series' name
+    # is a material conflict (#2768; fixed-conservative-v57).
+    43: ("47aab1f5bc10efebad70921e0aed72cd0621e26a3ae0c0b0bc71e2ced28ee42a", 2768),
+    # A language's own name is read as that language, and an edition label in
+    # another language refuses what the English one does (#2784;
+    # fixed-conservative-v58).
+    44: ("2b155779a3c16da2940e1103687243a57abc0128f43f7deae323bd5d8dda6823", 2784),
+    # Activity's change numbers: triggers stamp each changed row of a table
+    # that changes in place, so a refresh reads only those rows (#2756).
+    45: ("c777d7da01cfeffb021bbff907f46291547e113f31573fd9c9da8ac07f08d7ef", 2756),
+    # AZW3 and MOBI ebooks are read from their own header (#751;
+    # metadata-report-v91).
+    46: ("0537ab90278bb3063d5f3031350f5d6d5a1dbbd1b3cee559c760a93f465c8c9e", 751),
+    # An audiobook in more than one file that could not be read in time has its
+    # own failure reason (#2597).
+    47: ("f4ce3140920d12d105148f081622fcaa527ca830e32b8a658a11fcf108260bfa", 2597),
+    # A reviewer service refused for credit pauses in its own derived table,
+    # reviewer_service_holds (#2279).
+    48: ("6aef1564e4f88bc99474edbe8320b0480cc341b71c7660abb0ec1dce75570a65", 2279),
+    # A title or author spelled another way in the same script is matched, and
+    # the library's spelling stands (#2790; metadata-report-v92,
+    # fixed-conservative-v59). A title is never moved behind its article
+    # automatically (#2796; decision policy v32).
+    49: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2790),
+    # A manual revision: the stored search and sort keys fold accents (#2794),
+    # and the volume rule also reads a spelling mark as a space (#2768).
+    50: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2794),
+    # A title labelled abridged or unabridged refuses an Audible listing of the
+    # other cut (#2797; metadata-report-v93, fixed-conservative-v60).
+    51: ("30f96f1efd1687b7bec886fc36485317e9122a171b82b05749d57f23a037c96b", 2797),
+    # A name list refused for its marks still counts against one that leaves a
+    # person out (#2820; deterministic-shadow-decision-policy-v33).
+    52: ("d17d08bef7c772dd96a9b5bb2e48abe37c1a03a708783e442497d6cb900fde72", 2820),
+    # A failed cover answer names the reviewer attempt it came from, so a copy
+    # is paced from that attempt (#2292; cover-consideration-v12).
+    53: ("3c911235fc842e2a97cc2d207ab7c2833669df7e905c305c01eef365a49a446a", 2292),
+    # Thirteen digits are an ISBN only under 978 or 979, and a current ISBN or
+    # ASIN that is not valid is offered a valid one with Automatic held
+    # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
+    54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
+    # A name in full-width letters is not written over the ordinary one, nor
+    # does its width hide a dropped mark (#2823; shadow decision policy v34).
+    55: ("46cc8d5252b69502dc2222d1ec0f30dd14ca1653c75c30747a13b66abdf60e12", 2823),
+    # An edition label, statement or performance tag that holds an invisible mark
+    # is read as the same words without it (#2819; fixed-conservative-v62).
+    56: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2819),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -96,6 +204,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
         (_APPLICATION + "cover_observation", "OUTPUT_SCHEMA_VERSION"),
         (_DOMAIN + "shadow_review", "PACKET_SCHEMA"),
         (_DOMAIN + "epub_inspection", "EPUB_INSPECTION_SCHEMA"),
+        (_DOMAIN + "kindle_inspection", "KINDLE_INSPECTION_SCHEMA"),
         (_DOMAIN + "cover_qualification", "COVER_ELECTION_QUALIFICATION_SCHEMA"),
     }
 )
@@ -149,6 +258,8 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
         (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),
         ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
+        ("scripts.owner_latency_probe", "OWNER_LATENCY_REPORT_SCHEMA"),
+        ("scripts.settled_library_report", "SETTLED_LIBRARY_REPORT_SCHEMA"),
         ("scripts.qualify_exact_artifact", "EXACT_ARTIFACT_EVIDENCE_SCHEMA"),
         ("scripts.recoverability_evaluator", "INPUT_SCHEMA"),
         ("scripts.recoverability_evaluator", "OUTPUT_SCHEMA"),

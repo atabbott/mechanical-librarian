@@ -584,15 +584,15 @@ _CANARY = "private provider canary"
             {"error": {"message": "Too many images: " + _CANARY}},
             "image_limit_exceeded",
         ),
-        (400, {"error": {"message": _CANARY}}, "transport"),
-        (400, {"error": {"message": ["too many images"]}}, "transport"),
-        (400, {"error": "too many images"}, "transport"),
+        (400, {"error": {"message": _CANARY}}, "request_refused"),
+        (400, {"error": {"message": ["too many images"]}}, "request_refused"),
+        (400, {"error": "too many images"}, "request_refused"),
         (
             400,
             {"error": {"message": "x", "metadata": {"raw": 1}, "z": "too many images"}},
-            "transport",
+            "request_refused",
         ),
-        (400, b"too many images", "transport"),
+        (400, b"too many images", "request_refused"),
         # Misshapen metadata is ignored; the message alone still matches.
         *(
             (
@@ -615,7 +615,7 @@ _CANARY = "private provider canary"
             )
             for metadata in (None, 7, {"raw": ["x"]})
         ),
-        (400, b'{"error":{"message":"too many images \xff"}}', "transport"),
+        (400, b'{"error":{"message":"too many images \xff"}}', "request_refused"),
         (
             404,
             {
@@ -627,6 +627,72 @@ _CANARY = "private provider canary"
             "model_unavailable",
         ),
         (500, {"error": {"message": "too many images"}}, "transport"),
+        # Which limit a 402 reached, from its documented `limit_source`.
+        *(
+            (
+                402,
+                {
+                    "error": {
+                        "code": 402,
+                        "message": _CANARY,
+                        "metadata": {"limit_source": source},
+                    }
+                },
+                expected,
+            )
+            for source, expected in (
+                ("openrouter_credits", "quota_exhausted"),
+                ("openrouter_key_limit", "spend_limit_reached"),
+                ("openrouter_in_flight_budget", "rate_limited"),
+                (_CANARY, "quota_exhausted"),
+                (None, "quota_exhausted"),
+            )
+        ),
+        (402, {"error": {"code": 402, "message": _CANARY}}, "quota_exhausted"),
+        (402, b"", "quota_exhausted"),
+        (
+            402,
+            {"error": {"message": _CANARY, "metadata": "openrouter_key_limit"}},
+            "quota_exhausted",
+        ),
+        (
+            400,
+            {
+                "error": {
+                    "message": _CANARY,
+                    "metadata": {"limit_source": "openrouter_key_limit"},
+                }
+            },
+            "request_refused",
+        ),
+        (401, {"error": {"message": _CANARY}}, "invalid_key"),
+        (403, {"error": {"message": _CANARY}}, "invalid_key"),
+        # A spent budget is a 403 that names it; any other 403 is not one.
+        *(
+            (
+                403,
+                {
+                    "error": {
+                        "code": 403,
+                        "message": _CANARY,
+                        "metadata": {"limit_source": source},
+                    }
+                },
+                expected,
+            )
+            for source, expected in (
+                ("openrouter_guardrail_budget", "spend_limit_reached"),
+                ("openrouter_workspace_budget", "spend_limit_reached"),
+                ("openrouter_key_limit", "spend_limit_reached"),
+                (_CANARY, "invalid_key"),
+                (None, "invalid_key"),
+            )
+        ),
+        (429, {"error": {"message": _CANARY}}, "rate_limited"),
+        (502, {"error": {"message": _CANARY}}, "transport"),
+    ),
+    ids=lambda value: (
+        str(value) if isinstance(value, str | int) else type(value).__name__
     ),
 )
 def test_documented_refusal_bodies_are_recognised_without_echo(

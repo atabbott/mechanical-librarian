@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
-from typing import Any, cast
+import ssl
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from typing import Any, TypeGuard, cast
 from urllib.parse import quote
 
 import httpx
@@ -35,6 +37,7 @@ from mechanical_librarian.domain.audio_inspection import (
 )
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
+    PREPARED_EBOOK_FORMATS,
     ReportValueError,
     audio_set_identity,
     canonical_json,
@@ -67,14 +70,33 @@ class _ItemNotFound(TargetConnectionError):
 _UNTITLED = UNTITLED_CATALOGUE_TITLE
 
 
+def transport_error_chain(error: BaseException) -> tuple[BaseException, ...]:
+    """The error and everything under it, outermost first.
+
+    `httpcore` re-raises without `from`, so the underlying socket or
+    certificate error is the implicit context rather than the declared cause
+    (#1008, #2716).
+    """
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and all(current is not seen for seen in chain):
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return tuple(chain)
+
+
 def target_connection_code(error: BaseException) -> str:
-    """Classify only the closed, owner-actionable target transport outcome."""
-    if isinstance(error, httpx.TransportError):
-        current: BaseException | None = error
-        while current is not None:
-            if "SSL" in type(current).__name__.upper():
-                return "tls"
-            current = current.__cause__
+    """Classify only the closed, owner-actionable target transport outcome.
+
+    A connection dropped during the handshake also raises a TLS error, but it
+    is a dropped connection, which passes by itself (ADR-0055, #2186).
+    """
+    if isinstance(error, httpx.TransportError) and any(
+        isinstance(link, ssl.SSLError)
+        and not isinstance(link, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+        for link in transport_error_chain(error)
+    ):
+        return "tls"
     return "unavailable"
 
 
@@ -93,7 +115,13 @@ class AudiobookshelfCatalogueReader:
         self._timeout_seconds = timeout_seconds
 
     def read_library(
-        self, connection: str, library: LibraryConfiguration, remaining: int
+        self,
+        connection: str,
+        library: LibraryConfiguration,
+        remaining: int,
+        *,
+        reusable: Mapping[str, CatalogueEntry] | None = None,
+        read_at: int | None = None,
     ) -> tuple[CatalogueEntry, ...]:
         if type(remaining) is not int or not 0 <= remaining <= 10_000:
             raise CatalogueLibraryError("library_too_large")
@@ -129,35 +157,60 @@ class AudiobookshelfCatalogueReader:
                     if reported > remaining:
                         raise CatalogueLibraryError("library_too_large")
                     total = reported if total is None else total
-                    if total != reported or len(summaries) + len(rows) > total:
+                    if total != reported:
                         raise CatalogueLibraryError("response_unreadable")
                     # A row with no item identity names nothing to record, so
                     # it stays a condition of the whole list (#2013).
                     if any(
-                        type(row) is not dict or type(row.get("id")) is not str
+                        type(row) is not dict or not _is_text(row.get("id"))
                         for row in rows
                     ):
                         raise CatalogueLibraryError("response_unreadable")
                     summaries.extend(rows)
-                    if len(summaries) == total:
+                    if len(summaries) > remaining:
+                        raise CatalogueLibraryError("library_too_large")
+                    # Audiobookshelf can keep a count lower than what it lists
+                    # until it restarts (#2621), so the count alone never ends
+                    # the list: a page that isn't full does. A list shorter
+                    # than the count is incomplete and must not read as books
+                    # removed.
+                    if len(summaries) >= total and len(rows) < 100:
                         break
                     if not rows:
                         raise CatalogueLibraryError("response_unreadable")
                     page += 1
                     if page > 100:
                         raise CatalogueLibraryError("library_too_large")
+                # A book added between two pages moves a row onto the next one.
+                if len({row["id"] for row in summaries}) != len(summaries):
+                    raise CatalogueLibraryError("response_unreadable")
                 mount = None if library.mount is None else self._mounts[library.mount]
-                return tuple(
-                    self._read_item(client, connection, library, mount, summary)
-                    for summary in summaries
-                )
+                entries: list[CatalogueEntry] = []
+                for summary in summaries:
+                    # The whole row, so any value Audiobookshelf changes in
+                    # it reads the item again: a library-wide rename changes
+                    # the row but not `updatedAt` (#2373). A lone surrogate,
+                    # half of an emoji, is hashed as it is, so one damaged
+                    # row leaves the library read (#2582).
+                    digest = hashlib.sha256(
+                        canonical_json(summary).encode("utf-8", "surrogatepass")
+                    ).hexdigest()
+                    previous = (reusable or {}).get(summary["id"])
+                    if previous is not None and previous.listing_digest == digest:
+                        entries.append(previous)
+                        continue
+                    entry = self._read_item(client, connection, library, mount, summary)
+                    entries.append(
+                        replace(entry, listing_digest=digest, read_at=read_at)
+                    )
+                return tuple(entries)
         except CatalogueError:
             raise
         except httpx.TransportError as error:
             # httpx keeps certificate verification enabled in the configured
             # target client.  Classifying the outcome must not weaken it.
             raise TargetConnectionError(target_connection_code(error)) from None
-        except (httpx.HTTPError, OSError):
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError, OSError):
             raise TargetConnectionError("unavailable") from None
 
     def _read_item(
@@ -389,11 +442,14 @@ def _entry(
             classification = "needs-attention"
             file_identity = service_path = format_value = mount_name = None
         else:
-            if location.format != "epub":
+            # An EPUB, AZW3 or MOBI is prepared; an AZW3 or MOBI from its
+            # own header (#751).
+            if location.format not in PREPARED_EBOOK_FORMATS:
                 classification = "needs-attention"
                 file_identity = service_path = None
-                # An AZW3 or PDF is not prepared, but the Duplicates view
-                # still compares it by its format and size (#1342).
+                # A PDF or another ebook format is not prepared, but the
+                # Duplicates view still compares it by its format and size
+                # (#1342).
                 format_value = location.format
                 size = location.size
             else:
@@ -474,13 +530,16 @@ def _source_fingerprint(
     """
     media = detail["media"]
     metadata = media["metadata"]
+    # Audiobookshelf states an item's tags at `media.tags`, beside its
+    # metadata, and preparation reads them there first too (#2374).
+    observed = {**metadata, "tags": media["tags"]} if "tags" in media else metadata
     reviewed_fields = {
         name: {
-            "present": name in metadata,
+            "present": name in observed,
             "value": (
-                _fingerprint_observed_title(metadata.get(name))
+                _fingerprint_observed_title(observed.get(name))
                 if name == "title"
-                else metadata.get(name)
+                else observed.get(name)
             ),
         }
         for name in (
@@ -572,8 +631,17 @@ def _source_fingerprint(
                     **({} if companion is None else {"companion": companion}),
                 },
             }
-        ).encode("utf-8")
+            # Half of a surrogate pair in one value still moves the fingerprint,
+            # and no longer stops the library (#2582).
+        ).encode("utf-8", "surrogatepass")
     ).hexdigest()
+
+
+def _is_text(value: object) -> TypeGuard[str]:
+    """Whether a value is text a store can keep: no half of a surrogate pair."""
+    return type(value) is str and not any(
+        "\ud800" <= character <= "\udfff" for character in value
+    )
 
 
 def _author_names(metadata: dict[str, Any]) -> tuple[str, ...] | None:
@@ -589,7 +657,7 @@ def _author_names(metadata: dict[str, Any]) -> tuple[str, ...] | None:
         else None
         for value in authors
     )
-    if any(type(value) is not str or not 1 <= len(value) <= 256 for value in names):
+    if any(not _is_text(value) or not 1 <= len(value) <= 256 for value in names):
         return None
     return cast("tuple[str, ...]", names)
 

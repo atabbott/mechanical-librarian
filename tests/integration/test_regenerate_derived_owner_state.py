@@ -42,6 +42,8 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.regenerate_derived import (
     Outcome,
     Reason,
+    Refusal,
+    RegenerationRefusal,
     regenerate_derived,
 )
 from mechanical_librarian.domain import cover_qualification_policy
@@ -878,3 +880,29 @@ def test_an_index_update_keeps_the_ledger_and_everything_waiting(
     assert opens(path)
     _another_build(path)
     assert _run(path)[2].kind == expected
+
+
+@pytest.mark.parametrize(
+    "make", [_open_resume, _policy_processing], ids=["open_resume", "policy_processing"]
+)
+def test_the_transaction_without_the_flag_rolls_back_over_waiting_work(
+    tmp_path: Path, make: Callable[[Path], Path]
+) -> None:
+    """The command stops at the report before a run without the flag, and
+    the transaction itself holds the same line: asked to regenerate over an
+    open Resume or a running policy check without the flag, it rolls back
+    and the database is unchanged."""
+    path = make(tmp_path)
+    _another_build(path)
+    before = path.read_bytes()
+    session = SQLiteRegenerationStore(path, lambda: 1_700_000_000).admit()
+    try:
+        inspection = session.inspect(session.store_libraries())
+        assert inspection.retirable
+        session.back_up()
+        with pytest.raises(RegenerationRefusal) as refused:
+            session.regenerate(retire_pending=False, inspection=inspection)
+    finally:
+        session.close()
+    assert refused.value.refusal is Refusal.ROLLED_BACK
+    assert path.read_bytes() == before

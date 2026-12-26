@@ -30,6 +30,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     corroborated_recording_candidate,
     runtime_agreement,
     runtime_corroborated_candidate,
+    stated_runtime_admission,
     tight_runtime_distance,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -164,12 +165,36 @@ def test_no_leading_number_rung_without_a_bare_number(title: str) -> None:
         ("Synthetic Journey", "Distant Harbour", None, False),
         ("Synthetic Journey", "Synthetic Harbour Lights", None, False),
         ("The", "The", None, False),
+        (
+            "Ember & Salt",
+            "Ember and Salt: Glass Harbour Keepers Winter Voyage",
+            None,
+            True,
+        ),
+        (
+            "Keeper’s Winter",
+            "Keepers Winter Glass Harbour Voyage Beyond",
+            None,
+            True,
+        ),
+        (
+            "Glass Harbour Ember Keeper Winter",
+            "Ember Keeper: Voyage Beyond Distant Hollow Reaches",
+            None,
+            True,
+        ),
+        ("Winter Tide", "Glass Harbour Ember Keeper Winter Tide", None, True),
     ),
 )
 def test_a_title_relation_needs_containment_a_join_or_half_the_tokens(
     local: str, title: str, subtitle: str | None, related: bool
 ) -> None:
     assert related is work_title_related(local, title, subtitle)
+
+
+def test_a_title_relation_refuses_a_non_text_title() -> None:
+    with pytest.raises(ValueError, match="work title relation input is invalid"):
+        work_title_related(None, "Winter Tide")  # type: ignore[arg-type]
 
 
 # -- the lone apostrophe ------------------------------------------------------
@@ -364,6 +389,27 @@ def test_a_tight_related_product_with_an_agreeing_narrator_is_admitted() -> None
     )
 
 
+def test_a_product_that_states_no_narrator_is_not_another_cast() -> None:
+    """A source with no narrator says so in an absent claim, which names nobody."""
+    product = _candidate(narrators=(), series=(("Example Saga", "2"),))
+    absent = _claim(
+        product.identity,
+        len(product.claims),
+        ClaimKind.CONTRIBUTOR,
+        None,
+        ClaimScope.WORK,
+        "narrator",
+    )
+    unvoiced = replace(product, claims=(*product.claims, absent))
+
+    assert unvoiced == _ruled(
+        unvoiced,
+        corroboration=RecordingCorroboration(
+            (_NARRATOR,), (TargetSeries("Example Saga", "2"),)
+        ),
+    )
+
+
 def test_a_series_number_corroborates_where_no_narrator_is_known() -> None:
     product = _candidate(narrators=(), series=(("Example Saga", "2"),))
     by_target = RecordingCorroboration(series=(TargetSeries("The Example Saga", "2"),))
@@ -380,6 +426,97 @@ def test_a_series_number_corroborates_where_no_narrator_is_known() -> None:
             series=(TargetSeries("Example Saga", "3"),)
         ),
     )
+
+
+def _reordered(
+    product: ProviderCandidate, *kinds: ClaimKind, drop: tuple[ClaimKind, ...] = ()
+) -> ProviderCandidate:
+    """The same product stating its claims of `kinds` last, without `drop`."""
+    stated = [
+        *(claim for claim in product.claims if claim.kind not in (*kinds, *drop)),
+        *(claim for kind in kinds for claim in product.claims if claim.kind is kind),
+    ]
+    return replace(
+        product,
+        claims=tuple(
+            _claim(
+                product.identity,
+                order,
+                claim.kind,
+                claim.value,
+                claim.scope,
+                claim.role,
+            )
+            for order, claim in enumerate(stated)
+        ),
+    )
+
+
+_IN_SERIES = _candidate(series=(("Example Saga", "2"),))
+
+
+@pytest.mark.parametrize(
+    ("product", "agrees"),
+    (
+        (_reordered(_IN_SERIES, ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE), True),
+        (
+            _reordered(_IN_SERIES, ClaimKind.SERIES, drop=(ClaimKind.SERIES_SEQUENCE,)),
+            False,
+        ),
+        (
+            _reordered(
+                _IN_SERIES,
+                ClaimKind.SERIES,
+                ClaimKind.DURATION,
+                drop=(ClaimKind.SERIES_SEQUENCE,),
+            ),
+            False,
+        ),
+        (_candidate(series=(("Example Saga", "Prequel"),)), False),
+    ),
+    ids=(
+        "number_stated_last",
+        "name_alone_stated_last",
+        "name_alone_before_a_running_time",
+        "position_with_no_number",
+    ),
+)
+def test_a_product_series_number_is_only_the_one_stated_with_its_name(
+    product: ProviderCandidate, agrees: bool
+) -> None:
+    by_series = RecordingCorroboration(series=(TargetSeries("Example Saga", "2"),))
+    both = RecordingCorroboration((_NARRATOR,), by_series.series)
+
+    # A series with no number neither agrees nor contradicts the narrator.
+    assert product == _ruled(product, title="Synthetic Journey", corroboration=both)
+    assert (
+        _ruled(product, title="Synthetic Journey", corroboration=by_series) is not None
+    ) is agrees
+
+
+@pytest.mark.parametrize(
+    ("numbers", "admitted"),
+    ((("2",), True), ((), False), (("2", "3"), False)),
+    ids=("one_number", "no_number", "two_numbers"),
+)
+def test_a_recordings_series_tag_needs_one_number_beside_it(
+    numbers: tuple[str, ...], admitted: bool
+) -> None:
+    product = _candidate(narrators=(), series=(("Example Saga", "2"),))
+    tags = (
+        audio_claim(ClaimKind.SERIES, "Example Saga", 4),
+        *(
+            audio_claim(ClaimKind.SERIES_SEQUENCE, number, place)
+            for place, number in enumerate(numbers, 5)
+        ),
+    )
+
+    ruled = _ruled(
+        product,
+        claims=(*_local_claims(), *tags),
+        corroboration=RecordingCorroboration(),
+    )
+    assert (product if admitted else None) == ruled
 
 
 @pytest.mark.parametrize(
@@ -409,7 +546,12 @@ def test_a_series_number_corroborates_where_no_narrator_is_known() -> None:
 def test_the_rule_refuses_without_corroboration_or_with_a_contradiction(
     product: ProviderCandidate, corroboration: RecordingCorroboration
 ) -> None:
-    assert None is _ruled(product, corroboration=corroboration)
+    # The product's own title, so only the row's difference refuses it.
+    agreeing = _candidate()
+    assert agreeing == _ruled(agreeing, title="Synthetic Journey")
+    assert None is _ruled(
+        product, title="Synthetic Journey", corroboration=corroboration
+    )
 
 
 def test_a_language_conflict_refuses_the_rule() -> None:
@@ -417,6 +559,37 @@ def test_a_language_conflict_refuses_the_rule() -> None:
 
     assert None is _ruled(product, claims=_local_claims(language="en"))
     assert product == _ruled(product, claims=_local_claims(language="de"))
+
+
+@pytest.mark.parametrize(
+    ("echoed", "refused"), ((("en",), True), (("de",), False)), ids=("en", "de")
+)
+def test_an_echoed_sidecar_language_refuses_as_the_file_tag_does(
+    echoed: tuple[str, ...], refused: bool
+) -> None:
+    """A withheld sidecar language still refuses at each runtime rule (#1481)."""
+    product = _candidate(language="de")
+    claims = _local_claims()
+    cuts = (product, _candidate("audible-product-B000000002", minutes=1_200))
+    page = ProviderObservation(
+        "audible",
+        ProviderStatus.CANDIDATES,
+        candidates=(product,),
+        query_kind=ProviderQueryKind.WORK,
+        authority="audible_catalog",
+    )
+
+    assert (
+        band_first_candidate(
+            cuts, "Synthetic Journey", claims, _HEARD, (), echoed_languages=echoed
+        )
+        is None
+    ) is refused
+    assert (
+        not stated_runtime_admission(
+            (page,), claims, "Synthetic Journey", (), echoed_languages=echoed
+        )
+    ) is refused
 
 
 def test_qualifying_editions_must_share_a_narrator_and_the_closest_wins() -> None:
@@ -431,6 +604,13 @@ def test_qualifying_editions_must_share_a_narrator_and_the_closest_wins() -> Non
     assert near == _ruled(far, near, other, title="Synthetic Journey")
     # A contradicting product never qualifies, so it never splits the set.
     assert near == _ruled(near, disjoint, title="Synthetic Journey")
+    # Past the minute one states and short of the other's, the first is closer.
+    assert near == _ruled(
+        near,
+        _candidate("audible-product-B000000001", minutes=1_001),
+        title="Synthetic Journey",
+        claims=(local_runtime_claim("60050.000"),),
+    )
     # Two qualifying editions with disjoint casts are two recordings.
     split = _candidate(
         "audible-product-B000000005", narrators=(_OTHER_NARRATOR,), minutes=999
@@ -492,6 +672,7 @@ def _set(
     title: str = _DECORATED,
     lineage: WorkDispatchLineage = _DECORATED_LADDER[0],
     corroboration: RecordingCorroboration | None = _HEARD,
+    **options: Any,
 ) -> Any:
     return provider_candidate_set_work_identity_admission(
         candidates,
@@ -501,6 +682,7 @@ def _set(
         audiobook=True,
         band_claims=_local_claims(),
         corroboration=corroboration,
+        **options,
     )
 
 
@@ -510,6 +692,8 @@ def test_the_rule_admits_only_a_set_the_exact_path_refused() -> None:
 
     assert admitted.admitted
     assert (joined,) == admitted.candidates
+    # A product with no provider work of its own is its own work.
+    assert joined.identity == admitted.work_identity
     assert CORROBORATED_TITLE_PRODUCTION == admitted.transformation.production
     assert not _set(joined, corroboration=None).admitted
     # An exact title keeps its own admission and lineage.
@@ -531,6 +715,76 @@ def test_band_first_replays_as_the_one_product_it_keeps() -> None:
     assert admitted.transformation is None
     replayed = _set(tight, corroboration=None)
     assert replayed.admitted and replayed.transformation is None
+
+
+def test_band_first_keeps_the_tight_product_the_leading_number_rung_found() -> None:
+    title = "12 Synthetic Journey"
+    lineage = WorkDispatchLineage.from_query(
+        work_query_ladder(title, (_AUTHOR,), audiobook=True, leading_number=True)[-1]
+    )
+    assert WorkDispatchRung.LEADING_NUMBER_STRIPPED is lineage.rung
+    # Asked for without the number, the catalogue still states it on both cuts.
+    tight = _candidate("audible-product-B000000001", title=title)
+    outside = _candidate("audible-product-B000000002", title=title, minutes=1_200)
+
+    admitted = _set(tight, outside, title=title, lineage=lineage, leading_number=True)
+
+    assert admitted.admitted
+    assert (tight,) == admitted.candidates
+    # An exact title keeps its exact admission, not the corroborated rule's.
+    assert admitted.transformation is None
+
+
+@pytest.mark.parametrize(
+    ("products", "source"),
+    (
+        (
+            (
+                _candidate(title=_DECORATED, language="de"),
+                _candidate(
+                    "audible-product-B000000002", title=_DECORATED, minutes=1_200
+                ),
+            ),
+            "library_languages",
+        ),
+        (
+            (
+                _candidate(title=_DECORATED, language="de"),
+                _candidate(
+                    "audible-product-B000000002", title=_DECORATED, minutes=1_200
+                ),
+            ),
+            "echoed_languages",
+        ),
+        ((_candidate(subtitle="Into the Fold", language="de"),), "library_languages"),
+        ((_candidate(subtitle="Into the Fold", language="de"),), "echoed_languages"),
+    ),
+    ids=(
+        "band_first_library",
+        "band_first_echoed",
+        "corroborated_library",
+        "corroborated_echoed",
+    ),
+)
+def test_a_set_never_admits_a_recording_in_another_language(
+    products: tuple[ProviderCandidate, ...], source: str
+) -> None:
+    same: dict[str, Any] = {source: ("de",)}
+    other: dict[str, Any] = {source: ("en",)}
+    admitted = _set(*products, **same)
+
+    assert admitted.admitted
+    assert products[:1] == admitted.candidates
+    assert not _set(*products, **other).admitted
+
+
+@pytest.mark.parametrize(
+    "name", ("The Variant Saga", "Tales in Translation"), ids=("variant", "translation")
+)
+def test_a_series_name_never_marks_its_product_a_variant(name: str) -> None:
+    product = _candidate(title=_DECORATED, series=((name, "2"),))
+
+    assert (product,) == _set(product, corroboration=None).candidates
 
 
 # -- the catalogue's ladder walk and the report ------------------------------
@@ -1050,6 +1304,27 @@ def test_the_minute_floor_never_undoes_an_exact_band_admission() -> None:
     assert (floor,) == admit(floor).candidates
 
 
+def test_a_band_admission_reads_the_languages_the_library_declares() -> None:
+    lineage = WorkDispatchLineage.from_query(
+        work_query_ladder("Plain Work", ("J.R. Example",), audiobook=True)[0]
+    )
+    product = _candidate(title="Plain Work", authors=("J. R. Example",), language="de")
+
+    def admit(*languages: str) -> Any:
+        return provider_candidate_set_work_identity_admission(
+            (product,),
+            "Plain Work",
+            ("J.R. Example",),
+            lineage,
+            audiobook=True,
+            band_claims=_local_claims(),
+            library_languages=languages,
+        )
+
+    assert (product,) == admit("en", "de").candidates
+    assert not admit("en").admitted
+
+
 def test_a_hint_the_exact_band_kept_is_never_displaced_by_the_floor() -> None:
     claims = (local_runtime_claim("60100.000"),)
     floors = [
@@ -1198,6 +1473,13 @@ def test_a_series_matches_only_by_its_normalized_name() -> None:
             series=(TargetSeries("The Darkness Cycle", "2"),)
         ),
     )
+    punctuated = _candidate(narrators=(), series=(("Darkness: Rising_Tide", "2"),))
+    assert punctuated == _ruled(
+        punctuated,
+        corroboration=RecordingCorroboration(
+            series=(TargetSeries("Darkness Rising Tide", "2"),)
+        ),
+    )
 
 
 def test_a_series_contradiction_on_any_pair_wins_over_an_agreement() -> None:
@@ -1238,6 +1520,9 @@ def test_a_title_running_on_past_the_local_one_needs_its_series_to_agree() -> No
     assert not work_title_extends("Synthetic Journey", "Synthetic Journey: A Novel")
     # Same author, narrator and band, and no local series: refused.
     assert None is _ruled(neighbour, title="Synthetic Journey")
+    # The product's own series name in its subtitle is decoration.
+    decorated = _candidate(subtitle="Example Saga", series=(("Example Saga", "2"),))
+    assert decorated == _ruled(decorated, title="Synthetic Journey")
     # An agreeing series position is what separates the same book.
     assert neighbour == _ruled(
         neighbour,
@@ -1335,6 +1620,8 @@ def test_refused_product_comparison_links_replay() -> None:
         # Words that only spell a numeral are words.
         ("Synthetic Journey", "Synthetic Journey Mix", None),
         ("Synthetic Journey", "Mi Synthetic Journey", None),
+        # A roman numeral is at most six letters long (ADR-0067).
+        ("Synthetic Journey", "XXXVIII Synthetic Journey", None),
         ("Synthetic Journey", "Synthetic Journey I", None),
     ),
 )
@@ -1364,6 +1651,10 @@ def test_a_title_extended_on_either_side_needs_its_series_to_agree(
         ("12 Synthetic Journey", "Synthetic Journey", None),
         ("Synthetic Journey", "12 Synthetic Journey", None),
         ("Synthetic Journey (Unabridged)", "Synthetic Journey", None),
+        ("Synthetic Journey", "II Synthetic Journey", None),
+        ("Synthetic Journey", "XXVIII Synthetic Journey", None),
+        # Neither title holds the whole of the other.
+        ("Synthetic Journey Home", "Synthetic Harbour", None),
     ),
 )
 def test_decoration_does_not_extend_a_title(
@@ -1733,3 +2024,45 @@ def test_a_band_first_admission_is_recorded_as_its_exact_path_stops() -> None:
     data["providers"][0]["lanes"][0]["dispatch"]["rungs"] = 2
     with pytest.raises(ReportValueError, match="rungs do not replay"):
         MetadataReport.from_json(_readdressed(data))
+
+
+def test_another_spelling_is_the_last_reading_of_a_set() -> None:
+    """A product spelled another way never blocks what the band admits (#2790)."""
+    respelled = "audible-product-B000000004"
+
+    # A product the band floor admits by its initials.
+    lineage = WorkDispatchLineage.from_query(
+        work_query_ladder("Plain Wörk", ("J.R. Example",), audiobook=True)[0]
+    )
+    floor = _candidate(title="Plain Wörk", authors=("J. R. Example",))
+    beside = _candidate(respelled, title="Plain Woerk", authors=("J.R. Example",))
+
+    def floored(*candidates: ProviderCandidate) -> Any:
+        return provider_candidate_set_work_identity_admission(
+            candidates,
+            "Plain Wörk",
+            ("J.R. Example",),
+            lineage,
+            audiobook=True,
+            band_claims=_local_claims(),
+        )
+
+    assert floored(beside).transformation.production == "script_spelling"
+    assert floored(floor, beside).candidates == (floor,)
+    # Two that tie leave the set ambiguous; the respelled one is no way out.
+    tied = _candidate(
+        "audible-product-B000000002", title="Plain Wörk", authors=("J. R. Example",)
+    )
+    assert not floored(floor, tied).admitted
+    assert not floored(floor, tied, beside).admitted
+
+    # A product the corroborated reading admits by its narrator.
+    title = "Synthetic Jöurney: Into the Fold"
+    decorated = WorkDispatchLineage.from_query(
+        work_query_ladder(title, (_AUTHOR,), audiobook=True, leading_number=True)[0]
+    )
+    joined = _candidate(title="Synthetic Jöurney", subtitle="Into the Fold")
+    whole = _candidate(respelled, title="Synthetic Joeurney: Into the Fold")
+
+    assert _set(whole, title=title, lineage=decorated).candidates == (whole,)
+    assert _set(joined, whole, title=title, lineage=decorated).candidates == (joined,)

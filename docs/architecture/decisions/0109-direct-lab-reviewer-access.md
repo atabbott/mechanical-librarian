@@ -223,3 +223,88 @@ not scale.
 - The qualifier's runs give the evidence each "Recommended" label cites.
 - The hosted AppArmor probe (scratch workflow) shows a reviewer request
   completing under Docker's default confinement.
+
+## Amendment: Settings reports only whether a key is present (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Views report only whether each key is present and its last
+checked status" in section 5. The words "and its last checked status" no
+longer apply. A key is still checked before it is saved, and the reply to that
+check says how it went. No status or check time is kept for a key. Choosing
+an OpenRouter model, or refreshing the description model, stores that model's
+prices and when they were read. A failed refresh of the description model
+clears them. A saved key that is
+later revoked shows when reviewer work fails or when the owner checks again in
+Settings.
+
+The engines have worked this way since they were built (#2113, 2026-12-07).
+The record changes because showing a key's health would be a feature of its
+own, with something new to store. No owner decision was found on record before
+2026-12-24.
+
+## Amendment: the image-token rule is unknown for the GPT families (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "gives every family its exact current model ID, its standard
+prices ... and its image-token rule" in section 2. The table states an
+image-token rule for Claude Haiku, Claude Sonnet and Claude Opus. For GPT
+Luna, GPT Terra and GPT Sol it states `unknown`, which means that OpenAI's
+rule for the model has not been verified. Every family still has its model ID
+and prices.
+
+The table has read this way since it was added (#2113, 2026-12-07). The record
+changes because `unknown` is the true statement until the rule is verified. No
+owner decision was found on record before 2026-12-24.
+
+## Amendment: a service out of credit (#2279)
+
+Status: accepted (accepted by the owner on 2026-12-25) (#2279)
+
+When a service refuses a request because the account has no credit
+(`quota_exhausted`) or has reached a spending limit set on it
+(`spend_limit_reached`), reviewer access pauses that service for every task.
+Each adapter reads the refusal from the service's documented error body inside
+the adapter. It keeps one attempt per request, and no provider wording leaves
+it. A refusal it does not recognise is `request_refused`; `transport` keeps
+meaning a redirect or server error. The pause is derived state, bound to the
+access revision it was refused at, so any reviewer save ends it. While it
+lasts no question is sent, and preparation goes on without the advice. One
+question is let through 1, 2, 4, 8 and 16 hours after successive refusals,
+then once a day, never two at once. That question is normally the oldest cover
+comparison waiting on that service, or, with none waiting, the next question
+the service is asked. Any answer ends the pause. Each cover
+comparison left without an answer is then asked once more, and so is each
+failed description on that service. Credit refusals do not count toward a
+cover answer's 1-16 hour pace. A pause holds back only the cover answers of the
+service covers use now; failed answers from a service covers have left are
+asked of the current one. Taste profile builds and suggestions wait while
+the pause lasts but do not end it. The pause retries by itself, so it is not
+an owner stop under
+[ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md).
+
+## Amendment: a daily limit on cover and description requests (#2773)
+
+Status: accepted (accepted by the owner on 2026-12-25) (#2773)
+
+Cover comparisons and description rewrites each have a daily limit,
+`review.cover_observation_daily_requests` and
+`review.description_rewrite_daily_requests`, from 1 to 50,000, 5,000 by
+default and in store mode. Reviewer access counts a request just before it is
+sent, in its own committed transaction, whatever the service: a first
+question, a retry, Retry cover review, Scan now and a paused service's check
+alike. A request that times out after it was sent stays counted. An answer the
+reviewer kept is used without a request and is not counted, on a day at the
+limit too. A question a paused service refuses is not sent and not counted.
+The count is kept per task and UTC day in the ledger beside the taste
+profile's (`reviewer_task_requests`, ledger format 11), so a regeneration does
+not reset it. At the limit nothing more is sent for that task until the next
+UTC midnight, and preparation finishes each book without the advice. A cover
+comparison refused this way is unavailable with the code `daily_limit`. It
+does not count toward the 1–16 hour pace, and no failed comparison is asked
+again while the limit holds. Each is asked once more after midnight, and so is
+each description refused after the limit was reached. Activity and Settings →
+Reviewer say when a limit was reached and when questions resume. The limit
+lifts by itself, so it is not an owner stop under ADR-0114. Settings probes
+and model tests, the contributor tools and the scripts are not counted.

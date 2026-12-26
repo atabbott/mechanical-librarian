@@ -243,6 +243,31 @@ def test_hardcover_isbn_search_keeps_its_own_limit_of_six() -> None:
     assert answer.records[0].isbn == ISBN
 
 
+@pytest.mark.parametrize(
+    ("query", "held"), ((TITLE, 2.0), (BY_ISBN, 3.0)), ids=("title", "isbn")
+)
+def test_hardcover_prices_an_owner_search_by_its_documents_fields(
+    query: OwnerSearchQuery, held: float
+) -> None:
+    # The search service reserves this price in its one wait, so the next
+    # Hardcover start waits one second per field of the document sent.
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    pacer = hardcover_metadata.HardcoverPacer(clock=lambda: now[0], sleep=sleep)
+    client, _sent = _client(lambda _: _json(hardcover_envelope([], [_book(1)])))
+    provider = HardcoverMetadataProvider("catalogue", client, 262_144, pacer=pacer)
+    assert pacer.wait(cost=pacer.owner_search_cost(query.lane))
+    _search(provider, query)
+    assert pacer.wait()
+    # The adapter adds no wait or charge of its own.
+    assert [held] == slept
+
+
 def test_hardcover_isbn_card_is_the_listed_edition_joined_to_its_book() -> None:
     french = {
         "id": 50,
@@ -280,6 +305,24 @@ def test_hardcover_isbn_card_is_the_listed_edition_joined_to_its_book() -> None:
     assert (OwnerSearchContradiction.LANGUAGE, {"language": "fr"}) in (
         card.contradictions
     )
+
+
+def test_hardcover_isbn_card_keeps_an_author_listed_before_an_unlabelled_one() -> None:
+    contributions = [
+        {"id": 1, "contribution": "Author", "author": {"id": 7, "name": "Ada"}},
+        {"id": 2, "contribution": None, "author": {"id": 8, "name": "Ben"}},
+    ]
+    edition = {"id": 50, "book_id": 1, "isbn_13": ISBN, "title": "Current title"}
+    provider, _ = _hardcover(
+        lambda _: _json(
+            hardcover_envelope(
+                [edition], [{**_book(1), "contributions": contributions}]
+            )
+        )
+    )
+    answer = _search(provider, BY_ISBN)
+    assert [record.identity for record in answer.records] == ["1"]
+    assert answer.dropped == 0
 
 
 def test_hardcover_drops_a_book_merged_into_another() -> None:
@@ -402,6 +445,29 @@ def test_inventaire_title_search_names_a_work_by_its_own_label() -> None:
     assert (card.title, card.creators) == ("The actual book", ("Ada",))
 
 
+@pytest.mark.parametrize(
+    "image",
+    ({}, {"url": "@attacker.invalid/cover.jpg"}),
+    ids=("no_address", "another_origin"),
+)
+def test_inventaire_keeps_a_work_without_a_usable_image_and_shows_no_preview(
+    image: dict[str, str],
+) -> None:
+    works = _inventaire_answer(1)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("uris") == ["wd:Q1"]:
+            return _json({"entities": {"wd:Q1": _work("wd:Q1") | {"image": image}}})
+        return works(request)
+
+    provider, _ = _inventaire(answer)
+    found = _search(provider, TITLE)
+    assert [(record.identity, record.cover) for record in found.records] == [
+        ("wd:Q1", None)
+    ]
+    assert found.dropped == 0
+
+
 # -- Audible ----------------------------------------------------------------
 
 
@@ -444,8 +510,18 @@ def test_audible_title_search_asks_eleven_products_at_the_chosen_marketplace() -
     assert answer.records[0].identity == "B000TEST01"
 
 
-def test_audible_asin_search_is_one_lookup_and_absence_is_no_cards() -> None:
-    provider, sent = _audible(lambda _: _json({}, status=404))
+@pytest.mark.parametrize(
+    "absent",
+    (
+        _json({}, status=404),
+        _json({"product": {"asin": ASIN, "asset_details": [], "is_vvab": False}}),
+    ),
+    ids=("not_found", "asin_only"),
+)
+def test_audible_asin_search_is_one_lookup_and_absence_is_no_cards(
+    absent: httpx.Response,
+) -> None:
+    provider, sent = _audible(lambda _: absent)
     query = OwnerSearchQuery("asin", asin=ASIN, marketplace="us")
     answer = _search(provider, query)
     (request,) = sent
@@ -496,6 +572,27 @@ def test_a_rate_limit_answer_is_named_and_never_retried(source: str) -> None:
     answer = _search(provider, query)
     assert len(sent) == 1
     assert answer.failure is OwnerSearchFailure.RATE_LIMITED
+
+
+def test_a_spent_daily_quota_is_named_with_the_wait_until_it_resets() -> None:
+    provider, _ = _google(
+        lambda _: _json(
+            {"error": {"errors": [{"reason": "dailyLimitExceeded"}]}}, status=403
+        )
+    )
+    answer = _search(provider, TITLE)
+    assert answer.failure is OwnerSearchFailure.QUOTA_EXHAUSTED
+    # The quota resets at the next midnight, never more than 25 hours away.
+    assert answer.retry_after is not None
+    assert 1 <= answer.retry_after <= 25 * 3_600
+
+
+def test_a_search_out_of_time_before_it_is_sent_is_not_counted_as_sent() -> None:
+    provider, sent = _google(lambda _: _json({}))
+    answer = provider.owner_search(TITLE, deadline=time.monotonic() - 1)
+    assert sent == []
+    assert answer.failure is OwnerSearchFailure.UNAVAILABLE
+    assert answer.requested is False
 
 
 @pytest.mark.parametrize("source", sorted(_SOURCES), ids=sorted(_SOURCES))

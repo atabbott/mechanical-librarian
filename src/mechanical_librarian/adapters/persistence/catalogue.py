@@ -30,7 +30,7 @@ from mechanical_librarian.application.catalogue import (
     CatalogueStaleError,
 )
 
-CATALOGUE_SCHEMA: Final = "catalogue-v5"
+CATALOGUE_SCHEMA: Final = "catalogue-v6"
 
 # How long an open or read waits on another connection's lock before it is
 # busy. A refresh never waits: `acquire_refresh` drops it to zero (#2024).
@@ -40,12 +40,12 @@ _SQL = (
     f"CREATE TABLE catalogue_schema (version TEXT PRIMARY KEY CHECK (version = '{CATALOGUE_SCHEMA}'));",
     "CREATE TABLE catalogue_generations (generation INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64), current INTEGER NOT NULL CHECK(current IN (0,1)), CHECK(current = 0 OR generation > 0));",
     "CREATE UNIQUE INDEX catalogue_one_current ON catalogue_generations(current) WHERE current = 1;",
-    "CREATE TABLE catalogue_entries (generation INTEGER NOT NULL REFERENCES catalogue_generations(generation), connection TEXT NOT NULL, library TEXT NOT NULL, library_id TEXT NOT NULL, item_id TEXT NOT NULL, updated_at INTEGER NOT NULL, title TEXT NOT NULL, authors TEXT NOT NULL, has_ebook INTEGER NOT NULL CHECK(has_ebook IN (0,1)), has_audio INTEGER NOT NULL CHECK(has_audio IN (0,1)), classification TEXT NOT NULL CHECK(classification IN ('none','singular-supported','needs-attention')), file_identity TEXT, service_path TEXT, format TEXT, mount TEXT, source_fingerprint TEXT NOT NULL CHECK(length(source_fingerprint)=64 AND source_fingerprint NOT GLOB '*[^0-9a-f]*'), item_path TEXT CHECK(item_path IS NULL OR length(item_path)>0), unread TEXT CHECK(unread IS NULL OR (classification='needs-attention' AND unread IN ('no_media','unreadable','oversized','changed'))), size INTEGER CHECK(size IS NULL OR size >= 0), added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0), PRIMARY KEY(generation, connection, library, item_id));",
+    "CREATE TABLE catalogue_entries (generation INTEGER NOT NULL REFERENCES catalogue_generations(generation), connection TEXT NOT NULL, library TEXT NOT NULL, library_id TEXT NOT NULL, item_id TEXT NOT NULL, updated_at INTEGER NOT NULL, title TEXT NOT NULL, authors TEXT NOT NULL, has_ebook INTEGER NOT NULL CHECK(has_ebook IN (0,1)), has_audio INTEGER NOT NULL CHECK(has_audio IN (0,1)), classification TEXT NOT NULL CHECK(classification IN ('none','singular-supported','needs-attention')), file_identity TEXT, service_path TEXT, format TEXT, mount TEXT, source_fingerprint TEXT NOT NULL CHECK(length(source_fingerprint)=64 AND source_fingerprint NOT GLOB '*[^0-9a-f]*'), item_path TEXT CHECK(item_path IS NULL OR length(item_path)>0), unread TEXT CHECK(unread IS NULL OR (classification='needs-attention' AND unread IN ('no_media','unreadable','oversized','changed'))), size INTEGER CHECK(size IS NULL OR size >= 0), added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0), listing_digest TEXT CHECK(listing_digest IS NULL OR (length(listing_digest)=64 AND listing_digest NOT GLOB '*[^0-9a-f]*')), read_at INTEGER CHECK(read_at IS NULL OR read_at >= 0), PRIMARY KEY(generation, connection, library, item_id));",
 )
 _ENTRY_COLUMNS: Final = (
     "connection,library,library_id,item_id,updated_at,title,authors,has_ebook,"
     "has_audio,classification,file_identity,service_path,format,mount,"
-    "source_fingerprint,item_path,unread,size,added_at"
+    "source_fingerprint,item_path,unread,size,added_at,listing_digest,read_at"
 )
 
 
@@ -71,6 +71,8 @@ def _entry(value: tuple[Any, ...]) -> CatalogueEntry:
         value[16],
         value[17],
         value[18],
+        value[19],
+        value[20],
     )
 
 
@@ -326,6 +328,10 @@ class SQLiteCatalogueRepository:
                 self._chain.close()
             if isinstance(error, sqlite3.Error):
                 raise _storage_failure(error) from error
+            if isinstance(error, UnicodeError):
+                # SQLite's complaint about a damaged schema quotes it, and the
+                # quoted bytes need not be UTF-8.
+                raise CatalogueError("catalogue database is unavailable") from error
             raise
         finally:
             if descriptor >= 0:
@@ -404,7 +410,7 @@ class SQLiteCatalogueRepository:
                     "INSERT INTO catalogue_schema VALUES (?)", (CATALOGUE_SCHEMA,)
                 )
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 self._connection.execute("ROLLBACK")
                 raise
             return
@@ -438,7 +444,7 @@ class SQLiteCatalogueRepository:
                 (generation, fingerprint),
             )
             self._connection.executemany(
-                "INSERT INTO catalogue_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO catalogue_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     (
                         generation,
@@ -463,6 +469,8 @@ class SQLiteCatalogueRepository:
                         item.unread,
                         item.size,
                         item.added_at,
+                        item.listing_digest,
+                        item.read_at,
                     )
                     for item in entries
                 ],
@@ -476,7 +484,7 @@ class SQLiteCatalogueRepository:
             self._require_bound_name(self._identity)
             self._connection.execute("COMMIT")
             return generation
-        except Exception:
+        except BaseException:
             self._connection.execute("ROLLBACK")
             raise
 
@@ -512,7 +520,7 @@ class SQLiteCatalogueRepository:
             entries = self.inspect(fingerprint)
             self._connection.execute("COMMIT")
             return CatalogueSnapshot(row[0], row[1], entries)
-        except Exception:
+        except BaseException:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
@@ -537,7 +545,7 @@ class SQLiteCatalogueRepository:
             if len(entries) != 1:
                 return None
             return _entry(entries[0])
-        except Exception:
+        except BaseException:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
@@ -562,7 +570,7 @@ class SQLiteCatalogueRepository:
                     (current[0], *key),
                 ).fetchall()
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
@@ -657,24 +665,29 @@ class CatalogueReadAdmission:
                 raise CatalogueError("catalogue database is unsafe")
             _require_bound_name(self._path, self._chain, self._identity or information)
             uri = f"file:{quote(str(self._path))}?mode=ro"
-            if self._identity is None:
-                validation = sqlite3.connect(
-                    uri, uri=True, isolation_level=None, timeout=0
-                )
-                try:
-                    validation.execute("BEGIN")
-                    _validate_schema(validation, read_only=True)
-                    self._schema_version = validation.execute(
-                        "PRAGMA schema_version"
-                    ).fetchone()[0]
-                finally:
-                    validation.close()
-                _require_bound_name(self._path, self._chain, information)
-                self._identity = information
-                self._descriptor, descriptor = descriptor, -1
-            connection.execute("ATTACH DATABASE ? AS retained_catalogue", (uri,))
-            attached = True
-            self._require_current(connection)
+            try:
+                if self._identity is None:
+                    validation = sqlite3.connect(
+                        uri, uri=True, isolation_level=None, timeout=0
+                    )
+                    try:
+                        validation.execute("BEGIN")
+                        _validate_schema(validation, read_only=True)
+                        self._schema_version = validation.execute(
+                            "PRAGMA schema_version"
+                        ).fetchone()[0]
+                    finally:
+                        validation.close()
+                    _require_bound_name(self._path, self._chain, information)
+                    self._identity = information
+                    self._descriptor, descriptor = descriptor, -1
+                connection.execute("ATTACH DATABASE ? AS retained_catalogue", (uri,))
+                attached = True
+                self._require_current(connection)
+            except UnicodeError as error:
+                # SQLite's complaint about a damaged schema quotes it, and the
+                # quoted bytes need not be UTF-8.
+                raise CatalogueError("catalogue database is unavailable") from error
             self.active = True
             try:
                 yield
