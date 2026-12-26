@@ -249,7 +249,6 @@ _NO_SCHEME = re.compile(
 # Some link finders read a name after `www.`, and an email address's domain,
 # whatever its last label is (`www.nas1/admin`, `jane@example.ab1`).
 _WWW = re.compile(r"www\.[^.\-_]")
-_SOURCE_WWW = re.compile(r"(?<![a-z0-9])www\.[^.\-_]")
 _MAILBOX = re.compile(
     r"(?<![a-z0-9.+_\-])[a-z0-9.+_\-]++@[a-z0-9_\-]++(?:\.[a-z0-9_\-]++)++"
 )
@@ -636,6 +635,19 @@ def _mailboxes(
     return spans
 
 
+def _www(run: str, *, as_source: bool) -> re.Match[str] | None:
+    """A run's name after `www.`. A source's starts the run or follows text
+    written without spaces, so neither `éwww.example.com` nor
+    `shop.www.example.com` holds `www.example.com`."""
+    match = _WWW.search(run)
+    if match is None or not as_source:
+        return match
+    before = run[: match.start()].rstrip(".-_")
+    if before and not _unspaced(before[-1]):
+        return None
+    return match
+
+
 def _name_addresses(
     word: str,
     runs: list[re.Match[str]],
@@ -668,7 +680,7 @@ def _name_addresses(
                 and (word[before - 1] in "@#$" if before else opens)
             ):
                 found.add(host[1:])
-        www = (_SOURCE_WWW if as_source else _WWW).search(match.group())
+        www = _www(match.group(), as_source=as_source)
         # Text that runs straight on from a domain is not part of the name.
         if www is not None and not _RUN_ON.search(match.group(), www.start()):
             found.add(match.group()[www.start() :].rstrip(".-_"))
