@@ -252,8 +252,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 # Field decisions and cover selections are automatic only under
                 # a policy destination, so a policy with none has no affected
                 # field or cover cohort.  An automatic description is admitted
-                # by the description advice setting in the Automatic posture,
-                # whatever the policy's destinations, so it always counts.
+                # by the description advice setting where an earlier policy
+                # set Description to Automatic, and its decision can outlive
+                # that policy, so it always counts.
                 terms = [
                     "SELECT 1 FROM current_description_decisions current "
                     "JOIN automatic_description_decisions decision ON decision.decision_id=current.decision_id"

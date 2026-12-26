@@ -55,10 +55,12 @@ class _OpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args):
+    def run(self, *_args, sent=None):
         self.calls.append(("run", self.model))
         if self.fail:
             raise RuntimeError("typed provider failure")
+        if sent is not None:
+            sent()
         return "{}"
 
     def probe_description(self):
@@ -72,14 +74,14 @@ class _OpenRouter:
             request_price="0",
         )
 
-    def run_description(self, *args):
-        return self.run(*args)
+    def run_description(self, profile, instruction, packet, schema, *, sent=None):
+        return self.run(profile, instruction, packet, schema, (), sent=sent)
 
     def run_taste_build(self, *_args):
         self.calls.append(("taste", self.model))
         raise RuntimeError("typed provider failure")
 
-    def run_taste_judge(self, *_args):
+    def run_taste_judge(self, *_args, sent=None):
         self.calls.append(("judge", self.model))
         raise RuntimeError("typed provider failure")
 
@@ -219,18 +221,32 @@ class _Lab:
         if self.fail is not None:
             raise OpenRouterReviewerError(self.fail)
 
-    def run(self, profile: bytes, *_args: object) -> str:
+    def run(
+        self,
+        profile: bytes,
+        *_args: object,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
         self.calls.append(("run", self.engine, profile.decode()))
+        if sent is not None:
+            sent()
         return "{}"
 
-    def run_description(self, profile: bytes, *_args: object) -> str:
+    def run_description(
+        self,
+        profile: bytes,
+        *_args: object,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
         self.calls.append(("describe", self.engine, profile.decode()))
+        if sent is not None:
+            sent()
         return "{}"
 
     def run_taste_build(self, *_args: object) -> object:
         raise AssertionError("opening a taste client runs nothing")
 
-    def run_taste_judge(self, *_args: object) -> object:
+    def run_taste_judge(self, *_args: object, sent: object = None) -> object:
         raise AssertionError("opening a taste client runs nothing")
 
     def close(self) -> None:
@@ -1706,22 +1722,114 @@ def test_the_labs_view_recommends_only_measured_families() -> None:
     }
 
 
+def _notice_requests(operations: ReviewerAccessOperations) -> list[tuple[str, int]]:
+    return (
+        cast(Any, operations._repository)
+        ._connection.execute(
+            "SELECT task,requests FROM reviewer_requests ORDER BY task"
+        )
+        .fetchall()
+    )
+
+
+@pytest.mark.parametrize("route", ("openrouter", "lab"), ids=("openrouter", "lab"))
+@pytest.mark.parametrize(
+    "task",
+    ("cover_observation", "description_rewrite"),
+    ids=("cover_observation", "description_rewrite"),
+)
+def test_a_dispatch_forwards_sent_to_its_question_and_counts_it(
+    route: str, task: Literal["cover_observation", "description_rewrite"]
+) -> None:
+    """A dispatch hands the runner's `sent` to the question call alone, and
+    its `count` is the upgrade notice's count for the task (#2189)."""
+    calls: list[tuple[str, ...]]
+    if route == "openrouter":
+        operations, openrouter_calls = _operations()
+        operations.configure_openrouter(
+            expected_revision=1, api_key="secret-key", model="example/vision", task=task
+        )
+        calls = cast("list[tuple[str, ...]]", openrouter_calls)
+        # The fake answers a description through its cover call.
+        asked = "run"
+    else:
+        operations, lab_calls, _keys = _lab_operations()
+        operations.configure_lab("openai", 1, "lab-key", "gpt_luna", task)
+        calls = cast("list[tuple[str, ...]]", lab_calls)
+        asked = "describe" if task == "description_rewrite" else "run"
+    calls.clear()
+    dispatch = (
+        operations.dispatch_cover_observation()
+        if task == "cover_observation"
+        else operations.dispatch_description_rewrite()
+    )
+    # Building the dispatch asks nothing.
+    assert calls == []
+    sent: list[int] = []
+    dispatch.runner(dispatch.profile, b"i", b"p", b"s", (), sent=lambda: sent.append(1))
+    assert sent == [1]
+    assert [call[0] for call in calls] == [asked, "close"]
+    assert _notice_requests(operations) == []
+    dispatch.count()
+    assert _notice_requests(operations) == [(task, 1)]
+
+
+def test_counting_a_taste_judgement_is_the_same_count() -> None:
+    operations, _calls = _operations()
+    count = operations.counting("cover_taste_judge")
+    assert _notice_requests(operations) == []
+    count()
+    count()
+    assert _notice_requests(operations) == [("cover_taste_judge", 2)]
+
+
+def test_a_count_the_store_cannot_make_never_fails_the_answer() -> None:
+    """The count is advisory: a store that cannot write it leaves the
+    question's answer as it was."""
+    operations, _calls = _operations()
+    operations.configure_openrouter(
+        expected_revision=1, api_key="secret-key", model="example/vision"
+    )
+    cast(Any, operations._repository)._connection.execute(
+        "DROP TABLE reviewer_requests"
+    )
+    dispatch = operations.dispatch_cover_observation()
+    assert (
+        dispatch.runner(dispatch.profile, b"i", b"p", b"s", (), sent=dispatch.count)
+        == "{}"
+    )
+    operations.counting("cover_taste_judge")()
+
+
 class _Refusing(_Lab):
     """A lab whose questions are refused with ``refusal[0]`` while it is set."""
 
     refusal: list[OpenRouterFailure | None]
 
-    def _ask(self, kind: str, profile: bytes) -> str:
+    def _ask(self, kind: str, profile: bytes, sent: Callable[[], object] | None) -> str:
         self.calls.append((kind, self.engine, profile.decode()))
+        # A refused question was still sent (#2189).
+        if sent is not None:
+            sent()
         if self.refusal[0] is not None:
             raise OpenRouterReviewerError(self.refusal[0])
         return "{}"
 
-    def run(self, profile: bytes, *_args: object) -> str:
-        return self._ask("run", profile)
+    def run(
+        self,
+        profile: bytes,
+        *_args: object,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
+        return self._ask("run", profile, sent)
 
-    def run_description(self, profile: bytes, *_args: object) -> str:
-        return self._ask("describe", profile)
+    def run_description(
+        self,
+        profile: bytes,
+        *_args: object,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
+        return self._ask("describe", profile, sent)
 
 
 class _CoverChecks(ReviewerAccessStore):
@@ -1732,11 +1840,15 @@ class _CoverChecks(ReviewerAccessStore):
     checked = True
     asked: tuple[int, object] | None = None
 
-    def cover_check_waits(
+    def cover_check_at(
         self, revision: int, engine: Any, now: int, libraries: Any
-    ) -> bool:
+    ) -> int | None:
         self.asked = (now, libraries)
-        return self.checked
+        if not self.checked:
+            return None
+        return next(
+            hold.next_check_at for hold in self.holds() if hold.engine == engine
+        )
 
 
 def _paused_operations() -> tuple[
@@ -1867,7 +1979,7 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
     pause, on a lab and on OpenRouter (#2279).
 
     Negative control: showing the cover service's next check without
-    reading `cover_check_waits`, the pause with no cover to drive it shows
+    reading `cover_check_at`, the pause with no cover to drive it shows
     one."""
     operations, _calls, refusal, now = _paused_operations()
     refusal[0] = "quota_exhausted"
@@ -2038,13 +2150,23 @@ def _limited_operations(
                 fresh.close()
             seen.append((task, count))
 
-        def run(self, profile: bytes, *args: object) -> str:
+        def run(
+            self,
+            profile: bytes,
+            *args: object,
+            sent: Callable[[], object] | None = None,
+        ) -> str:
             self._seen("cover_observation")
-            return super().run(profile, *args)
+            return super().run(profile, *args, sent=sent)
 
-        def run_description(self, profile: bytes, *args: object) -> str:
+        def run_description(
+            self,
+            profile: bytes,
+            *args: object,
+            sent: Callable[[], object] | None = None,
+        ) -> str:
             self._seen("description_rewrite")
-            return super().run_description(profile, *args)
+            return super().run_description(profile, *args, sent=sent)
 
     operations = ReviewerAccessOperations(
         ReviewerAccessStore(connection),
