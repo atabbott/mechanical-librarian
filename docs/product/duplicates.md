@@ -97,6 +97,12 @@ result that has a copy to keep, on every page. The line above the copy button,
 which reads for example "Copy 3 paths", says how many of the selected works are
 on other pages. With a search, both act only on the works that match it.
 
+A folder is left out of the copied list, and of the number on the button, when
+moving it would also move a copy to keep: two copies share the folder, or it
+holds the folder of the copy to keep. A note under the button says how many
+folders are left out; look at the files in those folders yourself. When every
+folder is left out there is nothing to copy, and the note says why.
+
 ## Keep choices and Resolved
 
 Keep choices and the selection live only on the open page. They are not stored
