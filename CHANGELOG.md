@@ -2556,10 +2556,11 @@ brackets are GitHub issues.
   second of processor time instead of 26. Checking each change takes as long as
   before, so a whole pass fell only from 166 to 154 seconds, and a pass that
   itself saves gains nothing (#2822).
-- Checking a waiting change now writes each stored document out once to check
-  it, instead of three or four times. On a synthetic library, the whole pass
-  over 10,000 waiting changes after a start fell from about 138 to 103 seconds
-  of processor time, a quarter less. Every answer is the same (#2829).
+- After a start, each waiting change is evaluated once instead of twice, and
+  each stored document is written out once to check it instead of three or four
+  times. On a synthetic library, a whole pass over 10,000 waiting changes takes
+  about 47% less processor time: 88 seconds against 166, measured side by side.
+  Every answer is the same (#2829).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
