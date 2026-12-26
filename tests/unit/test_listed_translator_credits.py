@@ -2049,3 +2049,21 @@ def test_a_product_spelled_another_way_never_displaces_a_lifted_one() -> None:
     assert admitted(first, respelled, lift=False) == ()
     assert admitted(first, respelled, lift=True) == (first,)
     assert admitted(first, second, respelled, lift=True) == ()
+
+
+def test_a_product_spelled_another_way_waits_for_every_page() -> None:
+    """A later page's product the rule admits comes before it (#2790)."""
+    title = "Plain Wörk: A Novel"
+    respelled = _listing(
+        "B000000004", (_AUTHOR,), title="Plain Woerk: A Novel", minutes=800
+    )
+    # Only the lift and the rule together admit one of these.
+    page = (
+        _listing("B000000031", (_AUTHOR, _CREDIT), title=title),
+        _listing("B000000032", (_AUTHOR,), title=title, minutes=900),
+        _listing("B000000033", (_AUTHOR,), title=title, minutes=1040),
+    )
+
+    assert _paged_walk(((respelled,),), title) == ("audible-product-B000000004",)
+    assert _paged_walk((page,), title) == ("audible-product-B000000031",)
+    assert _paged_walk(((respelled,), page), title) == ("audible-product-B000000031",)

@@ -273,6 +273,34 @@ def test_authors_the_library_holds_in_two_spellings_keep_their_own() -> None:
 
 
 @pytest.mark.parametrize(
+    "held,stated,kept",
+    (
+        # Neither stated name is held, so each takes a held one of its own.
+        (
+            ("Joerg Mueller", "Jörg Müller"),
+            ("Joerg Müller", "Jörg Mueller"),
+            ("Joerg Mueller", "Jörg Müller"),
+        ),
+        # The name held as stated stays, wherever the source lists it.
+        (
+            ("Joerg Mueller", "Jörg Müller"),
+            ("Joerg Müller", "Joerg Mueller"),
+            ("Jörg Müller", "Joerg Mueller"),
+        ),
+        (
+            ("Jörg Müller",),
+            ("Joerg Mueller", "Joerg Müller"),
+            ("Jörg Müller", "Joerg Müller"),
+        ),
+    ),
+)
+def test_a_held_author_stands_for_one_stated_name(
+    held: tuple[str, ...], stated: tuple[str, ...], kept: tuple[str, ...]
+) -> None:
+    assert with_library_spelling(TargetDestination.AUTHORS, held, stated) == kept
+
+
+@pytest.mark.parametrize(
     "title,stated",
     (
         ("Die Räuber von Rom", "Die Raeuber von Rom"),
