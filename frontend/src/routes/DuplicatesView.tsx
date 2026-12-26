@@ -282,6 +282,7 @@ export default function DuplicatesView() {
         <>
           <DuplicatesCompare
             groups={groups}
+            all={all}
             open={open}
             named={search.group}
             empty={copy.empty}

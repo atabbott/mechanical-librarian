@@ -761,6 +761,28 @@ describe('folders that hold a copy to keep (#2807)', () => {
     expect(screen.getByRole('textbox', { name: /did not allow copying/u })).toHaveValue(safe)
   })
 
+  it('still protects the copy to keep of a work the search hides', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const groups = [
+      {
+        ...shared('a', ['/books/a', '/books/Inbox', '/books//old/a/', '/books/old/a']),
+        title: 'Harbour',
+      },
+      shared('b', ['/books/Inbox/b', '/books/old/b']),
+    ]
+    open(duplicatesHttp(duplicatesRead({ groups })))
+    await user.type(
+      await screen.findByRole('searchbox', { name: 'Search title or author' }),
+      'harbour',
+    )
+    await waitFor(async () => expect(within(await list()).getAllByRole('button')).toHaveLength(1))
+    await select(user, 'Harbour')
+    await user.click(screen.getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenCalledExactlyOnceWith('/books/old/a')
+    expect(screen.getByText(/^1 folder is not in the list/u)).toBeVisible()
+  })
+
   it('offers no copy when every folder holds a copy to keep', async () => {
     const user = userEvent.setup()
     const write = clipboard(async () => undefined)

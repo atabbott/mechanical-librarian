@@ -276,6 +276,8 @@ type Update<T> = (next: T | ((now: T) => T)) => void
 export function DuplicatesCompare(props: {
   /** The groups that match the search, in list order. */
   groups: readonly DuplicateGroup[]
+  /** Every group of the result, those the search hides too. */
+  all: readonly DuplicateGroup[]
   /** The group named in the address, when it is still listed. */
   open: string | undefined
   /** The group the address names, listed or not. Focus follows it alone, so
@@ -324,10 +326,11 @@ export function DuplicatesCompare(props: {
   const pageEligible = onPage.filter((g) => keepOf(g) !== null)
   const chosen = groups.filter(isPicked)
   const elsewhere = chosen.filter((g) => !onPage.includes(g)).length
-  // Every copy to keep in the result is protected, selected or not.
+  // Every copy to keep in the result is protected: selected or not, and also
+  // one of a work the search hides.
   const { paths, left } = foldersToMove(
     chosen.flatMap((g) => g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path)),
-    groups.flatMap((g) => g.members.filter((m) => m.key === keepOf(g)).map((m) => m.path)),
+    props.all.flatMap((g) => g.members.filter((m) => m.key === keepOf(g)).map((m) => m.path)),
   )
   const cannotCopy = busy || !paths.length
   const text = paths.join('\n')

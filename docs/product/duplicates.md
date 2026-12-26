@@ -99,7 +99,8 @@ on other pages. With a search, both act only on the works that match it.
 
 A folder is left out of the copied list, and of the number on the button, when
 moving it would also move a copy to keep: two copies share the folder, or it
-holds the folder of the copy to keep. A note under the button says how many
+holds the folder of the copy to keep. The copies to keep of works that are not
+selected, or that a search hides, count too. A note under the button says how many
 folders are left out; look at the files in those folders yourself. When every
 folder is left out there is nothing to copy, and the note says why.
 

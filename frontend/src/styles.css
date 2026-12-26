@@ -170,8 +170,8 @@ h2 { margin-bottom:.35rem; }
 /* A running command looks disabled; retained busy rows keep their contrast.
    It keeps focus, so it mixes its own colours toward the surface rather than
    fading, and its focus outline stays unmixed (#1698). */
-:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password, .dup-batch:not([aria-busy])) button[aria-disabled='true'] { cursor:not-allowed; color:color-mix(in srgb,var(--ink) 55%,var(--surface)); border-color:color-mix(in srgb,var(--line) 55%,var(--surface)); }
-:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password, .dup-batch:not([aria-busy])) .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); }
+:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password, :where(.dup-batch:not([aria-busy]))) button[aria-disabled='true'] { cursor:not-allowed; color:color-mix(in srgb,var(--ink) 55%,var(--surface)); border-color:color-mix(in srgb,var(--line) 55%,var(--surface)); }
+:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password, :where(.dup-batch:not([aria-busy]))) .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); }
 .provider-throttle-notice button[aria-busy='true'], .preparation-popover button[aria-busy='true'] { cursor:progress; }
 @media (max-width:760px) { .provider-throttle-command button { min-height:44px; width:100%; } }
 main { width:min(100%,98rem); margin:auto; padding:clamp(1rem,3vw,2.6rem); outline:none; }
@@ -2554,11 +2554,10 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-select-all, .dup-clear { flex:none; min-height:44px; padding:.3rem .5rem; font-size:.78rem; white-space:nowrap; }
 .dup-batch { display:grid; gap:.5rem; margin:0 0 .6rem; padding:.65rem .75rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); font-size:.78rem; }
 .dup-batch-count, .dup-batch-left { margin:0; }
-.dup-batch-left:empty { display:none; }
 .dup-batch-line { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
 .dup-batch-line button { max-width:100%; white-space:normal; }
 .dup-batch-note { margin:0 0 .6rem; color:var(--soft); font-size:.8rem; }
-.dup-batch-note:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
+.dup-batch-note:empty, .dup-batch-left:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
 .dup-paths { width:100%; min-width:0; margin-bottom:.6rem; padding:.4rem .5rem; font-family:ui-monospace,monospace; font-size:.76rem; color:var(--ink); background:var(--surface-strong); border:1px solid var(--line-strong); border-radius:.4rem; resize:vertical; }
 .dup-list { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
 .dup-list li { display:grid; grid-template-columns:2.5rem minmax(0,1fr); align-items:stretch; }
