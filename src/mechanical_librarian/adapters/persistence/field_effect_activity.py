@@ -2372,6 +2372,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         *,
         review_case_accepts_authority: Callable[[str], bool],
         get_review_case: Callable[[str], str],
+        checked_review_case: Callable[[str], tuple[ReviewCase, bool]],
         validate_shadow_outcome_row: Callable[[tuple[object, ...]], tuple[str, int]],
         current_resolved_policy_id: Callable[[str], str],
         field_effect_paused: Callable[[], bool],
@@ -2394,6 +2395,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
         self.get_review_case = get_review_case
+        self._checked_review_case = checked_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
         self.current_resolved_policy_id = current_resolved_policy_id
         self.field_effect_paused = field_effect_paused
@@ -2880,14 +2882,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return cast("dict[str, object]", field) if type(field) is dict else None
 
     def _read_current_case(self, review_case_id: str) -> ReviewCase:
-        envelope = json.loads(self.get_review_case(review_case_id))
-        if (
-            type(envelope) is not dict
-            or envelope.get("current") is not True
-            or type(envelope.get("case")) is not dict
-        ):
+        case, current = self._checked_review_case(review_case_id)
+        if not current:
             raise FieldEffectError("authority_binding")
-        return self._documents.case(_canonical_json(envelope["case"]))
+        return case
 
     def _automatic_authority_value(
         self,
@@ -2949,12 +2947,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ).fetchone()
                 if outcome_row is None:
                     raise FieldEffectError("authority_binding")
+                report = self._parsed_report(report_row[0])
+                proposal = self._parsed_proposal(proposal_row[0])
+                outcome_set = self._parsed_outcome(outcome_row[0])
                 value = _automatic_decision_value(
                     cast(AutomaticDecision, automatic),
                     case,
-                    self._parsed_report(report_row[0]),
-                    self._parsed_proposal(proposal_row[0]),
-                    self._parsed_outcome(outcome_row[0]),
+                    report,
+                    proposal,
+                    outcome_set,
                 )
                 from mechanical_librarian.domain.automatic_decision import (
                     audiobook_title_subtitle_bundle,
@@ -2962,7 +2963,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
                 members = tuple(
                     field
-                    for field in self._parsed_outcome(outcome_row[0]).outcomes
+                    for field in outcome_set.outcomes
                     if field.destination in {"title", "subtitle"}
                 )
                 if (
@@ -2996,9 +2997,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     _automatic_decision_value(
                         sibling,
                         case,
-                        self._parsed_report(report_row[0]),
-                        self._parsed_proposal(proposal_row[0]),
-                        self._parsed_outcome(outcome_row[0]),
+                        report,
+                        proposal,
+                        outcome_set,
                     )
                     paired_decision_id = sibling.decision_id
         except (

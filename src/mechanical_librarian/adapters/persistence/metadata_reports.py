@@ -594,6 +594,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             get_review_case=(
                 lambda review_case_id: self.get_review_case(review_case_id)
             ),
+            checked_review_case=(
+                lambda review_case_id: self._review_cases.checked_review_case(
+                    review_case_id
+                )
+            ),
             current_resolved_policy_id=(
                 lambda library: self.current_resolved_policy_id(library)
             ),
