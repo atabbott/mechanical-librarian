@@ -30,6 +30,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     evaluate_report,
+    level_identity_inputs,
     provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
 )
@@ -707,3 +708,28 @@ def test_series_identity_recovery_checks_exact_lane_without_rebuilding_provider(
     assert not provider_candidate_represents_target_series_work(
         report, provider, source
     )
+
+
+@pytest.mark.parametrize(
+    ("title", "author"),
+    (
+        ("Cafe\u0301 Tide (Reading Order)", "Nu\u0301n\u0303ez, Jose\u0301"),
+        ("Café  Tide  (Reading  Order)", "Núñez,  José"),
+        ("Café\u00a0Tide\u00a0(Reading\u00a0Order)", "Núñez,\u00a0José"),
+    ),
+    ids=("separate_accents", "doubled_spaces", "non_breaking_spaces"),
+)
+def test_a_target_is_represented_whatever_form_its_text_is_stored_in(title, author):
+    """The stored title and author are compared in the source's form (#2670)."""
+    report = _isbn_series_report(
+        target_title=title,
+        provider_title="Café Tide",
+        target_author=author,
+        provider_author="José Núñez",
+    )
+    source = report.providers[0]
+    candidate = source.candidates[0]
+    assert provider_candidate_represents_target_series_work(report, source, candidate)
+    inputs = level_identity_inputs(report, candidate)
+    assert inputs.target_title == "Café Tide (Reading Order)"
+    assert inputs.target_authors == ("Núñez, José",)

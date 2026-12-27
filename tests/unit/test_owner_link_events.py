@@ -21,7 +21,7 @@ from mechanical_librarian.domain.owner_link import (
     OwnerSearchCover,
     OwnerSearchFailure,
 )
-from tests.unit.test_owner_search_service import (
+from tests.support.owner_searches import (
     TOKEN,
     _harness,
     _record,

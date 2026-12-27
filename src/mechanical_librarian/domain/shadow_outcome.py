@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from typing import Final, Literal, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
@@ -19,6 +19,7 @@ from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION,
 )
 from mechanical_librarian.domain.field_value_comparison import title_identity_key
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     ResolvedMetadataPolicy,
@@ -28,7 +29,9 @@ from mechanical_librarian.domain.metadata_report import (
     FieldState,
     MetadataReport,
     TargetDestination,
+    TargetField,
     TargetFieldState,
+    canonical_texts,
     echoed_target_values,
 )
 from mechanical_librarian.domain.proposal_set import (
@@ -40,6 +43,7 @@ from mechanical_librarian.domain.proposal_set import (
     PROVIDER_CONSENSUS_TITLE_REASONS,
     ProposalSet,
     canonical_target_fields,
+    malformed_identifier,
     select_language_representation,
     strip_series_names,
     title_strip_series_label,
@@ -47,12 +51,14 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
 from mechanical_librarian.domain.rich_metadata_preview import (
+    RICH_PREVIEW_DESTINATIONS,
     RichFieldPreview,
     RichMetadataPreview,
     compile_rich_metadata_preview,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_QUALIFICATION_CANDIDATE_SHA256,
+    held_isbn_refusal,
 )
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
@@ -215,6 +221,11 @@ _RICH_REFUSAL_REASONS = {
             "manifestation_verification_required",
             "policy_option_unavailable",
             "option_evidence_unavailable",
+            # A file-stated ISBN held until its own record exists (#2253),
+            # and a replacement of an invalid ISBN until its own (#2429).
+            "file_isbn_unqualified",
+            "file_page_isbn_unqualified",
+            "malformed_isbn_unqualified",
         }
     ),
     "asin": frozenset(
@@ -236,6 +247,7 @@ _REASON_CODES = _RICH_REASON_CODES | frozenset(
     {
         "ambiguous_eligible_actions",
         "bibliographic_combination_unresolved",
+        "candidate_changes_script",
         "candidate_credit_prefixed",
         "candidate_promotional_title",
         "candidate_strips_marks",
@@ -463,6 +475,21 @@ def _audiobook_destination(identity: str | None, policy_destination: str) -> str
     return "automatic" if identity is not None and identity in passing else "ask"
 
 
+def _kindle_destination(report: MetadataReport, policy_destination: str) -> str:
+    """Leave every change to an AZW3 or MOBI work to the owner (#751).
+
+    These works are outside the qualified automatic matrix until the owner
+    has run their qualification (#1482), so Automatic is withdrawn to Ask as
+    it is for an unqualified recording; every other routing stays as
+    resolved.
+    """
+    if policy_destination == "automatic" and automatic_excluded_format(
+        report.file.format
+    ):
+        return "ask"
+    return policy_destination
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -541,6 +568,31 @@ def _rich_field_decision(
     would_admit = None
     if link_only and policy_destination == "automatic" and candidate_id is not None:
         would_admit, candidate_id = candidate_id, None
+    # An ISBN the file states waits for its own qualification record: until
+    # then Automatic abstains and says why, and the owner may still choose it
+    # (ADR-0080 amendment, #2253). So does replacing a current ISBN that is
+    # not valid, which says so even where a recording's own tranche already
+    # leaves it to the owner (#2429).
+    held = (
+        held_isbn_refusal(
+            preview.reason,
+            replaces_invalid=preview.target_state == TargetFieldState.VALUE.value
+            and type(preview.current_value) is str
+            and malformed_identifier(
+                TargetField(
+                    TargetDestination.ISBN,
+                    TargetFieldState.VALUE,
+                    preview.current_value,
+                )
+            ),
+        )
+        if destination == "isbn"
+        and (requested_destination or policy_destination) == "automatic"
+        and candidate_id is not None
+        else None
+    )
+    if held is not None and policy_destination == "automatic":
+        candidate_id = None
     disposition = (
         "ignore"
         if policy_destination == "ignore"
@@ -565,6 +617,8 @@ def _rich_field_decision(
     )
     if would_admit is not None:
         reason_code = "owner_link_unqualified"
+    elif held is not None:
+        reason_code = held
     elif (
         (requested_destination or policy_destination) == "automatic"
         and disposition in {"abstention", "manual"}
@@ -800,11 +854,19 @@ def _rich_routing(
             else ()
         ),
     )
+    # A projected value is left to the owner when it cites only records the
+    # link reached, or when a member of its list only they support (#2331).
     link_only = frozenset(
         category
         for category, value in rich.items()
         if value.outcome == "projected"
-        and owner_link_only(report, value.source_evidence_references)
+        and owner_link_only(
+            report,
+            value.source_evidence_references,
+            RICH_PREVIEW_DESTINATIONS[category],
+            value.desired_value,
+            value.current_value,
+        )
     )
     # Beside a recording only the owner's band keeps, a rich value is asked,
     # except one only the link reached: that keeps its route, and
@@ -830,6 +892,7 @@ def _rich_routing(
                 rich_destination,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
+        rich_destination = _kindle_destination(report, rich_destination)
         rich_routes[rich_category] = (rich_destination, rich_option)
     series_preserved = bool(current_values["series"]) or (
         rich_routes["series"][0] == "automatic"
@@ -861,6 +924,7 @@ def _rich_routing(
             subtitle_identity if not owner_band or "subtitle" in link_only else None,
             subtitle_destination,
         )
+    subtitle_destination = _kindle_destination(report, subtitle_destination)
     rich_routes["subtitle"] = (
         subtitle_destination,
         None if subtitle_identity is None else subtitle_identity.split(":", 1)[1],
@@ -1019,6 +1083,7 @@ def _decision_policy_route(
             else None,
             policy_destination,
         )
+    policy_destination = _kindle_destination(report, policy_destination)
     return category, policy_option, policy_destination
 
 
@@ -1036,6 +1101,33 @@ def _would_admit_reference(value: object) -> str | None:
     return value["alternative_reference"]
 
 
+def _title_without_authority(
+    decision: ShadowDecision,
+    *,
+    category: str | None,
+    policy_destination: str,
+    media_kind: str,
+) -> bool:
+    """Whether Automatic has nothing to write this new title under.
+
+    A title that carries no combination is written only by an elected ebook
+    title operation, which has its own category, or as a recording's uniquely
+    supported title. Storage refuses any other and suspends automatic titles
+    for every book, so it is left to the owner instead (#2635).
+    """
+    return (
+        decision.destination == "title"
+        and decision.recommendation == "recommend_candidate"
+        and not decision.combination_ids
+        and category == "title_layout"
+        and policy_destination == "automatic"
+        and not (
+            media_kind == "audiobook"
+            and decision.reason_code == "unique_supported_candidate"
+        )
+    )
+
+
 def _decision_field_outcome(
     decision: ShadowDecision,
     *,
@@ -1043,21 +1135,29 @@ def _decision_field_outcome(
     category: str | None,
     policy_option: str | None,
     policy_destination: str,
+    withheld: bool = False,
 ) -> ShadowFieldOutcome:
-    """The disposition and identity of one decision's outcome."""
+    """The disposition and identity of one decision's outcome.
+
+    A withheld decision abstains, naming no candidate.
+    """
+    candidate_id = None if withheld else decision.candidate_id
+    reason_code = "no_eligible_action" if withheld else decision.reason_code
     if policy_destination == "ignore":
         disposition = "ignore"
     elif policy_destination == "ask":
         disposition = "manual"
     elif policy_destination == "unsupported" or category is None:
         disposition = "unsupported"
+    elif withheld:
+        disposition = "abstention"
     elif decision.recommendation == "recommend_candidate":
         disposition = "candidate"
     elif decision.recommendation == "recommend_keep_current":
         disposition = "keep_current"
-    elif decision.reason_code in CONFLICT_REASONS:
+    elif reason_code in CONFLICT_REASONS:
         disposition = "conflict"
-    elif decision.reason_code == "unsupported_destination":
+    elif reason_code == "unsupported_destination":
         disposition = "unsupported"
     else:
         disposition = "abstention"
@@ -1072,7 +1172,7 @@ def _decision_field_outcome(
     qualification_candidate_id = "qualification_candidate_" + _digest(
         {
             "action_id": decision.action_id,
-            "candidate_id": decision.candidate_id,
+            "candidate_id": candidate_id,
             "catalogue_sha256": catalogue_sha256,
             "citation_ids": list(decision.citation_ids),
             "combination_ids": list(decision.combination_ids),
@@ -1081,7 +1181,7 @@ def _decision_field_outcome(
     )
     field_data = {
         "action_id": decision.action_id,
-        "candidate_id": decision.candidate_id,
+        "candidate_id": candidate_id,
         "citation_ids": list(decision.citation_ids),
         "combination_ids": list(decision.combination_ids),
         "destination": decision.destination,
@@ -1091,7 +1191,7 @@ def _decision_field_outcome(
         "policy_option": policy_option,
         "proposal_id": decision.proposal_id,
         "qualification_candidate_id": qualification_candidate_id,
-        "reason_code": decision.reason_code,
+        "reason_code": reason_code,
         "rule_id": rule_id,
         **(
             {}
@@ -1113,15 +1213,52 @@ def _decision_field_outcome(
         policy_destination,
         disposition,
         decision.action_id,
-        decision.candidate_id,
+        candidate_id,
         decision.citation_ids,
         decision.combination_ids,
-        decision.reason_code,
+        reason_code,
         rule_id,
         qualification_candidate_id,
         decision.would_admit,
     )
     return field_outcome
+
+
+_SPLIT_LEAVES_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_preserve"
+_SPLIT_FILLS_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_fill"
+
+
+def _title_letters(title: object) -> str:
+    """A title's letters and digits in their comparison form."""
+    if type(title) is not str:
+        return ""
+    return "".join(
+        character for character in title_identity_key(title) if character.isalnum()
+    )
+
+
+def _title_may_be_split(
+    title: ShadowFieldOutcome | None,
+    current: object,
+    proposal: ProposalSet,
+    *,
+    stored_subtitle: object,
+) -> bool:
+    """Whether the elected title changes the current one's letters or digits, so
+    it may be the title half of a split and lose the subtitle (#2810). Only a
+    change of case, spacing or punctuation certainly loses nothing, or one that
+    leaves out exactly what the stored subtitle says (#2838)."""
+    if title is None or title.candidate_id is None:
+        return False
+    whole, stored = _title_letters(current), _title_letters(stored_subtitle)
+    return any(
+        whole not in {elected, elected + stored}
+        for result in proposal.results
+        if result.destination.value == "title"
+        for alternative in result.alternatives
+        if alternative.alternative_id == title.candidate_id
+        for elected in (_title_letters(alternative.value.to_data()["value"]),)
+    )
 
 
 def _rich_and_subtitle_outcomes(
@@ -1133,6 +1270,7 @@ def _rich_and_subtitle_outcomes(
     catalogue_sha256: str,
     media_kind: str,
     title_layout_subtitle: ShadowFieldOutcome | None,
+    title_may_be_split: bool,
 ) -> list[ShadowFieldOutcome]:
     """The rich-field outcomes, then the subtitle's governing outcome."""
     rich, rich_fields, rich_routes = (
@@ -1168,7 +1306,10 @@ def _rich_and_subtitle_outcomes(
     # the destination: the bundled identity authority already covers it.
     # Otherwise, when the owner routed the subtitle category to Automatic,
     # the independently qualified subtitle fill owns the destination.
-    if (media_kind == "audiobook" and options["subtitle"] == "corroborated_split") or (
+    audiobook_split = (
+        media_kind == "audiobook" and options["subtitle"] == "corroborated_split"
+    )
+    if audiobook_split or (
         destinations["subtitle"] == "automatic"
         and (
             title_layout_subtitle is None
@@ -1176,6 +1317,15 @@ def _rich_and_subtitle_outcomes(
         )
     ):
         subtitle_destination, subtitle_option = rich_routes["subtitle"]
+        if title_may_be_split and (
+            subtitle_option == _SPLIT_LEAVES_SUBTITLE
+            # A stored subtitle on Ignore has no option of its own (#2838).
+            or (audiobook_split and subtitle_option is None)
+        ):
+            # The subtitle keeps its value because it is ignored or the split is
+            # not confirmed, not because there is nothing to split. The option
+            # names the fill the title needs, and so holds the title back.
+            subtitle_option = _SPLIT_FILLS_SUBTITLE
         fields.append(
             _rich_field_outcome(
                 rich["subtitle"],
@@ -1213,6 +1363,9 @@ class ShadowOutcomeSet:
     schema_version: str = SHADOW_OUTCOME_SCHEMA
     posture: str = "preview"
     authority: str = "none"
+    # The document this set was read from, which must be exactly the one it
+    # writes. The set writes itself once to check both that and its identity.
+    read_from: InitVar[str | None] = None
 
     @classmethod
     def create(
@@ -1297,8 +1450,28 @@ class ShadowOutcomeSet:
                 category=category,
                 policy_option=policy_option,
                 policy_destination=policy_destination,
+                withheld=_title_without_authority(
+                    decision,
+                    category=category,
+                    policy_destination=policy_destination,
+                    media_kind=media_kind,
+                ),
             )
             if decision.destination == "subtitle":
+                # A subtitle stands alone unless a split carries it, and a split
+                # is written only when both settings are Automatic; so Ask me
+                # and Ignore on Subtitle govern it whatever Title and subtitle
+                # is set to (#2729). Automatic takes the subtitle fill below.
+                if field_outcome.disposition != "candidate" and destinations[
+                    "subtitle"
+                ] in {"ask", "ignore"}:
+                    field_outcome = _decision_field_outcome(
+                        decision,
+                        catalogue_sha256=decisions.catalogue_sha256,
+                        category="subtitle",
+                        policy_option=options["subtitle"],
+                        policy_destination=destinations["subtitle"],
+                    )
                 title_layout_subtitle = field_outcome
             else:
                 fields.append(field_outcome)
@@ -1311,6 +1484,19 @@ class ShadowOutcomeSet:
                 catalogue_sha256=decisions.catalogue_sha256,
                 media_kind=media_kind,
                 title_layout_subtitle=title_layout_subtitle,
+                title_may_be_split=_title_may_be_split(
+                    next(
+                        (field for field in fields if field.destination == "title"),
+                        None,
+                    ),
+                    current_values["title"],
+                    proposal,
+                    # Automatic and Ask me decide the pair, so only a subtitle
+                    # with no effect of its own may already hold the words.
+                    stored_subtitle=current_values["subtitle"]
+                    if routing.rich_routes["subtitle"][1] is None
+                    else None,
+                ),
             )
         )
         core = {
@@ -1365,7 +1551,7 @@ class ShadowOutcomeSet:
             "target_fingerprint": self.target_fingerprint,
         }
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, read_from: str | None) -> None:
         if (
             self.schema_version != SHADOW_OUTCOME_SCHEMA
             or self.posture != "preview"
@@ -1419,9 +1605,12 @@ class ShadowOutcomeSet:
                 )
                 for value in self.outcomes
             )
-            or self.outcome_set_id
-            != "shadow_outcome_set_" + _digest(self._identity_data())
         ):
+            raise ShadowOutcomeError("shadow outcome set is invalid")
+        document, addressed = canonical_texts(self.to_data(), "outcome_set_id")
+        if self.outcome_set_id != "shadow_outcome_set_" + hashlib.sha256(
+            addressed.encode("utf-8")
+        ).hexdigest() or (read_from is not None and document != read_from):
             raise ShadowOutcomeError("shadow outcome set is invalid")
 
     def to_data(self) -> dict[str, object]:
@@ -1437,9 +1626,10 @@ class ShadowOutcomeSet:
             or len(serialized.encode("utf-8")) > MAX_SHADOW_OUTCOME_BYTES
         ):
             raise ShadowOutcomeError("shadow outcome document is invalid")
+        raw: object = None
         try:
             raw = json.loads(serialized)
-            if type(raw) is not dict or serialized != _canonical(raw):
+            if type(raw) is not dict:
                 raise ValueError
             fields = tuple(
                 ShadowFieldOutcome(
@@ -1461,7 +1651,7 @@ class ShadowOutcomeSet:
                 )
                 for value in raw["outcomes"]
             )
-            result = cls(
+            return cls(
                 raw["outcome_set_id"],
                 raw["review_case_id"],
                 raw["report_id"],
@@ -1478,6 +1668,7 @@ class ShadowOutcomeSet:
                 raw["schema_version"],
                 raw["posture"],
                 raw["authority"],
+                serialized,
             )
         except (
             KeyError,
@@ -1487,10 +1678,15 @@ class ShadowOutcomeSet:
             json.JSONDecodeError,
             ShadowOutcomeError,
         ) as error:
-            raise ShadowOutcomeError("shadow outcome document is invalid") from error
-        if set(raw) != set(result.to_data()) or result.to_json() != serialized:
-            raise ShadowOutcomeError("shadow outcome document is invalid")
-        return result
+            # A text that is not its own canonical writing is refused for that
+            # before any part of it is read, so that is the cause it names.
+            cause: BaseException = error
+            try:
+                if type(raw) is dict and serialized != _canonical(raw):
+                    cause = ValueError()
+            except RecursionError as deep:
+                cause = deep
+            raise ShadowOutcomeError("shadow outcome document is invalid") from cause
 
 
 __all__ = [

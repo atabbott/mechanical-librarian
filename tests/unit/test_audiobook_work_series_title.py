@@ -261,6 +261,25 @@ _MASKED_TITLE = ProposalResult(
         ("Synthetic Journey\u2019s", "Synthetic Journey's", False),
         ("Synthetic Journey's", "Synthetic Journey\u2019s", False),
         ("synthetic journey", "Synthetic Journey", False),
+        pytest.param(
+            "Synthétic Journey", "Synthtic Journey", False, id="marked_letter_left_out"
+        ),
+        pytest.param("Journée", "Journée, Journée", False, id="marked_word_said_twice"),
+        pytest.param(
+            "Élodie (Unabridged)", "Élodie", True, id="marked_first_letter_kept"
+        ),
+        pytest.param(
+            "\u0301Synthetic Journey (Unabridged)",
+            "\u0301Synthetic Journey",
+            True,
+            id="leading_mark_kept",
+        ),
+        pytest.param(
+            "_".join(["Synthétic_Journey"] * 16),
+            " ".join(["Synthétic Journey"] * 16),
+            True,
+            id="long_title_keeps_every_mark",
+        ),
     ),
 )
 def test_a_title_cleanup_keeps_every_mark_and_more_than_quote_form(
@@ -379,6 +398,23 @@ def test_the_immaterial_bound_belongs_to_the_work_route_only():
         "populated_subjective_field",
         "populated_value_meets_floor",
     )
+
+
+@pytest.mark.parametrize(
+    ("current", "kept"),
+    (
+        pytest.param(("Mystery",), True, id="a_genre"),
+        pytest.param(("Audiobook",), False, id="only_a_format"),
+    ),
+)
+def test_a_current_genre_list_meets_the_floor_only_with_a_genre(current, kept):
+    report = _report(
+        _product(genres=[{"type": "genre", "name": "Fantasy"}]),
+        current={TargetDestination.GENRES: current},
+    )
+    result = _results(evaluate_report(report))["genres"]
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert ("populated_value_meets_floor" in result.reasons) is kept
 
 
 def test_an_incumbent_below_the_floor_makes_the_alternative_material():
@@ -503,7 +539,8 @@ def test_edition_narrators_fill_only_an_empty_field_of_a_matching_cast(
         ((500, 750), None, True),
         ((600, 600), None, True),
         ((750, 500), None, False),
-        ((500, 1100), None, False),
+        ((500, 1000), None, True),
+        ((500, 1001), None, False),
         ((500, 750), (200, 300), True),
         ((500, 750), (300, 450), False),
     ),
@@ -511,6 +548,7 @@ def test_edition_narrators_fill_only_an_empty_field_of_a_matching_cast(
         "portrait_empty",
         "square_empty",
         "landscape",
+        "twice_as_tall",
         "too_tall",
         "small_incumbent",
         "usable_incumbent",

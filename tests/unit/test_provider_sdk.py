@@ -10,6 +10,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -146,11 +147,14 @@ def test_attempts_per_request_bounds_one_retryable_status() -> None:
         dispatches += 1
         return _json({"error": True}, 503)
 
-    session = _session(handler, clocks=_quiet_clocks())
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    session = _session(handler, clocks=_quiet_clocks(), pacer=pacer)
     with pytest.raises(ProviderFailure) as failure:
         _request(session)
 
     assert ProviderStatus.UNAVAILABLE == failure.value.status
+    # The session's own backoff is no wait the source asked for: no hold.
+    assert pacer.retry_after_remaining("transient") is None
     assert 3 == dispatches
     assert ["retry", "retry", "exhausted"] == [
         record.outcome for record in session.attempt_records
@@ -230,6 +234,162 @@ def test_503_carries_its_bounded_retry_after_and_recovers() -> None:
     assert ["http_503", "none"] == [
         record.category for record in session.attempt_records
     ]
+
+
+def _retryable_429(facts: ProviderResponseFacts) -> ProviderFailure | None:
+    if facts.status_code != 429:
+        return None
+    return ProviderFailure(
+        ProviderStatus.RATE_LIMITED,
+        category="http_429",
+        retryable=True,
+        retry_after=retry_after_seconds(
+            facts.headers.get("retry-after"), now=facts.now
+        ),
+    )
+
+
+@pytest.mark.parametrize("deadline", (None, 1_000_000.0), ids=("none", "far"))
+@pytest.mark.parametrize(
+    ("status_code", "seconds", "delay", "held"),
+    (
+        (429, "3600", 3_600.0, ("rate_limited", 3_600)),
+        (503, "61", 61.0, ("transient", 61)),
+        (503, "120", 120.0, ("transient", 120)),
+        (429, "100000", 86_400.0, ("rate_limited", 86_400)),
+        (503, "100000", 86_400.0, ("transient", 86_400)),
+    ),
+    ids=(
+        "http_429",
+        "http_503_past_a_minute",
+        "http_503",
+        "http_429_past_a_day",
+        "http_503_past_a_day",
+    ),
+)
+def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
+    deadline: float | None,
+    status_code: int,
+    seconds: str,
+    delay: float,
+    held: tuple[str, int],
+) -> None:
+    # A source that asks to be left alone for longer than a minute is not
+    # asked again within seconds; the wait it named, up to a day, is recorded
+    # and held on the pacer for recovery to read under its own kind: a 429's
+    # for a rate limit, a 503's for a transient failure (#2432).
+    dispatches = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal dispatches
+        dispatches += 1
+        return _json({"error": True}, status_code, **{"retry-after": seconds})
+
+    pacer = ProviderRequestPacer(
+        clock=lambda: 0.0, sleep=lambda _: pytest.fail("the pacer must not wait")
+    )
+    session = _session(
+        handler,
+        clocks=_quiet_clocks(
+            sleep=lambda _: pytest.fail("a long Retry-After must not be slept")
+        ),
+        pacer=pacer,
+    )
+
+    with pytest.raises(ProviderFailure):
+        _request(session, deadline=deadline, classify=_retryable_429)
+
+    assert 1 == dispatches
+    record = session.attempt_records[-1]
+    assert (f"http_{status_code}", delay, "exhausted") == (
+        record.category,
+        record.delay_seconds,
+        record.outcome,
+    )
+    kind, seconds_held = held
+    other = "transient" if kind == "rate_limited" else "rate_limited"
+    assert seconds_held == pacer.retry_after_remaining(kind)
+    assert pacer.retry_after_remaining(other) is None
+
+
+@pytest.mark.parametrize("seconds", ("30", "60"))
+def test_a_503_wait_retried_within_the_request_is_not_held(seconds: str) -> None:
+    # A 503 whose wait fits within the request is retried there; when the
+    # retries run out, recovery keeps its own two-hour schedule rather than
+    # asking again within seconds (#2432).
+    dispatches = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal dispatches
+        dispatches += 1
+        return _json({"error": True}, 503, **{"retry-after": seconds})
+
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    session = _session(handler, clocks=_quiet_clocks(), pacer=pacer)
+    with pytest.raises(ProviderFailure):
+        _request(session, classify=_retryable_429)
+
+    assert 3 == dispatches
+    assert ["retry", "retry", "exhausted"] == [
+        record.outcome for record in session.attempt_records
+    ]
+    assert pacer.retry_after_remaining("transient") is None
+
+
+def test_the_newest_answer_replaces_a_held_wait_and_success_clears_it() -> None:
+    # A Retry-After belongs to the response it came with, so recovery honours
+    # the source's newest answer, not a day-long one it has since withdrawn
+    # (#2432).
+    clock = [0.0]
+    answers: list[str | None] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        value = answers.pop(0)
+        if value == "ok":
+            return _json({"ok": True}, 200)
+        headers = {} if value is None else {"retry-after": value}
+        return _json({"error": True}, 429, **headers)
+
+    pacer = ProviderRequestPacer(1.0, clock=lambda: clock[0], sleep=lambda _: None)
+
+    def ask(*values: str | None) -> None:
+        answers[:] = list(values)
+        session = _session(handler, clocks=_quiet_clocks(), pacer=pacer)
+        if values[-1] == "ok":
+            assert {"ok": True} == _request(session, classify=_retryable_429)
+        else:
+            with pytest.raises(ProviderFailure):
+                _request(session, classify=_retryable_429)
+
+    ask("86400")
+    assert 86_400 == pacer.retry_after_remaining("rate_limited")
+    clock[0] = 600.0
+    ask("ok")
+    # A source that answered has no wait left.
+    assert pacer.retry_after_remaining("rate_limited") is None
+    ask("86400")
+    clock[0] = 3_600.0
+    ask("5", "5", "5")
+    # Its newest answer asked for five seconds.
+    assert 5 == pacer.retry_after_remaining("rate_limited")
+    ask("86400")
+    ask(None, None, None)
+    # A newest 429 that names no wait leaves recovery on its schedule.
+    assert pacer.retry_after_remaining("rate_limited") is None
+
+
+def test_an_answer_later_in_an_observation_clears_a_held_wait() -> None:
+    responses = [
+        _json({"error": True}, 429, **{"retry-after": "86400"}),
+        _json({"ok": True}),
+    ]
+    pacer = ProviderRequestPacer(1.0, clock=lambda: 0.0, sleep=lambda _: None)
+    session = _session(lambda _: responses.pop(0), clocks=_quiet_clocks(), pacer=pacer)
+    with pytest.raises(ProviderFailure):
+        _request(session, classify=_retryable_429)
+    assert 86_400 == pacer.retry_after_remaining("rate_limited")
+    assert {"ok": True} == _request(session, classify=_retryable_429)
+    assert pacer.retry_after_remaining("rate_limited") is None
 
 
 def test_classifier_owns_every_other_status_and_unknowns_are_terminal() -> None:
@@ -341,6 +501,54 @@ def test_an_optional_body_over_its_bound_costs_only_the_bytes_read() -> None:
         )
     # Every chunk read is charged, and nothing more.
     assert 9_216 - 2_000 == chunked.remaining_response_bytes
+
+
+def _undeclared(size: int) -> httpx.Response:
+    """One JSON object of `size` bytes whose length no header states."""
+    body = b'{"value":"' + b"x" * (size - 12) + b'"}'
+    return httpx.Response(
+        200, headers={"content-type": "application/json"}, stream=_RawStream(body)
+    )
+
+
+def test_a_body_that_states_no_length_is_held_to_its_bound() -> None:
+    session = _session(lambda _: _undeclared(1_025), bounds=_bounds(1_024))
+    with pytest.raises(ProviderFailure) as failure:
+        _request(session)
+    assert ProviderStatus.OVERSIZED == failure.value.status
+
+
+@pytest.mark.parametrize("size", (600, 601), ids=("fills_it", "overruns_it"))
+def test_a_body_that_uses_up_the_aggregate_budget_ends_it(size: int) -> None:
+    """A body that just fits is read; none is asked for after it. An optional
+    body that overruns the budget itself ends it all the same (#1308)."""
+    session = _session(
+        lambda _: _undeclared(size),
+        bounds=_bounds(1_024, aggregate_ceiling_bytes=600),
+    )
+
+    def ask() -> dict[str, Any]:
+        return session.request_json(
+            _URL,
+            headers=_HEADERS,
+            deadline=None,
+            classify=_unclassified,
+            oversize_keeps_budget=True,
+        )
+
+    if size == 600:
+        assert {"value": "x" * 588} == ask()
+    else:
+        with pytest.raises(ProviderFailure) as failure:
+            ask()
+        assert ProviderStatus.OVERSIZED == failure.value.status
+    assert 0 == session.remaining_response_bytes
+    with pytest.raises(ProviderFailure):
+        ask()
+    assert ["aggregate_bytes"] == [
+        record.cause.value for record in session.incomplete_causes
+    ]
+    assert 1 == session.attempt_count
 
 
 def test_the_session_names_its_own_malformed_and_oversized_attempts() -> None:
@@ -457,6 +665,45 @@ def test_pacing_refusal_and_unfitting_backoff_stay_inside_the_deadline() -> None
     assert ["exhausted"] == [record.outcome for record in bounded.attempt_records]
 
 
+def test_a_backoff_that_outlasts_the_deadline_ends_the_request() -> None:
+    now = [0.0]
+
+    def oversleep(delay: float) -> None:
+        now[0] += delay + 10.0
+
+    dispatches = 0
+
+    def unavailable(_: httpx.Request) -> httpx.Response:
+        nonlocal dispatches
+        dispatches += 1
+        now[0] += 1.25
+        return _json({"error": True}, 503, **{"retry-after": "3"})
+
+    session = _session(
+        unavailable, clocks=_quiet_clocks(clock=lambda: now[0], sleep=oversleep)
+    )
+    with pytest.raises(ProviderFailure) as failure:
+        _request(session, deadline=10.0)
+    assert ProviderStatus.UNAVAILABLE == failure.value.status
+    assert 1 == dispatches
+    assert [("http_503", 3.0, "deadline_exhausted")] == [
+        (record.category, record.delay_seconds, record.outcome)
+        for record in session.attempt_records
+    ]
+
+
+def test_an_attempt_records_how_long_its_answer_took() -> None:
+    now = [10.0]
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        now[0] += 1.25
+        return _json({"totalItems": 0})
+
+    session = _session(answer, clocks=_quiet_clocks(clock=lambda: now[0]))
+    _request(session)
+    assert [1.25] == [record.elapsed_seconds for record in session.attempt_records]
+
+
 def test_access_time_is_stamped_once_at_the_first_real_dispatch() -> None:
     stamps = iter((1_700_000_000.125, 1_700_000_600.5))
     session = _session(
@@ -539,8 +786,19 @@ def test_cancellation_records_one_attempt_and_propagates() -> None:
             headers={"content-type": "application/json"},
             content=b'{"a": NaN}',
         ),
+        httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=b'{"a": "\xff"}',
+        ),
     ),
-    ids=("wrong_media_type", "not_an_object", "duplicate_field", "rejected_constant"),
+    ids=(
+        "wrong_media_type",
+        "not_an_object",
+        "duplicate_field",
+        "rejected_constant",
+        "not_utf_8",
+    ),
 )
 def test_only_strict_json_objects_are_returned(response: httpx.Response) -> None:
     session = _session(
@@ -828,6 +1086,7 @@ def test_marking_a_response_attempt_only_rewrites_a_received_response() -> None:
         received.delay_seconds,
         received.ordinal,
     )
+    assert "provider" == received.provider
 
 
 def test_a_session_that_refuses_empty_success_does_so_before_judging_its_shape() -> (
@@ -855,3 +1114,25 @@ def test_a_session_that_refuses_empty_success_does_so_before_judging_its_shape()
 
     assert (ProviderStatus.UNAVAILABLE, "provider_failure") == outcome(True)
     assert (ProviderStatus.MALFORMED, "response_malformed") == outcome(False)
+
+
+def test_an_owner_search_keeps_the_sessions_clocks_and_response_rules() -> None:
+    session = BoundedProviderSession(
+        "provider",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, headers={"content-type": "text/html"}, content=b""
+                )
+            )
+        ),
+        _bounds(),
+        _DiscoveryRequestLedger("provider", "v1"),
+        clocks=_quiet_clocks(),
+        refuse_empty_success=True,
+    ).owner_search(_DiscoveryRequestLedger("provider", "owner-search-v1"))
+    with pytest.raises(ProviderFailure) as failure:
+        _request(session, deadline=1.0)
+    # The empty body is refused as this provider's are, before its media type.
+    assert ProviderStatus.UNAVAILABLE == failure.value.status
+    assert "2023-11-14T22:13:20.000000Z" == session.accessed_at

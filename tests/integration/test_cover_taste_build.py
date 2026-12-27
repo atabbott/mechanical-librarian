@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -17,8 +16,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from argon2 import PasswordHasher
-from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
@@ -27,8 +24,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.cover_taste_build import CoverTasteBuildService
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
@@ -38,80 +33,29 @@ from mechanical_librarian.application.cover_taste_inputs import assemble_taste_i
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
+    ReviewerAccessApplicationError,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.cover_taste import TASTE_MIN_ARTS, TasteProfile
 from mechanical_librarian.interfaces.web.app import REVIEW_TASTE_PROFILE_SCHEMA
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.cover_taste import record_owner_cover_decisions
+from tests.support.cover_taste_builds import (
+    NOW,
+    SENTINEL,
+    _Built,
+    _client,
+    _TasteOpenRouter,
+)
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import (
     copied_store,
     regenerate,
     reopen_without_derived_rows,
 )
-from tests.unit.review_app_fixture import (
-    TEST_REACT_BUILD_IDENTITY,
-    create_transport_test_app,
-)
 
-ORIGIN = "https://review.test"
 MODEL = "example/vision"
-NOW = 20 * 86_400 + 600
-SENTINEL = "Drawn to SENTINELQUILL illustrated art."
-
-
-@dataclass
-class _TasteOpenRouter:
-    """OpenRouter for one model: it records each request and answers a profile."""
-
-    key: str
-    model: str
-    requests: list[AdmittedTasteBuildRequest] = field(default_factory=list)
-    answer: object = None
-
-    def probe(self) -> OpenRouterAccountStatus:
-        return OpenRouterAccountStatus(
-            tier="paid",
-            model=self.model,
-            input_modalities=("text", "image"),
-            output_modalities=("text",),
-            structured_outputs=True,
-            observed_at=1,
-            prompt_price="0.000003",
-            completion_price="0.000015",
-            image_price="0.0048",
-        )
-
-    def run_taste_build(
-        self, _profile: bytes, request: AdmittedTasteBuildRequest
-    ) -> TasteBuildReply:
-        self.requests.append(request)
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return TasteBuildReply(
-            {
-                "sections": {
-                    "drawn_to": [SENTINEL],
-                    "avoid": [],
-                    "trade_offs": ["Prefers a sharper copy of the same art."],
-                    "keep_or_switch": [],
-                }
-            },
-            True,
-        )
-
-    def close(self) -> None:
-        return None
-
-
-@dataclass
-class _Built:
-    root: Path
-    repository: SQLiteMetadataReportRepository
-    access: ReviewerAccessOperations
-    service: CoverTasteBuildService
-    openrouter: list[_TasteOpenRouter]
 
 
 def _reviewer_access(
@@ -285,6 +229,53 @@ def test_a_failed_build_is_retried_once_by_the_owner(tmp_path) -> None:
         built.openrouter.clear()
         built.service.wake(NOW + 1)
         assert [row[0] for row in built.service.read()["versions"]] == [1]
+
+
+def test_a_retry_after_credit_is_added_is_sent_at_once(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build refused for credit pauses its service. The owner's Try again
+    does not wait for the pause's next check, since on a service only the
+    profile uses no other question would end it (#2817)."""
+    with _built(tmp_path) as built:
+        now = [NOW]
+        built.access._clock = built.service._clock = lambda: now[0]
+        refused = _TasteOpenRouter(
+            "k", MODEL, answer=OpenRouterReviewerError("quota_exhausted")
+        )
+        built.openrouter.append(refused)
+
+        def retry() -> object:
+            build = cast("dict[str, Any]", built.service.read()["build"])
+            built.service.retry(build["build_id"])
+            built.service.wake(now[0])
+            return built.service.read()["build"]
+
+        def sent() -> int:
+            return sum(len(client.requests) for client in built.openrouter)
+
+        opened: list[bool] = []
+        open_build = built.access.open_taste_build
+
+        def noted(*, owner: bool = False):
+            opened.append(owner)
+            return open_build(owner=owner)
+
+        monkeypatch.setattr(built.access, "open_taste_build", noted)
+        built.service.wake(NOW)
+        assert (sent(), len(built.access.paused_services())) == (1, 1)
+        now[0] = NOW + 60
+        assert cast("dict[str, Any]", retry())["failure"] == "unavailable"
+        assert (sent(), len(built.access.paused_services())) == (2, 1)
+        # Every other question still waits for the pause.
+        with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+            open_build()
+        refused.answer = None
+        now[0] = NOW + 120
+        assert retry() is None
+        assert [row[0] for row in built.service.read()["versions"]] == [1]
+        assert (sent(), built.access.paused_services()) == (3, ())
+        assert opened == [False, True, True]
 
 
 def test_profile_content_never_reaches_operational_output(
@@ -463,41 +454,6 @@ def test_owner_rule_text_never_reaches_operational_output(
     }.items():
         assert "OWNERQUILL" not in text, name
     assert '"unavailable"' in failures
-
-
-@contextmanager
-def _client(built: _Built) -> Iterator[tuple[TestClient, dict[str, str]]]:
-    password = built.root / "owner.hash"
-    password.write_text(PasswordHasher().hash("correct horse"), encoding="utf-8")
-    os.chmod(password, 0o600)
-    app = create_transport_test_app(
-        built.repository,
-        ReviewWebConfiguration(
-            tls_certificate_file="/synthetic/review.crt",
-            tls_private_key_file="/synthetic/review.key",
-            canonical_origin=ORIGIN,
-            owner_password_hash_file=str(password),
-            session_lifetime_seconds=600,
-        ),
-        clock=lambda: NOW,
-        reviewer_access=built.access,
-        cover_taste=built.service,
-    )
-    with TestClient(app, base_url=ORIGIN) as client:
-        login = client.post(
-            "/api/v1/session/login",
-            json={"password": "correct horse"},
-            headers={"Origin": ORIGIN},
-        )
-        assert login.status_code == 200, login.text
-        yield (
-            client,
-            {
-                "Origin": ORIGIN,
-                "X-CSRF-Token": login.json()["csrf_token"],
-                "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
-            },
-        )
 
 
 def _taste_reading(path: Path, watermark: int) -> tuple[object, ...]:

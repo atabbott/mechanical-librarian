@@ -260,7 +260,7 @@ describe('the pin on a field with nothing to decide', () => {
   })
 
   it('opens on a notice for one of its rows and puts focus on that row’s pin, described by it', async () => {
-    const text = 'Not recorded: the work changed. Review it again.'
+    const text = 'Not recorded. The work changed. Review it again.'
     const { details, again } = show([publisher, language])
     expect(details).not.toHaveAttribute('open')
     // A notice for a field with a tab of its own is not the panel's.
@@ -284,7 +284,7 @@ describe('the pin on a field with nothing to decide', () => {
   })
 
   it('puts focus on the notice itself in a row that has no pin', async () => {
-    const text = 'Not recorded: the work changed. Review it again.'
+    const text = 'Not recorded. The work changed. Review it again.'
     const { details } = show(
       [publisher, row('language', 'English', { classificationCause: 'external_field_failure' })],
       { notice: { destination: 'language', text } },

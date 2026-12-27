@@ -78,7 +78,7 @@ const railSettled = () =>
 const openGuide = async (http = withQueue()) => {
   owe()
   const rendered = renderRoute(queueOpen, http)
-  const dialog = await screen.findByRole('dialog', { name: 'How a decision works' })
+  const dialog = await screen.findByRole('dialog', { name: 'How a choice works' })
   await railSettled()
   return { ...rendered, dialog, user: userEvent.setup() }
 }
@@ -99,7 +99,7 @@ describe('first review guide', () => {
 
     await firstRow()
     expect(document.querySelector('dialog.first-review-guide')).toBeNull()
-    expect(screen.queryByText('How a decision works')).toBeNull()
+    expect(screen.queryByText('How a choice works')).toBeNull()
   })
 
   it('stays owed and adds nothing while no field needs a decision', async () => {
@@ -110,7 +110,7 @@ describe('first review guide', () => {
     await waitFor(() => expect(http.getAttention).toHaveBeenCalled())
     await screen.findByRole('complementary', { name: 'Attention queue' })
     expect(document.querySelector('dialog.first-review-guide')).toBeNull()
-    expect(document.body.textContent).not.toMatch(/How a decision works|Example|Step \d/u)
+    expect(document.body.textContent).not.toMatch(/How a choice works|Example|Step \d/u)
     expect(owed()).toBe(true)
   })
 
@@ -146,7 +146,7 @@ describe('first review guide', () => {
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async () => waiting)
     act(() => updates.announce({ sequence: 1, subject: null, topic: 'library' }))
 
-    expect(await screen.findByRole('dialog', { name: 'How a decision works' })).toHaveAttribute(
+    expect(await screen.findByRole('dialog', { name: 'How a choice works' })).toHaveAttribute(
       'open',
     )
   })
@@ -197,7 +197,7 @@ describe('first review guide', () => {
 
     await user.click(button(dialog, 'Next'))
     expect(step()).toBe(
-      'WritesStep 4 of 4A choice records your decision for this one field. Nothing is written to Audiobookshelf until you give write permission in Activity.',
+      'WritesStep 4 of 4A choice is recorded for this one field. Nothing is written to Audiobookshelf until you give write permission in Activity.',
     )
     expect(within(dialog).queryByRole('button', { name: 'Next' })).toBeNull()
     // Next is gone, so focus moves to the step's main button.
@@ -205,7 +205,7 @@ describe('first review guide', () => {
     expect(button(dialog, 'Open your first field')).toHaveClass('button-primary')
     // Focus gets there before the sentence is read, so the button carries it.
     expect(button(dialog, 'Open your first field')).toHaveAccessibleDescription(
-      /^Writes Step 4 of 4 A choice records your decision/u,
+      /^Writes Step 4 of 4 A choice is recorded for this one field/u,
     )
     // The example is not live on the last step.
     expect(dialog.querySelector('.first-review-example')).toHaveAttribute('inert')
@@ -234,7 +234,7 @@ describe('first review guide', () => {
     // The example is on the real cards: evidence, its control and the radios.
     expect(within(dialog).getByText('2 sources confirm this choice.')).toBeVisible()
     await user.click(
-      button(dialog, 'Evidence for proposed value: Example Story'), // closes it
+      button(dialog, 'Hide evidence for proposed value: Example Story'), // closes it
     )
     expect(within(dialog).queryByText('2 sources confirm this choice.')).toBeNull()
     await user.click(button(dialog, 'Next'))
@@ -341,7 +341,7 @@ describe('first review guide', () => {
       else search.focus()
       http.getAttention = vi.fn<ReviewHttp['getAttention']>(async () => waiting)
       act(() => updates.announce({ sequence: 1, subject: null, topic: 'library' }))
-      const dialog = await screen.findByRole('dialog', { name: 'How a decision works' })
+      const dialog = await screen.findByRole('dialog', { name: 'How a choice works' })
 
       fireEvent.click(button(dialog, 'Close'))
 
@@ -376,7 +376,7 @@ describe('first review guide', () => {
     owe()
     const http = withQueue()
     renderRoute('/library?lens=all', http, updates)
-    const dialog = await screen.findByRole('dialog', { name: 'How a decision works' })
+    const dialog = await screen.findByRole('dialog', { name: 'How a choice works' })
     const user = userEvent.setup()
     await user.click(button(dialog, 'Next'))
 
@@ -395,7 +395,7 @@ describe('first review guide', () => {
   it('moves focus out of the example when the last step stops it being live', async () => {
     owe()
     renderRoute('/library?lens=all', withQueue())
-    const dialog = await screen.findByRole('dialog', { name: 'How a decision works' })
+    const dialog = await screen.findByRole('dialog', { name: 'How a choice works' })
     fireEvent.click(button(dialog, 'Next'))
     fireEvent.click(button(dialog, 'Next'))
     // A click that does not focus the button leaves focus on the example's card.
@@ -412,7 +412,7 @@ describe('first review guide', () => {
     owe()
     const http = withQueue()
     renderRoute(queueOpen, http, updates)
-    const dialog = await screen.findByRole('dialog', { name: 'How a decision works' })
+    const dialog = await screen.findByRole('dialog', { name: 'How a choice works' })
     await railSettled()
     const user = userEvent.setup()
     await user.click(button(dialog, 'Next'))
@@ -441,7 +441,7 @@ describe('first review guide', () => {
     search.focus()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async () => waiting)
     act(() => updates.announce({ sequence: 1, subject: null, topic: 'library' }))
-    const dialog = await screen.findByRole('dialog', { name: 'How a decision works' })
+    const dialog = await screen.findByRole('dialog', { name: 'How a choice works' })
     const user = userEvent.setup()
     await user.click(button(dialog, 'Next'))
     await user.click(button(dialog, 'Next'))

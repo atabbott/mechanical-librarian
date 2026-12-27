@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import ExitStack, closing
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -27,8 +29,9 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
-from tests.support.cover_retention import retained_cover_case
+from tests.support.cover_retention import add_owner_retry_events, retained_cover_case
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRE_2038_SCHEMA,
@@ -46,6 +49,8 @@ from tests.support.metadata_report_schemas import (
     PRIOR_REVIEW_WORK_SQL,
     pre_2038_attention_objects,
     undo_2038_tables,
+    undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
@@ -161,6 +166,87 @@ def test_compact_expansion_refuses_invalid_binding(
             expand_cover_consideration(
                 document, report_document, report_digest, digest, report.report_id
             )
+
+
+def _expansion(
+    row: tuple[Any, ...], parse: Callable[[str], MetadataReport] | None
+) -> object:
+    """What expanding these bound texts gives: the text, or each refusal under it."""
+    try:
+        return expand_cover_consideration(*row, parse_report=parse)
+    except MetadataReportError as error:
+        chain: list[tuple[type, str]] = []
+        found: BaseException | None = error
+        while found is not None:
+            chain.append((type(found), str(found)))
+            found = found.__cause__
+        return chain
+
+
+@pytest.mark.parametrize(
+    ("damage", "refused"),
+    (
+        ("none", 0),
+        ("nan", 0),
+        # Of a key named twice the last is read, and written once.
+        ("repeated key", 2),
+        ("another report's id", 3),
+        ("another report", 3),
+        ("report text", 4),
+        ("report shape", 3),
+        ("over the limit once expanded", 3),
+        ("digest", 2),
+        ("surrogate", 2),
+    ),
+)
+def test_a_held_report_expands_and_refuses_as_a_parsed_one(
+    tmp_path: Path, damage: str, refused: int
+) -> None:
+    """The start's parser spares compacting what it expanded, only where that
+    would have passed: every refusal keeps its text and its causes (#2852)."""
+    with retained_cover_case(tmp_path) as (repository, _service, _case, report):
+        ((stored,),) = repository._connection.execute(
+            "SELECT document FROM cover_considerations"
+        )
+    value, text = json.loads(stored), report.to_json()
+    report_id = report.report_id
+    if damage == "nan":
+        value["padding"] = float("nan")
+    elif damage == "surrogate":
+        value["padding"] = "\ud800"
+    elif damage == "another report's id":
+        value["report_id"] = report_id = "report_" + "0" * 64
+    elif damage == "another report":
+        text = text.replace('"item-1"', '"other-item"')
+    elif damage == "report text":
+        text += "]"
+    elif damage == "report shape":
+        text = "{}"
+    value["report_document_digest"] = hashlib.sha256(text.encode()).hexdigest()
+    if damage == "over the limit once expanded":
+        value["padding"] = ""
+        room = 12_582_912 - len(_canonical_json(value).encode())
+        value["padding"] = "x" * (room - 1)
+    document = _canonical_json(value)
+    if damage == "repeated key":
+        document = '{"candidates":[],' + document[1:]
+    if damage == "surrogate":
+        document = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    expanded = {**value, "report_document": text}
+    del expanded["report_document_digest"]
+    digest = hashlib.sha256(
+        _canonical_json(expanded).encode("utf-8", "surrogatepass")
+    ).hexdigest()
+    if damage == "digest":
+        digest = "0" * 64
+    row = (document, text, value["report_document_digest"], digest, report_id)
+    alone = _expansion(row, None)
+    assert _expansion(row, MetadataReport.from_json) == alone
+    assert _expansion(row, lru_cache(maxsize=1)(MetadataReport.from_json)) == alone
+    if refused:
+        assert len(cast("list[object]", alone)) == refused
+    else:
+        assert json.loads(cast(str, alone)).keys() == expanded.keys()
 
 
 @pytest.mark.parametrize("populated", (False, True))
@@ -282,6 +368,8 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TRIGGER metadata_reports_project_browse_facts;"
         "DROP TABLE metadata_report_browse_authors;"
         "DROP TABLE metadata_report_value_flags;"
+        "DROP TABLE metadata_report_name_forms;"
+        "DROP TABLE metadata_report_media_health;"
         "DROP TABLE metadata_report_browse_facts;"
         "DROP TRIGGER proposal_sets_project_browse_facts;"
         "DROP TABLE proposal_set_browse_facts;"
@@ -316,7 +404,10 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE cover_taste_profile_versions;"
         "DROP TABLE cover_taste_builds;"
         "DROP TABLE reviewer_task_requests;"
+        "DROP TABLE reviewer_service_holds;"
     )
+    undo_2252_field_facts(connection)
+    undo_2833_pending_retry(connection)
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()
@@ -378,16 +469,39 @@ def test_publication_report_mismatch_rolls_back(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "corruption", ("missing_report", "report_bytes", "report_digest")
+    ("corruption", "retry"),
+    (
+        ("missing_report", True),
+        ("report_bytes", True),
+        ("report_digest", True),
+        # The automatic preparation alone, which asked no reviewer: its row
+        # is left out only while valid, so a broken report binding is still
+        # refused (#2320). A report's bytes are checked in Python only, so
+        # that case needs the visible retry row.
+        ("missing_report", False),
+        ("report_digest", False),
+    ),
+    ids=(
+        "missing_report",
+        "report_bytes",
+        "report_digest",
+        "missing_report_no_retry",
+        "report_digest_no_retry",
+    ),
 )
 @pytest.mark.parametrize("cached", (False, True))
 def test_selected_read_and_activity_refuse_corrupt_canonical_report(
-    tmp_path: Path, corruption: str, cached: bool
+    tmp_path: Path, corruption: str, retry: bool, cached: bool
 ) -> None:
     with (
         retained_cover_case(tmp_path) as (repository, _service, case, report),
         ExitStack() as stack,
     ):
+        # The fixture's automatic preparation asked no reviewer, so Activity
+        # shows no row for it (#2320). The owner's retry of the same
+        # comparison has one, which reads the report this test corrupts.
+        if retry:
+            add_owner_retry_events(repository._connection, 11)
         reader = repository
         if cached:
             reader = stack.enter_context(
@@ -399,7 +513,10 @@ def test_selected_read_and_activity_refuse_corrupt_canonical_report(
                     )
                 )
             )
-            reader.configure_activity_page_reader(ActivityFactStore())
+            reader.configure_activity_page_reader(
+                ActivityFactStore(tmp_path / "activity-facts.sqlite")
+            )
+            reader.initialize_activity_facts()
         assert reader.field_effect_activity_page(
             search=None, event_type="all", occurred_after=0, page=1, page_size=25
         )["events"]

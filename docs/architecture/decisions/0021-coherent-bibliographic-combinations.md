@@ -5,6 +5,11 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0075](0075-independent-evidence-led-titles.md) (the
+  universal combination requirement, for an independently supported title);
+  [ADR-0097](0097-keep-the-bibliographic-combination-gate.md) (accepted
+  2026-11-15: records the measurement of the combination gate, which is
+  unchanged)
 
 ## Context
 

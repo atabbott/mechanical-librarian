@@ -105,6 +105,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationSupervisor,
     TargetConnectionCondition,
     audio_inspection_failure_code,
+    inspection_failure_code,
     pipeline_scan_id,
 )
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
@@ -128,6 +129,17 @@ from mechanical_librarian.domain.preparation_presentation import (
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.provider_recovery import MAX_TIMESTAMP
 from mechanical_librarian.domain.review_browse import browse_report
+from tests.support.catalogue_entries import (
+    _audio_entry,
+    _publish_proposal_set,
+    _report_entry,
+)
+from tests.support.file_health_library import (
+    FileHealthLibrary,
+    audio_files,
+    catalogued,
+    over_512,
+)
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
 from tests.support.preparation_pipeline import entry as _entry
@@ -176,24 +188,43 @@ def _proposal_stages(
 
 
 @pytest.mark.parametrize(
-    ("failure", "code"),
+    ("failure", "code", "root"),
     (
-        (UnsupportedMediaError("unsupported"), "unsupported_media"),
+        (UnsupportedMediaError("unsupported"), "unsupported_media", None),
+        # The one cause of an unsupported EPUB with its own next step (#1343).
+        (
+            ItemInspectionError(EpubInspectionOutcome.ENCRYPTED),
+            "unsupported_media",
+            "encrypted",
+        ),
+        (
+            ItemInspectionError(EpubInspectionOutcome.UNSUPPORTED_VERSION),
+            "unsupported_media",
+            None,
+        ),
         (
             ItemInspectionError(EpubInspectionOutcome.UNAVAILABLE_SOURCE),
             "unreadable_media",
+            None,
         ),
-        (ItemInspectionError(EpubInspectionOutcome.RESOURCE_LIMIT), "parser_refused"),
+        (
+            ItemInspectionError(EpubInspectionOutcome.RESOURCE_LIMIT),
+            "parser_refused",
+            None,
+        ),
         (
             ItemInspectionError(EpubInspectionOutcome.INTERNAL_FAILURE),
             "internal_failure",
+            None,
         ),
-        (ItemInspectionError(), "unknown"),
-        (ReportStorageError(busy=True), "transient"),
-        (ReportStorageError(busy=False), "persistence"),
+        (ItemInspectionError(), "unknown", None),
+        (ReportStorageError(busy=True), "transient", None),
+        (ReportStorageError(busy=False), "persistence", None),
     ),
     ids=(
         "unsupported",
+        "encrypted",
+        "unsupported-version",
         "unreadable",
         "parser-refused",
         "internal",
@@ -203,7 +234,7 @@ def _proposal_stages(
     ),
 )
 def test_extraction_stage_projects_only_declared_failure_boundaries(
-    failure: Exception, code: str
+    failure: Exception, code: str, root: str | None
 ) -> None:
     def unreachable(*_arguments: object, **_keywords: object) -> None:
         raise AssertionError
@@ -235,7 +266,7 @@ def test_extraction_stage_projects_only_declared_failure_boundaries(
             cast("PipelineAction", object()),
             False,
         )
-    assert raised.value.code == code
+    assert (raised.value.code, raised.value.root) == (code, root)
     assert raised.value.__cause__ is failure
 
 
@@ -370,45 +401,6 @@ def test_sqlite_proposal_stage_keeps_input_failure_types_distinct(
         "SELECT COUNT(*) FROM proposal_sets"
     ).fetchone() == (proposal_count,)
     repository.close()
-
-
-def _publish_proposal_set(connection: sqlite3.Connection, seed: str) -> str:
-    """Persist one real evaluator output a work can be admitted against.
-
-    A work that completes without a case still names the proposal set it found
-    nothing to ask about, so a fixture that advances the proposal stage has to
-    hand it one (#966).
-    """
-    report = _report(title=f"Proposed {seed}", file_identity=seed)
-    document = report.to_json()
-    connection.execute(
-        "INSERT OR IGNORE INTO metadata_reports(report_id,connection_name,library_name,"
-        "item_id,file_identity,content_digest,schema_version,document_digest,document) "
-        "VALUES(?,?,?,?,?,?,?,?,?)",
-        (
-            report.report_id,
-            report.target.connection,
-            report.target.library,
-            report.target.item,
-            report.file.identity,
-            report.file.content_digest,
-            report.schema_version,
-            hashlib.sha256(document.encode()).hexdigest(),
-            document,
-        ),
-    )
-    proposal = evaluate_report(report)
-    connection.execute(
-        "INSERT OR IGNORE INTO proposal_sets(proposal_set_id,report_id,policy_version,document) "
-        "VALUES(?,?,?,?)",
-        (
-            proposal.proposal_set_id,
-            report.report_id,
-            proposal.policy_version,
-            proposal.to_json(),
-        ),
-    )
-    return proposal.proposal_set_id
 
 
 @pytest.fixture
@@ -7089,6 +7081,7 @@ def test_the_track_that_refused_a_composed_item_is_persisted_and_browsed(
         pytest.param("parser_refused", "track_513", id="ordinal-past-the-bound"),
         pytest.param("parser_refused", "track_03", id="ordinal-with-a-leading-zero"),
         pytest.param("parser_refused", "disc_1", id="not-a-track-at-all"),
+        pytest.param("unsupported_media", "file_count", id="another-codes-cause"),
     ),
 )
 def test_a_root_outside_the_track_grammar_is_dropped_without_restating_the_code(
@@ -7104,12 +7097,19 @@ def test_a_root_outside_the_track_grammar_is_dropped_without_restating_the_code(
     assert row == ("failed", code, None)
 
 
-def _report_entry(report: MetadataReport) -> CatalogueEntry:
-    """The catalogue item ``report`` was read from, in its own library."""
-    return replace(
-        _entry(report.target.item, report.file.identity),
-        library=report.target.library,
-    )
+@pytest.mark.parametrize(
+    ("code", "failure_root"),
+    (
+        pytest.param("unsupported_media", "encrypted", id="drm"),
+        pytest.param("multi_file_budget_exceeded", "file_count", id="too-many-files"),
+    ),
+)
+def test_a_named_cause_is_kept_with_the_failure_it_explains(
+    application_path: Path, code: str, failure_root: str
+) -> None:
+    row, _browsed = _terminal_extraction(application_path, code, failure_root)
+
+    assert row == ("failed", code, failure_root)
 
 
 def _claim_failing_stage(
@@ -7557,11 +7557,16 @@ def test_a_refused_key_or_setting_waits_for_the_owner(
     ("code", "failure_root", "admitted"),
     (
         pytest.param("parser_refused", "track_512", True, id="widest-track"),
+        pytest.param("multi_file_budget_exceeded", "file_count", True, id="too-many"),
+        pytest.param("unsupported_media", "encrypted", True, id="drm"),
+        pytest.param("unsupported_media", "file_count", False, id="another-cause"),
+        pytest.param("multi_file_time_exceeded", "file_count", False, id="too-slow"),
+        pytest.param("parser_refused", "encrypted", False, id="drm-under-a-parser"),
         pytest.param("parser_refused", "audible", False, id="a-provider-name"),
         pytest.param("provider", "track_1", False, id="a-track-under-a-provider"),
     ),
 )
-def test_the_check_admits_a_track_root_only_under_a_media_terminal(
+def test_the_check_admits_a_media_root_only_under_its_own_terminal(
     application_path: Path, code: str, failure_root: str, admitted: bool
 ) -> None:
     """The CHECK is the last word, and it is written twice by necessity.
@@ -8390,6 +8395,32 @@ def test_a_failed_discovery_fails_the_open_resumes_on_its_scan(
     assert _failed_resumes(repository) == (
         [] if successor else [(discovery.scan_id, 13)]
     )
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    ("resume", "state"),
+    ((True, "queued"), (False, "completed_with_failures")),
+    ids=("open_resume", "no_resume"),
+)
+def test_a_failed_discovery_asked_for_again_runs_again_for_an_open_resume(
+    application_path: Path, resume: bool, state: str
+) -> None:
+    """A scan asked for again while its library was being read runs again when
+    that reading fails, as long as a Resume on it is still open (ADR-0108):
+    the Resume waits for the new run instead of failing with this one."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    if resume:
+        _open_resume_on(repository, discovery.scan_id)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 12)
+    repository.fail_review_pipeline_action(discovery, "failed", False, 13)
+    progress = repository.review_pipeline_progress("primary", "fiction")
+    assert progress is not None
+    assert progress.state == state
+    assert _failed_resumes(repository) == []
     repository.close()
 
 
@@ -10565,6 +10596,9 @@ class _ConcurrentRepository:
         self.lock = threading.Lock()
         self.completed: list[str] = []
 
+    def take_extraction_ended(self) -> bool:
+        return False
+
     def request_review_scan(self, *args):  # pragma: no cover - not used here
         raise AssertionError
 
@@ -12683,10 +12717,14 @@ def test_shutdown_deadline_retains_active_worker_and_durable_claim() -> None:
             AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED,
             "multi_file_budget_exceeded",
         ),
+        (
+            AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED,
+            "multi_file_time_exceeded",
+        ),
         (AudioInspectionOutcome.MALFORMED, "parser_refused"),
         (AudioInspectionOutcome.PROBE_FAILURE, "parser_refused"),
         (AudioInspectionOutcome.RESOURCE_LIMIT, "parser_refused"),
-        (AudioInspectionOutcome.TIMEOUT, "parser_refused"),
+        (AudioInspectionOutcome.TIMEOUT, "internal_failure"),
         (AudioInspectionOutcome.CANCELLATION, "parser_refused"),
         (AudioInspectionOutcome.INVALID_CONFIGURATION, "internal_failure"),
         (AudioInspectionOutcome.CHILD_FAILURE, "internal_failure"),
@@ -12704,6 +12742,12 @@ def test_every_audio_inspection_outcome_reaches_the_owner_with_a_name(
     assert audio_inspection_failure_code(outcome) == code
 
 
+def test_an_epub_that_ran_out_of_time_is_not_called_too_complex() -> None:
+    """As for an audiobook: a busy machine is not the file's doing (#2573)."""
+    code = inspection_failure_code(EpubInspectionOutcome.TIMEOUT)
+    assert code == "internal_failure"
+
+
 def test_the_audio_outcome_vocabulary_is_exactly_what_the_mapping_answers() -> None:
     assert {
         audio_inspection_failure_code(value) for value in AudioInspectionOutcome
@@ -12713,6 +12757,7 @@ def test_the_audio_outcome_vocabulary_is_exactly_what_the_mapping_answers() -> N
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "internal_failure",
     }
 
@@ -12969,25 +13014,6 @@ def test_an_ebook_report_still_reaches_the_provider_stage() -> None:
             cast("ReviewPipelineRepository", _Repository()), report.report_id
         )
         == ()
-    )
-
-
-def _audio_entry(item_id: str, file_identity: str) -> CatalogueEntry:
-    return CatalogueEntry(
-        "primary",
-        "fiction",
-        "lib-1",
-        item_id,
-        1,
-        "Recorded work",
-        ("Example Author",),
-        False,
-        False,
-        "singular-supported",
-        file_identity,
-        f"/{item_id}.m4b",
-        "m4b",
-        "audiobooks",
     )
 
 
@@ -14725,8 +14751,9 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
 
 
 def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None:
-    """#1372 PR 4 (J6): each lane 1 wake runs the taste build's wake, then at
-    most one judgement when no build ran, and preparation still advances."""
+    """#1372 PR 4 (J6): each lane 1 wake withdraws stale switches, runs the
+    taste build's wake, admits switches, then at most one judgement when no
+    earlier step ran, and preparation still advances (#2382)."""
     from mechanical_librarian.application.cover_taste_judge import (
         CoverTasteBackground,
     )
@@ -14741,6 +14768,14 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
             calls.append(f"{self.name}@{now}")
             return self.ran
 
+        def retire(self, now: int) -> bool:
+            calls.append(f"{self.name}.retire@{now}")
+            return self.ran
+
+        def admit(self, now: int) -> bool:
+            calls.append(f"{self.name}.admit@{now}")
+            return self.ran
+
     background = CoverTasteBackground(
         _Lane("build", False),
         _Lane("judge", True),
@@ -14750,7 +14785,16 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         _ScheduledPipeline(), clock=lambda: 41, background_wake=background.wake
     )
     assert _lane_run(supervisor, 1, 3) == 3
-    assert calls == ["build@41", "switch@41", "judge@41"] * 3
+    assert (
+        calls
+        == [
+            "switch.retire@41",
+            "build@41",
+            "switch.admit@41",
+            "judge@41",
+        ]
+        * 3
+    )
 
 
 def test_lane_one_contains_a_background_failure_and_continues() -> None:
@@ -14942,7 +14986,7 @@ def test_unread_items_become_named_works_that_could_not_finish(
         "Oversized work": "item_oversized",
     }
     assert (rows["Missing work"]["reason"], rows["Missing work"]["recovery"]) == (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     )
 
@@ -14988,6 +15032,122 @@ def test_a_book_with_no_file_keeps_its_case_and_its_library_polling(
     assert work == [("queued", None, report.file.identity)]
 
 
+def test_an_audiobook_over_512_files_is_a_named_work_that_could_not_finish(
+    tmp_path: Path,
+) -> None:
+    """#2430: an audiobook too wide to compose is never left out in silence."""
+    library = FileHealthLibrary(tmp_path)
+    try:
+        library.scan(
+            catalogued("fiction", "readable", "Readable work", audio_files(2)),
+            over_512("fiction", "wide", "Wide work"),
+        )
+        progress = library.repository.review_pipeline_progress("primary", "fiction")
+        work = library.connection.execute(
+            "SELECT stage,state,failure_code,failure_root,file_identity "
+            "FROM review_preparation_work WHERE item_id='wide'"
+        ).fetchall()
+        page = BrowseReviewLibrary(library.repository).library(
+            lens="preparation_failed", search=None, limit=50, cursor=None
+        )
+    finally:
+        library.close()
+
+    assert progress is not None
+    assert progress.total == 2
+    sentinel = hashlib.sha256(b"review-unread-item-v1\0primary\0fiction\0wide")
+    assert work == [
+        (
+            "extraction",
+            "failed",
+            "multi_file_budget_exceeded",
+            "file_count",
+            sentinel.hexdigest(),
+        )
+    ]
+    (row,) = cast("list[dict[str, Any]]", page["items"])
+    assert row["title"] == "Wide work"
+    assert {
+        name: row["preparation"][name] for name in ("status", "reason", "recovery")
+    } == {
+        "status": "multi_file_budget_exceeded",
+        "reason": "This audiobook has more than 512 audio files.",
+        "recovery": (
+            "Split its files into smaller works, then scan this library again."
+        ),
+    }
+
+
+def test_an_audiobook_that_grew_past_512_files_keeps_its_case(
+    application_path: Path,
+) -> None:
+    """The recording is still there, so its case is not retired (#2430)."""
+    repository = open_repository(application_path)
+    report = _report()
+    repository.publish(report, lambda: True)
+    proposal = evaluate_report(report)
+    repository.publish_proposal(proposal)
+    admitted = json.loads(repository.admit_review_case(proposal))
+    library, item = report.target.library, report.target.item
+    repository.request_review_scan("primary", library, f"{library}-id", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    wide = over_512(library, item, "Wide work")
+    repository.complete_review_discovery(discovery, 1, "c" * 64, (wide,), 12)
+    pointer = repository._connection.execute(
+        "SELECT review_case_id,outcome FROM current_review_case_lineages"
+    ).fetchone()
+    absences = repository._connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_absences"
+    ).fetchone()
+    page = BrowseReviewLibrary(repository).library(
+        lens="all", search=None, limit=50, cursor=None
+    )
+    repository.close()
+
+    assert absences == (0,)
+    assert pointer == (admitted["review_case_id"], "admitted")
+    (row,) = cast("list[dict[str, Any]]", page["items"])
+    assert row["preparation"]["status"] == "multi_file_budget_exceeded"
+    assert row["preparation"]["reason"] == (
+        "This audiobook has more than 512 audio files."
+    )
+
+
+def test_a_work_is_not_prepared_again_because_the_catalogue_was_read_afresh(
+    tmp_path: Path,
+) -> None:
+    """A catalogue of another shape is moved aside and read again (#1343). Its
+    first generation holds the same source, so the finished work stands."""
+    from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
+    from tests.support.prepared_library import _entry as prepared_entry
+    from tests.support.prepared_library import prepared
+
+    columns = "SELECT stage,state,report_id,review_case_id FROM review_preparation_work"
+    with prepared(tmp_path, automatic=False) as library:
+        finished = library.root._connection.execute(columns).fetchall()
+        catalogue = open_catalogue(tmp_path / "catalogue.sqlite", create=True)
+        catalogue.acquire_refresh()
+        generation = catalogue.publish(
+            "b" * 64, (prepared_entry(library.report, None),)
+        )
+        entries = catalogue.inspect("b" * 64)
+        catalogue.close()
+        library.root.request_review_scan("primary", "ebooks", "lib-1", _PRODUCER, 20)
+        discovery = library.root.claim_review_pipeline_action(21)
+        assert discovery is not None
+        library.root.complete_review_discovery(
+            discovery, generation, "b" * 64, entries, 22
+        )
+        claimed = library.root.claim_review_pipeline_action(23)
+        carried = library.root._connection.execute(columns).fetchall()
+
+    assert generation == 1
+    assert claimed is None
+    assert carried == finished
+    assert finished[0][:2] == ("complete", "complete")
+
+
 @pytest.mark.parametrize("code", ("unreadable", "oversized"))
 def test_an_item_read_failure_leaves_its_library_on_its_schedule(
     application_path: Path, code: str
@@ -15029,7 +15189,9 @@ class _LibraryFailingReader:
     def __init__(self, error: Exception) -> None:
         self.error = error
 
-    def read_library(self, *_arguments: object) -> tuple[CatalogueEntry, ...]:
+    def read_library(
+        self, *_arguments: object, **_keywords: object
+    ) -> tuple[CatalogueEntry, ...]:
         raise self.error
 
 

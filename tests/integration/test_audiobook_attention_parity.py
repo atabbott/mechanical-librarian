@@ -33,6 +33,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
 )
 from mechanical_librarian.domain.proposal_set import audiobook_review_scope
+from tests.support.attention_states import _shadow_outcome
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     corroborated_audiobook_report,
@@ -40,7 +41,6 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.audiobook_synopsis import synopsis_report
 from tests.support.proposal_evidence import _claim, _provider, _report
-from tests.unit.test_browse_attention_statements import _shadow_outcome
 
 _FACTS_SQL = (
     "SELECT connection_name,library_name,item_id,report_id,destination,"
@@ -307,17 +307,16 @@ def test_a_recordings_narrators_ask_only_under_authors_and_narrators_ask(
 
 
 _OWNER_CHOOSABLE = (
-    "No review is needed. You can still keep the current value or choose a "
-    "proposed one."
+    "Nothing to decide. You can still keep the current value or choose a proposed one."
 )
 _INCUMBENT = "A voyage reveals a hidden city. The crew must choose who returns home."
 _IMMATERIAL = (
-    "The proposed values only shorten or extend the current one, so no review is "
-    "needed. You can still keep the current value or choose a proposed one."
+    "The proposed values only shorten or extend the current one, so there is "
+    "nothing to decide. You can still keep the current value or choose a proposed one."
 )
 _KEPT_BY_FILL_POLICY = (
-    "Your setting only fills empty fields, so the current value is kept and no "
-    "review is needed. You can still choose a proposed one."
+    "Your setting only fills empty fields, so the current value is kept and "
+    "there is nothing to decide. You can still choose a proposed one."
 )
 
 

@@ -19,12 +19,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from mechanical_librarian.adapters.persistence.description_advice import (
+    automatic_floor_met,
+)
 from mechanical_librarian.application.cover_observation import (
     CURRENT_CONTRACT,
     REVISED_CONTRACT,
-)
-from mechanical_librarian.domain.description_advice import (
-    automatic_description_floor_met,
 )
 
 # Direct execution puts scripts/ on sys.path; the test import resolves the
@@ -276,7 +276,7 @@ def score_description_case(
     floor = True
     if disposition == "ready":
         tally.ready = 1
-        floor = automatic_description_floor_met(text)
+        floor = automatic_floor_met(text)
         tally.floor_failures = int(not floor)
     source = {word for description in descriptions for word in _words(description)}
     words = _words(text)

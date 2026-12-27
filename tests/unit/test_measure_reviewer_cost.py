@@ -24,7 +24,7 @@ from mechanical_librarian.domain.reviewer_cost import REVIEWER_COST_EVIDENCE_SCH
 from tests.support.audiobook_synopsis import recording_synopsis_report
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_producers import _preview, _source
-from tests.unit.test_database_copy import other_unicode
+from tests.support.unicode_versions import other_unicode
 
 
 @pytest.fixture

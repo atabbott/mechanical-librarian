@@ -122,6 +122,8 @@ from tests.support.audiobook_reports import (
     asin_lane_observation,
     chapter_runtime_report,
     corroborated_audiobook_report,
+    per_file_audiobook_report,
+    set_aside_sidecars,
 )
 from tests.support.cover_operations import (
     automatic_switch,
@@ -130,10 +132,21 @@ from tests.support.cover_operations import (
     record_cover_operation,
     retained_source,
 )
+from tests.support.cover_packet_cases import (
+    _report as _cover_report,
+)
+from tests.support.cover_producers import _preview as _cover_preview
+from tests.support.cover_producers import _source as _cover_source
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.metadata_report_doubles import audio_result
 from tests.support.ports import ReservedPort, bind_loopback
 from tests.support.proposal_evidence import _fields as _bibliographic_fields
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
 from tests.support.review_proxy import review_tls_proxy
 from tests.support.review_web_doubles import (
     FakeActivityApplication,
@@ -141,21 +154,6 @@ from tests.support.review_web_doubles import (
 )
 from tests.support.setup_server import real_setup_server
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
-from tests.unit.test_cover_packets import (
-    _preview as _cover_preview,
-)
-from tests.unit.test_cover_packets import (
-    _report as _cover_report,
-)
-from tests.unit.test_cover_packets import (
-    _source as _cover_source,
-)
 
 _PASSWORD = "synthetic browser password"
 _CLAIM_TOKEN = "synthetic-browser-claim-token-0123456789"
@@ -235,7 +233,10 @@ _DEFAULT_SETTINGS_DOCUMENT = OwnerSettingsDocument.model_validate(
 
 
 def _publish_audiobook(
-    repository: Any, chapter_runtime: bool = False, companion_admission: bool = False
+    repository: Any,
+    chapter_runtime: bool = False,
+    companion_admission: bool = False,
+    sidecars_set_aside: bool = False,
 ) -> None:
     """Publish one audiobook exactly as preparation does, and stop there.
 
@@ -253,6 +254,7 @@ def _publish_audiobook(
         # The one-track manifest the double writes must digest to the file the
         # report is bound to, exactly as the composed inspector guarantees.
         content_digest="2" * 64,
+        excerpts={"Recorded Narrator": "narrators: Recorded Narrator"},
         chapters=(AudioChapter(1, 0, 1_800_000, "Chapter One"),),
         embedded_cover=AudioEmbeddedCover(True, AudioEvidenceSurface.CONTAINER_STREAM),
     )
@@ -278,7 +280,11 @@ def _publish_audiobook(
                 MetadataLookup(ProviderQueryKind.ASIN, inspection.claims),
             ),
         ),
-        audio=inspection.audio,
+        # Every reason a file beside the audio is set aside, for Media
+        # health to name (#1795).
+        audio=replace(inspection.audio, sidecars=set_aside_sidecars())
+        if sidecars_set_aside
+        else inspection.audio,
     )
     if chapter_runtime:
         base = chapter_runtime_report(chapter_rows_omitted=True)
@@ -331,7 +337,7 @@ def _companion_admission(connection: str, item: str) -> MetadataReport:
     Its own title differs from the audiobook's, so the owner is told how it
     was found: by the ISBN the EPUB in its folder states.
     """
-    from tests.unit.test_recording_admission_basis import _companion_report
+    from tests.support.companion_recordings import _companion_report
 
     base = _companion_report()
     return MetadataReport.create(
@@ -345,8 +351,32 @@ def _companion_admission(connection: str, item: str) -> MetadataReport:
     )
 
 
+def _band_admission(item: str) -> MetadataReport:
+    """A recording found once the series name in brackets left its title (#1300).
+
+    The work's Series already names that series, so the case offers no Series
+    choice and the title card says the name is kept there.
+    """
+    from mechanical_librarian.domain.metadata_report import TargetSeries
+    from tests.support.band_admission import band_report
+
+    base = band_report(target_series=(TargetSeries("Example Saga", "1"),))
+    return MetadataReport.create(
+        target=TargetFacts("primary", "ebooks", item, base.target.fields),
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+    )
+
+
 def _publish_audiobook_case(
-    repository: Any, chapter_runtime: bool = False, companion_admission: bool = False
+    repository: Any,
+    chapter_runtime: bool = False,
+    companion_admission: bool = False,
+    band_admission: bool = False,
+    per_file_chapters: bool = False,
 ) -> str:
     """Prepare one recording whose work identity is admitted, through to a case.
 
@@ -375,6 +405,10 @@ def _publish_audiobook_case(
         )
     if companion_admission:
         report = _companion_admission("primary", "admission-case-item")
+    if band_admission:
+        report = _band_admission("band-case-item")
+    if per_file_chapters:
+        report = per_file_audiobook_report(library="ebooks", item="per-file-case-item")
     repository.publish(report, lambda: True)
     proposal = evaluate_report(report)
     repository.publish_proposal(proposal)
@@ -590,6 +624,7 @@ def _server(
         "retry_succeeded",
         "repeated",
         "hostile",
+        "daily_limit",
     ]
     | None = None,
     long_descriptions: bool = False,
@@ -604,9 +639,12 @@ def _server(
     preparation: bool = False,
     preparation_terminal: bool = False,
     audiobook: bool = False,
+    sidecars_set_aside: bool = False,
     audiobook_case: bool = False,
     chapter_runtime: bool = False,
     companion_admission: bool = False,
+    band_admission: bool = False,
+    per_file_chapters: bool = False,
     audiobook_tranche: bool = False,
     settings_document: OwnerSettingsDocument | None = _DEFAULT_SETTINGS_DOCUMENT,
     on_app: Callable[[Any], None] | None = None,
@@ -702,7 +740,7 @@ def _server(
     )
     reviewer_access: ReviewerAccessOperations | Mock | None = None
     if configured_cover_reviewer:
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         assert cover
         reviewer_access = ReviewerAccessOperations(
@@ -1517,9 +1555,17 @@ def _server(
         if provider_recovery:
             repository.persist_shadow_outcome(extra_case, 3)
     if audiobook:
-        _publish_audiobook(repository, chapter_runtime, companion_admission)
+        _publish_audiobook(
+            repository, chapter_runtime, companion_admission, sidecars_set_aside
+        )
     if audiobook_case:
-        _publish_audiobook_case(repository, chapter_runtime, companion_admission)
+        _publish_audiobook_case(
+            repository,
+            chapter_runtime,
+            companion_admission,
+            band_admission,
+            per_file_chapters,
+        )
     listener_port = ReservedPort() if transport_mode == "proxy" else port
     session_store = SQLiteReviewSessionRepository.open(
         database.with_name("review-sessions.sqlite")
@@ -1531,6 +1577,10 @@ def _server(
         openrouter_key_configured=False,
         openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
     )
+    # No service is paused for credit (#2279), and no task is at its daily
+    # limit (#2773).
+    unconfigured_reviewer.paused_services.return_value = ()
+    unconfigured_reviewer.daily_limits.return_value = ()
     # No lab key and no task on a lab, at the same revision (#2056).
     unconfigured_reviewer.read_labs.return_value = (
         ReviewerLabAccessView.model_validate_json(
@@ -1555,7 +1605,7 @@ def _server(
         )
         from tests.support.automatic_decisions import _automatic_decisions
         from tests.support.automatic_no_change import _automatic_no_change_inputs
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         report, category, option, _ = _automatic_no_change_inputs(
             "description_preserved"
@@ -1663,7 +1713,11 @@ def _server(
         unavailable = False
 
         class DescriptionOpenRouter(_OpenRouter):
-            def run_description(self, profile, instruction, packet, schema):
+            def run_description(
+                self, profile, instruction, packet, schema, *, sent=None
+            ):
+                if sent is not None:
+                    sent()
                 return description_runner(profile, instruction, packet, schema, ())
 
             def probe_description(self):
@@ -1754,6 +1808,13 @@ def _server(
                 api_key="synthetic-key",
                 model=description_model,
                 task="description_rewrite",
+            )
+        if description_fixture == "daily_limit":
+            today = int(time.time()) // 86_400
+            repository._connection.executemany(
+                "INSERT INTO reviewer_task_requests(task,day,requests) "
+                "VALUES('description_rewrite',?,5000)",
+                [(today,), (today + 1,)],
             )
         store = repository.description_advice_store()
         store.bind_identity(
@@ -2409,12 +2470,21 @@ def _open_library_view(page: Page, view: str) -> None:
         page.get_by_role("link", name=view, exact=True).click()
 
 
+def _opened(address: str) -> re.Pattern[str]:
+    """`address`, with or without the search its page writes into it.
+
+    The workspace adds its defaults to the address once it starts, so an exact
+    address holds only until then. Any other search opens another view.
+    """
+    return re.compile(f"^{re.escape(address)}(\\?lens=all(&subview=evidence)?)?$")
+
+
 def _login(page: Page, origin: str) -> None:
     page.route("**/favicon.ico", lambda route: route.fulfill(status=204, body=""))
     page.goto(f"{origin}/login")
     page.get_by_label("Password").fill(_PASSWORD)
     page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url(f"{origin}/library")
+    page.wait_for_url(_opened(f"{origin}/library"))
     # Library opens only once its consent read, and the settings read that
     # names libraries, have answered; it sends its own settings read as it
     # opens. Returning earlier lets those reads land in a route or a hold the
@@ -2783,7 +2853,7 @@ def test_remembered_owner_session_survives_profile_and_server_restart() -> None:
                 )
                 page.get_by_label("Password").fill(new_password)
                 page.get_by_role("button", name="Sign in").click()
-                page.wait_for_url(f"{origin}/library")
+                page.wait_for_url(_opened(f"{origin}/library"))
                 expect(
                     page.get_by_role("heading", name="Works", exact=True)
                 ).to_be_visible()
@@ -3239,9 +3309,9 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 page.get_by_text("Activate this reviewed draft?").wait_for()
                 assert page.get_by_role("dialog").count() == 0
                 # The served consent state holds no permission, so the Activate
-                # step says activating grants none rather than nothing (#1370).
+                # step says activating gives none rather than nothing (#1370).
                 page.get_by_text(
-                    "No library has write permission, and activating grants none."
+                    "No library has write permission, and activating gives none."
                 ).wait_for()
                 set_root_text(page, "200%")
                 assert_text_zoom_policy_layout(430)
@@ -3319,11 +3389,11 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 page.locator(".cm-policy-sidebar").evaluate(
                     "node => { node.scrollTop = node.scrollHeight }"
                 )
-                page.get_by_role("button", name="Pause automatic decisions").click()
-                page.get_by_role("button", name="Resume automatic decisions").wait_for()
+                page.get_by_role("button", name="Pause Automatic").click()
+                page.get_by_role("button", name="Resume Automatic").wait_for()
                 assert page.evaluate(covered) == []
-                page.get_by_role("button", name="Resume automatic decisions").click()
-                page.get_by_role("button", name="Pause automatic decisions").wait_for()
+                page.get_by_role("button", name="Resume Automatic").click()
+                page.get_by_role("button", name="Pause Automatic").wait_for()
                 review_activation.click()
                 page.get_by_role("button", name="Back to preview").click()
                 review_activation.wait_for()
@@ -3363,7 +3433,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 # This harness serves prepared work with no consent yet, and
                 # that is what the panel says. It used to claim "No
                 # intervention needed" directly above its own
-                # `3 Awaiting permission`, which is the claim #639 forbids.
+                # `3 Waiting for permission`, which is the claim #639 forbids.
                 page.get_by_role(
                     "heading", name="Writes are off.", exact=True
                 ).wait_for()
@@ -3371,7 +3441,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Awaiting permission", exact=True)
+                    page.get_by_text("Waiting for permission", exact=True)
                 ).to_have_count(1)
                 expect(page.locator(".activity-consent-library")).to_have_count(0)
                 page.get_by_role("button", name="Review write permissions").click()
@@ -3386,7 +3456,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Awaiting permission", exact=True)
+                    page.get_by_text("Waiting for permission", exact=True)
                 ).to_have_count(1)
                 expect(
                     page.get_by_role("button", name="Confirm write permissions")
@@ -3639,6 +3709,7 @@ def test_protected_cover_round_trip_preserves_explicit_owner_authority() -> None
                                         ),
                                         "language": None,
                                         "observation": "Synthetic automatic evidence.",
+                                        "passage": None,
                                         "role": "external_corroboration",
                                     }
                                 ]
@@ -3989,8 +4060,10 @@ def test_stale_cover_choice_stays_visible_until_owner_opens_current_comparison()
                 current_comparison.get_by_role(
                     "button", name="Evidence for EPUB file cover"
                 ).click()
+                # Open, the control is named "Hide evidence for …".
                 disclosure = current_comparison.get_by_role(
-                    "button", name="Evidence for EPUB file cover", exact=True
+                    "button",
+                    name=re.compile(r"^(Hide evidence|Evidence) for EPUB file cover$"),
                 )
                 disclosure.focus()
                 assert disclosure.evaluate("node => document.activeElement === node")
@@ -4222,7 +4295,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         handoff = page.locator(".cm-library-handoff h2")
         expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
         expect(badge).to_have_text("1 work")
-        expect(rail.locator("header p")).to_have_text("1 work needs a decision")
+        expect(rail.locator("header p")).to_have_text("1 work needs you")
         # One work with two open fields is one group with two rows.
         expect(rail.locator(".attention-work-group")).to_have_count(1)
         expect(rail.locator("button.attention-queue-item")).to_have_count(2)
@@ -4234,25 +4307,25 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         search = page.get_by_role("searchbox")
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
-        expect(status).to_have_text("Found 0 of 1 work needing attention")
+        expect(status).to_have_text("Found 0 of 1 work needing you")
         expect(rail.locator("header p")).to_have_text(
-            "Matching: 0 of 1 work needing a decision"
+            "Matching: 0 of 1 work needing you"
         )
         expect(rail.locator("button.attention-queue-item")).to_have_count(0)
         # The empty queue says why, beside Clear search (#2224).
         expect(rail.locator(".attention-empty p")).to_have_text(
-            "No works matching “Retained Terminal” need a decision."
+            "No works matching “Retained Terminal” need you."
         )
         expect(rail.get_by_role("button", name="Clear search")).to_be_visible()
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off.")
         search.fill("zzz-no-match")
-        expect(status).to_have_text("Found 0 of 1 work needing attention")
+        expect(status).to_have_text("Found 0 of 1 work needing you")
         expect(badge).to_have_text("1 work")
         search.fill("")
         expect(page).not_to_have_url(re.compile(r"q="))
         expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
-        expect(rail.locator("header p")).to_have_text("1 work needs a decision")
+        expect(rail.locator("header p")).to_have_text("1 work needs you")
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off.")
         summary = [query for query in queries if "lens=all" in query]
@@ -4274,9 +4347,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
             # The retained work's latest preparation failed, so it is
             # counted where it could not finish, not as clear (#1413).
             (
-                "No attention needed",
+                "Settled",
                 "Found 0 of 0 works",
-                "Found 0 of 0 works needing no attention",
+                "Found 0 of 0 works settled",
             ),
             (
                 "Could not finish",
@@ -4285,9 +4358,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
             ),
             ("All", "Found 1 of 3 works", "Found 1 of 3 works"),
             (
-                "Needs attention",
+                "Needs you",
                 "Found 0 of 1 work",
-                "Found 0 of 1 work needing attention",
+                "Found 0 of 1 work needing you",
             ),
         ):
             lenses.get_by_role("link", name=lens, exact=True).click()
@@ -4356,7 +4429,7 @@ def test_activity_checks_open_onto_one_row_per_field() -> None:
                     ":scope > .cm-activity-evidence > ul > li > article"
                 )
                 expect(paired).to_have_count(1)
-                expect(paired.locator(":scope > b")).to_have_text("Automatic decision")
+                expect(paired.locator(":scope > b")).to_have_text("Automatic choice")
                 decision = paired.locator(":scope > button")
                 page.keyboard.press("Tab")
                 expect(decision).to_be_focused()
@@ -4388,7 +4461,7 @@ def test_terminal_preparation_row_is_listed_and_found_by_its_library_title() -> 
         expect(row).not_to_contain_text("Preparation unavailable")
         assert row.evaluate("node => node.tagName") == "ARTICLE"
         assert row.locator("button, a").count() == 0
-        expect(row).to_contain_text("A file of this book could not be read.")
+        expect(row).to_contain_text("One of this work’s files could not be read.")
         page.get_by_role("searchbox").fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
         expect(page.locator(".library-works-heading [role='status']")).to_have_text(
@@ -4410,8 +4483,9 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
     listed as shown, and after half an hour unused those works are no longer
     new while one that arrived unopened still is.
     """
+    from tests.support import library_progress as library_fixture
+    from tests.support import review_cases
     from tests.support.review_cases import _report as work_report
-    from tests.unit import test_library_progress as library_fixture
 
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -4457,9 +4531,9 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
         def arrive(title: str, item: str, digest: str, file: str) -> None:
             arrivals = open_repository(database)
             try:
-                library_fixture._admit(
+                review_cases._admit(
                     arrivals,
-                    library_fixture._at(
+                    review_cases._at(
                         work_report(title, digest, file, actionable=False),
                         "ebooks",
                         item,
@@ -4571,8 +4645,8 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
 
         rest = [
             "Looks wrong",
-            "Needs attention",
-            "No attention needed",
+            "Needs you",
+            "Settled",
             "Not matched",
             "Could not finish",
         ]
@@ -5314,8 +5388,10 @@ def test_a_long_description_is_chosen_from_anywhere_on_its_card(touch) -> None:
 
         radio, card = card_of("Choose proposed description")
         text = card.locator(".description-value p")
+        # Open, the control is named "Hide evidence for …".
         evidence = card.get_by_role(
-            "button", name="Evidence for proposed description 1", exact=True
+            "button",
+            name=re.compile(r"^(Hide evidence|Evidence) for proposed description 1$"),
         )
         press(card.get_by_role("button", name="Read full description"))
         press(card.get_by_role("button", name="Show less description"))
@@ -5427,7 +5503,7 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
                 _login(page, origin)
                 page.goto(f"{origin}/library?lens=all&preview={case_id}&field=cover")
                 page.get_by_role("button", name="Prepare cover comparison").click()
-                retry = page.get_by_role("button", name="Retry visual review")
+                retry = page.get_by_role("button", name="Retry cover review")
                 expect(retry).to_be_enabled()
                 with page.expect_response(
                     lambda response: response.url.endswith(
@@ -5471,7 +5547,7 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
                 expect(page.get_by_text(re.compile("remaining ·"))).to_have_count(0)
                 expect(
                     page.get_by_text(
-                        "Your current cover is kept, so no review is needed. "
+                        "Your current cover is kept, so there is nothing to decide. "
                         "You can still choose another cover."
                     )
                 ).to_be_visible()
@@ -5736,7 +5812,8 @@ def test_protected_cover_comparison_contains_every_image_without_cropping() -> N
                 # A scrolled pointer must hit disclosure, never a sticky choice
                 # covering it. Keyboard-only tests cannot detect this overlap.
                 disclosure = page.get_by_role(
-                    "button", name="Evidence for Current cover", exact=True
+                    "button",
+                    name=re.compile(r"^(Hide evidence|Evidence) for Current cover$"),
                 )
                 disclosure.evaluate(
                     "node => window.scrollBy(0, node.getBoundingClientRect().top - 450)"
@@ -5834,7 +5911,13 @@ def test_protected_cover_comparison_contains_every_image_without_cropping() -> N
                     ).last
                     focus_control = last_choice.locator(".choice-evidence-toggle")
                     assert focus_control.is_enabled()
+                    # Reach it by keyboard: focus moved by script after the
+                    # clicks above is not keyboard focus, so only Chromium's
+                    # re-snap of the row showed the whole card (#2671).
                     focus_control.focus()
+                    page.keyboard.press("Shift+Tab")
+                    track.evaluate("node => { node.scrollLeft = 0 }")
+                    page.keyboard.press("Tab")
                     assert focus_control.evaluate(
                         "node => document.activeElement === node"
                     )
@@ -7103,6 +7186,34 @@ def test_review_choice_group_keyboard_model(width: int) -> None:
             browser.close()
 
 
+def test_a_choices_evidence_quotes_a_long_passage_without_widening_a_phone() -> None:
+    """The longest passage a report keeps, with nowhere to break it (#2877)."""
+    words = "ISBN" + "9" * 508
+
+    def quoted(route: Route) -> None:
+        response = route.fetch()
+        detail = response.json()
+        for field in detail["fields"]:
+            for context in field["choice_contexts"]:
+                for row in context["evidence"]:
+                    row["passage"] = {"basis": "opening_matter", "text": words}
+        route.fulfill(response=response, json=detail)
+
+    with _owner_page(isbn_fixture=True, isbn_destination="ask") as (page, origin, case):
+        page.route(f"**/api/v1/review-cases/{case}", quoted)
+        page.set_viewport_size({"width": 320, "height": 800})
+        page.goto(f"{origin}/library?lens=all&preview={case}&field=isbn")
+        page.get_by_role("button", name=re.compile("Evidence")).last.click()
+        passage = page.locator(".evidence-passage").first
+        expect(passage).to_be_visible()
+        expect(passage).to_have_text(f"Opening pages: “{words}”")
+        assert page.evaluate(
+            "() => document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        box = passage.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 320, box
+
+
 def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
     """Walk the shipped browser to the evidence, because only that proves it.
 
@@ -7163,6 +7274,16 @@ def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
                 expect(evidence).to_be_visible()
                 expect(evidence).to_contain_text("Recorded Narrator")
                 expect(evidence).to_contain_text("B0CW1KL2QD")
+                # The words each value was read from, beside where (#2877).
+                expect(evidence).to_contain_text("“narrators: Recorded Narrator”")
+                # They make one value taller; its neighbours stay under their
+                # own labels.
+                gaps = evidence.evaluate(
+                    """region => [...region.querySelectorAll('.library-work-values > div')]
+                      .map(row => row.querySelector('dd').getBoundingClientRect().top
+                        - row.querySelector('dt').getBoundingClientRect().top)"""
+                )
+                assert len(gaps) > 1 and max(gaps) - min(gaps) < 1, gaps
                 # A running time reads in hours and minutes (#1286).
                 expect(evidence).to_contain_text(re.compile(r"Running time\s*12 h"))
                 expect(evidence).not_to_contain_text("43200")
@@ -7177,6 +7298,183 @@ def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
                 expect(health).to_contain_text("12 h of local audio, 8 h shorter")
                 expect(health).to_contain_text("within 1 min 30 s")
                 expect(health).to_contain_text("Audible product B0SYNE7P1K")
+            browser.close()
+        assert errors == []
+
+
+def test_recorded_evidence_names_the_files_set_aside_beside_the_audio() -> None:
+    """Media health says which files beside the audio were set aside, and why.
+
+    One entry per reason, after the media's own observation, each naming its
+    files and giving one sentence (#1795). The section stays readable at 320
+    px with 200% text: the long unbroken box-set name wraps and nothing
+    scrolls sideways.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook=True,
+                    sidecars_set_aside=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Recorded audiobook")
+                page.get_by_role(
+                    "button", name=re.compile("^Recorded audiobook")
+                ).click()
+                evidence = page.get_by_role("region", name="Recorded evidence")
+                health = evidence.get_by_role("region", name="Media health")
+                expect(health).to_be_visible()
+                items = health.get_by_role("listitem")
+                expect(items).to_have_count(10)
+                expect(items.nth(0)).to_contain_text("Shorter than the edition")
+                expect(items.nth(1)).to_have_text(
+                    "metadata.abs and metadata.json"
+                    "Not used because Audiobookshelf writes them from its own"
+                    " record of this audiobook."
+                )
+                expect(items.nth(7)).to_have_text(
+                    "Recorded audiobook.metadata.json"
+                    "Its ASIN is not in the audio files’ tags, so its ASIN,"
+                    " narrators, performance and language were not used."
+                )
+                expect(items.nth(9)).to_have_text(
+                    "Recorded audiobook.metadata.json, Recorded audiobook.nfo, and"
+                    " Recorded audiobook.opf"
+                    "These files disagree on the description, so no file’s value"
+                    " was used."
+                )
+                # Nothing was set aside from the file that only repeated the
+                # target, or from the one a byte-order mark hid a refusal in.
+                expect(health).not_to_contain_text("Language.opf")
+                expect(health).not_to_contain_text("Marked.nfo")
+                expect(health).not_to_contain_text("sidecar")
+
+                page.set_viewport_size({"width": 320, "height": 640})
+                set_root_text(page, "200%")
+                expect(health).to_be_visible()
+                long_name = health.get_by_text(
+                    "RecordedAudiobookCompleteBoxSetBooksOneThroughNineUnabridged.opf",
+                    exact=True,
+                )
+                geometry = long_name.evaluate(
+                    """node => {
+                      const box = node.getBoundingClientRect();
+                      const range = document.createRange();
+                      range.selectNodeContents(node);
+                      const lines = new Set(
+                        [...range.getClientRects()].map(rect => Math.round(rect.top))
+                      ).size;
+                      return {right: box.right, lines};
+                    }"""
+                )
+                assert geometry["lines"] > 1, geometry
+                assert geometry["right"] <= 320, geometry
+                assert page.evaluate("document.documentElement.scrollWidth") <= 320
+            browser.close()
+        assert errors == []
+
+
+def test_a_works_media_health_reads_a_set_of_files_as_one_chapter_each() -> None:
+    """An admitted set of files says how its chapters are held (#1521).
+
+    Its titles are only numbers too, which File health lists and the work's own
+    section does not state before the owner-run qualification. The section stays
+    readable at 320 px with 200% text.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook_case=True,
+                    per_file_chapters=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Ember Tide Protocol")
+                page.get_by_role(
+                    "button", name=re.compile("^Ember Tide Protocol")
+                ).first.click()
+                page.get_by_role("link", name="Evidence", exact=True).click()
+                expect(
+                    page.get_by_role("link", name="Back to work", exact=True)
+                ).to_be_visible()
+                health = page.get_by_role("region", name="Media health")
+                expect(health.get_by_role("listitem")).to_have_count(1)
+                expect(health).to_contain_text("Chapters differ from the edition")
+                expect(health).to_contain_text(
+                    "3 files, one chapter each; chapter 1 runs 5 h 23 min 20 s"
+                )
+                expect(health).to_contain_text(
+                    "The recording’s chapter lengths, embedded or one per file,"
+                    " match the edition’s"
+                )
+                expect(health).not_to_contain_text("only by position")
+                expect(health).to_contain_text(
+                    "Read from local evidence, Audible product B0SYNE7P1K"
+                )
+
+                page.set_viewport_size({"width": 320, "height": 640})
+                set_root_text(page, "200%")
+                expect(health).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth") <= 320
             browser.close()
         assert errors == []
 
@@ -7238,7 +7536,7 @@ def test_an_admitted_audiobook_is_decided_like_any_other_case(
                 # and it joins the queue under an ebook's conditions: its
                 # settled Narrators and ASIN fills ask for nothing, yet both
                 # stay choosable in the case below (#1249).
-                expect(row).to_contain_text("No attention needed")
+                expect(row).to_contain_text("Settled")
                 assert page.locator(".library-work-row.is-terminal").count() == 0
 
                 row.click()
@@ -7317,7 +7615,7 @@ def test_an_admitted_audiobook_is_decided_like_any_other_case(
                 canvas = page.locator(".decision-canvas")
                 expect(canvas).to_be_visible()
                 expect(canvas).not_to_contain_text(
-                    re.compile("needs (your )?review", re.IGNORECASE)
+                    re.compile("needs (your )?(review|choice)", re.IGNORECASE)
                 )
                 accept = page.get_by_role(
                     "radio", name=re.compile("^Choose proposed value: ")
@@ -7375,6 +7673,14 @@ _COMPANION_ISBN_SENTENCE = (
     "with ISBN 9780306406157, which is stated in the EPUB in this folder. "
     "The matched recording\u2019s running time closely matches this "
     "audiobook\u2019s."
+)
+# On the case the running times themselves stand in for the last sentence
+# (#1300).
+_COMPANION_CASE_SENTENCES = (
+    "Hardcover lists the matched recording as an audio edition of the book "
+    "with ISBN 9780306406157, which is stated in the EPUB in this folder. "
+    "Audnexus gives it a running time of 10 h 26 min, and this audiobook "
+    "runs 10 h 26 min. They are within 90 seconds of each other."
 )
 
 
@@ -7441,13 +7747,13 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
                 page.goto(f"{origin}/review/{preview}")
                 expect(
                     page.get_by_role("region", name="How this recording was matched")
-                ).to_contain_text(_COMPANION_ISBN_SENTENCE)
+                ).to_contain_text(_COMPANION_CASE_SENTENCES)
 
                 page.goto(f"{origin}/library?lens=all&q=Asserted Title")
                 rows = page.get_by_role("button", name=re.compile("^Asserted Title"))
                 expect(rows).to_have_count(2)
                 # The report-only work, published as preparation leaves it.
-                rows.filter(has_not_text="needs attention").click()
+                rows.filter(has_not_text="needs you").click()
                 evidence = page.get_by_role("region", name="Recorded evidence")
                 expect(
                     evidence.get_by_role(
@@ -7460,6 +7766,118 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
                 expect(sources).to_contain_text(
                     "Looked up the book and its audio editions by the EPUB's ISBN."
                 )
+            browser.close()
+        assert errors == []
+
+
+_BAND_EVIDENCE_SENTENCES = (
+    "The matched recording\u2019s title matches this audiobook\u2019s once the "
+    "series name \u201cExample Saga\u201d in brackets is removed, and Audible "
+    "lists the recording in that series. Audible gives it a running time of "
+    "16 h 10 min, and this audiobook runs 16 h 11 min. They are within 90 "
+    "seconds of each other."
+)
+_BAND_TITLE_LINE = (
+    "Choosing this removes \u201cExample Saga\u201d from the title. "
+    "Series already has that name."
+)
+
+
+def test_a_band_admitted_recording_says_why_it_was_accepted() -> None:
+    """The case says which title rule and running times admitted its recording.
+
+    Its Evidence names the series removed from the title and both running
+    times; the Title card that drops that series says the work's Series
+    already holds it. Both read on a phone and at 200% text (#1300).
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook_case=True,
+                    band_admission=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Plain Work")
+                page.get_by_role("button", name=re.compile("^Plain Work")).first.click()
+                # The Library's Recording match is as it was: an exact
+                # search found this recording (#1723).
+                expect(
+                    page.get_by_role("region", name="How this recording was matched")
+                ).to_have_count(0)
+                preview = parse_qs(urlparse(page.url).query)["preview"][0]
+
+                page.goto(f"{origin}/library?lens=all&preview={preview}&field=title")
+                line = page.get_by_text(_BAND_TITLE_LINE, exact=True)
+                expect(line).to_have_count(1)
+                # The series name is isolated, as on Evidence, and the card
+                # still reads the whole line to a screen reader.
+                expect(line.locator("bdi")).to_have_text("Example Saga")
+                # Only the card that drops the series describes it; the
+                # current value keeps its series, so it carries no line.
+                line_id = line.get_attribute("id")
+                cards = page.get_by_role("radio", name=re.compile("Plain Work"))
+                expect(cards).to_have_count(2)
+                described = [
+                    (cards.nth(index).get_attribute("aria-describedby") or "").split()
+                    for index in range(2)
+                ]
+                assert [line_id in ids for ids in described].count(True) == 1
+                expect(
+                    page.get_by_role(
+                        "radio", name="Choose proposed value: Plain Work", exact=True
+                    )
+                ).to_have_attribute("aria-describedby", re.compile(rf"\b{line_id}\b"))
+                expect(
+                    page.get_by_role(
+                        "radio", name="Choose proposed value: Plain Work", exact=True
+                    )
+                ).to_have_accessible_description(
+                    re.compile(re.escape(_BAND_TITLE_LINE))
+                )
+
+                page.goto(f"{origin}/review/{preview}?subview=evidence")
+                note = page.get_by_role("region", name="How this recording was matched")
+                expect(note).to_contain_text(_BAND_EVIDENCE_SENTENCES)
+                assert note.get_attribute("aria-live") is None
+
+                for width in (390, 320):
+                    page.set_viewport_size({"width": width, "height": 844})
+                    set_root_text(page, "200%")
+                    expect(note).to_contain_text(_BAND_EVIDENCE_SENTENCES)
+                    assert page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    )
+                    set_root_text(page, "100%")
             browser.close()
         assert errors == []
 
@@ -7772,7 +8190,11 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
                 expect(
                     page.get_by_role("button", name="Keep current key")
                 ).to_be_visible()
-                second = "sk-proj-second" if outcome == "dropped" else "sk-ant-second"
+                second = (
+                    "sk-proj-T3Blbk" + "FJsecond"
+                    if outcome == "dropped"
+                    else "sk-ant-second"
+                )
                 key_field.fill(second)
                 # Enter checks the key, as Check key does, and the page stays.
                 key_field.press("Enter")
@@ -7974,6 +8396,8 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                                 "connections": [],
                                 "presentation": None,
                                 "provider_throttling": None,
+                                "reviewer_pauses": [],
+                                "reviewer_limits": [],
                             }
                         )
                         return
@@ -7995,6 +8419,8 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                             "libraries": [],
                             "connections": [],
                             "provider_throttling": None,
+                            "reviewer_pauses": [],
+                            "reviewer_limits": [],
                             "presentation": {
                                 "run_id": expected_run_id,
                                 "state": state,
@@ -8486,7 +8912,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
     without that header is the control: no guide, and the Attention queue's
     first row gives the address and focus the guide's last button must match.
     """
-    from tests.unit.test_setup_web import _ready_to_start
+    from tests.support.setup_pages import _ready_to_start
 
     setup, _state, start_headers, revision = _ready_to_start("direct")
     owed = setup.post(
@@ -8707,7 +9133,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
                         page.wait_for_timeout(500)
                         expect(dialog).to_have_count(0)
                         assert (
-                            "How a decision works"
+                            "How a choice works"
                             not in page.locator("body").inner_text()
                         )
                         # A field becomes ready: the guide opens over Library.
@@ -8716,7 +9142,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
                         channels[0].publish("library", None)
                         expect(dialog).to_be_visible()
                         heading = dialog.get_by_role(
-                            "heading", name="How a decision works"
+                            "heading", name="How a choice works"
                         )
                         expect(heading).to_be_focused()
                         assert (
@@ -9418,7 +9844,7 @@ def test_setup_checks_folders_and_asks_only_for_the_one_not_found() -> None:
                 expect(line).to_have_count(1)
                 expect(line).to_contain_text("Listening Room: Not found")
                 expect(
-                    line.get_by_role(
+                    page.locator("p.mount-remedy").get_by_role(
                         "link", name="Media mounts in the deployment guide"
                     )
                 ).to_have_attribute("rel", "noreferrer")
@@ -9802,7 +10228,7 @@ def test_sign_in_failures_are_specific_and_recoverable() -> None:
                     )
                     password.fill(_PASSWORD)
                     sign_in.click()
-                    page.wait_for_url(f"{origin}/library")
+                    page.wait_for_url(_opened(f"{origin}/library"))
                     assert errors == []
             browser.close()
 
@@ -9845,7 +10271,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                 page.goto(origin + deep_link)
                 page.wait_for_url(f"{origin}/login?next=%2Freview%2F{case_id}")
                 sign_in(page)
-                page.wait_for_url(origin + deep_link)
+                page.wait_for_url(_opened(origin + deep_link))
                 expect(page.locator("#main-content")).to_have_attribute(
                     "data-restored-path", deep_link
                 )
@@ -9854,7 +10280,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                 assert opened.status == 303
                 assert opened.headers["location"] == "/library"
                 page.goto(origin + "/")
-                page.wait_for_url(re.compile(re.escape(origin) + r"/library(\?.*)?$"))
+                page.wait_for_url(_opened(f"{origin}/library"))
                 assert errors == []
 
                 # #2109: a link opened from another site, a local file or a
@@ -9875,7 +10301,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                     link_request.value.all_headers()["sec-fetch-site"] == "cross-site"
                 )
                 linked.wait_for_url(re.compile(re.escape(origin) + r"/(review|login)"))
-                assert linked.url == origin + deep_link
+                assert _opened(origin + deep_link).search(linked.url)
                 expect(linked.locator("#main-content")).to_have_attribute(
                     "data-restored-path", deep_link
                 )
@@ -9901,7 +10327,7 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                         "(form, next) => { form.dataset.next = next }", refused
                     )
                     sign_in(page)
-                    page.wait_for_url(f"{origin}/library")
+                    page.wait_for_url(_opened(f"{origin}/library"))
 
 
 def test_sign_in_and_setup_paint_the_saved_or_system_theme_first() -> None:
@@ -10474,12 +10900,20 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                 expect(books_path).to_have_value("/library/books")
                 lines = page.locator(".mount-line")
                 expect(lines).to_have_count(2)
-                expect(lines.first).to_contain_text("Books: Not found")
-                expect(lines.first).to_contain_text(
-                    "Add it to the container as a read-only volume, then check again."
+                expect(lines.first).to_have_text("Books: Not found")
+                remedy = page.locator("p.mount-remedy")
+                expect(remedy).to_have_count(1)
+                expect(remedy).to_contain_text(
+                    "Mechanical Librarian cannot see the folder for Books. In "
+                    "compose.yaml, add it as a read-only volume with an "
+                    "ML_MOUNT_ variable, then run this command "
+                    "and check again."
+                )
+                expect(remedy.locator("code.command")).to_have_text(
+                    "docker compose up -d"
                 )
                 expect(
-                    lines.first.get_by_role(
+                    remedy.get_by_role(
                         "link", name="Media mounts in the deployment guide"
                     )
                 ).to_be_visible()
@@ -11033,6 +11467,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     else:
                         route.continue_()
 
+                # Signing in opens Library, whose open work reads Settings for its
+                # link to Audiobookshelf (#2876); only Settings' own read is held.
+                page.goto("about:blank")
                 page.route("**/api/v1/settings", hold_initial_settings)
                 page.goto(origin + "/settings?group=libraries")
                 expect(
@@ -11694,7 +12131,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     lambda route: route.fulfill(status=200, json=current),
                 )
                 page.reload()
-                expect(page.get_by_text("Managed by /data/config.json")).to_be_visible()
+                expect(page.get_by_text("Set in /data/config.json")).to_be_visible()
                 assert page.locator(".settings-sheet input").count() == 0
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
@@ -11799,7 +12236,7 @@ def test_isbn_title_reaches_real_library_with_retained_sources(mode):
                 ).to_be_visible()
                 if mode == "conflict":
                     # The server names the condition the reason states, so the
-                    # Comparison condition box does not repeat it (#1802).
+                    # Notice box does not repeat it (#1802).
                     expect(
                         page.get_by_text(
                             "The sources disagree about the work or title. Choose the title yourself"
@@ -11866,8 +12303,11 @@ def test_retained_decoration_is_visible_through_real_library(component, long_com
                 ).first
                 evidence = page.get_by_role(
                     "button",
-                    name=f"Evidence for proposed value: {expected}",
-                    exact=True,
+                    name=re.compile(
+                        "^(Hide evidence|Evidence) for proposed value: "
+                        + re.escape(expected)
+                        + "$"
+                    ),
                 )
                 for width, height in ((1280, 800), (390, 844)):
                     page.set_viewport_size({"width": width, "height": height})
@@ -11966,7 +12406,7 @@ def test_insecure_http_decision_fallback_retries_and_reconciles() -> None:
                 page.get_by_role(
                     "radio", name="Choose current value:", exact=False
                 ).click()
-                retry = page.get_by_role("button", name="Try the same decision again")
+                retry = page.get_by_role("button", name="Try the same choice again")
                 expect(retry).to_be_visible()
                 expect(retry).to_be_focused()
                 # #1584: the failure sits directly under the retry it describes.
@@ -12213,7 +12653,16 @@ _HOSTILE_DESCRIPTION = (
 
 
 @pytest.mark.parametrize(
-    "state", ("ready", "needs_review", "failed", "automatic", "no_change", "hostile")
+    "state",
+    (
+        "ready",
+        "needs_review",
+        "failed",
+        "daily_limit",
+        "automatic",
+        "no_change",
+        "hostile",
+    ),
 )
 def test_description_advice_displays_real_persisted_outcomes(state):
     with tempfile.TemporaryDirectory() as directory:
@@ -12295,6 +12744,13 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         "The adviser’s answer could not be read. Retry later."
                     )
                     expect(select).to_have_count(0)
+                elif state == "daily_limit":
+                    expect(chooser.get_by_role("status")).to_contain_text(
+                        "Mechanical Librarian reached its daily limit of "
+                        "description suggestions. This suggestion is asked for "
+                        "again when the limit resets."
+                    )
+                    expect(select).to_have_count(0)
                 else:
                     expect(select).to_be_visible()
                     expect(select).to_contain_text("Description adviser")
@@ -12305,7 +12761,7 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         expect(select).to_have_attribute("aria-checked", "true")
                         expect(current).to_have_attribute("aria-checked", "false")
                         expect(select).to_contain_text(
-                            "Applied and verified"
+                            "Written to your library and checked."
                             if state == "automatic"
                             else "No change needed"
                         )
@@ -12317,7 +12773,7 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         _assert_hostile_description_inert(page, select)
                         expect(select).to_be_disabled()
                         expect(select).to_contain_text(
-                            "This advice’s formatting can’t be read safely. "
+                            "This advice’s formatting cannot be read. "
                             "Retry description advice."
                         )
                     else:
@@ -12399,12 +12855,17 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                     assert page.evaluate(
                         "document.documentElement.scrollWidth <= window.innerWidth"
                     )
-                chooser.get_by_role("button", name="Retry description advice").click()
-                expect(
-                    chooser.get_by_role("status").filter(
-                        has_text="New advice requested"
-                    )
-                ).to_be_visible()
+                retry = chooser.get_by_role("button", name="Retry description advice")
+                if state == "daily_limit":
+                    # A retry would be refused too, so none is offered (#2798).
+                    expect(retry).to_have_count(0)
+                else:
+                    retry.click()
+                    expect(
+                        chooser.get_by_role("status").filter(
+                            has_text="New advice requested"
+                        )
+                    ).to_be_visible()
                 _open_library_history(page)
                 expect(
                     page.get_by_role("heading", name="History", exact=True)
@@ -12425,13 +12886,13 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                 if state == "automatic":
                     expect(
                         page.get_by_text(
-                            "Written to the library and checked.", exact=False
+                            "Written to your library and checked.", exact=False
                         )
                     ).to_be_visible()
                 if state == "no_change":
                     expect(
                         page.get_by_text(
-                            "No change needed. The library already had this text.",
+                            "No change needed. Your library already had this text.",
                             exact=False,
                         )
                     ).to_be_visible()
@@ -12840,10 +13301,10 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                     page.get_by_role("heading", name="Preparation stopped", exact=True)
                 ).to_be_visible()
                 expect(page.locator(".preparation-detail")).to_contain_text(
-                    "Restart the Mechanical Librarian service"
+                    "Restart Mechanical Librarian"
                 )
                 expect(page.locator(".preparation-run-state")).to_have_text(
-                    "Restart the Mechanical Librarian service to resume preparation."
+                    "Restart Mechanical Librarian to resume preparation."
                     " Prepared works can still be reviewed."
                 )
                 expect(page.locator(".preparation-detail")).not_to_contain_text(
@@ -13291,7 +13752,7 @@ _LONG_TITLE = "The Extraordinarily Long-Winded Chronicle of the Silent Orchard"
 
 def test_owner_enters_a_title_at_enlarged_text():
     """B1: enter a value, see it recorded, with words whole at every width."""
-    from tests.browser.test_live_updates_browser import _widen_text
+    from tests.support.widened_text import _widen_text
 
     with _owner_page(genre_fixture=("Fantasy",), genre_current=("Drama",)) as (
         page,
@@ -13362,7 +13823,7 @@ def test_an_ebook_tags_fill_under_ask_is_an_optional_choice():
         canvas = page.locator(".decision-canvas")
         expect(
             canvas.get_by_text(
-                "No review is needed. You can still keep the current value or "
+                "Nothing to decide. You can still keep the current value or "
                 "choose a proposed one.",
                 exact=True,
             )
@@ -13431,7 +13892,7 @@ def test_owner_chooses_a_genre_subset_then_withdraws_it():
         assert withdrawn.value.status == 200
         expect(
             page.get_by_text(
-                "Withdrawn. This field needs a decision again.", exact=True
+                "Withdrawn. This field needs your choice again.", exact=True
             )
         ).to_be_focused()
         assert "genres" in _attention_destinations(page, case_id)
@@ -13671,7 +14132,7 @@ def test_keyboard_only_triage_journey(width):
         assert withdrawn.value.status == 200
         expect(
             page.get_by_text(
-                "Withdrawn. This field needs a decision again.", exact=True
+                "Withdrawn. This field needs your choice again.", exact=True
             )
         ).to_be_focused()
         assert [sent["outcome"] for sent in decisions] == ["accept", "withdraw"]
@@ -13727,7 +14188,7 @@ def test_keyboard_only_triage_journey(width):
                 press_on("u", page.get_by_role("button", name="Withdraw", exact=True))
             expect(
                 page.get_by_text(
-                    "Withdrawn. This field needs a decision again.", exact=True
+                    "Withdrawn. This field needs your choice again.", exact=True
                 )
             ).to_be_focused()
             # A card above the window is shown by the first press and recorded
@@ -13762,7 +14223,7 @@ def test_keyboard_only_triage_journey(width):
             # withdrawal, and no key acts while a decision records.
             expect(
                 page.get_by_text(
-                    "Withdrawn. This field needs a decision again.", exact=True
+                    "Withdrawn. This field needs your choice again.", exact=True
                 )
             ).to_be_focused()
             page.set_viewport_size({"width": width, "height": height})
@@ -14184,7 +14645,7 @@ def test_the_previous_title_chosen_after_the_library_changed_is_refused():
         moved = page.get_by_role("region", name="Your value for Title")
         expect(
             moved.get_by_text(
-                "Not recorded: the work changed. Review it again.", exact=True
+                "Not recorded. The work changed. Review it again.", exact=True
             )
         ).to_be_visible()
         expect(page.locator(".decision-canvas > header h3")).to_be_focused()
@@ -14420,7 +14881,7 @@ def test_owner_pins_values_and_sees_a_pin_the_library_changed():
 
 
 # Genres is the work's only attention field, so a decision moves it between
-# the Needs attention and No attention needed lenses.
+# the Needs you and Settled lenses.
 _SOLE_GENRES: dict[str, Any] = {
     "genre_fixture": ("Drama", "Fantasy", "Mystery"),
     "genre_current": ("Drama",),
@@ -14456,7 +14917,7 @@ def _record_genres(panel, *names: str, said: str, opener: str = "Change") -> Non
 
 def test_owner_values_keep_the_work_that_leaves_attention_in_view():
     """#1365: a genre subset recorded for the work's last attention field, and
-    then changed, takes the work off the Needs attention page; the work, its
+    then changed, takes the work off the Needs you page; the work, its
     field and the outcome stay on screen with focus on the field's controls."""
     with _owner_page(**_SOLE_GENRES) as (page, origin, case_id):
         page.goto(
@@ -14480,7 +14941,7 @@ def test_owner_values_keep_the_work_that_leaves_attention_in_view():
 
 def test_withdrawing_keeps_the_work_that_leaves_its_lens_in_view():
     """#1365: withdrawing returns the field to Attention, which takes the work
-    off the No attention needed page; the work and field stay on screen."""
+    off the Settled page; the work and field stay on screen."""
     with _owner_page(**_SOLE_GENRES) as (page, origin, case_id):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         panel = page.get_by_role("region", name="Your value for Genres")
@@ -14496,13 +14957,13 @@ def test_withdrawing_keeps_the_work_that_leaves_its_lens_in_view():
             panel.get_by_role("button", name="Withdraw", exact=True).click()
             expect(
                 panel.get_by_text(
-                    "Withdrawn. This field needs a decision again.", exact=True
+                    "Withdrawn. This field needs your choice again.", exact=True
                 )
             ).to_be_visible()
         _work_stays_in_view(page)
         expect(
             panel.get_by_text(
-                "Withdrawn. This field needs a decision again.", exact=True
+                "Withdrawn. This field needs your choice again.", exact=True
             )
         ).to_be_focused()
 
@@ -14532,7 +14993,7 @@ def test_withdrawing_at_compact_width_focuses_its_outcome_in_place(width):
         before = page.evaluate("scrollY")
         withdraw.click()
         outcome = panel.get_by_text(
-            "Withdrawn. This field needs a decision again.", exact=True
+            "Withdrawn. This field needs your choice again.", exact=True
         )
         expect(outcome).to_be_focused()
         # Still so once the confirmed case and Library reads have painted.
@@ -14671,6 +15132,43 @@ def test_same_name_series_owner_journey(media, destination):
         browser.close()
 
 
+@pytest.mark.parametrize("touch", (None, (390, 844)), ids=("desktop", "phone"))
+def test_the_owner_enters_a_trilogy_and_the_series_around_it(touch):
+    """Rows of a name and an optional number, sent as one answer (#2110)."""
+    with _owner_page(
+        touch=touch, series_fixture="audiobook", series_destination="ask"
+    ) as (page, origin, case_id):
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
+        panel = page.get_by_role("region", name="Your value for Series")
+        panel.get_by_role("button", name="Enter series", exact=True).click()
+        first = panel.get_by_role("textbox", name="Name, series 1")
+        expect(first).to_be_focused()
+        first.fill("Harbour World")
+        panel.get_by_role("textbox", name="Number (optional), series 1").fill("4")
+        panel.get_by_role("button", name="Add a series").click()
+        second = panel.get_by_role("textbox", name="Name, series 2")
+        expect(second).to_be_focused()
+        second.fill("harbour world")
+        panel.get_by_role("button", name="Record these series").click()
+        expect(panel.get_by_role("alert")).to_have_text("Enter each series once.")
+        second.fill("The Harbour World Trilogy")
+        _owner_layout_holds(page)
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as recorded:
+            panel.get_by_role("button", name="Record these series").click()
+        assert recorded.value.status == 200
+        said = panel.get_by_text(
+            "You entered Harbour World (4) and The Harbour World Trilogy."
+        )
+        expect(said).to_be_focused()
+        page.reload()
+        expect(said).to_be_visible()
+        panel.get_by_role("button", name="Change", exact=True).click()
+        expect(first).to_have_value("Harbour World")
+        expect(second).to_have_value("The Harbour World Trilogy")
+
+
 def test_a_prepared_work_route_cover_keeps_the_case_readable():
     """Preparing a work-route cover leaves the case readable (#1642).
 
@@ -14723,14 +15221,12 @@ def test_a_prepared_work_route_cover_keeps_the_case_readable():
                 expect(
                     page.get_by_text("Selected work could not be loaded")
                 ).to_have_count(0)
-                expect(
-                    page.get_by_role("region", name="Book-level evidence")
-                ).to_contain_text("The exact recording is not known.")
+                expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                    "The exact recording is not known."
+                )
                 page.reload()
             page.goto(f"{origin}/review/{case_id}")
-            expect(
-                page.get_by_text("The review case could not be opened")
-            ).to_have_count(0)
+            expect(page.get_by_text("The review could not be opened")).to_have_count(0)
             expect(
                 page.get_by_text("First published (book): 1999-05-01").first
             ).to_be_visible()
@@ -14762,24 +15258,21 @@ def test_audiobook_work_owner_journey():
         ):
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=description")
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text("The exact recording is not known.")
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "The exact recording is not known."
+            )
             # The note names only what the rail offers here, Description and
             # Genres, never every field the case carries (#1286 X3).
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text(
-                "Book-level evidence supports description and genre choices. "
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "The sources matched this work’s book, which supports description "
+                "and genre choices. "
                 "The exact recording is not known."
             )
             # Covers may be chosen on this route now, so the note names only
             # what stays unavailable (#1642).
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text(
-                "This evidence cannot set recording identifiers or make "
-                "automatic changes."
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "A book match cannot set this recording’s identifiers, and "
+                "Automatic does not use it."
             )
             # A title the evidence only restates is no choice: the case shows
             # the same rows as before #1253.
@@ -14807,9 +15300,7 @@ def test_audiobook_work_owner_journey():
             page.reload()
             expect(choice).to_have_attribute("aria-checked", "true")
             page.get_by_role("link", name="Evidence", exact=True).click()
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_be_visible()
+            expect(page.get_by_role("region", name="Book match")).to_be_visible()
             page.get_by_role("link", name="History", exact=True).click()
             expect(
                 page.get_by_text("To A voyage reveals a hidden city.", exact=True)
@@ -14852,11 +15343,9 @@ def test_audiobook_work_series_title_owner_journey():
         ):
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text(
-                "Book-level evidence supports series, title, description, and genre "
-                "choices. The exact recording is not known."
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "The sources matched this work’s book, which supports series, "
+                "title, description, and genre choices. The exact recording is not known."
             )
             series = page.get_by_role(
                 "radio", name=re.compile(r"^Choose proposed value: Example Saga")
@@ -14932,9 +15421,7 @@ def test_audiobook_work_series_title_owner_journey():
             expect(
                 page.get_by_text("Audnexus · Confirms this value").first
             ).to_be_visible()
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_be_visible()
+            expect(page.get_by_role("region", name="Book match")).to_be_visible()
             expect(
                 page.get_by_role("region", name="How this recording was matched")
             ).to_have_count(0)
@@ -16195,7 +16682,7 @@ def test_completed_work_remains_browsable_during_explained_provider_waits(
                     "Prepared synthetic work 0000"
                 )
                 page.goto(origin + "/activity")
-                recovery = page.get_by_role("region", name="Source recovery")
+                recovery = page.get_by_role("region", name="Source retries")
                 expect(recovery).to_contain_text(
                     "Too many requests at once; Request quota used up; Did not answer"
                 )
@@ -16229,7 +16716,7 @@ def test_library_states_provider_throttling_and_idle_preparation_controls(
     """The real server's throttling projection and idle masthead (#1282)."""
     from mechanical_librarian.interfaces.web import app as web_app
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_provider_recovery import _job
+    from tests.support.provider_recovery_rail import _job
 
     monkeypatch.setattr(
         web_app,
@@ -16816,11 +17303,9 @@ def test_an_activation_keeps_each_library_write_permission():
         apps[0].state.review_application._field_application.begin_drain()
         _schedule_accepted_title(stored["repository"], Path(stored["path"]).parent)
         page.goto(f"{origin}/library")
-        expect(page.locator(".cm-library-handoff")).to_contain_text(
-            "Writes are enabled."
-        )
+        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on.")
         page.get_by_role("link", name="Activity", exact=True).click()
-        page.locator(".cm-activity-calm").get_by_text("Writes enabled").wait_for()
+        page.locator(".cm-activity-calm").get_by_text("Writes on").wait_for()
         for phrase in ("Writes are off", "lapsed"):
             expect(page.locator("main")).not_to_contain_text(phrase)
 
@@ -16841,8 +17326,8 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         expect(notice).to_contain_text(sentence)
         expect(notice).not_to_contain_text("papers")
         if lapsed == ("papers",):
-            # Writes are enabled only for the library that kept permission.
-            expect(notice).to_contain_text("Writes are enabled for Reading Room.")
+            # Writes are on only for the library that kept permission.
+            expect(notice).to_contain_text("Writes are on for Reading Room.")
             expect(
                 notice.get_by_role("link", name="Review write permissions", exact=True)
             ).to_be_visible()
@@ -16880,7 +17365,7 @@ def test_works_no_provider_matched_have_their_own_lens_and_reasons(
     from mechanical_librarian.domain.metadata_report import ProviderStatus
     from mechanical_librarian.interfaces.web import app as web_app
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_not_matched_lens import (
+    from tests.support.unmatched_books import (
         _ebook,
         _for,
         _publish,
@@ -16894,11 +17379,14 @@ def test_works_no_provider_matched_have_their_own_lens_and_reasons(
         lambda: ReactAssetLoader(Path(os.environ["ML_REACT_ASSET_DIR"])),
     )
     rows = (
-        "Ember Tide Protocol. Corin Halloway. Found, but not this work",
-        "Work no-match. Author details unavailable. No source matched",
-        "Work rechecked. Author details unavailable. "
+        "Ember Tide Protocol. Corin Halloway. ebooks · Audiobook (M4B). "
+        "Found, but not this work",
+        "Work no-match. Author details unavailable. ebooks · Ebook (EPUB). "
+        "No source matched",
+        "Work rechecked. Author details unavailable. ebooks · Ebook (EPUB). "
         "Sources unavailable, retry scheduled",
-        "Work unavailable. Author details unavailable. Sources unavailable",
+        "Work unavailable. Author details unavailable. ebooks · Ebook (EPUB). "
+        "Sources unavailable",
     )
     with running_owner_fixture(tmp_path, 1) as (fixture, origin):
         rechecked = _ebook("rechecked", ProviderStatus.UNAVAILABLE)
@@ -16952,8 +17440,8 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
     the works with a finding, names each finding on its row, and Back from a
     work keeps the lens."""
     from mechanical_librarian.interfaces.web import app as web_app
+    from tests.support.flagged_library import _publish, _work
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_flagged_lens import _publish, _work
 
     monkeypatch.setattr(
         web_app,
@@ -16986,8 +17474,8 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
                     [
                         "All",
                         "Looks wrong",
-                        "Needs attention",
-                        "No attention needed",
+                        "Needs you",
+                        "Settled",
                         "Not matched",
                         "Could not finish",
                     ]
@@ -17032,7 +17520,7 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
 
 
 # A kept cover's classification lead, which a suggestion never shows (M1).
-_KEPT_COVER_LEAD = "Your current cover is kept, so no review is needed."
+_KEPT_COVER_LEAD = "Your current cover is kept, so there is nothing to decide."
 
 
 # A tab is in its sideways row with room for its focus ring: 3 px with a 3 px
@@ -17175,7 +17663,7 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
 ) -> None:
     """#1363 J1, J4 and J6 over the real server and its measured rules.
 
-    J4: the kept cover is listed in Kept, not in Library's Needs attention,
+    J4: the kept cover is listed in Kept, not in Library's Needs you,
     and its alternatives stay choosable; choosing the current cover keeps it.
     J1/J6: the suggestion is To decide as "Switch suggested" with its fault,
     still not Library's attention, and one tap on it records the choice.
@@ -17658,7 +18146,7 @@ def test_a_pin_taken_back_in_preview_reads_decided_with_its_hold_line(field_name
             ).to_have_accessible_name(re.compile(r"Decided$"))
             expect(
                 canvas.get_by_text(
-                    "Your earlier decision still holds this field, so turning on "
+                    "Your earlier choice still holds this field, so turning on "
                     "Automatic leaves it as it is.",
                     exact=True,
                 )
@@ -17726,7 +18214,7 @@ def test_a_pin_taken_back_in_preview_shows_the_hold_once_automatic_is_on():
             repository.persist_shadow_outcome(case_id, 1_201)
             page.goto(field)
             expect(
-                canvas.get_by_text("Your earlier decision still holds this field.")
+                canvas.get_by_text("Your earlier choice still holds this field.")
             ).to_be_visible()
             expect(
                 canvas.get_by_role("radio", name="Choose proposed value: Fantasy")
@@ -17809,7 +18297,7 @@ def test_withdrawing_an_answer_given_before_leaving_automatic():
                 canvas.get_by_role("button", name="Withdraw", exact=True).click()
             assert withdrawn.value.status == 200
             expect(page.get_by_text("Withdrawn.", exact=True)).to_be_focused()
-            expect(page.get_by_text("needs a decision again")).to_have_count(0)
+            expect(page.get_by_text("needs your choice again")).to_have_count(0)
             assert "genres" not in _attention_destinations(page, case_id)
             # Automatic stays off the answered field, so Preview doesn't say
             # turning it on decides the field again.

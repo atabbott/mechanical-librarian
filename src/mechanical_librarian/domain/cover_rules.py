@@ -18,7 +18,12 @@ or provider call. In order:
 4. **Size floor.** Between different arts the only size rule is the floor on the
    short edge.
 5. **Omnibus.** When the book is an omnibus, one member volume's cover is never
-   eligible.
+   eligible. The caller decides both facts from the report: the book is an
+   omnibus when its library title names a collection and no single volume, and
+   neither the library's series nor any local claim states one series
+   position; a candidate is a volume's cover when every titled provider record
+   it binds to has a title naming no collection, reading an exact or related
+   edition cover's edition title first.
 
 What remains keeps ADR-0059's order with its portrait-sane step replaced by the
 shape rule: verified manifestation before verified work, then pixel area, width,
@@ -36,8 +41,9 @@ A readable current cover with no detectable issue is kept. When the fault is
 the art's own (wrong shape, edition language), the first candidate in that order
 outside its art is taken; only when there is none may a sharper copy of the art
 be taken, recorded as ``sharper_copy``. Otherwise a sharper copy is taken when
-one exists, an undersized cover may take any copy that clears the floor, and
-anything else takes the first candidate outside its art. ``current_cover_protection`` then decides
+one exists, an undersized cover takes a copy of its art that clears the floor
+before any other art, and anything else takes the first candidate outside its
+art. ``current_cover_protection`` then decides
 whether a replacement is automatic or a suggestion. A library title that names
 another work holds selection in every mode.
 
@@ -512,8 +518,9 @@ def elect_measured_covers(
 
     ``current`` is ``None`` for a known-empty target. ``title_conflict`` is true
     when the proposal set's title result is an unresolved choice with a material
-    title conflict; ``omnibus`` is true when EPUB opening evidence records omnibus
-    membership for the book.
+    title conflict; ``omnibus`` is true when the book's library title names a
+    collection of volumes and no single one, and neither the library's series
+    nor any local claim states one series position (#2385).
     """
     if (
         type(candidates) is not tuple
@@ -649,8 +656,11 @@ def elect_measured_covers(
         elif sharper is not None:
             choice = sharper.reference
         elif issues == [CoverIssue.BELOW_FLOOR]:
-            # An undersized cover is cured by any copy that clears the floor.
-            choice = ranked[0] if ranked else None
+            # An undersized cover is cured by a copy of its own art at or above
+            # the floor (every eligible candidate clears it) before other art,
+            # which takes it only when there is no such copy (#2381).
+            own_art = next((ref for ref in ranked if ref in current_art), None)
+            choice = own_art if own_art is not None else other_art
         else:
             choice = other_art
         if choice is None:

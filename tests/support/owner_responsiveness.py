@@ -12,7 +12,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
-from argon2 import PasswordHasher
 
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -70,6 +69,7 @@ from mechanical_librarian.interfaces.web import (
     owner_password_binding,
 )
 from tests.support.cover_producers import _qualified_cover_report
+from tests.support.owner_verifier import owner_verifier
 from tests.support.ports import ReservedPort
 
 
@@ -87,7 +87,7 @@ class OwnerResponsivenessFixture:
     ) -> None:
         self.root = root
         self.database = root / "reports.sqlite"
-        self.activity_facts = ActivityFactStore()
+        self.activity_facts = ActivityFactStore(root / "activity-facts.sqlite")
         # As a store root does, Activity receives what validation parsed.
         self.activity_documents = ActivityDocuments()
         self._close_external_actors: Callable[[], None] | None = None
@@ -310,9 +310,7 @@ class OwnerResponsivenessFixture:
             )
             activation.callback(close_activity)
             settings = file_settings_projection(configuration)
-            owner_binding = owner_password_binding(
-                PasswordHasher().hash("synthetic-owner")
-            )
+            owner_binding = owner_password_binding(owner_verifier("synthetic-owner"))
             self.application = compose_review_application(
                 state_owner=self.repository,
                 session_store=self.sessions,
@@ -641,15 +639,16 @@ def measure_owner_routes(
         }
         for name, rows in values.items()
     }
-    snapshot = fixture.activity_facts.snapshot()
-    assert snapshot is not None
-    assert snapshot.accounted_bytes <= 64 * 1024 * 1024
+    contents = fixture.activity_facts.contents()
+    assert contents is not None
     return {
         "routes": summary,
         "misses": misses,
         "preparation_progress": preparation_progress,
-        "activity_facts": len(snapshot.facts),
-        "activity_accounted_bytes": snapshot.accounted_bytes,
+        "activity_facts": len(contents.facts),
+        "activity_fact_file_bytes": (fixture.root / "activity-facts.sqlite")
+        .stat()
+        .st_size,
     }
 
 
@@ -865,11 +864,19 @@ class OwnerExternalActors:
                 packet: bytes,
                 schema: bytes,
                 images: tuple[tuple[str, str, bytes], ...],
+                *,
+                sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")
 
             def run_description(
-                self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+                self,
+                profile: bytes,
+                instruction: bytes,
+                packet: bytes,
+                schema: bytes,
+                *,
+                sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")
 

@@ -10,10 +10,10 @@ const grouped = (value: number | undefined) =>
 /**
  * Library's works in one line: "1,840 of 2,026 works settled · 174 need you",
  * then "· 3 could not finish" and "· 9 not matched" only when nonzero (#1335).
- * Settled is the No attention needed lens, so the parts add up to All.
+ * Settled is the Settled lens, so the parts add up to All.
  *
  * Linked, each count phrase opens its Library lens: the settled phrase opens
- * No attention needed. A phrase whose count is zero is plain text, since its
+ * Settled. A phrase whose count is zero is plain text, since its
  * lens would be empty. A count not yet known reads as an ellipsis, never 0.
  * Each number keeps its first word on its line (`.count-pair`, as in
  * `CountPhrases`).

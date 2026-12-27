@@ -85,7 +85,8 @@ make ranking, proposal, decision or write calls.
 Each enabled provider has one pacer for the whole run, which keeps its
 metadata request starts inside the source's published limit
 ([provider recovery: pacing](provider-recovery.md#retry-schedule)). The Open
-Library pacer also paces cover requests. Retries go through the same pacing
+Library and Inventaire pacers also pace their cover requests, and Hardcover's
+covers wait on a separate one-second clock. Retries go through the same pacing
 and deadlines.
 
 The run ends with deterministic bounded evidence and one summary. There is no

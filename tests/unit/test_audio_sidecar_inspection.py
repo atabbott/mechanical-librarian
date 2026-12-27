@@ -197,6 +197,23 @@ def test_an_associated_document_supplies_claims_the_manifest_cites(
     }
 
 
+def test_a_value_shaped_like_a_withheld_text_marker_drops_only_itself(
+    tmp_path: Path, child: GrammarChild
+) -> None:
+    """A sidecar fault never denies the item, and the rest of the document reads."""
+    marker = "unsafe-source-text-sha256:" + "0" * 64
+    document = (
+        f"Title: {_TITLE}\nAuthor: {_AUTHOR}\n"
+        f"Narrator: {marker}\nSeries: Synthetic Series\n"
+    )
+
+    result = _inspect(tmp_path, {"book.nfo": document})
+
+    assert _sidecar_claims(result) == [("series", "Synthetic Series")]
+    [entry] = result.audio.sidecars
+    assert entry.refusals == ()
+
+
 def test_another_books_document_supplies_nothing(
     tmp_path: Path, child: GrammarChild
 ) -> None:

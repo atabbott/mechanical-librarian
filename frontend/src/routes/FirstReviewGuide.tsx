@@ -29,7 +29,7 @@ const steps = [
   },
   {
     name: 'Writes',
-    text: 'A choice records your decision for this one field. Nothing is written to Audiobookshelf until you give write permission in Activity.',
+    text: 'A choice is recorded for this one field. Nothing is written to Audiobookshelf until you give write permission in Activity.',
   },
 ]
 const last = steps.length - 1
@@ -239,7 +239,7 @@ function Guide({ onClose, onOpenFirst }: { onClose: () => void; onOpenFirst?: ()
     >
       <div className="first-review-body">
         <h2 id="first-review-heading" ref={heading} tabIndex={-1}>
-          How a decision works
+          How a choice works
         </h2>
         {/* The live step and a hidden copy of every step share one cell, so
             the dialog keeps the height of its tallest step. */}

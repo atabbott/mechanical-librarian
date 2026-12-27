@@ -368,17 +368,40 @@ class CoverEvidenceObserver:
             else _CONNECTION_COVERS
             for provider, covers in ordered.items()
         }
-        # Two passes: every connection's first four in name order, then each
-        # Hardcover connection's fifth to eighth into the room left.
-        selected: dict[str, list[ProviderCoverDescriptor]] = {}
+        # Three passes into the room left: every connection's first four in name
+        # order, then each Hardcover connection's fifth to eighth, then an
+        # iTunes connection's covers after its first. An audiobook's further
+        # listings so never take another connection's place (#2640).
+        firsts = {
+            provider: 1
+            if covers[0].kind is CoverSourceKind.ITUNES_SEARCH
+            else _CONNECTION_COVERS
+            for provider, covers in ordered.items()
+        }
+        selected: dict[str, list[ProviderCoverDescriptor]] = {
+            provider: [] for provider in ordered
+        }
         remaining = _REPORT_COVERS
-        for provider, covers in ordered.items():
-            selected[provider] = list(covers[: min(_CONNECTION_COVERS, remaining)])
-            remaining -= len(selected[provider])
-        for provider, covers in ordered.items():
-            extra = covers[_CONNECTION_COVERS : caps[provider]][:remaining]
-            selected[provider].extend(extra)
-            remaining -= len(extra)
+        for taken in (
+            {
+                provider: covers[: firsts[provider]]
+                for provider, covers in ordered.items()
+            },
+            {
+                provider: covers[firsts[provider] : caps[provider]]
+                for provider, covers in ordered.items()
+                if covers[0].kind is CoverSourceKind.HARDCOVER
+            },
+            {
+                provider: covers[firsts[provider] : caps[provider]]
+                for provider, covers in ordered.items()
+                if covers[0].kind is CoverSourceKind.ITUNES_SEARCH
+            },
+        ):
+            for provider, covers in taken.items():
+                kept = covers[:remaining]
+                selected[provider].extend(kept)
+                remaining -= len(kept)
         truncations: list[CoverSource] = []
         for provider, covers in ordered.items():
             if len(covers) > caps[provider]:

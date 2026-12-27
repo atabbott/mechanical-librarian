@@ -22,27 +22,38 @@ from mechanical_librarian.adapters.persistence import decisions, schema
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
+from mechanical_librarian.adapters.persistence.question_check_runner import (
+    ignored_choice_waits,
+)
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.application.regenerate_derived import regenerate_derived
 from mechanical_librarian.domain.human_decision import HumanDecision
-from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+from mechanical_librarian.domain.metadata_policy import (
+    DEFAULT_OPTIONS,
+    OPTION_CATALOGUE,
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.interfaces.cli import regenerate as cli
-from tests.integration.test_owner_field_record import (
-    _authors,
-    _fields,
-    _write_all,
-    _writes,
-)
 from tests.support.author_evidence import author_report
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import title_profile as _profile
+from tests.support.decorated_titles import _DECORATED, _title_report
 from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
     request_resume,
     resume,
+)
+from tests.support.owner_field_writes import (
+    _authors,
+    _fields,
+    _write_all,
+    _writes,
 )
 from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import (
@@ -55,8 +66,6 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
-from tests.unit.test_decision_question import _DECORATED, _title_report
-from tests.unit.test_owner_answer_holds import _activate, _profile
 
 
 def _outcomes(library: Library) -> list[tuple[str, str, str | None]]:
@@ -237,6 +246,82 @@ def test_an_unwritten_answer_is_carried_and_written_once_after_consent(
         assert library.pending() == []
         _schedule_with_consent(library, tmp_path, 41, writes)
         assert writes == [carried_id]
+        assert_record_recomputes(library.root._connection)
+
+
+# --- A waiting choice on a field set to Ignore (#2721) -----------------------------
+
+
+def _authors_on(library: Library, setting: str, at: int) -> None:
+    """The owner saves a policy with Contributor names set to ``setting``,
+    and preparation gives the work its case under it."""
+    options = dict(DEFAULT_OPTIONS)
+    options["contributor_names"] = "canonical"
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    destinations["contributor_names"] = setting
+    profile = MetadataPolicyProfile.create(f"Authors {setting}", options, destinations)
+    (active, generation) = library.root._connection.execute(
+        "SELECT active_policy_id,generation FROM metadata_policy_state"
+    ).fetchone()
+    resolved = resolve_policy(profile, "ebooks")
+    library.root.create_metadata_policy_draft(profile.canonical_json)
+    library.root.activate_metadata_policy(
+        profile.policy_id,
+        active,
+        (("ebooks", resolved.resolved_id, resolved.canonical_json),),
+        at,
+        expected_active_generation=generation,
+    )
+    library.now[0] = at + 5
+    library.drain()
+
+
+def test_a_waiting_choice_is_written_after_its_field_is_set_to_ignore(
+    tmp_path: Path,
+) -> None:
+    """Ignore offers nothing to choose, yet the owner's choice not yet
+    written is carried to the case Ignore gives the work and written once
+    consent is given, as under Ask me. Its question stays the one the owner
+    answered, so setting the field back to Ask me carries it again rather
+    than asking (negative control: before the fix the Ignore case's check
+    was `question_changed` and nothing was written)."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+        library.root.record_human_decision(owner)
+        first = library.case_id()
+
+        _authors_on(library, "ignore", 15)
+
+        assert library.case_id() != first
+        ((answer, outcome, carried_id),) = _outcomes(library)
+        assert (answer, outcome) == (owner.decision_id, "carried")
+        assert carried_id is not None
+        carried = _decision(library.root._connection, carried_id)
+        assert (carried.carried_from, carried.application) == (
+            owner.decision_id,
+            "apply",
+        )
+        assert _fields(library)["authors"]["needs_attention"] is False
+        assert library.pending() == [carried_id]
+        # What keeps a work's case while such a choice waits reads the same.
+        item = ("primary", "ebooks", "item-1")
+        assert ignored_choice_waits(library.root._connection, library.case(), item)
+
+        _authors_on(library, "ask", 25)
+
+        assert [value for _, value, _ in _outcomes(library)] == ["carried", "carried"]
+        assert _fields(library)["authors"]["needs_attention"] is False
+        _authors_on(library, "ignore", 35)
+        writes: list[str] = []
+        _schedule_with_consent(library, tmp_path, 45, writes)
+
+        ((_, _, last_id),) = _outcomes(library)[-1:]
+        assert writes == [last_id]
+        # Once written, nothing waits.
+        assert not ignored_choice_waits(library.root._connection, library.case(), item)
         assert_record_recomputes(library.root._connection)
 
 
@@ -808,6 +893,7 @@ def test_an_answer_whose_kept_write_landed_is_recorded_as_written(
     confirm, though it reached Audiobookshelf: the run goes ahead and keeps
     the write for its read-back (#2200), and the new build's read finds the
     change, so the write is verified and the answer is recorded as written.
+    The new case, read while the write was kept, carries it settled.
     Nothing is sent again, after the read or once consent is given."""
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)
@@ -846,8 +932,15 @@ def test_an_answer_whose_kept_write_landed_is_recorded_as_written(
         assert library.root._connection.execute(
             written, (owner.decision_id,)
         ).fetchone() == (1,)
+        # The new case read the work while the write was under way, so it
+        # holds the value the write replaced: the answer carries as written,
+        # settled, instead of being asked again as a changed value (#2695).
         library.root.retry_question_checks(None, 23)
-        assert _carried_rows(library) == 0
+        ((answer, outcome, carried_id),) = _outcomes(library)
+        assert (answer, outcome) == (owner.decision_id, "carried")
+        assert _carried_rows(library) == 1
+        assert carried_id is not None
+        assert library.pending() == []
 
         writes: list[str] = []
         _schedule_with_consent(library, tmp_path, 30, writes)

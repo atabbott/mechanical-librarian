@@ -52,3 +52,13 @@ edition request, is about the audio-edition document only. The edition-covers
 document is a separate read with its own bounds.
 
 That change is `metadata-report-v78` under ADR-0013.
+
+## Amendment: the link and record lanes also offer edition covers (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+"A book an ebook ISBN or WORK lane accepts now offers its editions' covers" was
+written before two more lanes existed. A book an ebook's owner-link lane (#1938,
+[ADR-0104](0104-owner-identity-links.md)) or earlier-matched-record lane (#2144,
+[ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)) accepts offers its
+editions' covers too, under the same bounds as the two lanes named above.

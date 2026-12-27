@@ -83,9 +83,6 @@ class Version:
         if type(self.value) is not str or _VERSION.fullmatch(self.value) is None:
             raise DomainValueError(f"{self.kind} is invalid")
 
-    def is_compatible_with(self, other: object) -> bool:
-        return type(self) is type(other) and self.value == other.value
-
 
 class SchemaVersion(Version):
     kind = "schema version"

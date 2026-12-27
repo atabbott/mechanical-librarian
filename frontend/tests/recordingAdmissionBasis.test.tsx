@@ -186,6 +186,7 @@ const reportDetail = (overrides: Partial<ReportDetailView> = {}): ReportDetailVi
   item: 'item-9',
   library: 'audio',
   mediaHealth: [],
+  sidecarsSetAside: [],
   mediaKind: 'm4b',
   providerSources: [],
   providerEvidence: [],

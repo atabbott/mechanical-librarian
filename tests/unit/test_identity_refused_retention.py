@@ -17,12 +17,8 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.application.metadata_report import (
-    MetadataDiscoveryLane,
-    MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderLaneResult,
-    TargetSnapshot,
-    metadata_discovery_plan,
     observe_work_ladder,
     provider_observation,
     qualify_provider_observation,
@@ -30,14 +26,9 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.domain.metadata_report import (
     MAX_IDENTITY_REFUSED_BYTES,
     MAX_REPORT_BYTES,
-    ClaimKind,
-    ClaimScope,
-    FieldState,
     FileFacts,
-    LocalClaim,
     MetadataReport,
     ProviderCandidate,
-    ProviderClaim,
     ProviderLaneObservation,
     ProviderObservation,
     ProviderQueryKind,
@@ -47,6 +38,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
+    _identity_refused_set_admitted,
     canonical_json,
     default_target_fields,
     finalize_candidate_comparisons,
@@ -60,51 +52,22 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.work_identity import WorkDispatchLineage, WorkQuery
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.metadata_report_doubles import single_track_audio_facts
+from tests.support.refused_identities import (
+    AUTHOR,
+    PROVIDER,
+    TITLE,
+    _candidate,
+    _plan,
+    _refused_lane,
+    _report,
+    _work_lane,
+)
 
-TITLE = "Example Book: A Test"
-AUTHOR = "R. F. Example"
-# The same person with the initials respelled: the closed comparison refuses
-# it, and the level path's fold admits it.
-FOLDED = "R.F. Example"
 # The same person credited with a producer suffix: compared as the bare name
 # (#1880).
 CREDITED = AUTHOR + " - Graphic Audio"
-PROVIDER = "google_books"
 _EXACT = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
 _WIDE = WorkIdentityLevel.TITLE_AND_CREATOR
-
-
-def _fields(author: str = AUTHOR) -> tuple[TargetField, ...]:
-    return tuple(
-        TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, (author,))
-        if field.destination is TargetDestination.AUTHORS
-        else field
-        for field in default_target_fields(TITLE)
-    )
-
-
-def _plan(author: str = AUTHOR) -> MetadataDiscoveryPlan:
-    claim = LocalClaim.create(
-        kind=ClaimKind.TITLE,
-        observed=TITLE,
-        canonical=TITLE,
-        excerpt=TITLE,
-        applicability="not_applicable",
-        basis="target_metadata",
-        checksum="not_applicable",
-        applicability_basis="not_applicable",
-        scope=ClaimScope.WORK,
-    )
-    return metadata_discovery_plan(
-        TargetSnapshot("ebook", TITLE, (), fields=_fields(author)), (claim,)
-    )
-
-
-def _work_lane(author: str = AUTHOR) -> MetadataDiscoveryLane:
-    (lane,) = (
-        value for value in _plan(author).lanes if value.kind is ProviderQueryKind.WORK
-    )
-    return lane
 
 
 def _lookup(*, audio: bool = False) -> MetadataLookup:
@@ -115,40 +78,6 @@ def _lookup(*, audio: bool = False) -> MetadataLookup:
         lane.title,
         lane.authors,
         audio=single_track_audio_facts() if audio else None,
-    )
-
-
-def _candidate(
-    identity: str,
-    *,
-    title: str = TITLE,
-    author: str = FOLDED,
-    work: str = "unresolved",
-    descriptions: int = 0,
-    provider: str = PROVIDER,
-) -> ProviderCandidate:
-    specifications = (
-        (ClaimKind.TITLE, title, None),
-        (ClaimKind.CREATOR, author, "author"),
-        *((ClaimKind.DESCRIPTION, "\U0001f4da" * 16_384, None),) * descriptions,
-    )
-    return ProviderCandidate(
-        identity,
-        work,
-        tuple(
-            ProviderClaim.create(
-                provider=provider,
-                candidate=identity,
-                kind=kind,
-                value=value,
-                state=FieldState.VALID,
-                scope=ClaimScope.WORK,
-                applicability="not_applicable",
-                role=role,
-                raw_order=order,
-            )
-            for order, (kind, value, role) in enumerate(specifications)
-        ),
     )
 
 
@@ -174,26 +103,6 @@ def _rung(
     return lambda query: replace(
         _answer(*candidates), dispatch_lineage=WorkDispatchLineage.from_query(query)
     )
-
-
-def _refused_lane(
-    *refused: ProviderCandidate, author: str = AUTHOR
-) -> ProviderLaneResult:
-    return ProviderLaneResult(
-        _work_lane(author), ProviderStatus.NO_MATCH, identity_refused_candidates=refused
-    )
-
-
-def _report(*providers: ProviderObservation, author: str = AUTHOR) -> MetadataReport:
-    plan = _plan(author)
-    report = MetadataReport.create(
-        target=TargetFacts("primary", "ebooks", "item-1", _fields(author)),
-        file=FileFacts(0, "a" * 64, "b" * 64),
-        local_claims=plan.local_claims,
-        local_reasons=("no_opening_claims",),
-        providers=providers,
-    )
-    return MetadataReport.from_json(report.to_json())
 
 
 def _padding(descriptions: int) -> ProviderObservation:
@@ -251,6 +160,23 @@ def test_refused_work_answer_stays_no_match_for_live_consumers() -> None:
     assert retained.identifier_evidence == plain.identifier_evidence
     assert [value.to_data() for value in evaluate_report(retained).results] == [
         value.to_data() for value in evaluate_report(plain).results
+    ]
+
+
+def test_a_refused_answer_is_kept_for_a_target_storing_no_author() -> None:
+    # The lane asked with an author the target itself does not store.
+    page = (_candidate("volume-1"),)
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "ebooks", "item-1", default_target_fields(TITLE)),
+        file=FileFacts(0, "a" * 64, "b" * 64),
+        local_claims=_plan().local_claims,
+        local_reasons=("no_opening_claims",),
+        providers=(provider_observation(PROVIDER, (_refused_lane(*page),)),),
+    )
+
+    (provider,) = MetadataReport.from_json(report.to_json()).providers
+    assert ["volume-1"] == [
+        value.identity for value in provider.identity_refused_candidates
     ]
 
 
@@ -622,3 +548,30 @@ def test_identity_refused_count_must_match_rung_diagnostics(
     ].identity_refused_new == ("volume-1",)
     with pytest.raises(ReportValueError, match="do not match their lanes"):
         _observation(lanes, retained, truncated)
+
+
+@pytest.mark.parametrize(
+    ("stored", "admitted"),
+    (("Low Tide (Unabridged)", True), ("Low Tide\u00a0(Unabridged)", False)),
+)
+def test_a_refused_set_is_read_against_the_title_as_stored(
+    stored: str, admitted: bool
+) -> None:
+    """The live qualifier read the stored title too, so a wider reading here
+    would drop answers it refused (#2636)."""
+    fields = tuple(
+        TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, (AUTHOR,))
+        if field.destination is TargetDestination.AUTHORS
+        else field
+        for field in default_target_fields(stored)
+    )
+    refused = replace(
+        _answer(status=ProviderStatus.NO_MATCH),
+        identity_refused_candidates=(
+            _candidate("volume-1", title="Low Tide", author=AUTHOR, work="work-1"),
+        ),
+    )
+
+    assert admitted is _identity_refused_set_admitted(
+        refused, TargetFacts("primary", "audiobooks", "item-1", fields), True
+    )

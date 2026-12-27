@@ -12,6 +12,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceCandidate,
 )
+from tests.support.description_advice import _publish_successor
 from tests.support.owner_field_record import (
     hold_token,
     record_recomputes,  # noqa: F401
@@ -58,7 +59,7 @@ def test_attempt_persisted_before_dispatch_and_success_rebinds_without_call(
         original.model,
         15,
         lambda: store.binding_is_current(binding),
-    ) == (attempt[0], candidate, False)
+    ) == (attempt[0], candidate, None)
     with sqlite3.connect(path) as observer:
         assert observer.execute(
             "SELECT count(*) FROM description_advice_attempts"
@@ -97,41 +98,6 @@ def test_base_schema_is_rejected_without_mutation(tmp_path: Path, fixture: str) 
     with pytest.raises(MetadataReportError):
         open_repository(path, create=False)
     assert path.read_bytes() == before
-
-
-def _publish_successor(repository, binding):
-    from mechanical_librarian.domain.metadata_policy import human_review_destinations
-    from mechanical_librarian.domain.metadata_report import TargetField
-    from mechanical_librarian.domain.proposal_set import evaluate_report
-    from tests.support.automatic_no_change import _automatic_no_change_inputs
-    from tests.support.proposal_evidence import _report
-
-    original, *_ = _automatic_no_change_inputs("description_preserved")
-    successor = _report(
-        fields=tuple(
-            TargetField(field.destination, field.state, "Observed successor text.")
-            if field.destination.value == "description"
-            else field
-            for field in original.target.fields
-        ),
-        local_claims=original.local_claims,
-        providers=original.providers,
-    )
-    resolved = repository.current_resolved_metadata_policy(successor.target.library)
-    proposal = evaluate_report(
-        successor, resolved.resolved_id, human_review_destinations(resolved)
-    )
-    repository.publish(successor, lambda: True, expected_current=original.report_id)
-    repository.publish_proposal(proposal)
-    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-    return successor, binding.model_copy(
-        update={
-            "review_case_id": case_id,
-            "report_id": successor.report_id,
-            "proposal_set_id": proposal.proposal_set_id,
-            "target_fingerprint": successor.target.fingerprint,
-        }
-    )
 
 
 @pytest.mark.parametrize(
@@ -220,7 +186,7 @@ def test_coalesced_retry_is_consumed_and_terminal_continuation_does_not_retry(
         17,
         lambda: store.binding_is_current(fresh),
     )
-    assert reused == ((attempt[0], candidate, False) if candidate is not None else None)
+    assert reused == ((attempt[0], candidate, None) if candidate is not None else None)
     assert store.read(fresh.review_case_id)["current"] is True
     assert (store.read(fresh.review_case_id)["candidate"] is not None) is (
         candidate is not None
@@ -313,7 +279,7 @@ def test_late_completion_preserves_replaced_pointer_and_newer_retry(
     assert repository._connection.execute(
         "SELECT retry,requested_at FROM description_preparation_pending WHERE review_case_id=?",
         (fresh.review_case_id,),
-    ).fetchone() == (1, 16)
+    ).fetchone() == (2, 16)
     repository.close()
 
 
@@ -333,7 +299,7 @@ def test_retry_arriving_during_public_identity_read_is_consumed_as_retry(tmp_pat
     report, access, calls = captured[0]
     identity = access.current_description_rewrite_identity
     captured_retry = store.pending_retry(binding.review_case_id)
-    assert captured_retry is False
+    assert captured_retry is None
 
     def arriving_retry():
         store.request_retry(binding.review_case_id, 11)
@@ -344,7 +310,10 @@ def test_retry_arriving_during_public_identity_read_is_consumed_as_retry(tmp_pat
         store, access, store.current_settings, lambda: 12
     )
     candidate = service.prepare(
-        report, binding, lambda: store.binding_is_current(binding), retry=captured_retry
+        report,
+        binding,
+        lambda: store.binding_is_current(binding),
+        retry=bool(captured_retry),
     )
     access.current_description_rewrite_identity = identity
     assert candidate is not None and candidate.candidate_id != original.candidate_id
@@ -442,7 +411,8 @@ def test_terminal_attempt_requires_persisted_or_explicit_retry(
 
 @pytest.mark.parametrize("origin", ["human", "automatic_policy"])
 @pytest.mark.parametrize(
-    "state", ["requested", "running", "failed", "interrupted", "succeeded"]
+    "state",
+    ["requested", "running", "failed", "daily_limit", "interrupted", "succeeded"],
 )
 def test_selected_advice_survives_retry(tmp_path, origin, state):
     from tests.support.description_advice import _prepared
@@ -463,13 +433,13 @@ def test_selected_advice_survives_retry(tmp_path, origin, state):
     latest = None
     if state != "requested":
         assert store.start(attempt[0], 13, lambda: store.binding_is_current(binding))
-    if state == "failed":
+    if state in {"failed", "daily_limit"}:
         assert store.finish(
             attempt[0],
             None,
             14,
             lambda: store.binding_is_current(binding),
-            failure="unavailable",
+            failure="unavailable" if state == "failed" else "daily_limit",
         )
     elif state == "interrupted":
         store.interrupt_recovered(14)
@@ -485,7 +455,14 @@ def test_selected_advice_survives_retry(tmp_path, origin, state):
             attempt[0], latest, 14, lambda: store.binding_is_current(binding)
         )
     advice = store.read(binding.review_case_id)
-    assert advice["state"] == state
+    assert advice["state"] == ("failed" if state == "daily_limit" else state)
+    assert advice["failure"] == (
+        "unavailable"
+        if state == "failed"
+        else state
+        if state in {"daily_limit", "interrupted"}
+        else None
+    )
     assert advice["candidate"] == (None if latest is None else latest.model_dump())
     assert advice["selection"]["decision_id"] == decision.decision_id
     assert (
@@ -827,6 +804,9 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessApplicationError,
+    )
     from mechanical_librarian.domain.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
@@ -876,17 +856,48 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     )
     assert attempts() == before
     assert len(calls) == 1
+
+    # One an earlier day's limit left out keeps saying so: only a preparation
+    # that may ask asks it again (#2798).
+    def limited(_identity):
+        raise ReviewerAccessApplicationError("daily_limit")
+
+    access.dispatch_description_rewrite = limited
+    shown = lambda: store.binding_is_current(fresh)  # noqa: E731
+    assert service.prepare(report, fresh, shown) is None
+    access.dispatch_description_rewrite = refuse
+    repository._connection.execute("DELETE FROM current_description_advice")
+    next_day = DescriptionAdviceService(
+        store, access, store.current_settings, lambda: 86_420
+    )
+    assert next_day.prepare(report, fresh, shown, reuse_only=True) is None
+    assert store.read(fresh.review_case_id)["failure"] == "daily_limit"
+    assert attempts() == before + 1
+
+    # One that failed for any other reason waits for the owner's Try again,
+    # however many days pass.
+    repository._connection.execute(
+        "UPDATE description_advice_attempts SET failure='unavailable' "
+        "WHERE failure='daily_limit'"
+    )
+    assert next_day.prepare(report, fresh, shown) is None
+    assert store.read(fresh.review_case_id)["failure"] == "unavailable"
+    assert attempts() == before + 1
     repository.close()
 
 
 def test_an_owner_answer_without_an_authored_description_holds_later_advice(
     tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """ADR-0085 Amendment 1: an owner's answer on the description holds the
     field even where the case has no automatic or authored description, so a
     later reading's automatic advice is recorded but never written until
     Resume. Before the amendment the answer set no hold, and the later
     reading's advice was admitted and written over the owner's choice."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    description_set_to_automatic(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -1105,7 +1116,7 @@ def test_a_report_with_nothing_to_advise_removes_its_pending_request(tmp_path):
         DescriptionAdviceService,
     )
     from tests.support.description_advice import _prepared
-    from tests.unit.test_level_proposal_sets import _refused, _report, _synopsis
+    from tests.support.level_answers import _refused, _report, _synopsis
 
     captured = []
     repository, store, binding, _, _ = _prepared(

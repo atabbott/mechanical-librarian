@@ -153,6 +153,10 @@ FIELD_EFFECT_HISTORY_LIMIT = 100
 # again, automatically or at the owner's word, only while its history has room
 # for that; one that has none waits for the field to be chosen again (#2245).
 FIELD_EFFECT_ROUND_EVENTS = 15
+# A cleanup, a write's own or a retained original's removal, that failed on
+# each of its three attempts is tried again once this long after its last
+# failure, for as long as it fails; a restart does not try it sooner (#2211).
+CLEANUP_RETRY_SECONDS = 86_400
 # A cover is never tried again (its recovery and cleanup rest on one send): a
 # cover stopped on one of these waits to be chosen again, and counts at once
 # as waiting on the owner (#2245). Not `authority`: a cover's authority fails
@@ -177,13 +181,15 @@ _TRANSITIONS = {
     "reconciling": frozenset({"verified", "retryable", "stale"}),
     # `verified` only from an unknown outcome a pre-read shows landed,
     # `superseded` only when its authority or consent is withdrawn (#1402),
-    # and `reconciling` only when an upgrade keeps a write that may have been
-    # sent for its read-back (`restart_readback`, ADR-0108, #2200).
+    # and `reconciling` only to read back a write that may have been sent
+    # (`restart_readback`): one an upgrade keeps (ADR-0108, #2200), or one
+    # whose consent ended (#2812).
     "retryable": frozenset(
         {"claimed", "verified", "stale", "superseded", "abandoned", "reconciling"}
     ),
     # Only a connection stale, which waits on its authority and consent
-    # (#1402), or is kept for its read-back across an upgrade (#2200).
+    # (#1402), or is kept for its read-back across an upgrade (#2200), when
+    # its case is retired (#2566) or when its consent ends (#2812).
     "stale": frozenset({"superseded", "reconciling"}),
 }
 _HEX = re.compile(r"[0-9a-f]{64}")
@@ -206,7 +212,9 @@ def _utf8(minimum: int, maximum: int) -> FieldCheck:
     )
 
 
-_NAME = _utf8(1, 1024)
+# A report and an owner's entry take names of up to 512 code points, which are
+# at most four bytes each, so every name either admits can be written (#2110).
+_NAME = _utf8(1, 4 * 512)
 # Each destination's value shape; every other destination carries text. A
 # list or series also carries at least one member, checked beside the table.
 _EFFECT_VALUES: dict[str, FieldCheck] = {

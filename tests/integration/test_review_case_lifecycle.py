@@ -976,7 +976,7 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
             assert library.detail["media"]["metadata"]["description"] == desired
             assert failure_reason("restore_unavailable") == (
                 "This description has a link or formatting Mechanical Librarian "
-                "can't write. Restore it in Audiobookshelf"
+                "cannot write. Restore it in Audiobookshelf"
             )
             # The refusal asks the owner to act; it is not healthy progress.
             assert [

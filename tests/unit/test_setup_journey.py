@@ -22,6 +22,7 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.setup_state import (
     SetupLibraryCandidate,
     SetupStateDocument,
+    SetupStep,
     claim_token_digest,
 )
 
@@ -78,6 +79,11 @@ _FOUND = SetupLibraryCandidate(
     name="Books",
     media_kind="book",
     service_paths=("/service/books",),
+)
+
+
+_BOOKS = LibrarySettings(
+    name="books", connection="primary", library_id="books", media_kind="book"
 )
 
 
@@ -642,6 +648,91 @@ def test_change_removes_dependent_answers_and_only_their_secrets() -> None:
     assert connection.execute(
         "SELECT field_id FROM owner_setting_secrets ORDER BY field_id"
     ).fetchall() == [("connection.primary.key",), ("owner.password.verifier",)]
+
+
+@pytest.mark.parametrize(
+    "step", ("mounts", "providers", "reviewer"), ids=("mounts", "providers", "reviewer")
+)
+def test_a_step_not_yet_answered_cannot_be_reopened(step: SetupStep) -> None:
+    _, store = _store()
+    connected = _connected(store)
+    journey = _journey(store, (_FOUND,))
+    # Straight after the connection, no later step has an answer.
+    with pytest.raises(SetupJourneyError, match="invalid_change"):
+        journey.change(connected.revision, step)
+    assert store.read() == connected
+    # The library's folder is not found, so the folder step stays unanswered.
+    waiting = journey.libraries(connected.revision, [_BOOKS])
+    assert waiting.next_step() == "mounts"
+    with pytest.raises(SetupJourneyError, match="invalid_change"):
+        journey.change(waiting.revision, step)
+    assert store.read() == waiting
+
+
+@pytest.mark.parametrize(
+    "sources",
+    (
+        pytest.param(
+            (
+                {"name": "source", "adapter": "inventaire", "enabled": True},
+                {"name": "source", "adapter": "audnexus", "enabled": True},
+            ),
+            id="one-name-twice",
+        ),
+        pytest.param(
+            (
+                {
+                    "name": "source",
+                    "adapter": "inventaire",
+                    "enabled": False,
+                    "cover_enabled": True,
+                },
+            ),
+            id="covers-from-a-source-that-is-off",
+        ),
+        pytest.param(
+            ({"name": "source", "adapter": "open_library", "enabled": True},),
+            id="open-library-without-a-contact",
+        ),
+    ),
+)
+def test_sources_the_last_step_could_not_save_are_refused_at_their_step(
+    sources: tuple[dict[str, object], ...],
+) -> None:
+    _, store = _store()
+    state, journey = _sources_ready(store)
+
+    with pytest.raises(SetupJourneyError, match="invalid_providers"):
+        journey.providers(
+            state.revision, [_PROVIDER.validate_python(value) for value in sources], {}
+        )
+
+    assert store.read() == state
+
+
+@pytest.mark.parametrize(
+    "adapter", ("hardcover", "google_books"), ids=("hardcover", "google-books")
+)
+def test_a_source_that_needs_a_key_is_refused_for_the_key_it_lacks(
+    adapter: str,
+) -> None:
+    _, store = _store()
+    state, journey = _sources_ready(store)
+    source = _PROVIDER.validate_python(
+        {"name": "source", "adapter": adapter, "enabled": True}
+    )
+
+    with pytest.raises(SetupJourneyError, match="missing_provider_key"):
+        journey.providers(state.revision, [source], {})
+    assert store.read() == state
+
+    # Reopening the step forgets the key, so the next answer needs it again.
+    answered = journey.providers(
+        state.revision, [source], {"provider.source.key": "provider-secret"}
+    )
+    reopened = journey.change(answered.revision, "providers")
+    with pytest.raises(SetupJourneyError, match="missing_provider_key"):
+        journey.providers(reopened.revision, [source], {})
 
 
 def test_kickoff_atomically_promotes_and_preserves_connection_secret() -> None:

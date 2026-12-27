@@ -27,18 +27,20 @@ from mechanical_librarian.application.review_web import (
     REVIEW_CASE_HISTORY_SCHEMA,
 )
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
-from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_owner_field_record import _regenerated
-from tests.integration.test_screens_across_regeneration import _AFTER as _SCREENS_AFTER
-from tests.integration.test_screens_across_regeneration import (
+from tests.support import authored_descriptions as carry
+from tests.support.automatic_title import title_store as _store
+from tests.support.level_offers import field_of
+from tests.support.owner_answers_across_reset import _AFTER as _SCREENS_AFTER
+from tests.support.owner_answers_across_reset import (
     _B_AGAIN,
     _CONFIGURED,
     _answer_six_fields,
 )
-from tests.integration.test_screens_across_regeneration import (
+from tests.support.owner_answers_across_reset import (
     _client as _screens_client,
 )
-from tests.integration.test_screens_across_regeneration import _store as _screens_store
+from tests.support.owner_answers_across_reset import _store as _screens_store
+from tests.support.owner_field_writes import _regenerated
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import prepared, regenerate
 from tests.support.review_web_doubles import idle_preparation
@@ -46,8 +48,6 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_level_offer_binding import field_of
-from tests.unit.test_owner_answer_holds import _store
 
 _ORIGIN = "https://review.test"
 # `regenerate` finishes the run at 1_700_000_000; the owner
@@ -147,6 +147,7 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
 
             store.publish(
@@ -170,6 +171,7 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
 
             headers = {
@@ -314,6 +316,7 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
     finally:
         store.close()
@@ -344,6 +347,7 @@ def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wir
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
 
 
@@ -355,7 +359,8 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
     first comparison offers the same picture, as one kept; the new case's
     history names the carried cover with `kept_from`, the day of the choice
     it kept (C10, #2154)."""
-    from tests.integration import test_cover_choice_carry as covers
+    from tests.support import carried_cover_choices as covers
+    from tests.support import cover_rule_changes
 
     with covers._upgraded(
         tmp_path, monkeypatch, retire_pending=False, read_again=False
@@ -366,7 +371,7 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
             before = _notice(client)
             assert before is not None
             assert (before["kept"], before["not_yet_checked"]) == (0, 1)
-            later, service = covers._read_again(
+            later, service = cover_rule_changes._read_again(
                 tmp_path, repository, upgraded.later.report
             )
             assert _notice(client) == {
@@ -377,6 +382,7 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
+                "reset": [],
             }
         # The case's history projects its cover comparisons, so the served
         # application holds the comparison service, as the product does.

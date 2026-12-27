@@ -49,6 +49,7 @@ from mechanical_librarian.application.provider_recovery_evidence import (
     provider_recovery_jobs,
     provider_statuses,
     record_provider_recovery_observations,
+    settled_recovery_evidence,
 )
 from mechanical_librarian.application.provider_recovery_runner import (
     ScopedProviderRecoveryRunner,
@@ -76,12 +77,14 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
 )
 from mechanical_librarian.domain.proposal_set import (
+    POPULATED_VALUE_MEETS_FLOOR_REASON,
     ProposalOutcome,
     ProposalSet,
     evaluate_report,
 )
 from mechanical_librarian.domain.provider_recovery import (
     ProviderRecovery,
+    RecoveryAttemptEvidence,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -146,7 +149,7 @@ def _lane(identity: str, status: ProviderStatus) -> object:
     return SimpleNamespace(identity=identity, status=status)
 
 
-def _proposal(reason: str, *, report_id: str = "report-1") -> ProposalSet:
+def _proposal(*reasons: str, report_id: str = "report-1") -> ProposalSet:
     """Make the smallest exact-type projection needed by this classifier test."""
     proposal = object.__new__(ProposalSet)
     object.__setattr__(proposal, "report_id", report_id)
@@ -156,7 +159,7 @@ def _proposal(reason: str, *, report_id: str = "report-1") -> ProposalSet:
         (
             SimpleNamespace(
                 outcome=ProposalOutcome.UNRESOLVED_CHOICE,
-                reasons=(reason,),
+                reasons=reasons,
                 alternatives=(
                     SimpleNamespace(evidence_references=("provider_" + "a" * 64,)),
                 ),
@@ -261,11 +264,22 @@ _RECOGNISED_FAILURES = _recognised_failures()
         ),
         (
             _report(SimpleNamespace(candidates=("candidate",), lanes=())),
+            _proposal("competing_evidence", POPULATED_VALUE_MEETS_FLOOR_REASON),
+            ("settleable_disagreement", 2),
+        ),
+        (
+            _report(SimpleNamespace(candidates=("candidate",), lanes=())),
             None,
             ("blanket_scan", 3),
         ),
     ),
-    ids=("corroboration", "zero-evidence", "disagreement", "fallback"),
+    ids=(
+        "corroboration",
+        "zero-evidence",
+        "disagreement",
+        "populated-disagreement",
+        "fallback",
+    ),
 )
 def test_provider_budget_dispatch_reason_has_closed_value_order(
     report: MetadataReport, proposal: ProposalSet | None, expected: tuple[str, int]
@@ -483,8 +497,8 @@ def test_fixed_budget_replay_counts_actual_decided_fields_not_reason_labels() ->
             observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
             provider_resolver=lambda *_: None,
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 1,
         )
@@ -567,6 +581,24 @@ def test_every_recognised_failure_shape_keeps_its_classification(
     error: Exception, classification: tuple[str, int | None]
 ) -> None:
     assert classification == classify_provider_recovery_failure(error)
+
+
+@pytest.mark.parametrize(
+    ("retained", "outcome"),
+    (
+        ("terminal_failure", "rate_limited"),
+        ("terminal_response", "terminal_response"),
+    ),
+)
+def test_a_failed_attempt_records_its_failure_unless_the_source_answered(
+    retained: str, outcome: str
+) -> None:
+    error = ProviderRetrySharedFailure(
+        "rate_limited", evidence=RecoveryAttemptEvidence(retained, 2, "observed")
+    )
+    assert settled_recovery_evidence(error, "rate_limited") == (
+        RecoveryAttemptEvidence(outcome, 2, "observed")
+    )
 
 
 def test_target_hold_outranks_the_currentness_it_inherits() -> None:
@@ -680,6 +712,46 @@ def test_initial_report_keeps_specific_plus_generic_rate_limit_evidence_ambiguou
     )
     assert [
         ("catalogue-a", "google_books", "books", 4, "rate_limited", 7, None)
+    ] == observer.calls
+
+
+def test_initial_report_carries_retry_after_into_health() -> None:
+    # The first report's generic rate limit waits as long as the source asked,
+    # read by adapter from the process-local hold (#2432).
+    observer = _Observer()
+    asked: list[tuple[str, str]] = []
+
+    def remaining(adapter: str, kind: str) -> int | None:
+        asked.append((adapter, kind))
+        return 3_600 if (adapter, kind) == ("inventaire", "rate_limited") else None
+
+    observation = ProviderObservation(
+        "catalogue-a",
+        ProviderStatus.RATE_LIMITED,
+        authority="inventaire",
+        diagnostics=(
+            FailureDiagnostic(
+                FailureCategory.QUOTA_RATE_LIMIT,
+                FailureComponent.PROVIDER,
+                FailureStage.RESPONSE,
+            ),
+        ),
+    )
+    record_provider_recovery_observations(
+        observer,
+        _report(observation),
+        adapters={"catalogue-a": "inventaire"},
+        scope="books",
+        generation=4,
+        now=7,
+        retry_after_remaining=remaining,
+    )
+    assert [
+        ("inventaire", "quota_exhausted"),
+        ("inventaire", "rate_limited"),
+    ] == asked
+    assert [
+        ("catalogue-a", "inventaire", "books", 4, "rate_limited", 7, 3_600)
     ] == observer.calls
 
 
@@ -850,8 +922,8 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
             observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
             provider_resolver=lambda *_: None,
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 1,
         )
@@ -876,6 +948,86 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
             ("catalogue-a", package[1], package[1]),
             ("catalogue-b", package[1], package[1]),
         ] == jobs
+        repository.close()
+        store.close()
+
+
+@pytest.mark.parametrize("drained_at", (1, 600))
+def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source(
+    drained_at: int,
+) -> None:
+    """An incomplete answer never takes a 503's wait at enrolment (#2432).
+
+    Both sources' pacers hold an hour-long transient wait. The policy hands it
+    to the unavailable source's scope; the incomplete one keeps the two-hour
+    fallback, as it would on a later retry.
+    """
+    fields = _fields(current_title="Current title enrolled")
+    local_claims = (_publication_local_isbn(),)
+    lane = metadata_discovery_plan(
+        TargetSnapshot("ebook", "Current title enrolled", (), fields=fields),
+        local_claims,
+    ).lanes[0]
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "books", "item-enrolled", fields),
+        file=FileFacts(0, "e" * 64, "f" * 64),
+        local_claims=local_claims,
+        local_reasons=("package_metadata_identifier",),
+        providers=tuple(
+            provider_observation(
+                name, (ProviderLaneResult(lane, status),), authority=authority
+            )
+            for name, authority, status in (
+                ("catalogue-a", "hardcover", ProviderStatus.INCOMPLETE),
+                ("catalogue-b", "open_library", ProviderStatus.UNAVAILABLE),
+            )
+        ),
+    )
+    read: list[tuple[str, str]] = []
+
+    def remaining(adapter: str, kind: str) -> int | None:
+        read.append((adapter, kind))
+        return 3_600 if kind == "transient" else None
+
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        repository = open_repository(Path(directory) / "reports.sqlite")
+        activation = ProviderRecoveryActivation(
+            configuration=_CONFIGURATION,
+            repository_factory=lambda: repository,
+            observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
+            provider_resolver=lambda *_: None,
+            pipeline=lambda: None,
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
+            ),
+            clock=lambda: drained_at,
+            retry_after_remaining=remaining,
+        )
+        proposal = evaluate_report(report)
+        repository.publish(report, lambda: True)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
+        package = repository.current_review_package("primary", "books", "item-enrolled")
+        assert package is not None
+        repository._connection.execute("BEGIN IMMEDIATE")
+        repository._recovery_outbox.enqueue(
+            "primary", "books", "item-enrolled", package, 0
+        )
+        repository._connection.execute("COMMIT")
+        assert () == activation.drain_outbox(repository)
+
+        health = store._connection.execute(
+            "SELECT connection,state,next_eligible_at FROM provider_recovery_health "
+            "ORDER BY connection"
+        ).fetchall()
+        # The row was written at 0 and drained later: the source's wait
+        # still runs from the drain, when it was read (#2432).
+        assert [
+            ("catalogue-a", "waiting", 7_200),
+            ("catalogue-b", "waiting", drained_at + 3_600),
+        ] == health
+        assert [("open_library", "transient")] == read
         repository.close()
         store.close()
 

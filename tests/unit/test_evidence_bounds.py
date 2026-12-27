@@ -1,6 +1,9 @@
 """The forbidden-codepoint set and the projection scans the validators apply."""
 
 import re
+import time
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
@@ -16,6 +19,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     _FILESYSTEM_URI_PATTERN,
     _FORBIDDEN_ASCII_CODEPOINTS,
     _FORBIDDEN_CODEPOINTS,
+    _FORBIDDEN_STRICT_CODEPOINTS,
     _HOME_PATH_PATTERN,
     _HTML_TAG_SLASH_PATTERN,
     _LABELLED_PATH_PATTERN,
@@ -28,6 +32,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     _credential_label_shaped,
     replace_forbidden_codepoints,
     validate_incumbent_description,
+    validate_projection_text,
     validate_text,
 )
 
@@ -36,9 +41,6 @@ from mechanical_librarian.domain.evidence_bounds import (
 # of the set rather than against itself.
 _BIDI_CONTROLS = frozenset(
     {
-        0x061C,
-        0x200E,
-        0x200F,
         0x202A,
         0x202B,
         0x202C,
@@ -50,6 +52,11 @@ _BIDI_CONTROLS = frozenset(
         0x2069,
     }
 )
+
+
+# The direction marks a title or name keeps as spelled (ADR-0018, #2554);
+# every other text refuses them.
+_DIRECTION_MARKS = frozenset({0x061C, 0x200E, 0x200F})
 
 
 def _forbidden_codepoint(codepoint: int) -> bool:
@@ -72,6 +79,29 @@ def test_pattern_matches_exactly_the_forbidden_codepoints() -> None:
         != _forbidden_codepoint(codepoint)
     ]
     assert mismatches == []
+
+
+def test_strict_pattern_also_refuses_exactly_the_direction_marks() -> None:
+    mismatches = [
+        hex(codepoint)
+        for codepoint in range(0x110000)
+        if bool(_FORBIDDEN_STRICT_CODEPOINTS.search(chr(codepoint)))
+        != (_forbidden_codepoint(codepoint) or codepoint in _DIRECTION_MARKS)
+    ]
+    assert mismatches == []
+
+
+@pytest.mark.parametrize("mark", ["\u200e", "\u200f", "\u061c"])
+def test_a_direction_mark_is_text_but_not_a_description_or_path(mark: str) -> None:
+    assert validate_text(f"\u05e1\u05e4\u05e8{mark} 2", "title", 64)
+    with pytest.raises(EvidenceValueError):
+        validate_incumbent_description(f"\u05e1\u05e4\u05e8{mark} 2", "label", 64)
+    with pytest.raises(EvidenceValueError):
+        evidence_bounds.validate_source_description(
+            f"\u05e1\u05e4\u05e8{mark}\n2", "label", 64
+        )
+    assert evidence_bounds.has_forbidden_codepoints(f"Books/\u05e1{mark}")
+    assert replace_forbidden_codepoints(f"A{mark}B") == "A\ufffdB"
 
 
 def test_ascii_pattern_matches_exactly_the_forbidden_ascii_codepoints() -> None:
@@ -602,3 +632,169 @@ def test_split_text_reads_as_its_tag_free_form(text: str) -> None:
     assert _projection_outcome(text, markup=True) == (
         expected if expected[0] != "admitted" else ("admitted", text)
     )
+
+
+# The credential pattern before its one-pass form, kept as the oracle.
+_ORACLE_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)(?:"
+    r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+"
+    r"|\b(?:sk-(?:proj-)?[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{10,}|akia[0-9a-z]{12,})\b"
+    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"
+    r")"
+)
+# Scheme characters and their neighbours: letters that fold to ASCII ones
+# (the Kelvin sign, the long s, both dotted and dotless i), word characters
+# outside the scheme set, and each piece of a credential-bearing URL.
+_SCHEME_FRAGMENTS = (
+    "a",
+    "Z",
+    "\u212a",
+    "\u017f",
+    "\u0130",
+    "\u0131",
+    "\u00e9",
+    "_",
+    "0",
+    "\u0663",
+    "+",
+    ".",
+    "-",
+    ":",
+    "/",
+    "//",
+    "://",
+    "@",
+    " ",
+    "\n",
+    "\u00a0",
+    "http",
+    "u:p@",
+    "://u:p@h",
+    "x://",
+    ":p@",
+    "a.b",
+    "sk-proj-abcdefgh12",
+    "authorization: bearer x",
+)
+
+
+@settings(max_examples=600, deadline=None, derandomize=True, database=None)
+@given(st.lists(st.sampled_from(_SCHEME_FRAGMENTS), max_size=24).map("".join))
+def test_the_credential_pattern_matches_what_it_matched(text: str) -> None:
+    assert (_CREDENTIAL_PATTERN.search(text) is None) is (
+        _ORACLE_CREDENTIAL_PATTERN.search(text) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "http://user:secret@host",
+        "see 1.http://user:secret@host",
+        "a.b+c-d://user:secret@host",
+        "\u017ftp://user:secret@host",
+        "x_http://user:secret@host/y http://user:secret@host",
+    ),
+    ids=("plain", "after_a_dot", "punctuated_scheme", "folded_letter", "second_url"),
+)
+def test_a_url_that_carries_credentials_is_refused(text: str) -> None:
+    assert _ORACLE_CREDENTIAL_PATTERN.search(text) is not None
+    assert _CREDENTIAL_PATTERN.search(text) is not None
+    with pytest.raises(EvidenceValueError):
+        validate_projection_text(text, "label", 256)
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "http://host/path",
+        "1http://user:secret@host",
+        "x_http://user:secret@host",
+        "\u00e9http://user:secret@host",
+        "http//user:secret@host",
+    ),
+    ids=(
+        "no_credentials",
+        "after_a_digit",
+        "after_underscore",
+        "after_a_letter",
+        "no_colon",
+    ),
+)
+def test_text_without_a_scheme_on_a_word_boundary_is_not_a_credential_url(
+    text: str,
+) -> None:
+    assert _ORACLE_CREDENTIAL_PATTERN.search(text) is None
+    assert _CREDENTIAL_PATTERN.search(text) is None
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ("a.", "a-", "a+", ".a", "0+a", "AA-"),
+    ids=("dot", "hyphen", "plus", "leading_dot", "digit", "capitals"),
+)
+def test_a_run_of_scheme_characters_is_scanned_once(unit: str) -> None:
+    """A long run of scheme characters is read in time."""
+    text = (unit * 60_000)[:60_000]
+
+    started = time.process_time()
+    assert validate_projection_text(text, "label", len(text)) == text
+    elapsed = time.process_time() - started
+
+    assert elapsed < 0.5, elapsed
+
+
+@pytest.fixture
+def remembered() -> Iterator[Any]:
+    evidence_bounds._safe_projection.cache_clear()
+    yield evidence_bounds._safe_projection
+    evidence_bounds._safe_projection.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    (
+        pytest.param(
+            "api_key=abcdefgh12345678", "credential-shaped text", id="credential"
+        ),
+        pytest.param("/srv/books/a", "a production path", id="path"),
+    ),
+)
+def test_a_refused_text_is_refused_each_time_under_its_own_label(
+    remembered: Any, value: str, reason: str
+) -> None:
+    """Only a text that passed is remembered, so a credential or a path is never
+    kept and never answered for (#2852)."""
+    for label in ("title", "author", "title"):
+        with pytest.raises(EvidenceValueError) as refused:
+            validate_projection_text(value, label, 256)
+        assert str(refused.value) == f"{label} must not contain {reason}"
+        assert refused.value.__cause__ is refused.value.__context__ is None
+    assert remembered.cache_info().currsize == 0
+    for _ in range(2):
+        assert validate_projection_text("A Quiet Harbour", "title", 256)
+    assert remembered.cache_info()[:2] == (1, 4)
+
+
+def test_a_text_that_passed_as_markup_is_still_read_as_plain_text(
+    remembered: Any,
+) -> None:
+    for _ in range(2):
+        assert validate_incumbent_description("Calm</p>", "description", 256)
+        with pytest.raises(EvidenceValueError, match="production path"):
+            validate_projection_text("Calm</p>", "title", 256)
+
+
+def test_remembered_texts_are_few_and_short(remembered: Any) -> None:
+    longest = evidence_bounds._REMEMBERED_TEXT_LENGTH
+    assert (longest, remembered.cache_info().maxsize) == (4_096, 256)
+    for number in range(300):
+        validate_projection_text(f"Harbour {number}", "title", 256)
+    assert remembered.cache_info().currsize == 256
+    remembered.cache_clear()
+    validate_projection_text("a" * longest, "title", 8_192)
+    assert remembered.cache_info().currsize == 1
+    validate_projection_text("a" * (longest + 1), "title", 8_192)
+    assert remembered.cache_info().currsize == 1
+    with pytest.raises(EvidenceValueError, match="credential"):
+        validate_projection_text("a" * longest + " token=abcdefgh1234", "t", 8_192)

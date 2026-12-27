@@ -4,10 +4,12 @@ import re
 import sqlite3
 import tempfile
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import review_sql
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
@@ -15,8 +17,9 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     _encode_cursor,
 )
+from mechanical_librarian.domain.name_variants import name_form_digest
+from tests.support import bounded_reads, representative_library
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.unit import test_review_read_indexes as support
 
 # A work's attention facts by its key; where the case's ids come from their
 # covering index after the facts, the search binds the work alone (#2116).
@@ -33,23 +36,23 @@ _CASE_LISTING = "SEARCH rc USING COVERING INDEX review_cases_listing"
 
 def test_measured_indexes_bound_representative_library_reads() -> None:
     with tempfile.TemporaryDirectory() as directory:
-        connection = support._representative_database(
+        connection = representative_library._representative_database(
             Path(directory) / "application.sqlite3"
         )
         try:
-            lineage_plan = support._plan(
+            lineage_plan = representative_library._plan(
                 connection,
-                support._LATEST_PREPARATION_WORK_SQL,
+                review_sql._LATEST_PREPARATION_WORK_SQL,
                 ("primary", "books", "item-0000"),
             )
-            shadow_plan = support._plan(
+            shadow_plan = representative_library._plan(
                 connection,
-                support._SHADOW_OUTCOME_HISTORY_SQL,
+                review_sql._SHADOW_OUTCOME_HISTORY_SQL,
                 ("review_case_" + "0" * 64, 100),
             )
-            count_plan = support._plan(
+            count_plan = representative_library._plan(
                 connection,
-                support._CURRENT_REVIEW_CASE_COUNT_SQL,
+                review_sql._CURRENT_REVIEW_CASE_COUNT_SQL,
                 (None, None, None, "", "", "", "", "", "[]", ""),
             )
             assert any(
@@ -71,13 +74,17 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
             assert not any(re.match(r"SCAN (f|pointed)\b", step) for step in count_plan)
             assert not any("result VIRTUAL TABLE" in step for step in count_plan)
 
-            result, steps, elapsed = support._count_with_step_limit(
+            result, steps, elapsed = bounded_reads._count_with_step_limit(
                 connection, 1_000_000
             )
             assert result == (
-                support._WORKS,
-                support._representative_owner_action_count(support._WORKS)
-                - support._representative_human_decision_count(support._WORKS),
+                representative_library._WORKS,
+                bounded_reads._representative_owner_action_count(
+                    representative_library._WORKS
+                )
+                - representative_library._representative_human_decision_count(
+                    representative_library._WORKS
+                ),
             )
             assert steps <= 1_000_000
             assert elapsed < 1.0
@@ -99,9 +106,9 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
 
             connection.execute("DROP INDEX review_preparation_work_lineage_history")
             connection.commit()
-            unindexed_lineage = support._plan(
+            unindexed_lineage = representative_library._plan(
                 connection,
-                support._LATEST_PREPARATION_WORK_SQL + " /* unindexed */",
+                review_sql._LATEST_PREPARATION_WORK_SQL + " /* unindexed */",
                 ("primary", "books", "item-0000"),
             )
             assert any(
@@ -109,19 +116,19 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
             )
             assert any("TEMP B-TREE" in step for step in unindexed_lineage)
             with pytest.raises(sqlite3.OperationalError, match="interrupted"):
-                support._call_with_step_limit(
+                bounded_reads._call_with_step_limit(
                     connection,
                     2_000_000,
-                    lambda: support._read_each_preparation_lineage(connection),
+                    lambda: bounded_reads._read_each_preparation_lineage(connection),
                 )
 
             connection.execute("DROP INDEX shadow_decision_outcomes_case_history")
             connection.commit()
             with pytest.raises(sqlite3.OperationalError, match="interrupted"):
-                support._call_with_step_limit(
+                bounded_reads._call_with_step_limit(
                     connection,
                     2_000_000,
-                    lambda: support._read_each_shadow_history(connection),
+                    lambda: bounded_reads._read_each_shadow_history(connection),
                 )
         finally:
             connection.close()
@@ -129,7 +136,7 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
 
 def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
     with tempfile.TemporaryDirectory() as directory:
-        connection = support._representative_database(
+        connection = representative_library._representative_database(
             Path(directory) / "application.sqlite3"
         )
         repository = SQLiteMetadataReportRepository(connection)
@@ -185,20 +192,27 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
             # do, and reads no shadow outcome (#1335).
             ("Library progress", lambda: browse.progress()),
         )
-        seen = support._WORKS - 300
+        seen = representative_library._WORKS - 300
         connection.execute(
             "INSERT INTO library_visit VALUES(1,?,?,?,?,?,?,1000)",
-            (seen, support._WORKS, seen, seen, support._WORKS, seen),
+            (
+                seen,
+                representative_library._WORKS,
+                seen,
+                seen,
+                representative_library._WORKS,
+                seen,
+            ),
         )
         connection.commit()
         library_steps = 0
         for name, call in calls:
-            result, steps, elapsed = support._call_with_step_limit(
-                connection, support._READ_VM_STEP_BUDGET, call
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
             )
             assert result is not None, name
-            assert steps <= support._READ_VM_STEP_BUDGET, name
-            assert elapsed < support._READ_WALL_BUDGET_SECONDS, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
             if name == "Library":
                 library_steps = steps
             elif name == "Library progress":
@@ -215,7 +229,9 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
                 for statement in statements
                 if "CANDIDATES AS MATERIALIZED (SELECT" in statement.upper()
             )
-            materialized_plan = support._plan(connection, materialized, ())
+            materialized_plan = representative_library._plan(
+                connection, materialized, ()
+            )
             # Since #1232 candidates read persisted attention facts by key and
             # test a cover fact's live authority through its consideration.
             assert any(_FACTS_BY_KEY in step for step in materialized_plan), name
@@ -236,18 +252,20 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
         for name, call in plan_calls:
             field_fact_statements = tuple(
                 statement
-                for statement in support._traced_selects(connection, call)
+                for statement in representative_library._traced_selects(
+                    connection, call
+                )
                 if "shadow_outcome_field_facts" in statement
             )
             assert field_fact_statements, name
             for statement in field_fact_statements:
                 assert any(
                     "shadow_outcome_field_facts_case" in step
-                    for step in support._plan(connection, statement, ())
+                    for step in representative_library._plan(connection, statement, ())
                 ), name
         history_statements = tuple(
             statement
-            for statement in support._traced_selects(
+            for statement in representative_library._traced_selects(
                 connection,
                 lambda: repository.read_current_review_case(case_id, 100),
             )
@@ -257,7 +275,7 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
         assert all(
             any(
                 "shadow_decision_outcomes_case_history" in step
-                for step in support._plan(connection, statement, ())
+                for step in representative_library._plan(connection, statement, ())
             )
             for statement in history_statements
         )
@@ -272,19 +290,19 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
         )
         connection.commit()
         for name, call in calls:
-            result, steps, elapsed = support._call_with_step_limit(
-                connection, support._READ_VM_STEP_BUDGET, call
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
             )
             assert result is not None, name
-            assert steps <= support._READ_VM_STEP_BUDGET, name
-            assert elapsed < support._READ_WALL_BUDGET_SECONDS, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
         repository.close()
 
 
 def test_deep_browse_pages_sort_thin_keys_before_loading_documents() -> None:
     """A page's document payload stays fixed past 2,000 attention rows."""
     with tempfile.TemporaryDirectory() as directory:
-        connection = support._representative_database(
+        connection = representative_library._representative_database(
             Path(directory) / "application.sqlite3", works=4_100
         )
         repository = SQLiteMetadataReportRepository(connection)
@@ -362,7 +380,7 @@ def test_deep_browse_pages_sort_thin_keys_before_loading_documents() -> None:
                 assert "JOIN metadata_report_browse_facts facts" in sorter
                 assert documents.startswith(",")
                 assert re.search(r"\bmr\.document\b", documents) is not None
-                plan = support._plan(connection, statement, ())
+                plan = representative_library._plan(connection, statement, ())
                 assert any("SEARCH facts USING PRIMARY KEY" in step for step in plan)
                 assert sum("MATERIALIZE candidates" in step for step in plan) == 1
                 # The documents come from the case and report rows joined to
@@ -417,3 +435,60 @@ def test_opening_a_work_reads_no_more_as_the_library_grows(tmp_path: Path) -> No
         finally:
             fixture.close()
     assert steps[1] <= steps[0] * 11 // 10, steps
+
+
+def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
+    """The Names reads (#1522) over 4,100 works: each one statement within
+    the read budget, every group reached through the pages' cursors."""
+    connection = representative_library._representative_database(
+        tmp_path / "application.sqlite3", works=4_100, names=True
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        narrator = representative_library._NAME_FORMS[0].format(
+            representative_library._person(9_000)
+        )
+        offset = 0
+        groups = 0
+        while True:
+            page, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection,
+                bounded_reads._READ_VM_STEP_BUDGET,
+                partial(
+                    repository.read_name_groups,
+                    "primary",
+                    "books",
+                    "authors",
+                    51,
+                    offset,
+                ),
+            )
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, offset
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, offset
+            groups += min(len(page.groups), 50)
+            if len(page.groups) <= 50:
+                break
+            offset += 50
+        assert groups == page.total_groups == 1_025
+        for name, call in (
+            ("summary", repository.read_name_variant_counts),
+            (
+                "works",
+                lambda: repository.read_name_works(
+                    "primary",
+                    "books",
+                    "narrators",
+                    name_form_digest(narrator),
+                    21,
+                    0,
+                ),
+            ),
+        ):
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
+            )
+            assert result, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
+    finally:
+        repository.close()

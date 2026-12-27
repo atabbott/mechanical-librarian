@@ -130,7 +130,11 @@ class RetainedCoverStore:
         path = self._path(digest)
         require_private_directory(self._root, _ERROR)
         try:
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            # Non-blocking, so a pipe under the name is refused below rather
+            # than waited on for a writer.
+            descriptor = os.open(
+                path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+            )
         except OSError as error:
             raise ValueError(_ERROR) from error
         try:
@@ -154,8 +158,13 @@ class RetainedCoverStore:
         self.read(digest)
 
     def _digest(self, path: Path) -> str:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # Checked again on the open file: what was checked by name may have
+        # been replaced since, and a pipe opened without O_NONBLOCK blocks.
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        )
         try:
+            self._require_private_file(os.fstat(descriptor))
             hasher = hashlib.sha256()
             while chunk := os.read(descriptor, 1024 * 1024):
                 hasher.update(chunk)

@@ -47,6 +47,29 @@ def compact_cover_consideration(
         raise MetadataReportError("cover consideration is invalid") from error
 
 
+def _compacts_again(
+    expanded: str,
+    report_document: str,
+    report_id: str,
+    parse_report: Callable[[str], MetadataReport],
+) -> bool:
+    """Whether `compact_cover_consideration` certainly gives the document back.
+
+    Asked only of an expansion just written from a canonical document that named
+    this report, so writing it again would change nothing; and a report that
+    parses is its own canonical text. What is left is the parse, the identity
+    and the size. Anything else is not certain, and the caller then compacts it
+    to refuse as it always has.
+    """
+    try:
+        return (
+            len(expanded.encode("utf-8")) <= 12_582_912
+            and parse_report(report_document).report_id == report_id
+        )
+    except Exception:
+        return False
+
+
 def expand_cover_consideration(
     document: str,
     report_document: str,
@@ -56,7 +79,11 @@ def expand_cover_consideration(
     *,
     parse_report: Callable[[str], MetadataReport] | None = None,
 ) -> str:
-    """Refuse missing or mismatched joins; never turn corrupt evidence into absence."""
+    """Refuse missing or mismatched joins; never turn corrupt evidence into absence.
+
+    `parse_report` is the start's parser, which holds the report it last read; a
+    caller without one has the expansion compacted again in full.
+    """
     try:
         if (
             type(document) is not str
@@ -81,10 +108,15 @@ def expand_cover_consideration(
         value["report_document"] = report_document
         expanded = _canonical_json(value)
         if (
-            compact_cover_consideration(expanded, report_document, parse_report)
+            (
+                parse_report is None
+                or not _compacts_again(
+                    expanded, report_document, report_id, parse_report
+                )
+            )
+            and compact_cover_consideration(expanded, report_document, parse_report)
             != document
-            or hashlib.sha256(expanded.encode("utf-8")).hexdigest() != document_digest
-        ):
+        ) or (hashlib.sha256(expanded.encode("utf-8")).hexdigest() != document_digest):
             raise ValueError
         return expanded
     except (

@@ -29,6 +29,9 @@ from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
+from tests.support.kept_cases import WRITTEN
+from tests.support.kept_cases import read_back as _read_back
+from tests.support.kept_cases import write_owner_title as _write
 from tests.support.owner_field_record import hold_token
 from tests.support.owner_values import OwnerStore
 from tests.support.preparation_pipeline import (
@@ -38,30 +41,12 @@ from tests.support.preparation_pipeline import (
 )
 from tests.support.review_cases import _report
 
-# The opening matter's title: once written, its read-back keeps the title
-# (nothing to decide) while a source still returns it, so the field keeps its
-# owner control on the kept case.
-WRITTEN = "Exact evaluator candidate"
-
 
 @pytest.fixture
 def store(tmp_path: Path) -> Iterator[OwnerStore]:
     value = OwnerStore(tmp_path, _report())
     yield value
     value.close()
-
-
-def _write(store: OwnerStore) -> int:
-    """Write the owner's title and return when the write was verified."""
-    store.write(store.decide("owner_entered", {"kind": "text", "value": WRITTEN}))
-    return store.repository._connection.execute(
-        "SELECT MAX(occurred_at) FROM field_effect_events WHERE kind='verified'"
-    ).fetchone()[0]
-
-
-def _read_back(title: str = WRITTEN) -> MetadataReport:
-    """The work read again with nothing left to decide."""
-    return _report(title, competing=False)
 
 
 def _reason(store: OwnerStore) -> str:

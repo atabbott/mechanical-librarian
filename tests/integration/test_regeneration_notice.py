@@ -22,10 +22,14 @@ import pytest
 
 from mechanical_librarian.adapters.persistence import (
     field_effect_activity,
+    ledger_migrations,
     question_check_runner,
     schema,
 )
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -34,7 +38,6 @@ from mechanical_librarian.adapters.persistence.regeneration_notice import (
     SQLiteRegenerationNoticeStore,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.regenerate_derived import (
     regenerate_derived,
     upgrade_on_start,
@@ -55,11 +58,14 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOMES
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
-from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_owner_field_record import _write_all, _writes
+from tests.support import authored_descriptions as carry
 from tests.support import consent_upgrade, ledger_partition
+from tests.support.automatic_title import title_store as _store
+from tests.support.confirmed_reset import _confirmed_start, _store_mode
+from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.ledger_partition import opens, rewrite
+from tests.support.owner_field_writes import _write_all, _writes
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import (
     PRODUCER,
@@ -70,18 +76,12 @@ from tests.support.prepared_library import (
     regenerate,
 )
 from tests.support.set_aside import set_aside_of_each_kind
-from tests.unit.test_owner_answer_holds import _store
 
 _FIRST_FINISHED = 1_700_000_000
 _SECOND_FINISHED = 1_700_000_500
 # The book's library, as the settings name it.
 _CONFIGURED = frozenset({("primary", "ebooks")})
 _PRODUCER = "f" * 64
-
-
-def _store_mode() -> ApplicationConfiguration:
-    """No configuration file: the command reads the store alone."""
-    raise FileNotFoundError
 
 
 def _regenerate(path: Path, finished_at: int) -> None:
@@ -673,7 +673,7 @@ def test_a_cover_choice_counts_as_kept_or_asked_again(
 
     Negative control (main at 0879a32): the run deleted the pointer and the
     notice counted no cover at all."""
-    from tests.integration import test_cover_choice_carry as covers
+    from tests.support import carried_cover_choices as covers
 
     with covers._upgraded(
         tmp_path,
@@ -1077,3 +1077,104 @@ def test_the_notice_counts_the_writes_its_run_kept_for_their_read_back(
         == 1
     )
     assert _read_back_counted(path) == 2
+
+
+# --- What the run reset (#2156) -----------------------------------------------
+
+# This build's format, read before a test registers a synthetic one.
+_FORMAT = schema.LEDGER_FORMAT_VERSION
+_SHELF = ("the test shelf and its labels",)
+_NOTES = ("notes you made on test items",)
+
+
+def _resetting(
+    source: int, tables: tuple[str, ...], words: tuple[str, ...]
+) -> LedgerMigration:
+    return LedgerMigration(
+        source, lambda _connection: None, resets=tables, reset_words=words
+    )
+
+
+def _reset_listed(path: Path) -> tuple[str, ...]:
+    connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        notice = SQLiteRegenerationNoticeStore(connection).read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        connection.close()
+    assert notice is not None
+    return notice.reset
+
+
+def test_the_notice_lists_what_each_upgrade_since_the_dismissal_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each run's audit row names the formats it migrated between, and the
+    steps between them say what they reset: the notice lists those words in
+    run order, a word two runs name once, through a later run that resets
+    nothing, until the owner dismisses it. Negative control: an audit row
+    rewritten to name no migration lists nothing for its run."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+    shutil.copyfile(LEDGER_FIXTURE, path)
+    path.chmod(0o600)
+    first = _resetting(
+        _FORMAT, ("cover_taste_profile_versions", "cover_taste_builds"), _SHELF
+    )
+    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, first, current=_FORMAT + 1)
+    # The frozen store's own run migrated nothing, so it lists nothing.
+    assert _reset_listed(path) == ()
+    _confirmed_start(path, _FIRST_FINISHED)
+    assert _reset_listed(path) == _SHELF
+    _start_again(path)
+    assert _reset_listed(path) == _SHELF
+
+    second = _resetting(_FORMAT + 1, ("carry_outcomes",), (*_NOTES, *_SHELF))
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        second,
+        current=_FORMAT + 2,
+    )
+    _confirmed_start(path, _SECOND_FINISHED)
+    assert _reset_listed(path) == (*_SHELF, *_NOTES)
+    connection = sqlite3.connect(path)
+    try:
+        formats = connection.execute(
+            "SELECT regeneration_id,ledger_format_version_before,"
+            "ledger_format_version_after FROM derived_regenerations "
+            "ORDER BY regeneration_id"
+        ).fetchall()
+    finally:
+        connection.close()
+    assert [row[1:] for row in formats[-3:]] == [
+        (_FORMAT, _FORMAT + 1),
+        (_FORMAT + 1, _FORMAT + 1),
+        (_FORMAT + 1, _FORMAT + 2),
+    ]
+    reset_run = formats[-3][0]
+    assert (
+        rewrite(
+            path,
+            "UPDATE derived_regenerations SET ledger_format_version_before="
+            "ledger_format_version_after WHERE regeneration_id=?",
+            (reset_run,),
+        )
+        == 1
+    )
+    assert _reset_listed(path) == (*_NOTES, *_SHELF)
+    assert (
+        rewrite(
+            path,
+            "UPDATE derived_regenerations SET ledger_format_version_before=? "
+            "WHERE regeneration_id=?",
+            (_FORMAT, reset_run),
+        )
+        == 1
+    )
+
+    assert _dismiss(path, *_latest_run(path))
+    _start_again(path)
+    assert _reset_listed(path) == ()

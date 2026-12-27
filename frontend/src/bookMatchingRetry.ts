@@ -21,7 +21,7 @@ export const useBookMatchingRetry = (
     answered: true,
     retry:
       settings.data.authority === 'file'
-        ? 'Restart the Mechanical Librarian service to retry.'
+        ? 'Restart Mechanical Librarian to retry.'
         : 'Save Book matching again to retry.',
   }
 }

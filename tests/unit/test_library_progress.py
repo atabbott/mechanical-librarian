@@ -35,30 +35,12 @@ from mechanical_librarian.application.review_web import (
     ReviewWebError,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
-from mechanical_librarian.domain.metadata_report import (
-    ClaimKind,
-    ClaimScope,
-    MetadataReport,
-    TargetDestination,
-    TargetFacts,
-    TargetField,
-    TargetFieldState,
-)
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support import representative_library as representative
+from tests.support.library_progress import _three_libraries
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.support.proposal_evidence import _claim as _proposal_claim
-from tests.support.proposal_evidence import _fields as _proposal_fields
-from tests.support.proposal_evidence import _provider as _proposal_provider
-from tests.support.proposal_evidence import _report as _proposal_report
-from tests.support.review_cases import _report
-from tests.unit import test_review_read_indexes as representative
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
+from tests.support.review_cases import _admit, _at, _report
 
 _LENSES = (
     "all",
@@ -67,115 +49,6 @@ _LENSES = (
     "not_matched",
     "preparation_failed",
 )
-
-
-def _at(source: MetadataReport, library: str, item: str) -> MetadataReport:
-    return MetadataReport.create(
-        target=TargetFacts(
-            source.target.connection, library, item, source.target.fields
-        ),
-        file=source.file,
-        local_claims=source.local_claims,
-        local_reasons=source.local_reasons,
-        providers=source.providers,
-        cover_sources=source.cover_sources,
-    )
-
-
-def _admit(repository: SQLiteMetadataReportRepository, report: MetadataReport) -> None:
-    repository.publish(report, lambda: True)
-    proposal = evaluate_report(report)
-    repository.publish_proposal(proposal)
-    repository.admit_review_case(proposal)
-
-
-def _narrator_conflict() -> MetadataReport:
-    """An EPUB's conflicting narrators: excluded from attention (`review_sql`)."""
-    return _proposal_report(
-        title="Narrator conflict",
-        fields=_proposal_fields(
-            narrators=TargetField(TargetDestination.NARRATORS, TargetFieldState.MISSING)
-        ),
-        providers=tuple(
-            _proposal_provider(
-                provider,
-                edition,
-                (
-                    _proposal_claim(
-                        provider,
-                        edition,
-                        ClaimKind.CONTRIBUTOR,
-                        narrator,
-                        scope=ClaimScope.EDITION,
-                        role="narrator",
-                    ),
-                ),
-            )
-            for provider, edition, narrator in (
-                ("catalogue-a", "edition-a", "Nora Narrator"),
-                ("catalogue-b", "edition-b", "Pia Narrator"),
-            )
-        ),
-    )
-
-
-def _three_libraries(root: Path) -> SQLiteMetadataReportRepository:
-    """The Library-counts fixture (#1284), plus a second library of cases.
-
-    `ebooks` holds a work needing attention and one no provider matched,
-    `fiction` a book whose preparation stopped before its report, and `shelf`
-    an EPUB whose only conflict is its narrators, which needs no attention,
-    beside a work whose series does.
-    """
-    repository = open_repository(root / "review.sqlite")
-    for report in (
-        _at(_report("Needle attention work", actionable=True), "ebooks", "attention"),
-        _at(_report("Settled work", "c", "d", actionable=False), "ebooks", "settled"),
-        _at(_narrator_conflict(), "shelf", "narrator-conflict"),
-        _at(
-            _bibliographic_report(
-                current_title="Mistborn Secret History",
-                providers=(
-                    _bibliographic_source(
-                        "catalogue", "edition-1", titles=(), series="Mistborn"
-                    ),
-                ),
-            ),
-            "shelf",
-            "series-attention",
-        ),
-    ):
-        _admit(repository, report)
-    catalogue = open_catalogue(root / "catalogue.sqlite", create=True)
-    entry = CatalogueEntry(
-        "primary",
-        "fiction",
-        "lib-1",
-        "terminal-item",
-        1,
-        "Stopped terminal title",
-        ("Terminal Writer",),
-        True,
-        False,
-        "singular-supported",
-        "1" * 64,
-        "/synthetic.epub",
-        "epub",
-        "/media",
-    )
-    catalogue.acquire_refresh()
-    generation = catalogue.publish("a" * 64, (entry,))
-    repository.bind_library_catalogue(root / "catalogue.sqlite", "a" * 64)
-    repository.request_review_scan("primary", "fiction", "lib-1", "f" * 64, 10)
-    discovery = repository.claim_review_pipeline_action(11)
-    assert discovery is not None
-    repository.complete_review_discovery(discovery, generation, "a" * 64, (entry,), 12)
-    action = repository.claim_review_pipeline_action(13)
-    assert action is not None
-    repository.fail_review_pipeline_action(
-        action, "unreadable_media", False, 14, "track_1"
-    )
-    return repository
 
 
 def test_progress_totals_are_library_counts_and_its_fields_attention_rows(

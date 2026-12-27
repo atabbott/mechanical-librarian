@@ -1,7 +1,7 @@
 """The Not matched lens: works no provider matched, and why (#1407).
 
 A work with no review case, nothing to decide and no admitted provider
-evidence leaves No attention needed for a fourth lens. Each row names one
+evidence leaves Settled for a fourth lens. Each row names one
 reason, and only a scheduled recovery job lets that reason promise a retry.
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -28,7 +28,6 @@ from mechanical_librarian.adapters.persistence.owner_links import (
     record_owner_link,
 )
 from mechanical_librarian.adapters.persistence.provider_recovery import (
-    ProviderRecoveryJob,
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
 )
@@ -50,12 +49,10 @@ from mechanical_librarian.application.metadata_report import (
     InspectionResult,
     ProviderBinding,
     ProviderLaneResult,
-    ReportRepository,
     TargetFile,
     TargetSnapshot,
     provider_observation,
 )
-from mechanical_librarian.application.review_pipeline import PipelineAction
 from mechanical_librarian.application.review_web import (
     _ADAPTER_FAULT_REASON,
     _PROVIDER_OUTCOME_REASONS,
@@ -87,7 +84,6 @@ from mechanical_librarian.domain.owner_link import (
     OwnerLinkScope,
     OwnerLinkTarget,
 )
-from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_browse import (
     ProviderLaneFacts,
     library_report_facts,
@@ -106,12 +102,9 @@ from tests.support.audiobook_providers import (
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     audio_local_claims,
-    audio_target_fields,
     audiobook_candidate,
     manual_audiobook_observation,
     recorded_dispatch,
-    recording_lookup_hint_report,
-    single_track_audio_facts,
 )
 from tests.support.hardcover_evidence import books_envelope
 from tests.support.metadata_report_doubles import FakeInspector, FakeTarget
@@ -131,6 +124,15 @@ from tests.support.review_web_doubles import (
     ReviewWebContext,
     review_web_context,
 )
+from tests.support.unmatched_books import (
+    _audiobook,
+    _completes_without_identity,
+    _ebook,
+    _for,
+    _publish,
+    _recovery_job,
+    _refused,
+)
 
 _LENSES = (
     "all",
@@ -142,37 +144,6 @@ _LENSES = (
 _RECOVERY = "fiction"
 
 
-def _for(report: MetadataReport, library: str, item: str) -> MetadataReport:
-    """The same evidence, published for another work."""
-    return MetadataReport.create(
-        target=TargetFacts(
-            report.target.connection, library, item, report.target.fields
-        ),
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=report.providers,
-        cover_sources=report.cover_sources,
-        audio=report.audio,
-    )
-
-
-def _ebook(item: str, *statuses: ProviderStatus) -> MetadataReport:
-    """A caseless ebook whose providers ended in the given statuses."""
-    return MetadataReport.create(
-        target=TargetFacts(
-            "primary", "ebooks", item, default_target_fields(f"Work {item}")
-        ),
-        file=FileFacts(0, "c" * 64, "d" * 64),
-        local_claims=(),
-        local_reasons=("no_opening_claims",),
-        providers=tuple(
-            ProviderObservation(f"provider-{index}", status)
-            for index, status in enumerate(statuses)
-        ),
-    )
-
-
 def _audio_lane(provider: str, authority: str, status: ProviderStatus):
     plan = work_plan(*audio_local_claims())
     return recorded_dispatch(
@@ -182,26 +153,6 @@ def _audio_lane(provider: str, authority: str, status: ProviderStatus):
             authority=authority,
         )
     )
-
-
-def _audiobook(item: str, *providers: ProviderObservation) -> MetadataReport:
-    return MetadataReport.create(
-        target=TargetFacts("primary", "audio", item, audio_target_fields()),
-        file=FileFacts(0, "e" * 64, "b" * 64, "m4b"),
-        local_claims=work_plan(*audio_local_claims()).local_claims,
-        local_reasons=("embedded_tag_duration",),
-        providers=tuple(sorted(providers, key=lambda value: value.provider)),
-        audio=single_track_audio_facts(),
-    )
-
-
-def _refused(item: str, *others: ProviderObservation) -> MetadataReport:
-    """An audiobook whose Audible ladder found products admission refused."""
-    base = recording_lookup_hint_report()
-    (lane,) = base.providers[0].lanes
-    assert lane.dispatch is not None
-    assert lane.dispatch.outcome is DispatchOutcome.REFUSED
-    return _audiobook(item, *base.providers, *others)
 
 
 def _empty_or_refused(item: str) -> MetadataReport:
@@ -240,15 +191,6 @@ def _matched_clear(item: str) -> MetadataReport:
 def _needs_a_decision() -> MetadataReport:
     """A local title claim and no provider: a case with a question to ask."""
     return _for(_report("Needle", actionable=True), "ebooks", "needs-a-decision")
-
-
-def _publish(
-    repository: SQLiteMetadataReportRepository, report: MetadataReport
-) -> None:
-    repository.publish(report, lambda: True)
-    proposal = evaluate_report(report)
-    repository.publish_proposal(proposal)
-    repository.admit_review_case(proposal)
 
 
 def _items(page: dict[str, object]) -> dict[str, dict[str, object]]:
@@ -375,7 +317,7 @@ def test_an_adapter_fault_reads_as_its_own_reason_never_as_unavailable(
                 "list[dict[str, object]]", items["fault"]["preparation_outcomes"]
             )
         }
-        assert ("Provider (name unavailable)", "adapter_fault") in statuses
+        assert ("Unnamed source", "adapter_fault") in statuses
         assert all(status != "unavailable" for _, status in statuses)
     finally:
         repository.close()
@@ -496,28 +438,6 @@ def test_only_a_scheduled_recovery_promises_another_check(tmp_path: Path) -> Non
         repository.close()
 
 
-def _recovery_job(item: str, report_id: str) -> ProviderRecoveryJob:
-    """A job enrolled as enrollment does it: its member is the package report."""
-    return ProviderRecoveryJob(
-        "google",
-        "google_books",
-        "books",
-        1,
-        report_id,
-        "primary",
-        "ebooks",
-        item,
-        f"file-{item}",
-        report_id,
-        "proposal",
-        report_id,
-        "case",
-        1,
-        "admitted",
-        '["work"]',
-    )
-
-
 def test_recovery_store_names_only_reports_a_live_job_will_check(
     tmp_path: Path,
 ) -> None:
@@ -541,6 +461,30 @@ def test_recovery_store_names_only_reports_a_live_job_will_check(
             frozenset({waiting, done, stale_report, absent, elsewhere})
         ) == frozenset({waiting})
         assert store.scheduled_recoveries(frozenset()) == frozenset()
+
+        # A claim takes only a job below its fifth attempt and counts that
+        # attempt as it does, so a queued fifth is given up and a running
+        # fifth is being looked up now (#2343). A source that has failed its
+        # last checks gives its spent jobs back instead (#2206).
+        for attempt, state, source_attempt, scheduled in (
+            (4, "queued", 0, True),
+            (5, "queued", 0, False),
+            (5, "queued", 4, False),
+            (5, "queued", 5, True),
+            (5, "running", 0, True),
+        ):
+            store._connection.execute(
+                "UPDATE provider_recovery_health SET attempt=?", (source_attempt,)
+            )
+            claim = ("claim", 9) if state == "running" else (None, None)
+            store._connection.execute(
+                "UPDATE provider_recovery_jobs SET state=?,attempt=?,claim_token=?,"
+                "claim_expires_at=? WHERE member_id='report-w'",
+                (state, attempt, *claim),
+            )
+            assert store.scheduled_recoveries(frozenset({waiting})) == (
+                frozenset({waiting}) if scheduled else frozenset()
+            ), (attempt, state, source_attempt)
 
         # A scope waiting for the owner, or out of attempts, promises nothing.
         for state in ("dormant", "exhausted"):
@@ -695,21 +639,6 @@ def _entry(item: str) -> CatalogueEntry:
         "m4b",
         "audiobooks",
     )
-
-
-def _completes_without_identity(
-    action: PipelineAction, at: int
-) -> Callable[[ReportRepository, MetadataReport], None]:
-    """Finish an extraction on the outcome no admitted work identity leaves."""
-
-    def complete(value: ReportRepository, published: MetadataReport) -> None:
-        cast(
-            SQLiteMetadataReportRepository, value
-        ).complete_review_extraction_publication(
-            action, published.report_id, at, 0, "evidence_only"
-        )
-
-    return complete
 
 
 def test_preparation_counts_not_matched_by_the_library_predicate(
@@ -906,7 +835,7 @@ def test_a_later_terminal_failure_over_an_unmatched_report_is_counted_as_failed(
     """The latest preparation failed, so the retained report is not Not matched.
 
     The row carries that failure, so it reads as the failure and is counted
-    as one (#1413), never under Not matched (#1407) or No attention needed.
+    as one (#1413), never under Not matched (#1407) or Settled.
     """
     repository = open_repository(tmp_path / "application.sqlite3")
     try:
@@ -1213,7 +1142,7 @@ def test_a_disabled_or_ebook_itunes_lane_keeps_its_own_reason() -> None:
     )
     (off,) = _provider_outcomes(provider_lane_facts(disabled))
     assert off["cover_only"] is True
-    assert off["reason"] == "Not enabled, so this source was never asked."
+    assert off["reason"] == "Turned off, so this source was never asked."
     (corroborating,) = _provider_outcomes(provider_lane_facts(ebook))
     assert corroborating["cover_only"] is False
     assert corroborating["reason"] == "Returned no matching metadata."

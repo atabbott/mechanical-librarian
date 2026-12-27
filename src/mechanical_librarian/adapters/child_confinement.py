@@ -25,6 +25,9 @@ resource limits and the entry point returns 0. Any failure after the kernel
 said it supports Landlock is raised, never half applied. The seccomp filter
 is mandatory on Linux. Other platforms are development-only and unconfined.
 
+The EPUB and audio children also take their resource limits and their
+parent-death guard from here.
+
 This module is stdlib only, so a child imports nothing parent-side for it.
 """
 
@@ -34,9 +37,17 @@ import ctypes
 import errno
 import os
 import platform
+import resource
+import signal
 import struct
 import sys
+import threading
 from typing import NamedTuple
+
+# The resource ceilings the EPUB and audio children share. Each names its own
+# address space.
+_CPU_SECONDS = 30
+_OPEN_FILES = 64
 
 # Landlock (include/uapi/linux/landlock.h).
 _CREATE_RULESET_VERSION = 1
@@ -111,10 +122,10 @@ _MACHINES = {
         refused=(41, 53, 425, 426, 427, 101, 310, 311, 434, 438, 272, 308, 57, 58)
         + (321, 298, 323, 250, 248, 249)
         # Changes Landlock never covers (or covers only from ABI 3): truncate,
-        # chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat,
+        # ftruncate, chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat,
         # utime, utimes, futimesat, utimensat, setxattr, lsetxattr, fsetxattr,
         # setxattrat, removexattr, lremovexattr, fremovexattr, removexattrat.
-        + (76, 90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280)
+        + (76, 77, 90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280)
         + (188, 189, 190, 463, 197, 198, 199, 466)
         # Signals to another process: kill, tkill, rt_sigqueueinfo,
         # rt_tgsigqueueinfo, pidfd_send_signal. `tgkill` is allowed only to
@@ -137,7 +148,7 @@ _MACHINES = {
         # (fork, vfork, chmod, chown, lchown, utime, utimes, futimesat).
         refused=(198, 199, 425, 426, 427, 117, 270, 271, 434, 438, 97, 268)
         + (280, 241, 282, 219, 217, 218)
-        + (45, 52, 53, 452, 55, 54, 88)
+        + (45, 46, 52, 53, 452, 55, 54, 88)
         + (5, 6, 7, 463, 14, 15, 16, 466)
         + (129, 130, 138, 240, 424),
     ),
@@ -387,6 +398,77 @@ def confine_interpreter() -> int:
     if not sys.platform.startswith("linux"):
         return 0
     return _confine(_readable_roots(list(sys.path)), (), allow_exec=False)
+
+
+def apply_child_limits(address_space: int) -> None:
+    """Lower this parser child's resource limits; never raise one."""
+    # The kernel answers the soft CPU limit with SIGXCPU, which the child turns
+    # into exit 71, and the hard one with SIGKILL.  Set to one value, only the
+    # kill is ever delivered and the parent reads a breach as a child failure,
+    # so the hard CPU limit sits two seconds above the soft one.
+    for limit, value, grace in (
+        (resource.RLIMIT_CORE, 0, 0),
+        (resource.RLIMIT_NOFILE, _OPEN_FILES, 0),
+        (resource.RLIMIT_CPU, _CPU_SECONDS, 2),
+    ):
+        current_soft, current_hard = resource.getrlimit(limit)
+        hard = (
+            value + grace
+            if current_hard == resource.RLIM_INFINITY
+            else min(value + grace, current_hard)
+        )
+        resource.setrlimit(limit, (min(value, hard), hard))
+    try:
+        current_soft, current_hard = resource.getrlimit(resource.RLIMIT_AS)
+        hard = (
+            address_space
+            if current_hard == resource.RLIM_INFINITY
+            else min(address_space, current_hard)
+        )
+        resource.setrlimit(resource.RLIMIT_AS, (min(address_space, hard), hard))
+    except ValueError:
+        # Darwin's framework build rejects RLIMIT_AS/DATA/RSS values below its
+        # existing shared-library reservations. macOS is therefore a
+        # development-only compatibility target for this command; Linux
+        # production must fail closed if RLIMIT_AS cannot be installed.
+        if sys.platform != "darwin":
+            raise
+    if sys.platform.startswith("linux"):
+        current_soft, current_hard = resource.getrlimit(resource.RLIMIT_NPROC)
+        hard = 1 if current_hard == resource.RLIM_INFINITY else min(1, current_hard)
+        resource.setrlimit(resource.RLIMIT_NPROC, (hard, hard))
+
+
+def _parent_watch(descriptor: int, done: threading.Event) -> None:
+    try:
+        while os.read(descriptor, 1):
+            pass
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+    if not done.is_set():
+        os._exit(70)
+
+
+def install_parent_guard(
+    descriptor: int, done: threading.Event, expected_parent: int
+) -> None:
+    """End this child when the parent that started it is gone."""
+    if sys.platform.startswith("linux"):
+        if os.getppid() != expected_parent:
+            os._exit(70)
+        library = ctypes.CDLL(None, use_errno=True)
+        if library.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "could not install parent-death signal")
+        if os.getppid() != expected_parent:
+            os._exit(70)
+        os.close(descriptor)
+        return
+    watcher = threading.Thread(
+        target=_parent_watch, args=(descriptor, done), daemon=True
+    )
+    watcher.start()
 
 
 def _elf_interpreter(binary: str) -> str | None:

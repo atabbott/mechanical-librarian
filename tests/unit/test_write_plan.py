@@ -158,6 +158,15 @@ def test_a_cover_is_words_and_no_identity_reaches_any_surface() -> None:
     assert "cover_" not in json.dumps([inline_row(cover), inline_row(empty)])
 
 
+def test_a_cover_change_in_the_json_file_names_the_two_covers() -> None:
+    cover = _row(destination="cover", current=_COVER, new="cover_" + "b" * 64)
+    (change,) = json.loads(_file("json", [cover]))["changes"]
+    assert (change["current_value"], change["new_value"]) == (
+        "Current cover",
+        "Selected cover",
+    )
+
+
 def test_an_absent_value_says_not_set_and_a_row_states_no_identity() -> None:
     row = _row(current=None, new="", sources=())
 

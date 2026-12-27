@@ -4,7 +4,9 @@
 - Date: 2026-07-26
 - Amended by: [ADR-0105](0105-going-back-after-a-write.md) (accepted 2026-12-07: a work
   written in the last 30 days keeps its case with the transition reason
-  `recent_write` when nothing is actionable)
+  `recent_write` when nothing is actionable);
+  [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: case
+  identity binds the derived epoch through the proposal set)
 
 ## Decision
 

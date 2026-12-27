@@ -164,9 +164,11 @@ export function ContextualFields({
               </div>
               <small id={valueId}>
                 {/* One line: a description's visible text, not its markup. */}
-                {destination === 'description'
-                  ? visibleText(decisionValue(field))
-                  : decisionValue(field)}
+                <bdi>
+                  {destination === 'description'
+                    ? visibleText(decisionValue(field))
+                    : decisionValue(field)}
+                </bdi>
               </small>
               <small>
                 {pinned

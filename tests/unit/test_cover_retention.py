@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import os
 import sqlite3
 import stat
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.field_effect_fakes import PrivateCoverRecoveryStore
+from mechanical_librarian.adapters.field_effect_runtime import DurableBackupReadiness
 from mechanical_librarian.adapters.persistence import retained_covers
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
@@ -35,16 +37,14 @@ from mechanical_librarian.application.continuous_field_effects import (
 )
 from mechanical_librarian.application.cover_retention import CoverRetention
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
-from mechanical_librarian.domain import cover_qualification_policy
-from mechanical_librarian.domain.cover_automatic_decision import (
-    CoverAutomaticDecision,
+from mechanical_librarian.application.operations import aggregate_incidents
+from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
+    FieldEffectOperation,
 )
-from mechanical_librarian.domain.cover_qualification_policy import (
-    MEASURED_REPLACEMENT_IDENTITY,
-)
-from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.domain.readable_activity import failure_reason
-from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_retention import NEW, _automatic_cover
+from tests.support.cover_retention import _measured_record as _measured_record
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
@@ -59,37 +59,6 @@ from tests.support.field_effects import (
 
 OLD = b"old-cover"
 OLD_DIGEST = hashlib.sha256(OLD).hexdigest()
-NEW = "cover_" + "9" * 64
-
-
-@pytest.fixture(autouse=True)
-def _measured_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A switch of a populated cover is the measured rules' replacement, which
-    # only a qualification record admits; this stands in for one (#1363).
-    monkeypatch.setattr(
-        cover_qualification_policy,
-        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
-        SYNTHETIC_MEASURED_RECORD,
-    )
-
-
-def _automatic_cover(suffix: str = "0") -> CoverAutomaticDecision:
-    fixture = Path(__file__).parents[1] / "fixtures/cover-authority-v2.json"
-    raw = json.loads(json.loads(fixture.read_text())["decisions"][0])
-    arguments = {
-        name: raw.get(name)
-        for name in inspect.signature(CoverAutomaticDecision.create).parameters
-    }
-    arguments.update(
-        rank_key=tuple(raw["rank_key"]),
-        citation_ids=tuple(raw["citation_ids"]),
-        policy_option="fixed_source_order:measured_replacement",
-        qualification_identity=MEASURED_REPLACEMENT_IDENTITY,
-        reason="below_floor",
-        artifact_id=NEW,
-        candidate_id="alternative_" + (suffix * 64)[:64],
-    )
-    return CoverAutomaticDecision.create(**arguments)
 
 
 def _service(
@@ -183,6 +152,33 @@ def test_a_verified_automatic_switch_keeps_the_original_privately(
     assert _removals(effects) == []
     # The recovery copy is discharged as before; only the retained copy stays.
     assert not effects.recovery.exists(planned.plan.plan_id)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux binds the database file"
+)
+def test_keeping_the_original_costs_no_second_database_check(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The original is recorded between the two runs of the guards, by a save
+    the kept check follows (#2654)."""
+    checks: list[tuple[object, ...] | None] = []
+    activity = effects.repository._field_effect_activity
+    check = activity._fresh_database_quick_check
+
+    def counted() -> tuple[object, ...] | None:
+        checks.append(check())
+        return checks[-1]
+
+    monkeypatch.setattr(activity, "_fresh_database_quick_check", counted)
+    service = _service(effects, RetainedCoverStore(_root(effects)))
+    monkeypatch.setattr(service, "_backup", DurableBackupReadiness(effects.repository))
+    planned = _automatic_plan(effects, service)
+
+    assert service.apply(planned.plan.plan_id).state == "verified"
+
+    assert (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+    assert checks == [("ok",)]
 
 
 def test_an_owner_cover_decision_and_an_automatic_fill_retain_nothing(
@@ -297,6 +293,73 @@ def test_a_failed_removal_stays_pending_and_restart_recovery_retries_it(
     restarted.recover_startup()
     assert not (_root(effects) / f"{OLD_DIGEST}.retained").exists()
     assert _removals(effects) == [(planned.plan.plan_id, "unverified", "completed", 2)]
+
+
+class _PendingRemovals:
+    """Two pending removals, in the order they are due."""
+
+    def __init__(self) -> None:
+        self.settled: list[tuple[str, str]] = []
+
+    def record_retained_cover(
+        self, plan_id: str, original_digest: str, byte_count: int, retained_at: int
+    ) -> None:
+        raise AssertionError("a removal pass keeps nothing")
+
+    def pending_retained_cover_removals(
+        self, limit: int, now: int
+    ) -> tuple[tuple[str, str, bool], ...]:
+        return ("first", "a" * 64, False), ("second", "b" * 64, False)
+
+    def complete_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
+        self.settled.append((plan_id, "completed"))
+
+    def fail_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
+        self.settled.append((plan_id, "failed"))
+
+
+class _FirstStuck:
+    """Kept files whose first original cannot be removed."""
+
+    def __init__(self) -> None:
+        self.removed: list[str] = []
+
+    def keep(self, digest: str, original: bytes) -> None:
+        raise AssertionError("a removal pass keeps nothing")
+
+    def remove(self, digest: str) -> None:
+        if digest == "a" * 64:
+            raise OSError("synthetic removal failure")
+        self.removed.append(digest)
+
+
+def test_an_original_that_cannot_be_removed_does_not_hold_back_the_next() -> None:
+    files, records = _FirstStuck(), _PendingRemovals()
+    retention = CoverRetention(files, records, lambda _plan: None, lambda: 10)
+    assert retention.run_removals() == 1
+    assert files.removed == ["b" * 64]
+    assert records.settled == [("first", "failed"), ("second", "completed")]
+
+
+def test_one_cleanup_pass_counts_recovery_copies_and_kept_originals_together(
+    effects: _EffectEnvironment,
+) -> None:
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    # An owner's written cover whose recovery copy could not be removed.
+    owner = _plan(effects, "cover", "cover_" + OLD_DIGEST, NEW, "b")
+    effects.recovery.fail_remove_next = True
+    assert service.apply(owner.plan.plan_id).state == "verified"
+    # A switch that ended unverified leaves its kept original to remove.
+    switch = _automatic_plan(effects, service, work_id="book-2")
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    assert service.apply(switch.plan.plan_id).state == "stale"
+
+    assert service.run_pending_cleanups() == 2
+    assert not effects.recovery.exists(owner.plan.plan_id)
+    assert _removals(effects) == [(switch.plan.plan_id, "unverified", "completed", 1)]
 
 
 def test_an_original_another_binding_still_needs_is_not_removed(
@@ -418,6 +481,73 @@ def test_the_store_refuses_bytes_that_do_not_match_their_digest(tmp_path: Path) 
     with pytest.raises(ValueError):
         store.keep("not-a-digest", OLD)
     assert list(root.iterdir()) == []
+
+
+def test_keeping_again_refuses_a_pipe_swapped_in_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open file is checked again: a pipe put under the name after the
+    check by name is refused instead of blocking the keep."""
+    root = tmp_path / "retained"
+    store = RetainedCoverStore(root)
+    digest = hashlib.sha256(OLD).hexdigest()
+    store.keep(digest, OLD)
+    path = root / f"{digest}.retained"
+    checked_by_name = store._require_private_file
+
+    def swap_after_the_check(information: os.stat_result) -> None:
+        checked_by_name(information)
+        if not stat.S_ISFIFO(path.lstat().st_mode):
+            path.unlink()
+            os.mkfifo(path, 0o600)
+
+    monkeypatch.setattr(store, "_require_private_file", swap_after_the_check)
+    refused: list[ValueError] = []
+
+    def keep() -> None:
+        try:
+            store.keep(digest, OLD)
+        except ValueError as error:
+            refused.append(error)
+
+    keeper = threading.Thread(target=keep, daemon=True)
+    keeper.start()
+    keeper.join(5)
+    waiting = keeper.is_alive()
+    if waiting:
+        # A writer that comes and goes ends the keep this test left waiting.
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        keeper.join()
+    assert not waiting
+    assert 1 == len(refused)
+
+
+def test_the_store_refuses_a_pipe_under_an_original_name_without_waiting(
+    tmp_path: Path,
+) -> None:
+    """Only a private regular file is an original; a pipe has no writer to wait for."""
+    root = tmp_path / "retained"
+    store = RetainedCoverStore(root)
+    digest = hashlib.sha256(OLD).hexdigest()
+    os.mkfifo(root / f"{digest}.retained", 0o600)
+    refused: list[ValueError] = []
+
+    def read() -> None:
+        try:
+            store.read(digest)
+        except ValueError as error:
+            refused.append(error)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(5)
+    waiting = reader.is_alive()
+    if waiting:
+        # A writer that comes and goes ends the read this test left waiting.
+        os.close(os.open(root / f"{digest}.retained", os.O_WRONLY | os.O_NONBLOCK))
+        reader.join()
+    assert not waiting
+    assert 1 == len(refused)
 
 
 def test_the_store_bounds_total_bytes_and_keeping_again_is_a_no_op(
@@ -675,7 +805,7 @@ def test_composition_wires_retention_into_every_guarded_application(
         FakeTargetService,
     )
     from mechanical_librarian.bootstrap import composition
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     monkeypatch.setattr(
         composition,
@@ -1030,7 +1160,7 @@ def test_a_removal_out_of_attempts_is_tried_again_a_day_later(
 ) -> None:
     """Three failures in a row no longer hold the place for good: a day
     after the last one, the removal is tried again; one more failure waits
-    another day (#1418)."""
+    another day (#1418, #2211)."""
     store = RetainedCoverStore(_root(effects))
     service = _service(effects, store)
     planned = _automatic_plan(effects, service)
@@ -1050,17 +1180,32 @@ def test_a_removal_out_of_attempts_is_tried_again_a_day_later(
     for _ in range(4):
         service.run_pending_cleanups()
     assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
-    day = retained_covers.STUCK_REMOVAL_RETRY_SECONDS
+    day = CLEANUP_RETRY_SECONDS
     # Still failing a day later: tried once, then waits another day.
     effects.clock.value += day
+    tried_from = effects.clock.value
     assert service.run_pending_cleanups() == 0
     assert service.run_pending_cleanups() == 0
+    # Due again exactly a day after that failure, not a second sooner.
+    connection = sqlite3.connect(effects.database_path)
+    try:
+        (failed_at,) = connection.execute(
+            "SELECT updated_at FROM retained_cover_removals"
+        ).fetchone()
+    finally:
+        connection.close()
+    # The daily try ran and its failure moved the time.
+    assert failed_at > tried_from
     assert (
-        effects.repository.pending_retained_cover_removals(
-            10, effects.clock.value + day - 2
-        )
+        effects.repository.pending_retained_cover_removals(10, failed_at + day - 1)
         == ()
     )
+    assert [
+        plan_id
+        for plan_id, _, _ in effects.repository.pending_retained_cover_removals(
+            10, failed_at + day
+        )
+    ] == [planned.plan.plan_id]
     # The fault has passed by the next day: the file goes and so does its place.
     failing[0] = False
     effects.clock.value += day
@@ -1072,6 +1217,76 @@ def test_a_removal_out_of_attempts_is_tried_again_a_day_later(
         assert retained_covers.retained_covers_in_use(connection) == frozenset()
     finally:
         connection.close()
+
+
+def _cleanup_retries(effects: _EffectEnvironment) -> int:
+    """The count of status's `cleanup_retry` incident, or 0 without one."""
+    incidents = [
+        value
+        for value in aggregate_incidents(
+            effects.repository.operational_snapshot()["signals"]
+        )
+        if value.cause == "cleanup_retry"
+    ]
+    assert [(value.kind, value.scope) for value in incidents] in (
+        [],
+        [("automatic_recovery", "runtime")],
+    )
+    return sum(value.count for value in incidents)
+
+
+def test_status_lists_an_exhausted_removal_with_the_cleanups_even_while_held(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2211: a retained original's removal out of attempts is counted in
+    the same `cleanup_retry` incident as a write's own cleanup. While a held
+    restore point with no readable list keeps it waiting it is not tried,
+    but it is still owed, so it stays listed."""
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    planned = _automatic_plan(effects, service)
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    tried: list[str] = []
+
+    def failing_remove(digest: str) -> None:
+        tried.append(digest)
+        raise OSError("synthetic removal failure")
+
+    monkeypatch.setattr(store, "remove", failing_remove)
+    assert service.apply(planned.plan.plan_id).state == "stale"
+    for _ in range(3):
+        service.run_pending_cleanups()
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
+    assert len(tried) == 3
+    assert _cleanup_retries(effects) == 1
+
+    # A write's own cleanup out of attempts sums with it.
+    cover = _plan(effects, "cover", None, "cover_" + "5" * 64, "5")
+    effects.recovery.fail_remove_next = True
+    assert service.apply(cover.plan.plan_id).state == "verified"
+    assert _cleanup_retries(effects) == 1
+    for _ in range(2):
+        effects.recovery.fail_remove_next = True
+        service.run_pending_cleanups()
+    assert effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+    assert len(tried) == 3
+    assert _cleanup_retries(effects) == 2
+
+    # A held restore point with no readable list keeps the removal waiting.
+    backup = effects.database_path.parent / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
+    (backup / "epoch-0.sqlite3").chmod(0o600)
+    effects.clock.value += 2 * CLEANUP_RETRY_SECONDS
+    service.run_pending_cleanups()
+    # The write's cleanup was due and went; the held removal was not tried.
+    assert not effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+    assert len(tried) == 3
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
+    assert (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+    assert _cleanup_retries(effects) == 1
 
 
 def test_a_restore_point_without_a_list_still_turns_switches_into_suggestions(
@@ -1137,7 +1352,7 @@ def test_a_stuck_removal_is_retried_while_a_restore_point_is_held(
     # The list an upgrade would take now.
     _hold_restore_point(effects, listed)
     failing[0] = False
-    effects.clock.value += retained_covers.STUCK_REMOVAL_RETRY_SECONDS
+    effects.clock.value += CLEANUP_RETRY_SECONDS
     assert service.run_pending_cleanups() == 1
     assert not (_root(effects) / f"{OLD_DIGEST}.retained").exists()
 

@@ -46,13 +46,35 @@ export const FinishTray = ({
         root.style.setProperty('--finish-tray-height', `${String(element.offsetHeight)}px`)
       else root.style.removeProperty('--finish-tray-height')
     }
+    // Firefox and Safari leave a focused control where it is when part of it
+    // shows above the floating tray, so it is brought clear here; Chromium
+    // has already scrolled it clear by then (#2672). Focus from a press is
+    // left alone: moving the control under the pointer would lose the click.
+    let pressing = false
+    const press = (event: Event) => {
+      pressing = event.type === 'pointerdown'
+    }
+    const reveal = (event: FocusEvent) => {
+      const focused = event.target
+      if (pressing || !element || !(focused instanceof Element) || element.contains(focused)) return
+      if (getComputedStyle(element).position !== 'sticky') return
+      const control = focused.getBoundingClientRect()
+      const bar = element.getBoundingClientRect()
+      if (control.bottom > bar.top && control.top < bar.bottom)
+        focused.scrollIntoView({ block: 'nearest' })
+    }
+    const presses = ['pointerdown', 'pointerup', 'pointercancel', 'keydown'] as const
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     if (element) observer?.observe(element)
     window.addEventListener('resize', measure)
+    document.addEventListener('focusin', reveal)
+    for (const type of presses) document.addEventListener(type, press, true)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', measure)
+      document.removeEventListener('focusin', reveal)
+      for (const type of presses) document.removeEventListener(type, press, true)
       root.style.removeProperty('--finish-tray-height')
     }
   }, [tray])

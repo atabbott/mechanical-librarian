@@ -37,7 +37,7 @@ from mechanical_librarian.domain.proposal_set import (
     provider_candidate_level_admission,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.unit.test_cover_identity_listed_edition import _claim, _target
+from tests.support.listed_edition_covers import _claim, _target
 
 _EXACT = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
 _WIDE = WorkIdentityLevel.TITLE_AND_CREATOR

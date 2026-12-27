@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,7 +55,8 @@ DESCRIPTION_KEY = "synthetic-openrouter-key-0000"
 
 class DescriptionOpenRouter:
     """An OpenRouter client that reports a priced model and runs the
-    description request on ``runner``; a cover request fails the test."""
+    description request on ``runner`` once it is sent; a cover request
+    fails the test."""
 
     def __init__(self, model: str, runner) -> None:
         self._model = model
@@ -72,7 +75,11 @@ class DescriptionOpenRouter:
             request_price="0",
         )
 
-    def run_description(self, profile, instruction, packet, schema) -> str:
+    def run_description(
+        self, profile, instruction, packet, schema, *, sent=None
+    ) -> str:
+        if sent is not None:
+            sent()
         return self._runner(profile, instruction, packet, schema, ())
 
     def probe(self) -> OpenRouterAccountStatus:
@@ -85,7 +92,7 @@ class DescriptionOpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args):
+    def run(self, *_args, sent=None):
         pytest.fail("unexpected cover request")
 
     def close(self) -> None:
@@ -93,15 +100,17 @@ class DescriptionOpenRouter:
 
 
 def select_openrouter_description(
-    repository, runner, model: str = DESCRIPTION_MODEL
+    repository, runner, model: str = DESCRIPTION_MODEL, clock=time.time
 ) -> ReviewerAccessOperations:
     """Reviewer access with OpenRouter selected for descriptions, whose
-    requests ``runner`` answers; the store binds the composed identity."""
+    requests ``runner`` answers, on ``clock`` (the day each request is
+    counted on, #2773); the store binds the composed identity."""
     access = ReviewerAccessOperations(
         repository.reviewer_access_store(),
         openrouter_factory=lambda _key, selected: DescriptionOpenRouter(
             selected, runner
         ),
+        clock=clock,
     )
     access.configure_openrouter(
         expected_revision=access.read().revision,
@@ -150,6 +159,24 @@ def _preserved_description_report():
         local_claims=source.local_claims,
         providers=source.providers,
     )
+
+
+def description_set_to_automatic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read Description as set to Automatic for every case.
+
+    Automatic's advised description needs it (the #2354 amendment of
+    ADR-0115). This is for tests whose policy keeps Description on Ask me so
+    that Automatic records no field decision for it: admission, the write and
+    the Resume offer then read the field as Automatic.
+    """
+    from mechanical_librarian.adapters.persistence import description_advice, schema
+
+    monkeypatch.setattr(
+        description_advice.SQLiteDescriptionAdviceRepository,
+        "_description_field_automatic",
+        lambda *_: True,
+    )
+    monkeypatch.setattr(schema, "_description_field_automatic_sql", lambda _case: "1")
 
 
 def _prepared(
@@ -368,3 +395,38 @@ class _DescriptionRepository:
     def description_advice_store(self) -> SimpleNamespace:
         self.store_reads += 1
         return SimpleNamespace(read=lambda _case: None)
+
+
+def _publish_successor(repository, binding):
+    from mechanical_librarian.domain.metadata_policy import human_review_destinations
+    from mechanical_librarian.domain.metadata_report import TargetField
+    from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.proposal_evidence import _report
+
+    original, *_ = _automatic_no_change_inputs("description_preserved")
+    successor = _report(
+        fields=tuple(
+            TargetField(field.destination, field.state, "Observed successor text.")
+            if field.destination.value == "description"
+            else field
+            for field in original.target.fields
+        ),
+        local_claims=original.local_claims,
+        providers=original.providers,
+    )
+    resolved = repository.current_resolved_metadata_policy(successor.target.library)
+    proposal = evaluate_report(
+        successor, resolved.resolved_id, human_review_destinations(resolved)
+    )
+    repository.publish(successor, lambda: True, expected_current=original.report_id)
+    repository.publish_proposal(proposal)
+    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+    return successor, binding.model_copy(
+        update={
+            "review_case_id": case_id,
+            "report_id": successor.report_id,
+            "proposal_set_id": proposal.proposal_set_id,
+            "target_fingerprint": successor.target.fingerprint,
+        }
+    )

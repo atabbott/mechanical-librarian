@@ -24,7 +24,6 @@ import pytest
 import scripts.cold_start_report as cold_start
 import scripts.persistence_census as persistence_census
 
-from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -33,15 +32,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.application.configuration import (
     CONFIG_SCHEMA,
     ApplicationConfiguration,
+    ConfigurationError,
     LibraryConfiguration,
-    MediaMountConfiguration,
     ProviderConnectionConfiguration,
-    TargetConnectionConfiguration,
 )
-from mechanical_librarian.application.cover_consideration import (
-    CoverConsiderationService,
-)
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
@@ -51,64 +45,42 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.infrastructure.settings_authority import (
-    REVIEW_BOOTSTRAP_SCHEMA,
+    MOUNT_VARIABLE_PREFIX,
+    ORIGIN_VARIABLE,
+    review_bootstrap_from_environment,
+)
+from tests.support.cold_start_stores import (
+    STORE_SECRETS as _STORE_SECRETS,
+)
+from tests.support.cold_start_stores import (
+    cold_start_configuration as _configuration,
+)
+from tests.support.cold_start_stores import (
+    for_item as _for_item,
+)
+from tests.support.cold_start_stores import (
+    publish_current_cover_consideration as _publish_current_cover_consideration,
+)
+from tests.support.cold_start_stores import (
+    refusal_arguments as _refusal_arguments,
+)
+from tests.support.cold_start_stores import (
+    seed_store_with_one_work as _seed_store_with_one_work,
+)
+from tests.support.cold_start_stores import (
+    write_bootstrap as _write_bootstrap,
+)
+from tests.support.cold_start_stores import (
+    write_environment as _write_environment,
+)
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
 )
 from tests.support.review_cases import _report as _plain_report
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
-from tests.unit.test_owner_settings_store import _seed_full_store
-from tests.unit.test_shadow_outcome_persistence import _qualified_cover_report
-
-
-def _configuration() -> ApplicationConfiguration:
-    return ApplicationConfiguration(
-        connections=(
-            TargetConnectionConfiguration(
-                "primary", "https://primary.invalid", "/synthetic/primary.secret"
-            ),
-        ),
-        libraries=(
-            LibraryConfiguration(
-                "ebooks", "primary", "library-a", "ebook", "books", ("hardcover-main",)
-            ),
-        ),
-        mounts=(MediaMountConfiguration("books", "/media/books", "/library", True),),
-        providers=(
-            ProviderConnectionConfiguration("hardcover-main", False, False, None),
-        ),
-    )
-
-
-def _for_item(
-    source: MetadataReport,
-    item: str,
-    identity: str,
-    *,
-    connection: str | None = None,
-    library: str | None = None,
-    readable_cover: bool = True,
-) -> MetadataReport:
-    return MetadataReport.create(
-        target=TargetFacts(
-            connection or source.target.connection,
-            library or source.target.library,
-            item,
-            source.target.fields,
-        ),
-        file=FileFacts(0, identity * 64, source.file.content_digest),
-        local_claims=source.local_claims,
-        local_reasons=source.local_reasons,
-        providers=source.providers,
-        cover_sources=tuple(
-            value
-            for value in source.cover_sources
-            if readable_cover or value.kind is not CoverSourceKind.ABS
-        ),
-    )
 
 
 def _empty_snapshot() -> dict[str, object]:
@@ -118,6 +90,7 @@ def _empty_snapshot() -> dict[str, object]:
         "stored_attention_fields": [],
         "stored_attention_works": [],
         "automatic_decisions": [],
+        "earlier_automatic_decisions": [],
         "current_cover_pointer_libraries": [],
         "provider_lanes": [],
         "unmatched_works": [],
@@ -130,64 +103,6 @@ def _empty_snapshot() -> dict[str, object]:
         "audiobooks": [],
         "dispatches": [],
     }
-
-
-def _publish_current_cover_consideration(
-    repository: SQLiteMetadataReportRepository,
-    *,
-    root: Path,
-    connection: str,
-    library: str,
-    item: str,
-    identity: str,
-) -> str:
-    qualified, _proposal = _qualified_cover_report(root)
-    report = _for_item(
-        qualified,
-        item,
-        identity,
-        connection=connection,
-        library=library,
-        # Without its readable current cover the work's cover asks; a
-        # readable one is kept without asking (#1310).
-        readable_cover=False,
-    )
-    proposal = evaluate_report(report)
-    repository.publish(report, lambda: True)
-    repository.publish_proposal(proposal)
-    admission = json.loads(repository.admit_review_case(proposal))
-    review_case_id = cast("str", admission["review_case_id"])
-    detail = InspectCurrentReviewCase(repository).run(review_case_id)
-    cover_field = next(
-        field
-        for field in cast("list[dict[str, object]]", detail["fields"])
-        if field["destination"] == "cover"
-    )
-    cover_result = next(
-        dict(result)
-        for result in cast("list[dict[str, object]]", proposal.to_data()["results"])
-        if result["destination"] == "cover"
-    )
-    cover_result["proposal_id"] = cover_field["proposal_id"]
-    artifacts = CoverArtifactStore(root / "artifacts", create=False)
-    preview_digests = {
-        source.artifact.artifact_id: source.artifact.preview_digest
-        for source in report.cover_sources
-        if source.artifact is not None
-    }
-    service = CoverConsiderationService(
-        repository,
-        read_preview=lambda artifact, _variant: artifacts.read_preview_digest(
-            preview_digests[artifact]
-        ),
-        read_preview_digest=artifacts.read_preview_digest,
-        clock=lambda: 1,
-    )
-    repository.bind_cover_consideration_currentness(lambda *_identity: False)
-    service.update_policy(service._policy)
-    consideration = service.ensure(review_case_id, report.to_json(), cover_result)
-    assert consideration["consideration_id"]
-    return review_case_id
 
 
 def test_snapshot_reconciles_with_the_attention_surface_and_redacts() -> None:
@@ -925,56 +840,106 @@ def test_mount_census_is_unavailable_when_a_directory_cannot_be_read(
     assert cold_start._count_mount_files(tmp_path) is None
 
 
-_STORE_SECRETS = (
-    "target-secret-1234",
-    "provider-secret-1234",
-    "$argon2id$synthetic",
-    "owner@example.invalid",
-    "https://library.example.invalid",
-)
+def test_the_environment_file_states_the_bootstrap_copy(tmp_path: Path) -> None:
+    assert cold_start.environment_bootstrap(
+        _write_environment(tmp_path / "environment.txt")
+    ) == cold_start._review_bootstrap(_write_bootstrap(tmp_path / "bootstrap.json"))
 
 
-def _write_bootstrap(path: Path, mounts: list[dict[str, object]] | None = None) -> Path:
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
-                "canonical_origin": "http://localhost:8080",
-                "mounts": (
-                    [
-                        {
-                            "name": "books",
-                            "container_path": "/media/books",
-                            "service_path": "/library/books",
-                            "read_only": True,
-                        }
-                    ]
-                    if mounts is None
-                    else mounts
-                ),
-            }
-        ),
-        encoding="utf-8",
+def test_the_environment_file_is_read_line_by_line(tmp_path: Path) -> None:
+    """A byte-order mark, empty lines, an "=" or a form feed in a value and a
+    repeated name outside the prefix are all read as docker inspect meant."""
+    path = tmp_path / "environment.txt"
+    path.write_bytes(
+        "\ufeff".encode()
+        + "\n".join(
+            [
+                f"{ORIGIN_VARIABLE}=http://localhost:8080",
+                "",
+                "PATH=/usr/bin",
+                "PATH=/bin",
+                "",
+                f"{MOUNT_VARIABLE_PREFIX}X=/srv/a=b:/media/x",
+                f"{MOUNT_VARIABLE_PREFIX}Y=/srv/c\x0cd:/media/y",
+                "",
+                "",
+            ]
+        ).encode()
     )
-    return path
+    bootstrap = cold_start.environment_bootstrap(path)
+    assert bootstrap.canonical_origin == "http://localhost:8080"
+    assert [
+        (mount.name, mount.service_path, mount.container_path)
+        for mount in bootstrap.mounts
+    ] == [("x", "/srv/a=b", "/media/x"), ("y", "/srv/c\x0cd", "/media/y")]
 
 
-def _seed_store_with_one_work(database: Path) -> None:
-    repository, _ = _seed_full_store(database)
-    store = cast(SQLiteMetadataReportRepository, repository)
-    work = _plain_report("Runner work", "5", "6", actionable=False)
-    store.publish(work, lambda: True)
-    proposal = evaluate_report(work)
-    store.publish_proposal(proposal)
-    store.admit_review_case(proposal)
-    store.close()
+@pytest.mark.parametrize(
+    ("line", "number"),
+    [
+        ("secret continuation", 3),
+        ("  ", 3),
+        (f" {ORIGIN_VARIABLE}=http://secret.test", 3),
+        ("=secret", 3),
+        ("1SECRET=x", 3),
+        ("SECRET-NAME=x", 3),
+        ("SECRET", 3),
+    ],
+)
+def test_a_line_that_is_not_name_equals_value_is_refused_by_number(
+    tmp_path: Path, line: str, number: int
+) -> None:
+    path = _write_environment(
+        tmp_path / "environment.txt", f"{ORIGIN_VARIABLE}=http://localhost:8080", line
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        cold_start.environment_bootstrap(path)
+    assert str(refusal.value) == cold_start.MALFORMED_ENVIRONMENT_LINE.format(
+        number=number
+    )
+    assert "secret" not in str(refusal.value).lower()
 
 
-def test_main_reads_saved_settings_and_bootstrap_mounts(tmp_path: Path) -> None:
+def test_a_prefixed_name_given_twice_is_refused(tmp_path: Path) -> None:
+    name = f"{MOUNT_VARIABLE_PREFIX}BOOKS"
+    path = _write_environment(
+        tmp_path / "environment.txt",
+        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        f"{name}=/secret/a:/media/books",
+        f"{name}=/secret/b:/media/books",
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        cold_start.environment_bootstrap(path)
+    assert str(refusal.value) == cold_start.REPEATED_ENVIRONMENT_VARIABLE.format(
+        variable=name
+    )
+    assert "secret" not in str(refusal.value)
+
+
+def test_a_development_name_given_twice_is_passed_over(tmp_path: Path) -> None:
+    path = _write_environment(
+        tmp_path / "environment.txt",
+        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        "ML_REACT_ASSET_DIR=/tmp/a",
+        "ML_REACT_ASSET_DIR=/tmp/b",
+    )
+    assert cold_start.environment_bootstrap(path) == (
+        review_bootstrap_from_environment({ORIGIN_VARIABLE: "http://localhost:8080"})
+    )
+
+
+@pytest.mark.parametrize("source", ["--bootstrap", "--environment"])
+def test_main_reads_saved_settings_and_bootstrap_mounts(
+    tmp_path: Path, source: str
+) -> None:
     database = tmp_path / "application.sqlite3"
     _seed_store_with_one_work(database)
     before = database.read_bytes()
-    bootstrap = _write_bootstrap(tmp_path / "review-bootstrap.json")
+    bootstrap = (
+        _write_bootstrap(tmp_path / "review-bootstrap.json")
+        if source == "--bootstrap"
+        else _write_environment(tmp_path / "environment.txt")
+    )
     bootstrap_before = bootstrap.read_bytes()
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
@@ -993,7 +958,7 @@ def test_main_reads_saved_settings_and_bootstrap_mounts(tmp_path: Path) -> None:
     output = io.StringIO()
     code = cold_start.main(
         [
-            "--bootstrap",
+            source,
             str(bootstrap),
             "--database",
             str(database),
@@ -1095,60 +1060,20 @@ def test_store_configuration_accepts_a_library_without_a_mount(
     assert configuration.mounts == ()
 
 
-def _refusal_arguments(case: str, root: Path) -> list[str]:
-    database = root / "application.sqlite3"
-    catalogue = ["--catalogue", str(root / "catalogue.sqlite3")]
-    if case in {"C8", "C9", "C10"}:
-        if case == "C8":
-            open_repository(database).close()
-        else:
-            repository, _ = _seed_full_store(database)
-            cast(SQLiteMetadataReportRepository, repository).close()
-        mounts = {
-            "C8": None,
-            "C9": [],
-            "C10": [
-                {
-                    "name": "books",
-                    "container_path": "media/books",
-                    "service_path": "/library/books",
-                    "read_only": True,
-                }
-            ],
-        }[case]
-        bootstrap = _write_bootstrap(root / "review-bootstrap.json", mounts)
-        return ["--bootstrap", str(bootstrap), "--database", str(database), *catalogue]
-    if case != "C3":
-        database.write_bytes(b"")
-    config = root / "config.json"
-    bootstrap_path = root / "review-bootstrap.json"
-    if case in {"C5", "C7"}:
-        config.write_text("{", encoding="utf-8")
-        bootstrap_path.write_text("{", encoding="utf-8")
-    settings = {
-        "C1": ["--config", str(config), "--bootstrap", str(bootstrap_path)],
-        "C2": [],
-        "C3": ["--config", str(config)],
-        "C4": ["--config", str(config)],
-        "C5": ["--config", str(config)],
-        "C6": ["--bootstrap", str(bootstrap_path)],
-        "C7": ["--bootstrap", str(bootstrap_path)],
-    }[case]
-    return [*settings, "--database", str(database), *catalogue]
-
-
 @pytest.mark.parametrize(
     ("case", "message"),
     (
         (
             "C1",
-            "Give --config or --bootstrap, not both. An install with config.json "
-            "reads its settings from that file alone.",
+            "Give only one of --config, --environment and --bootstrap. An install "
+            "with config.json reads its settings from that file alone.",
         ),
         (
             "C2",
-            "Give --config a copy of config.json or, if settings are saved in "
-            "the app, --bootstrap a copy of review-bootstrap.json.",
+            "Give --config a copy of config.json. If settings are saved in the "
+            "app, give --environment a file of the container's variables "
+            "instead, or --bootstrap a copy of review-bootstrap.json if the "
+            "install mounts one.",
         ),
         (
             "C3",
@@ -1176,14 +1101,50 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         ),
         (
             "C9",
-            "A library uses a media mount that the --bootstrap file does not "
-            "list. Give it the review-bootstrap.json this install starts with.",
+            "A library uses a media mount that the --environment or --bootstrap "
+            "file does not list. Give it the settings this install starts with.",
         ),
         (
             "C10",
             "This checkout cannot combine the settings saved in the --database "
-            "copy with the --bootstrap file. Copy both from an install built from "
-            "this checkout.",
+            "copy with the --environment or --bootstrap file. Copy both from an "
+            "install built from this checkout.",
+        ),
+        (
+            "C11",
+            "No file at the --environment path. Save the container's variables "
+            "there with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C12",
+            "The --environment file has a setting this checkout refuses. "
+            f"Mechanical Librarian cannot use the value of {ORIGIN_VARIABLE}, "
+            "so check it against docs/reference/configuration.md.",
+        ),
+        (
+            "C13",
+            "This checkout cannot read the --environment file. Save the "
+            "container's variables there with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C14",
+            "Give only one of --config, --environment and --bootstrap. An install "
+            "with config.json reads its settings from that file alone.",
+        ),
+        (
+            "C15",
+            "The --environment file has a setting this checkout refuses. "
+            "Line 3 of the --environment file is not in the form NAME=VALUE, so "
+            "save the file again with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C16",
+            "The --environment file has a setting this checkout refuses. "
+            f"{ORIGIN_VARIABLE} appears more than once in the --environment "
+            "file, so keep only the line with the value the container uses.",
         ),
     ),
 )
@@ -1749,7 +1710,6 @@ def _outcome_reports() -> tuple[MetadataReport, ...]:
     )
     from mechanical_librarian.domain.cover_evidence import (
         CoverSource,
-        CoverSourceKind,
         CoverSourceState,
         cover_source_id,
     )

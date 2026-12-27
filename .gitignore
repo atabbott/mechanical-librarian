@@ -59,6 +59,7 @@ htmlcov/
 venv/
 node_modules/
 dist/
+/frontend/build-notices/
 build/
 *.egg-info/
 coverage/

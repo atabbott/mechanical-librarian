@@ -8,7 +8,8 @@ that keeps session evidence when an observation fails and the schema-rejection
 counter.  What a provider actually
 means -- its URL, its query grammar, its payload schema, and its status
 vocabulary -- stays in the adapter, which supplies the request and one
-classifier for the statuses it recognises.
+classifier for the statuses it recognises.  The small readers that several
+adapters share word for word are at the end of the module.
 """
 
 from __future__ import annotations
@@ -31,14 +32,22 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     bounded_attempt_elapsed,
-    bounded_retry_after,
+    retry_after_seconds,
     transient_transport_failure,
 )
+from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
+    MetadataDiscoveryLane,
+    MetadataDiscoveryPlan,
+    MetadataLookup,
     ProviderCoverDescriptor,
     ProviderFailureSnapshot,
     ProviderResult,
@@ -49,6 +58,10 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderIncompleteCauseRecord,
     ProviderOperationalEvidence,
 )
+from mechanical_librarian.domain.evidence_bounds import (
+    EvidenceValueError,
+    validate_projection_text,
+)
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
     FailureCategory,
@@ -57,8 +70,13 @@ from mechanical_librarian.domain.failure_diagnostics import (
     FailureStage,
 )
 from mechanical_librarian.domain.metadata_report import (
+    MAX_SCALAR_CHARACTERS,
+    ClaimKind,
+    LocalClaim,
     ProviderObservation,
+    ProviderQueryKind,
     ProviderStatus,
+    isbn_family,
     provider_access_time,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -70,6 +88,12 @@ from mechanical_librarian.domain.owner_link import (
 )
 
 _MAX_BACKOFF_SECONDS = 16.0
+# Contributors read from one response field by `contributor_names`.
+_MAX_VALUES = 8
+# One value the provider stated that an adapter will not project. It is not
+# an absence: the claim keeps a `MALFORMED` state so the report still records
+# that the provider said something here.
+UNPROJECTABLE = object()
 # The category a session that names its response failures attaches to the one
 # response-shape outcome every session otherwise reports as a generic failure:
 # a deadline reached while reading the body.  Malformed and oversized bodies
@@ -204,6 +228,7 @@ class BoundedProviderSession:
         self._responses = responses
         self._live_at_us = -1
         self.attempt_count = 0
+        self._live_dispatches = 0
         self.retry_count = 0
         self.remaining_response_bytes = bounds.aggregate_response_bytes
         self._attempt_records: list[ProviderAttemptRecord] = []
@@ -332,6 +357,7 @@ class BoundedProviderSession:
         for retry_index in range(self._bounds.attempts_per_request):
             started = self._clocks.clock()
             attempts_before_dispatch = self.attempt_count
+            live_before_dispatch = self._live_dispatches
             try:
                 value = self._request_once(
                     url,
@@ -364,7 +390,11 @@ class BoundedProviderSession:
                 # answer kept for the same request would be served in its
                 # place next time, so none is kept.
                 if self._responses is not None:
-                    self._responses.failed(digest)
+                    gone = error.status is ProviderStatus.NO_MATCH
+                    self._responses.failed(
+                        digest,
+                        epoch_microseconds(self._clocks.wall_clock()) if gone else None,
+                    )
                 retries = self._bounds.retries_per_observation
                 can_retry = (
                     error.retryable
@@ -385,7 +415,10 @@ class BoundedProviderSession:
                 if (
                     can_retry
                     and delay is not None
-                    and not self._delay_fits(delay, deadline=deadline)
+                    and (
+                        delay > IN_REQUEST_RETRY_AFTER_SECONDS
+                        or not self._delay_fits(delay, deadline=deadline)
+                    )
                 ):
                     can_retry = False
                 if not can_retry or delay is None:
@@ -395,6 +428,28 @@ class BoundedProviderSession:
                         delay=delay,
                         outcome=("exhausted" if error.retryable else "terminal"),
                     )
+                    # A source that asks to be left alone for a while is not
+                    # asked again within this request; recovery reads the hold
+                    # to schedule its next try. A 429's hold is for a rate
+                    # limit and a 503's for an unavailable source, so neither
+                    # sets the schedule of the other's failure. Only the
+                    # source's own Retry-After is held, never the backoff. A
+                    # 503's wait short enough to retry within the request is
+                    # not held, so recovery keeps its own schedule for it.
+                    kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
+                        error.category
+                    )
+                    # The newest answer of a kind replaces the earlier hold,
+                    # so one that names no such wait clears it.
+                    if self._pacer is not None and kind is not None:
+                        if error.retry_after is not None and (
+                            error.retry_after > IN_REQUEST_RETRY_AFTER_SECONDS
+                            if kind == "transient"
+                            else error.retry_after >= 1
+                        ):
+                            self._pacer.note_retry_after(error.retry_after, kind=kind)
+                        else:
+                            self._pacer.clear_retry_after(kind)
                     raise
                 try:
                     self._clocks.sleep(delay)
@@ -427,6 +482,13 @@ class BoundedProviderSession:
                 delay=None,
                 outcome="response_received",
             )
+            # A source that answered has no wait left for recovery to honour;
+            # a kept answer served without asking it changes nothing.
+            if (
+                self._pacer is not None
+                and self._live_dispatches != live_before_dispatch
+            ):
+                self._pacer.clear_retry_after()
             return value
         raise ProviderFailure(ProviderStatus.UNAVAILABLE)
 
@@ -491,6 +553,7 @@ class BoundedProviderSession:
                     self._live_at_us = epoch_microseconds(wall)
             self._ledger.dispatch(retry=is_retry)
             self.attempt_count += 1
+            self._live_dispatches += 1
             if is_retry:
                 self.retry_count += 1
             with self._client.stream(
@@ -563,7 +626,9 @@ class BoundedProviderSession:
                     retryable=True,
                 ) from None
             raise ProviderFailure(ProviderStatus.UNAVAILABLE) from None
-        except (OSError, ValueError):
+        except (httpx.InvalidURL, OSError, ValueError):
+            # `InvalidURL` is a redirect that names no address (#2583); httpx
+            # keeps it outside `HTTPError`.
             raise ProviderFailure(ProviderStatus.UNAVAILABLE) from None
         value = read(payload)
         if self._responses is not None:
@@ -597,6 +662,8 @@ class BoundedProviderSession:
         self.attempt_count += 1
         if is_retry:
             self.retry_count += 1
+        assert self._responses is not None
+        self._responses.served(self.attempt_count, digest)
         # A body over its bound is refused as a declared length is, before any
         # of it is charged.
         if len(payload) > min(
@@ -608,8 +675,6 @@ class BoundedProviderSession:
                 ProviderStatus.OVERSIZED, category="response_oversized"
             )
         self._consume_response_bytes(len(payload))
-        assert self._responses is not None
-        self._responses.served(self.attempt_count, digest)
         try:
             return read(payload)
         except Exception:
@@ -637,7 +702,7 @@ class BoundedProviderSession:
                 ProviderStatus.UNAVAILABLE,
                 category="http_503",
                 retryable=True,
-                retry_after=bounded_retry_after(
+                retry_after=retry_after_seconds(
                     response.headers.get("retry-after"),
                     now=now,
                 ),
@@ -958,3 +1023,132 @@ def provider_client_lifetime(client: httpx.Client) -> Iterator[None]:
         raise
     else:
         client.close()
+
+
+def projection_text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
+
+
+def contributor_names(
+    value: object, schema_rejections: Callable[[int], None]
+) -> tuple[object, ...]:
+    """Read a contributor list, keeping every member the projection admits."""
+    if value is None:
+        return ()
+    if type(value) is not list or len(value) > _MAX_VALUES:
+        schema_rejections(1)
+        return (UNPROJECTABLE,)
+    names = StatedMembers[object]()
+    for item in value:
+        if type(item) is not dict:
+            schema_rejections(1)
+            names.add(UNPROJECTABLE, UNPROJECTABLE)
+            continue
+        try:
+            names.add(item.get("name"), projection_text(item.get("name")))
+        except (ValueError, EvidenceValueError):
+            schema_rejections(1)
+            names.add(UNPROJECTABLE, UNPROJECTABLE)
+    return names.values
+
+
+def whole_minute_duration(
+    value: object, schema_rejections: Callable[[int], None]
+) -> object:
+    """Turn a stated whole-minute runtime into canonical decimal seconds."""
+    if value is None:
+        return None
+    if type(value) is not int or isinstance(value, bool) or not 1 <= value <= 10_080:
+        schema_rejections(1)
+        return UNPROJECTABLE
+    return f"{value * 60}.000"
+
+
+def lane_asin(lane: MetadataDiscoveryLane) -> str:
+    """Return one ASIN lane's canonical identifier, which the lane guarantees."""
+    if lane.canonical_asin is None:
+        raise ValueError("provider lookup is invalid")
+    return lane.canonical_asin
+
+
+def lane_lookup(
+    lane: MetadataDiscoveryLane, plan: MetadataDiscoveryPlan
+) -> MetadataLookup:
+    return MetadataLookup(
+        lane.kind,
+        plan.local_claims,
+        lane.title if lane.kind is ProviderQueryKind.WORK else None,
+        lane.authors if lane.kind is ProviderQueryKind.WORK else (),
+        audio=plan.audio,
+        companion=plan.companion,
+        owner_link=plan.owner_link,
+        owner_link_stands=plan.owner_link_stands,
+        companion_linked_asins=plan.companion_linked_asins,
+        work_title=plan.work_title,
+        work_authors=plan.work_authors,
+        recording_corroboration=plan.recording_corroboration,
+        corroborated_rule=plan.corroborated_rule,
+        library_languages=plan.library_languages,
+        echoed_languages=plan.echoed_languages,
+        echoed_narrators=plan.echoed_narrators,
+        requested_asin=lane.canonical_asin,
+    )
+
+
+def retained_cover_descriptors(
+    descriptors: tuple[ProviderCoverDescriptor, ...],
+    observation: ProviderObservation,
+) -> tuple[ProviderCoverDescriptor, ...]:
+    """Keep only the covers of the candidates this lane's report retains.
+
+    A work search states up to twenty-five products but the work-identity
+    admission retains few of them, so acquiring the rest would spend the cover
+    budget on candidates no reader will ever see.
+    """
+    if observation.status is not ProviderStatus.CANDIDATES:
+        return ()
+    identities = {candidate.identity for candidate in observation.candidates}
+    return tuple(
+        value
+        for value in descriptors
+        if value.provenance is not None
+        and value.provenance.edition_identity in identities
+    )
+
+
+def usable_isbn_claims(lookup: MetadataLookup) -> tuple[LocalClaim, ...]:
+    """The ISBN claims an ISBN lane asks with, in a stable order."""
+    return tuple(
+        sorted(
+            (
+                claim
+                for claim in lookup.query_claims
+                if claim.kind is ClaimKind.ISBN
+                and claim.canonical is not None
+                and (
+                    (
+                        lookup.matched_family is None
+                        and claim.applicability in {"ebook", "unknown"}
+                        and claim.basis == "opening_matter"
+                        and claim.rear_provenance is None
+                    )
+                    or (
+                        lookup.matched_family is not None
+                        and isbn_family(claim.canonical) == lookup.matched_family
+                    )
+                )
+            ),
+            key=lambda claim: (claim.canonical or "", claim.reference),
+        )
+    )
+
+
+def edition_applicability(values: tuple[str, ...]) -> str:
+    """Reduce only the exact edition's ISBN lanes without strengthening doubt."""
+    if not values or "unknown" in values:
+        return "unknown"
+    if "ambiguous" in values or len(set(values)) != 1:
+        return "ambiguous"
+    return values[0]

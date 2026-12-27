@@ -520,6 +520,56 @@ def test_the_audiobook_pre_filter_keeps_square_covers(
     assert _covered(_row(5, width=width, height=height), audio=True) is kept
 
 
+def test_a_listed_row_with_an_unreadable_language_is_dropped_and_counted() -> None:
+    result, _sent = _observe(
+        lambda book, _offset: _page({**_row(1001, book=book), "language": "English"})
+    )
+
+    assert [] == _listed(result)
+    assert [1] == [value.count for value in result.observation.diagnostics]
+
+
+@pytest.mark.parametrize("code2", ("en", None), ids=("two_letter", "three_letter"))
+def test_an_exact_edition_cover_carries_its_own_isbns_and_language(
+    code2: str | None,
+) -> None:
+    result, _sent = _observe(
+        plan=_plan(_isbn_lane()),
+        isbn_rows=[
+            {
+                "id": 1,
+                "book_id": 10,
+                "isbn_10": "0306406152",
+                "isbn_13": "9780306406157",
+                "image": {"url": f"{_ASSET}/editions/1.jpg"},
+                "language": {"id": 1, "code2": code2, "code3": "eng"},
+            }
+        ],
+    )
+
+    (context,) = (
+        value.provenance.context
+        for value in result.cover_descriptors
+        if value.provenance is not None
+        and value.provenance.designation is CoverDesignation.EXACT_EDITION
+    )
+    assert [
+        ("isbn", "0306406152"),
+        ("isbn", "9780306406157"),
+        ("language", code2 or "eng"),
+    ] == [(value.field.value, value.value) for value in context]
+
+
+def test_an_error_the_source_declares_on_an_edition_page_is_reported_as_one() -> None:
+    result, _sent = _observe(_graphql_errors)
+
+    (lane,) = result.observation.lanes
+    assert ProviderStatus.CANDIDATES is lane.status
+    assert [FailureCategory.PROVIDER_DECLARED_ERROR] == [
+        value.category for value in lane.diagnostics
+    ]
+
+
 def test_an_off_host_listed_row_is_dropped_and_counted() -> None:
     result, _sent = _observe(
         lambda book, _offset: _page(

@@ -13,7 +13,7 @@ from scripts.build_frontend import (
     toolchain_versions,
 )
 
-from tests.unit.test_react_assets import _write_bundle
+from tests.support.react_bundle import _write_bundle
 
 ROOT = Path(__file__).parents[2]
 

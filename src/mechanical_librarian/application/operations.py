@@ -48,8 +48,10 @@ SCOPES = ("runtime", "connection", "library", "category", "work", "field")
 # failed book that is tried again by itself is automatic recovery; refused
 # connections, write suspensions and provider recovery reach status. v4
 # (#2245): a stopped write is tried again (`write_retry`) and then waits on the
-# owner (`write_stopped`); `service_incompatibility` has no producer left.
-OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v4"
+# owner (`write_stopped`); `service_incompatibility` has no producer left. v5
+# (#2711): writes that have failed for 30 minutes are `write_failing`. v6
+# (#2597): an incident's code admits `multi_file_time_exceeded`.
+OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v6"
 # #2208, ADR-0114: the (kind, cause) pairs of work that nothing tries again
 # until the owner acts. The kind alone cannot say it: owner_action_required
 # also carries currentness conflicts, which are ordinary review. The owner's
@@ -75,6 +77,17 @@ NEEDS_OWNER: Final = frozenset(
         # A write tried every round, or a description whose formatting can't
         # be written, waits for Try again or a new choice (#2245).
         ("owner_action_required", "write_stopped"),
+        # A library check that fails the same way until the owner acts: the
+        # library would take the catalogue past its 10,000-book limit, so none
+        # of its new books is prepared, it is gone from Audiobookshelf, or an
+        # answer is over the response limit in Settings (#2688). A check that
+        # fails for another reason can succeed the next time it runs.
+        ("owner_action_required", "library_too_large"),
+        ("owner_action_required", "library_unavailable"),
+        ("owner_action_required", "response_too_large"),
+        # The write worker's passes have failed for 30 minutes with an error
+        # it does not expect, and none completed (#2711).
+        ("owner_action_required", "write_failing"),
     }
 )
 # The anonymous owner word is refreshed this often, and a word older than
@@ -83,11 +96,6 @@ OWNER_WORD_REFRESH_SECONDS: Final = 60
 OWNER_WORD_STALE_SECONDS: Final = 300
 MAX_TIMINGS = 256
 MAX_INCIDENTS = 64
-# A provider's throttling reasons: the Activity view shows a throttled source
-# while nothing waits, since its next lookups wait too.
-PROVIDER_THROTTLE_REASONS: Final = frozenset(
-    {"rate_limited", "burst_throttled", "quota_exhausted"}
-)
 MAX_SUPPORT_BYTES = 65_536
 _PREPARATION_REFERENCE = re.compile(r"^prep-[0-9a-f]{16}$")
 _PREPARATION_STAGES = frozenset(
@@ -108,6 +116,7 @@ _TERMINAL_PREPARATION_CODES = frozenset(
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",
@@ -399,6 +408,16 @@ class OperationalStatus:
         self._draining = True
         self._stopped.set()
 
+    def join(self, timeout: float) -> bool:
+        """Wait up to `timeout` seconds for a refresh under way to finish
+        after the drain began; False while one is still under way."""
+        with self._word_lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
     def ready(self) -> bool:
         return self._started and not self._draining
 
@@ -559,9 +578,9 @@ def provider_recovery_incidents(
     `rows` are the provider recovery store's rows, one per provider instance,
     library and source, read before the Activity view groups and cuts them,
     so a second instance still retrying cannot hide one that waits. An
-    instance counts where the view shows it: a dormant one had its key,
-    permission or setting refused; an exhausted one with lookups still
-    deferred has used up its retries. A missing key's remedy, a long wait and
+    instance counts only while a lookup waits on it: a dormant one had its
+    key, permission or setting refused; an exhausted one has used up its
+    retries. A throttle, a missing key's remedy, a long wait and
     an instance still retrying by itself do not count. The incident names the
     source, never the instance.
 
@@ -575,11 +594,7 @@ def provider_recovery_incidents(
         if not isinstance(row, Mapping):
             raise OperationsError("invalid_status")
         state, deferred = row.get("state"), row.get("deferred")
-        adapter, library, reason = (
-            row.get("adapter"),
-            row.get("scope"),
-            row.get("reason"),
-        )
+        adapter, library = row.get("adapter"), row.get("scope")
         if (
             type(state) is not str
             or type(deferred) is not int
@@ -589,7 +604,7 @@ def provider_recovery_incidents(
             raise OperationsError("invalid_status")
         if configured is not None and library not in configured:
             continue
-        if state == "dormant" and (deferred > 0 or reason in PROVIDER_THROTTLE_REASONS):
+        if state == "dormant" and deferred > 0:
             kind = "authentication_failure"
         elif state == "exhausted" and deferred > 0:
             kind = "owner_action_required"
@@ -606,6 +621,12 @@ def provider_recovery_incidents(
         )
     # The store reads at most 4,096 rows; any one counted is the word.
     return _aggregate(signals[:1_000])
+
+
+# Process-local, like a preparation restart: the write worker holds it (#2711).
+WRITES_FAILING_INCIDENT: Final = Incident(
+    "write-failing", "owner_action_required", "write_failing", "runtime"
+)
 
 
 def preparation_restart_incident(
@@ -643,7 +664,13 @@ def support_preparation_incidents(
     snapshot: dict[str, object], runtime_incidents: tuple[Incident, ...] = ()
 ) -> dict[str, object]:
     """Keep runtime restart incidents distinct from durable terminal evidence."""
-    incidents = (runtime_incidents + operational_incidents(snapshot))[:MAX_INCIDENTS]
+    # Kept before the cut: other incidents, one per work for a conflict, would
+    # otherwise fill the limit and leave the preparation evidence out (#2540).
+    incidents = [
+        incident
+        for incident in runtime_incidents + _aggregate(snapshot.get("signals", ()))
+        if incident.diagnostic_reference is not None
+    ][:MAX_INCIDENTS]
     return {
         "incidents": [
             {
@@ -662,7 +689,6 @@ def support_preparation_incidents(
                 ),
             }
             for incident in incidents
-            if incident.diagnostic_reference is not None
         ],
         "schema_version": "support-preparation-incidents-v1",
     }

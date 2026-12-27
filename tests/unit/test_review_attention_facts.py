@@ -41,6 +41,14 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
+from tests.support.attention_facts import _derived, _facts
+from tests.support.attention_states import (
+    _automatic_decision,
+    _cover_selection,
+    _hex,
+    _human_decision,
+    _shadow_outcome,
+)
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     publish_audiobook_preview,
@@ -57,21 +65,9 @@ from tests.support.metadata_report_schemas import (
 )
 from tests.support.owner_field_record import insert_record_row
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.unit.test_browse_attention_statements import (
-    _automatic_decision,
-    _cover_selection,
-    _hex,
-    _human_decision,
-    _shadow_outcome,
-)
-from tests.unit.test_report_browse_facts import _resolve_policies
-from tests.unit.test_review_read_indexes import _plan, _representative_database
+from tests.support.representative_library import _plan, _representative_database
+from tests.support.review_cases import _resolve_policies
 
-_FACTS_SQL = (
-    "SELECT connection_name,library_name,item_id,report_id,destination,"
-    "cover_consideration_id,cover_policy_reference,cover_refresh_admits "
-    "FROM review_attention_facts"
-)
 # The derivation reaches these append-only parents only through a child whose
 # immediate foreign key names them, so inserting one reaches no fact.
 _PARENTS = {
@@ -82,6 +78,8 @@ _PARENTS = {
     ),
     "cover_considerations": (("current_cover_considerations", "consideration_id"),),
     "automatic_cover_selections": (("automatic_cover_pointers", "selection_id"),),
+    # Why Automatic abstained, which an offer rule answers or not (#2252).
+    "shadow_decision_outcomes": (("shadow_outcome_field_facts", "outcome_set_id"),),
 }
 # A parent whose child's validation, not a foreign key, names it: the case's
 # chosen description names a decision of one half (#2038).
@@ -126,14 +124,6 @@ _PRE_1249_WITH_KEPT_COVER_SQL = (
     .replace(_FACT_REFRESH_SQL, _RAW_REFRESH_SQL, 1)
     .replace(MANUAL_READY_COVER_ATTENTION_SQL, MEASURED_COVER_ATTENTION_SQL, 1)
 )
-
-
-def _facts(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
-    return sorted(connection.execute(_FACTS_SQL).fetchall(), key=repr)
-
-
-def _derived(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
-    return sorted(connection.execute(_ATTENTION_FACT_SOURCE_SQL).fetchall(), key=repr)
 
 
 @pytest.fixture(scope="module")
@@ -312,7 +302,7 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         "field fact insert",
         (("review_case_field_facts", "insert"),),
         lambda: run(
-            "INSERT INTO review_case_field_facts VALUES(?,?,?,?,?)", saved["field"]
+            "INSERT INTO review_case_field_facts VALUES(?,?,?,?,?,?)", saved["field"]
         ),
     )
     quiet = _quiet(connection, "isbn")
@@ -906,6 +896,27 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         (("owner_field_answers", "delete"),),
         lambda: run(f"DELETE FROM owner_field_answers {key}", (pinned,)),
     )
+    # A value changed in Audiobookshelf asks the quiet field
+    # again (ADR-0085, Amendment 7).
+    yield (
+        "a value changed in Audiobookshelf asks",
+        (("owner_library_edits", "insert"),),
+        lambda: run(
+            "INSERT INTO owner_library_edits(edit_id,connection_name,library_name,"
+            "item_id,destination,ordinal,basis_kind,basis_id,basis_version,"
+            "observed_version,observed_value_document,review_case_id,recorded_at) "
+            "SELECT ?,connection_name,library_name,item_id,'isbn',?,'write',"
+            "'plan',?,?,'\"Typed\"',review_case_id,1 "
+            "FROM current_review_case_lineages WHERE review_case_id=?",
+            (
+                "library_edit_" + _hex("edited"),
+                next_ordinal(connection),
+                "a" * 64,
+                "b" * 64,
+                pinned,
+            ),
+        ),
+    )
 
 
 def _columns(connection: sqlite3.Connection, table: str) -> list[str]:
@@ -1257,14 +1268,27 @@ def test_a_write_that_changes_no_read_column_refreshes_no_fact(
             rows = connection.execute(sql, parameters).rowcount
             return rows, connection.total_changes - before
 
-        # Each input rewritten to its own values: only the rows themselves.
+        def stamped() -> int:
+            return connection.execute(
+                "SELECT coalesce(max(change_number),0) FROM change_numbers"
+            ).fetchone()[0]
+
+        # Each input rewritten to its own values: only the rows themselves,
+        # and on a table Activity stamps on update, each row's one change
+        # number (#2108).
         rewritten = []
         for table in schema._ATTENTION_UPDATED_COLUMNS:
             assignments = ",".join(
                 f"{name}={name}" for name in _columns(connection, table)
             )
+            stamps = int(
+                f"{table}_change_number_update"
+                in schema.CHANGE_NUMBER_TRIGGERS.get(table, {})
+            )
+            numbered = stamped()
             rows, changed = changes(f"UPDATE {table} SET {assignments}")
-            assert changed == rows, table
+            assert changed == rows * (1 + stamps), table
+            assert stamped() - numbered == rows * stamps, table
             if rows:
                 rewritten.append(table)
         assert {
@@ -1410,8 +1434,8 @@ def test_pinning_and_a_changed_pin_keep_the_facts_equal_to_the_live_attention(
 ) -> None:
     """Each pin step refreshes the field's fact, and the Library agrees (#1346)."""
     from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.automatic_title import title_store as _store
     from tests.support.owner_values import rewritten
-    from tests.unit.test_owner_answer_holds import _store
 
     store, report, _ = _store(tmp_path, title="ask")
     connection = store.repository._connection
@@ -1449,8 +1473,8 @@ def test_a_pin_over_a_chosen_value_keeps_the_facts_equal_to_the_live_attention(
     unpin leaves the choice, and a pinned choice never read back asks; the
     facts and the Library agree at each step (#1346, K-D15)."""
     from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.automatic_title import title_store as _store
     from tests.support.owner_values import rewritten
-    from tests.unit.test_owner_answer_holds import _store
 
     store, report, _ = _store(tmp_path, title="ask")
     connection = store.repository._connection

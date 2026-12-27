@@ -11,7 +11,7 @@ beforeAll(loadRouteModules)
 
 const claim = (overrides: Partial<ReportEvidenceView>): ReportEvidenceView => ({
   basis: 'target_metadata',
-  excerpt: 'dramatized',
+  passage: null,
   kind: 'performance_type',
   role: null,
   state: 'valid',
@@ -19,7 +19,10 @@ const claim = (overrides: Partial<ReportEvidenceView>): ReportEvidenceView => ({
   ...overrides,
 })
 
-const renderEvidence = async (evidence: ReportEvidenceView[]) => {
+const renderEvidence = async (
+  evidence: ReportEvidenceView[],
+  overrides: Partial<ReportDetailView> = {},
+) => {
   const firstWork = library.works[0]
   if (!firstWork) throw new Error('library fixture requires one work')
   const baseWork = { ...firstWork }
@@ -52,6 +55,7 @@ const renderEvidence = async (evidence: ReportEvidenceView[]) => {
     item: 'item-9',
     library: 'audio',
     mediaHealth: [],
+    sidecarsSetAside: [],
     mediaKind: 'm4b',
     providerSources: [],
     providerEvidence: [],
@@ -61,6 +65,7 @@ const renderEvidence = async (evidence: ReportEvidenceView[]) => {
     recordingAdmissionBasis: null,
     reportId: 'report_' + 'a'.repeat(64),
     title: 'Recorded work',
+    ...overrides,
   }
   renderRoute('/library?lens=all&work=library_work_audio', {
     ...createHttp(),
@@ -74,11 +79,23 @@ const renderEvidence = async (evidence: ReportEvidenceView[]) => {
 }
 
 describe('Recorded evidence rows', () => {
+  it('shows Media health when files beside the audio were set aside and nothing else', async () => {
+    await renderEvidence([claim({})], {
+      sidecarsSetAside: [{ code: 'target_record', field: null, files: ['metadata.json'] }],
+    })
+    const section = screen.getByRole('region', { name: 'Media health' })
+    expect(within(section).getByRole('listitem')).toHaveTextContent(
+      'metadata.jsonNot used because Audiobookshelf writes it from its own record of this audiobook.',
+    )
+  })
+
+  it('shows no Media health when nothing was set aside and nothing is wrong', async () => {
+    await renderEvidence([claim({})])
+    expect(screen.queryByRole('region', { name: 'Media health' })).toBeNull()
+  })
+
   it('shows two dramatisations the record states differently as one Dramatised row', async () => {
-    const rows = await renderEvidence([
-      claim({ excerpt: 'BBC Radio Productions' }),
-      claim({ excerpt: 'Radio Drama' }),
-    ])
+    const rows = await renderEvidence([claim({}), claim({})])
     expect(rows).toEqual([['Performance', 'DramatisedAudiobookshelf record']])
   })
 
@@ -104,11 +121,21 @@ describe('Recorded evidence rows', () => {
     expect(rows).toEqual([['Performance', 'dramatizedAudiobookshelf record · Unreadable']])
   })
 
+  it('quotes the first passage a value was read from, on its one row', async () => {
+    const isbn = { kind: 'isbn', value: '0306406152', basis: 'opening_matter' } as const
+    const rows = await renderEvidence([
+      claim(isbn),
+      claim({ ...isbn, passage: 'ISBN 0306406152 (ebook)' }),
+      claim({ ...isbn, passage: 'ISBN 0306406152 (print)' }),
+    ])
+    expect(rows).toEqual([['ISBN', '0306406152Opening pages: “ISBN 0306406152 (ebook)”']])
+  })
+
   it('shows any other kind of claim that reads the same once, in its first place', async () => {
     const rows = await renderEvidence([
-      claim({ kind: 'genre', value: 'Fantasy', excerpt: 'Fantasy;' }),
-      claim({ kind: 'creator', value: 'Ann Author', excerpt: 'Ann Author' }),
-      claim({ kind: 'genre', value: 'Fantasy', excerpt: 'fantasy' }),
+      claim({ kind: 'genre', value: 'Fantasy' }),
+      claim({ kind: 'creator', value: 'Ann Author' }),
+      claim({ kind: 'genre', value: 'Fantasy' }),
       claim({ kind: 'genre', value: 'Fantasy', basis: 'embedded_tag' }),
     ])
     expect(rows).toEqual([

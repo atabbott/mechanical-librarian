@@ -4,7 +4,8 @@
 - Date: 2026-07-28
 - Owners: project maintainers
 - Supersedes: ADR-0015
-- Superseded by: ADR-0019 (publication-date packet projection only)
+- Superseded by: ADR-0019 (publication-date packet projection only); ADR-0026
+  (prompt, profile and result tuple)
 
 ## Context
 

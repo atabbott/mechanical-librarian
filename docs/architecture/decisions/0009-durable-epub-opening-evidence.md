@@ -4,7 +4,8 @@
 - Date: 2026-07-16
 - Owners: project maintainers
 - Supersedes: none
-- Superseded by: ADR-0012
+- Superseded by: ADR-0012; pre-release migration provisions superseded by
+  ADR-0013
 
 ## Context
 

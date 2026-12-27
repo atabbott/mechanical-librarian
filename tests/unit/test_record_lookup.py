@@ -28,10 +28,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
-    _report_failed,
-)
-from mechanical_librarian.adapters.providers.hardcover_metadata import (
-    HardcoverMetadataProvider,
+    _newly_failed,
 )
 from mechanical_librarian.adapters.providers.inventaire_metadata import (
     InventaireMetadataProvider,
@@ -42,14 +39,11 @@ from mechanical_librarian.adapters.providers.open_library_metadata import (
     OpenLibraryPacer,
 )
 from mechanical_librarian.application.configuration import (
-    LibraryConfiguration,
     MediaMountConfiguration,
     ReportLimits,
-    TargetConnectionConfiguration,
 )
 from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
-    GenerateMetadataReport,
     InspectionResult,
     MetadataDiscoveryLane,
     MetadataDiscoveryPlan,
@@ -70,14 +64,12 @@ from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     CarriedRecord,
     ClaimKind,
+    ClaimScope,
     LocalClaim,
     MetadataReport,
     ProviderQueryKind,
     ProviderStatus,
     ReportValueError,
-    TargetDestination,
-    TargetField,
-    TargetFieldState,
     canonical_json,
     discovery_lane_identity,
     report_content_address,
@@ -93,110 +85,42 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.infrastructure.security.credentials import inventaire_client
 from tests.support.hardcover_evidence import (
-    books_envelope,
-    hardcover_envelope,
     isbn_claim,
 )
 from tests.support.metadata_report_doubles import (
-    FakeAudioInspector,
     FakeInspector,
-    FakeTarget,
-    audio_result,
 )
-from tests.support.metadata_report_schemas import default_target_fields
+from tests.support.record_lookups import (
+    AUTHOR,
+    CONNECTION,
+    ITEM,
+    TITLE,
+    _fields,
+    _Hardcover,
+    _hc_book,
+    _json,
+    _prepare,
+    _store,
+)
 
-TITLE = "Ember Tide Protocol"
-AUTHOR = "Corin Halloway"
 CHANGED = "Ember Tide Protocol Revisited"
-CONNECTION = "primary"
-ITEM = "item-1"
 HARDCOVER = "hardcover-work-0000004321"
 OPEN_LIBRARY = "open-library-edition-OL9M"
 INVENTAIRE = "inventaire-work-wd-Q100"
+SECOND_ISBN = "9781861972712"
 
 
-def _json(value: object, status: int = 200) -> httpx.Response:
-    return httpx.Response(
-        status, headers={"content-type": "application/json"}, json=value
+def _second_isbn_claim() -> LocalClaim:
+    return LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed=SECOND_ISBN,
+        canonical=SECOND_ISBN,
+        excerpt=f"eBook ISBN: {SECOND_ISBN}",
+        applicability="ebook",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+        scope=ClaimScope.EDITION,
     )
-
-
-def _fields(title: str = TITLE) -> tuple[TargetField, ...]:
-    return tuple(
-        TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, (AUTHOR,))
-        if field.destination is TargetDestination.AUTHORS
-        else field
-        for field in default_target_fields(title)
-    )
-
-
-def _store(tmp_path: Path) -> Path:
-    path = tmp_path / "application.sqlite3"
-    open_repository(path).close()
-    return path
-
-
-def _prepare(
-    path: Path,
-    binding: ProviderBinding,
-    *,
-    research: bool = False,
-    research_slot: bool = True,
-    refreshed: bool = False,
-    audio: bool = False,
-    file_identity: str = "a" * 64,
-    title: str = TITLE,
-    fields: tuple[TargetField, ...] | None = None,
-    claims: tuple[LocalClaim, ...] = (),
-) -> MetadataReport:
-    """One preparation of the item, as a scheduled search when `research`."""
-    media = "audiobook" if audio else "ebook"
-    selected = (
-        TargetFile(file_identity, "book.m4b", "m4b")
-        if audio
-        else TargetFile(file_identity, "book.epub", "epub")
-    )
-    snapshot = TargetSnapshot(
-        media, title, (selected,), fields=_fields() if fields is None else fields
-    )
-    service = GenerateMetadataReport(
-        target=FakeTarget([snapshot, snapshot]),
-        inspector=FakeInspector(InspectionResult("c" * 64, claims)),
-        repository_factory=lambda: open_repository(path),
-        providers=(binding,),
-        connection=TargetConnectionConfiguration(
-            CONNECTION, "https://example.invalid", "/private/target"
-        ),
-        library=LibraryConfiguration(
-            "audio" if audio else "ebooks",
-            CONNECTION,
-            "library-id",
-            media,
-            "audiobooks" if audio else "books",
-            (binding.name,),
-        ),
-        mount=MediaMountConfiguration(
-            "audiobooks" if audio else "books", "/media", "/library", True
-        ),
-        limits=ReportLimits(),
-        audio_inspector=(
-            FakeAudioInspector(
-                audio_result(
-                    (
-                        (ClaimKind.DURATION, "58200.000", "embedded_tag", None),
-                        (ClaimKind.TITLE, TITLE, "embedded_tag", None),
-                        (ClaimKind.CREATOR, AUTHOR, "embedded_tag", "author"),
-                    )
-                )
-            )
-            if audio
-            else None
-        ),
-        research=research,
-        research_slot=research_slot,
-        refreshed=refreshed,
-    )
-    return MetadataReport.from_json(service.run(ITEM, 0))
 
 
 def _same(path: Path, prior: MetadataReport, new: MetadataReport) -> bool:
@@ -228,83 +152,6 @@ def _record_lane(report: MetadataReport, provider: str):
         (lane for lane in observation.lanes if lane.kind is ProviderQueryKind.RECORD),
         None,
     )
-
-
-# --------------------------------------------------------------- Hardcover
-def _hc_book(
-    title: str = TITLE, *, book: int = 4321, author: str = AUTHOR, **extra: object
-) -> dict:
-    return {
-        "id": book,
-        "title": title,
-        "description": "A tide engineer races a storm surge.",
-        "release_date": "2019-04-02",
-        "contributions": [
-            {"id": 1, "contribution": None, "author": {"id": 9, "name": author}}
-        ],
-        "book_series": [
-            {"id": 3, "position": 2, "series": {"id": 77, "name": "Tide Cycle"}}
-        ],
-        "taggings": [
-            {
-                "id": 5,
-                "tag": {
-                    "id": 11,
-                    "tag": "Science Fiction",
-                    "tag_category": {"id": 1, "category": "Genre"},
-                },
-            },
-        ],
-        **extra,
-    }
-
-
-class _Hardcover:
-    """A Hardcover endpoint: what the search lists and what `BookById` reads."""
-
-    def __init__(
-        self,
-        search: list[dict],
-        book: list[dict] | None = None,
-        *,
-        book_status: int = 200,
-        enabled: bool = True,
-        editions: list[dict] | None = None,
-    ) -> None:
-        self.search = search
-        self.book = [] if book is None else book
-        # Edition rows the ISBN lane lists, each under the book `_hc_book` reads.
-        self.editions = [] if editions is None else editions
-        self.book_status = book_status
-        self.enabled = enabled
-        self.lookups = 0
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        operation = json.loads(request.content)["operationName"]
-        if operation == "BookById":
-            self.lookups += 1
-            if self.book_status != 200:
-                return _json({}, self.book_status)
-            return _json(books_envelope(self.book))
-        if operation == "BooksByTitleAuthor":
-            return _json(books_envelope(self.search))
-        if self.editions:
-            return _json(hardcover_envelope(self.editions, [_hc_book()]))
-        return _json({"data": {"editions": []}})
-
-    def binding(self) -> ProviderBinding:
-        return ProviderBinding(
-            "hardcover",
-            self.enabled,
-            lambda: HardcoverMetadataProvider(
-                "hardcover",
-                httpx.Client(transport=httpx.MockTransport(self.handle)),
-                65_536,
-                sleep=lambda _: None,
-                jitter=lambda: 0.0,
-            ),
-            authority="hardcover",
-        )
 
 
 # ------------------------------------------------------------ Open Library
@@ -392,9 +239,11 @@ class _OpenLibrary:
 
 # --------------------------------------------------------------- Inventaire
 class _Inventaire:
-    def __init__(self, listed: bool, title: str = TITLE) -> None:
+    def __init__(self, listed: bool, title: str = TITLE, *, names: int = 200) -> None:
         self.listed = listed
         self.title = title
+        # The status the read of the author's name answers with.
+        self.names = names
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/search":
@@ -413,6 +262,8 @@ class _Inventaire:
             }
             return _json({"entities": {"wd:Q100": work}, "redirects": {}})
         assert uris == ["wd:Q42"], uris
+        if self.names != 200:
+            return httpx.Response(self.names, json={"status": self.names})
         return _json(
             {
                 "entities": {
@@ -528,6 +379,18 @@ def test_a_record_kept_through_its_lookup_proposes_what_the_search_did(
     lane = _record_lane(other, provider)
     assert lane is not None and lane.status is ProviderStatus.NO_MATCH
     assert not _same(path, prior, other), label
+
+
+def test_every_source_that_matched_carries_its_own_record(tmp_path: Path) -> None:
+    prior = _prepare(
+        _store(tmp_path),
+        _Hardcover([_hc_book()]).binding(),
+        also=(_OpenLibrary(True).binding(),),
+    )
+    assert admitted_source_records(prior) == (
+        CarriedRecord("hardcover", "hardcover", HARDCOVER),
+        CarriedRecord("open_library", "open_library", OPEN_LIBRARY),
+    )
 
 
 # ------------------------------------------ acceptance 3: carried or not
@@ -695,6 +558,79 @@ def test_a_vetoed_sibling_edition_of_the_carried_book_still_asks(
     assert admitted_source_records(again) == carry
 
 
+def test_a_carried_book_no_longer_admitted_beside_a_repeated_outage_keeps_the_case(
+    tmp_path: Path,
+) -> None:
+    """The second ISBN lane is down at both searches. The first lists edition
+    77 of the carried book, then 77 beside a sibling the variant veto refuses,
+    so the report no longer admits the book. The failed lane stops the lookup
+    that would have checked it, so the search fails anew and keeps the case,
+    though 77 is still listed (ADR-0102 decision 5, #2357)."""
+
+    class _SecondIsbnDown(_Hardcover):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if SECOND_ISBN in json.dumps(json.loads(request.content)["variables"]):
+                return _json({}, 503)
+            return super().handle(request)
+
+    path = _store(tmp_path)
+    claims = (isbn_claim(), _second_isbn_claim())
+    edition = {"id": 77, "book_id": 4321, "isbn_13": "9780306406157"}
+    sibling = {**edition, "id": 78, "title": f"{TITLE} (Abridged)"}
+    prior = _prepare(
+        path, _SecondIsbnDown([], editions=[edition]).binding(), claims=claims
+    )
+    carry = (CarriedRecord("hardcover", "hardcover", HARDCOVER),)
+    assert admitted_source_records(prior) == carry
+    endpoint = _SecondIsbnDown([], [_hc_book()], editions=[edition, sibling])
+    again = _prepare(path, endpoint.binding(), research=True, claims=claims)
+    assert endpoint.lookups == 0 and _record_lane(again, "hardcover") is None
+    assert again.carried_records == carry
+    assert admitted_source_records(again) == ()
+    # The failing lane failed at both searches, and edition 77 is listed both
+    # times; only the record comparison sees the book go unchecked.
+    lanes = [
+        [lane.status for lane in provider.lanes if lane.kind is ProviderQueryKind.ISBN]
+        for report in (prior, again)
+        for provider in report.providers
+    ]
+    assert lanes == [[ProviderStatus.CANDIDATES, ProviderStatus.UNAVAILABLE]] * 2
+    assert _newly_failed(again, prior)
+    assert not _same(path, prior, again)
+
+
+def test_a_carried_book_beside_an_unreadable_search_keeps_the_case(
+    tmp_path: Path,
+) -> None:
+    """Hardcover's title search answers with a maintenance page (status 200,
+    text/html). The unreadable lane stops the lookup that would have checked
+    the carried book, and an unreadable answer is no evidence the book is
+    gone, so the search fails anew and keeps the case (ADR-0102 decision 5,
+    #2357)."""
+
+    class _Maintenance(_Hardcover):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if json.loads(request.content)["operationName"] == "BooksByTitleAuthor":
+                return httpx.Response(
+                    200,
+                    content=b"<html>maintenance</html>",
+                    headers={"content-type": "text/html"},
+                )
+            return super().handle(request)
+
+    path = _store(tmp_path)
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
+    assert admitted_source_records(prior)
+    endpoint = _Maintenance([], [_hc_book()])
+    again = _prepare(path, endpoint.binding(), research=True)
+    hardcover = next(p for p in again.providers if p.provider == "hardcover")
+    assert hardcover.status is ProviderStatus.MALFORMED
+    assert endpoint.lookups == 0 and _record_lane(again, "hardcover") is None
+    assert admitted_source_records(again) == ()
+    assert _newly_failed(again, prior)
+    assert not _same(path, prior, again)
+
+
 def test_a_carried_edition_beside_a_sibling_is_carried_again(tmp_path: Path) -> None:
     """The search lists another edition of the work and the lookup keeps the
     carried one: the record this report carried is carried again."""
@@ -779,7 +715,7 @@ def test_a_search_that_still_lists_the_record_asks_nothing_more(
 
 def test_a_failed_search_asks_nothing_more(tmp_path: Path) -> None:
     path = _store(tmp_path)
-    _prepare(path, _Hardcover([_hc_book()]).binding())
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
 
     class _Failing(_Hardcover):
         def handle(self, request: httpx.Request) -> httpx.Response:
@@ -792,7 +728,7 @@ def test_a_failed_search_asks_nothing_more(tmp_path: Path) -> None:
     assert endpoint.lookups == 0
     lane = _record_lane(again, "hardcover")
     assert lane is None
-    assert _report_failed(again)
+    assert _newly_failed(again, prior)
 
 
 def test_a_disabled_source_asks_nothing(tmp_path: Path) -> None:
@@ -880,7 +816,7 @@ def test_a_record_merged_into_another_is_changed_and_leaves_the_search_answer(
     assert lane is not None and lane.status is ProviderStatus.NO_MATCH
     assert lane.candidates == ()
     assert OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
-    assert not _report_failed(merged)
+    assert not _newly_failed(merged, prior)
     assert not _same(path, prior, merged)
 
 
@@ -892,7 +828,7 @@ def test_a_record_whose_admission_is_refused_is_changed(tmp_path: Path) -> None:
     assert lane.candidates == ()
     assert OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
     assert OWNER_LINK_MERGED_DIAGNOSTIC.category is FailureCategory.IDENTITY
-    assert not _report_failed(changed)
+    assert not _newly_failed(changed, prior)
     assert not _same(path, prior, changed)
 
 
@@ -906,7 +842,7 @@ def test_a_record_that_is_gone_leaves_the_search_answer(tmp_path: Path) -> None:
     assert all(
         value.category is not FailureCategory.IDENTITY for value in lane.diagnostics
     )
-    assert not _report_failed(gone)
+    assert not _newly_failed(gone, prior)
     assert not _same(path, prior, gone)
 
 
@@ -919,10 +855,32 @@ def test_a_failed_lookup_enrols_in_provider_recovery(tmp_path: Path) -> None:
     assert lane is not None
     assert lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
     assert not adapter_faulted(lane)
-    assert _report_failed(failed) and not _report_failed(prior)
+    assert _newly_failed(failed, prior)
 
 
 # ------------------------------- acceptance 6: replay, refusal, successor
+def test_a_record_whose_author_could_not_be_read_failed_rather_than_changed(
+    tmp_path: Path,
+) -> None:
+    # Only the name failed, so the record may be the same one still (#2585).
+    for name in ("same", "changed"):
+        (tmp_path / name).mkdir(mode=0o700)
+    unread = _Inventaire(False, names=503)
+    _, prior, failed = _searched_then_dropped(
+        tmp_path / "same", _Inventaire(True).binding(), unread.binding()
+    )
+    lane = _record_lane(failed, "inventaire")
+    assert lane is not None and lane.status is ProviderStatus.UNAVAILABLE
+    assert _newly_failed(failed, prior)
+    # Under another title it is changed, whoever wrote it.
+    retitled = _Inventaire(False, CHANGED, names=503)
+    _, _, other = _searched_then_dropped(
+        tmp_path / "changed", _Inventaire(True).binding(), retitled.binding()
+    )
+    lane = _record_lane(other, "inventaire")
+    assert lane is not None and lane.status is ProviderStatus.NO_MATCH
+
+
 def test_a_report_with_a_record_lane_replays_exactly(tmp_path: Path) -> None:
     _, _, kept = _searched_then_dropped(
         tmp_path,
@@ -1034,5 +992,5 @@ def test_provider_recovery_rebuilds_a_failed_lookup(tmp_path: Path) -> None:
     rebuilt = _record_lane(successor, "hardcover")
     assert rebuilt is not None and rebuilt.status is ProviderStatus.CANDIDATES
     assert [member.edition_identity for member in rebuilt.candidates] == [HARDCOVER]
-    assert not _report_failed(successor)
+    assert not _newly_failed(successor, prior)
     assert _same(path, prior, successor)

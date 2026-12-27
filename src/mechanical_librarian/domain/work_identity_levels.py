@@ -47,12 +47,13 @@ from enum import StrEnum
 from mechanical_librarian.domain.metadata_report import creator_comparison_key
 from mechanical_librarian.domain.validation import boolean, exact_type, text
 from mechanical_librarian.domain.work_identity import (
-    _closed_equal as _closed_title_equal,
-)
-from mechanical_librarian.domain.work_identity import (
+    MARKED_SERIES_PARENTHETICAL,
     direct_work_title_election_matches,
     initials_folded_name,
     work_title_has_variant_marker,
+)
+from mechanical_librarian.domain.work_identity import (
+    _closed_equal as _closed_title_equal,
 )
 
 
@@ -238,17 +239,71 @@ _COLLECTION_WORDS = frozenset(
         "volumes",
     }
 )
+# The two shapes in which one of those words names a series, not a collection:
+# "Example Trilogy" and "The Books of Example".
+_SERIES_NAMED = re.compile(
+    r"(?:.* )?(?:duology|quartet|tetralogy|trilogy)|(?:the )?books of .+",
+    re.IGNORECASE,
+)
+# Words that say how many volumes a parenthetical holds: a name with one of them
+# is read as a collection, because a false join is worse than a missed one.
+_VOLUME_COUNT_WORDS = frozenset(
+    "bind boxset boxsets bundle compendium entire set slipcase to thru through "
+    "one two three four five six seven eight nine ten "
+    "i ii iii iv v vi vii viii ix x".split()
+)
 _COLLECTION_RANGE = re.compile(
     r"[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}"
 )
 _TITLE_WORD = re.compile(r"\w+")
 
 
-def _collection_marked(title: str) -> bool:
-    return (
-        any(word in _COLLECTION_WORDS for word in _TITLE_WORD.findall(title.casefold()))
-        or _COLLECTION_RANGE.search(title) is not None
+def _without_one_series(parenthetical: re.Match[str]) -> str:
+    """Drop "(Example Trilogy, #1)", which names a volume's series (#2545)."""
+    name = parenthetical["series"]
+    words = _TITLE_WORD.findall(name.casefold())
+    names_one = (
+        _SERIES_NAMED.fullmatch(name) is not None
+        and sum(word in _COLLECTION_WORDS for word in words) == 1
+        and _VOLUME_COUNT_WORDS.isdisjoint(words)
     )
+    return " " if names_one else parenthetical[0]
+
+
+def _collection_marked(title: str) -> bool:
+    if _COLLECTION_RANGE.search(title) is not None:
+        return True
+    volume = MARKED_SERIES_PARENTHETICAL.sub(
+        _without_one_series, " ".join(title.split())
+    )
+    return any(
+        word in _COLLECTION_WORDS for word in _TITLE_WORD.findall(volume.casefold())
+    )
+
+
+# A closed cue naming one volume's position: "Book 2", "Vol. 3", "#1", "Book
+# One", "Part II". A range after the cue ("Books 1-3", "#1-3") names no one
+# volume, so the title stays a collection.
+_SINGLE_VOLUME = re.compile(
+    r"(?:\b(?:book|volume|vol|part)\b\.?|#)[\t\n\r\f\v ]*"
+    r"(?:[0-9]{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven"
+    r"|twelve|i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)\b"
+    r"(?![\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9])"
+)
+
+
+def collection_of_volumes(title: str) -> bool:
+    """Whether a title names a collection of volumes and no single one of them.
+
+    The classifier's collection mark, unless a closed volume cue (book,
+    volume, vol., part or #) is followed by one position (digits, a number
+    word from one to twelve or a roman numeral to xii) that does not open a
+    range: "The Example Trilogy" is a collection, "The Example Trilogy, Book 2"
+    is one of its volumes (#2385).
+    """
+    if not text(title):
+        raise ValueError("omnibus classifier input is invalid")
+    return _collection_marked(title) and _SINGLE_VOLUME.search(title.casefold()) is None
 
 
 def omnibus_against_volume(collection_title: str, volume_title: str) -> bool:
@@ -301,6 +356,7 @@ __all__ = [
     "LevelAdmission",
     "WorkIdentityLevel",
     "admitting_level",
+    "collection_of_volumes",
     "level_admission",
     "omnibus_against_volume",
     "title_and_creator",

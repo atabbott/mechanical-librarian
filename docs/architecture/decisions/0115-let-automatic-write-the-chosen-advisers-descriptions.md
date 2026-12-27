@@ -135,3 +135,136 @@ suspension, switch, floor and manifest conditions, and
 `tests/unit/test_description_advice_persistence.py` and
 `tests/unit/test_repeated_description_choice.py` cover owner answers, pins,
 the offered choice and stale advice.
+
+## Amendment: Ask me and Ignore hold (#2354)
+
+- Status: accepted (2026-12-24, the owner's own answer), as drafted.
+
+It amends Decisions 2 and 5 and adds to the validation.
+
+Until now the switch wrote the adviser's text on a library whose policy set
+Description to Ask me. Only Ignore stopped it. `PRODUCT.md`
+([Decision quality and human attention](../../../PRODUCT.md#decision-quality-and-human-attention))
+and the [automation policy](../../product/automation-policy.md) say that an
+explicit Ask me or Ignore setting always applies.
+
+1. **A new condition.** Decision 2 gains one condition: the policy for the
+   book's library sets Description to Automatic, which is the default. With
+   Description set to Ask me or Ignore, the adviser's text is neither admitted
+   nor written. Under Ask me the owner can still choose it in Library.
+2. **Checked twice.** The condition is checked at admission and again at the
+   write, as Decision 2's other conditions are.
+3. **Resume.** A description offers Resume automatic handling only while the
+   switch is on and Description is set to Automatic. Until now the switch
+   alone was enough.
+4. **What the owner is told.** Policy → Curation says that the adviser's text
+   is written where Description is set to Automatic.
+
+Two consequences follow. A library with Description set to Ask me no longer
+has the adviser's text written automatically; the owner chooses it in
+Library, or sets Description to Automatic. Advice admitted while Description
+was Automatic is not written once the setting moves to Ask me or Ignore.
+
+`tests/unit/test_automatic_description_adviser.py` proves, with a real
+policy, that ready advice is neither admitted nor given write authority with
+Description set to Ask me or Ignore, and that the owner can still choose it
+under Ask me.
+`tests/unit/test_automatic_safety_sites.py` proves the condition at admission,
+at the write and on the Resume offer.
+`tests/integration/test_authored_description_carry.py`
+(`test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade`)
+proves that a decision the earlier build saved under Ask me is retired by the
+upgrade, through the command and through the container's start: nothing waits
+to be written, Attention asks, Automatic still refuses the text, and the
+owner can choose it. Without the regeneration the decision stays waiting.
+
+The derived version moves to 57. It is a manual revision: the derived schema
+digest is unchanged, as it was for version 16 (#2239). The earlier build
+could leave an automatic description decision, admitted under Ask me,
+waiting to be written, and that kept the field out of Attention. The
+upgrade's regeneration retires such a decision where it is not yet written:
+nothing waits to be written for it, and the field asks again. Its "recorded"
+row leaves Activity with it, because an automatic decision is derived state
+(ADR-0108). Owner answers are kept, and a description already written to
+Audiobookshelf is not touched. The ledger format does not change, and no
+clean rebuild is needed.
+
+## Amendment: no link or invisible character that no source has (#2771)
+
+- Status: accepted (2026-12-27, the owner's own answer), as drafted.
+
+It amends Decisions 2 and 4 and adds to the validation.
+
+Source descriptions are untrusted text, and one can steer an adviser. Until
+now the floor admitted a rewrite holding a web address, an email address, a
+Markdown link or a zero-width character, so text that sends its reader
+elsewhere, or hides characters, could be written without anyone reading it.
+
+1. **A new condition.** Decision 2's floor gains one condition, checked at
+   admission and again at the write: every web address, email address,
+   Markdown link and invisible character in the rewrite also appears in one
+   of the source descriptions the adviser was given. A web address counts
+   with or without `https://` or `www.`, such as `example.com`. An invisible
+   character is one that shows nothing, such as a zero-width space or joiner.
+2. **The owner still chooses.** A rewrite that fails it is not written
+   automatically. The owner can choose it in Library.
+3. **Decision 4 narrows.** This is the one comparison with the sources. The
+   product still does not judge what the text says.
+
+A rewrite that keeps a source's link can still be written, and so can one
+that names only that link's site or leaves out its `https://`. A Markdown
+link needs a source with a Markdown link to the same place: an address a
+source only states does not cover it, since the link's text is the
+adviser's. A web address counts whole, with its path, so a source's site
+with another page does not come from the source; a link inside a source's
+address, such as a redirect's target, does, from its scheme to that
+address's end, for the first few. Letters are compared regardless of case
+and width, in paths too. An accent or other mark is part of a letter, so a
+name that gains or loses one is another name, in a mailbox or path too; only
+a mark at the start of a domain's label, which no browser accepts, is left
+out of the domain. A backslash reads as the slash a browser takes it for,
+and an address counts both as written and with any percent-encoded letter,
+digit, dot, hyphen or underscore decoded, as a browser reads a host. The
+check reads the text as stated and as it is written, after markup spelled in
+character references is read.
+
+The check looks for the addresses a browser or a common link finder reads,
+and reads some text as an address that they do not. It reads a rewrite more
+widely than a source, so a doubtful one is left to the owner: a source with
+`example.com-shop.net` does not cover `example.com`. Link finders differ, and
+the check copies none of them exactly, so it is not a proof against every
+unusual shape or disguise: an address spelled out in words, such as
+"example dot com", or in signs that only resemble letters, is not found.
+Two sentences run together without a space, such as "end.next", read as an
+address and leave that rewrite to the owner unless a source has the same
+words. In scripts written without spaces, such as Chinese or Thai, only a
+delegated top-level domain such as `中国` ends a domain, so prose there is
+read as one only when a sentence runs into such a word. An address in ASCII
+with such text straight after it, as in `example.com에서`, is still found; a
+domain named in another script, as in `пример.рф`, is found only where a
+space, a sign, or punctuation other than a hyphen or underscore, follows it.
+An invisible character the adviser adds that the sources do not have, such as
+a joiner in Persian text, also leaves the rewrite to the owner.
+
+`tests/unit/test_description_advice.py` proves which pieces need a source and
+how they are compared: case and full-width letters aside, character
+references decoded, and an address found only whole; it also bounds the time
+to read the longest description in the shapes that once read slowly.
+`tests/unit/test_automatic_description_adviser.py` proves that such a
+rewrite is neither admitted nor written, that the owner can choose it, and
+that one keeping a source's address is written.
+`tests/unit/test_automatic_safety_sites.py` proves the condition at
+admission and at the write.
+`tests/integration/test_authored_description_carry.py`
+(`test_an_automatic_rewrite_that_adds_an_address_is_retired_by_the_upgrade`)
+proves that a decision the earlier build admitted is retired by the upgrade,
+through the command and through the container's start.
+
+The derived version moves to 65. It is a manual revision: the derived schema
+digest is unchanged. The earlier build could leave such a decision waiting to
+be written, which kept the field out of Attention. The upgrade's regeneration
+retires it where it is not yet written, and the field asks again. Its
+"recorded" row leaves Activity with it, because an automatic decision is
+derived state (ADR-0108). Owner answers are kept, and a description already
+written to Audiobookshelf is not touched. The ledger format does not change,
+and no clean rebuild is needed.

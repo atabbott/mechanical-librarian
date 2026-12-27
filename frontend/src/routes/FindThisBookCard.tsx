@@ -43,10 +43,24 @@ export function CardLines({ card }: { card: OwnerSearchCard }) {
   const facts = cardFacts(card)
   return (
     <>
-      <p className="find-book-card-title">{card.title}</p>
-      {card.subtitle ? <p className="find-book-card-subtitle">{card.subtitle}</p> : null}
-      {card.creators.length ? <p>{`By ${card.creators.join(', ')}`}</p> : null}
-      {card.narrators.length ? <p>{`Read by ${card.narrators.join(', ')}`}</p> : null}
+      <p className="find-book-card-title">
+        <bdi>{card.title}</bdi>
+      </p>
+      {card.subtitle ? (
+        <p className="find-book-card-subtitle">
+          <bdi>{card.subtitle}</bdi>
+        </p>
+      ) : null}
+      {card.creators.length ? (
+        <p>
+          By <bdi>{card.creators.join(', ')}</bdi>
+        </p>
+      ) : null}
+      {card.narrators.length ? (
+        <p>
+          Read by <bdi>{card.narrators.join(', ')}</bdi>
+        </p>
+      ) : null}
       {facts ? <p className="find-book-card-line">{facts}</p> : null}
       {card.isbn ? <p className="find-book-card-line">{`ISBN ${card.isbn}`}</p> : null}
       {card.asin ? <p className="find-book-card-line">{`ASIN ${card.asin}`}</p> : null}

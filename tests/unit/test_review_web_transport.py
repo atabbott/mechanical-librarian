@@ -52,8 +52,20 @@ from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidate,
     DuplicateCandidates,
 )
-from mechanical_librarian.application.metadata_policy import PolicyTransition
+from mechanical_librarian.application.file_health import FileHealthPage, FileHealthWork
+from mechanical_librarian.application.metadata_policy import (
+    PolicyContentionError,
+    PolicyTransition,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.name_variants import (
+    HeldNameForm,
+    HeldNameGroup,
+    NameGroupsPage,
+    NameVariantCount,
+    NameWork,
+    NameWorksPage,
+)
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.operations import (
     OperationalStatus,
@@ -78,6 +90,8 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     OwnerSessionService,
     ReviewWebError,
+    _encode_cursor,
+    library_work_id,
 )
 from mechanical_librarian.bootstrap.composition import run_review_server
 from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
@@ -382,6 +396,39 @@ def test_settings_file_authority_transport_is_private_and_locked(
         },
         "schema_version": "review-error-v1",
     }
+
+
+def test_a_malformed_request_key_on_a_description_choice_is_refused(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """The decisions operation refuses the same key the same way (#2577)."""
+    session = web.login()
+    case_id = "review_case_" + "0" * 64
+    choice = {
+        "candidate_id": "description_candidate_" + "0" * 64,
+        "binding": {
+            "review_case_id": case_id,
+            "report_id": "report_" + "0" * 64,
+            "proposal_set_id": "proposal_set_" + "0" * 64,
+            "target_fingerprint": "0" * 64,
+            "policy_generation": 1,
+            "access_revision": 1,
+            "preferences_digest": "0" * 64,
+        },
+    }
+
+    refused = web.client.post(
+        f"/api/v1/review-cases/{case_id}/description-advice/selection",
+        json=choice,
+        headers={
+            **web.origin,
+            "x-csrf-token": session["csrf_token"],
+            "idempotency-key": "a b" * 8,
+        },
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "invalid"
 
 
 def test_settings_store_transport_redacts_secret_and_derives_effects(
@@ -819,6 +866,16 @@ def test_operational_status_and_support_are_authenticated_bounded_surfaces(
     failed = web.client.get("/api/v1/operations/status")
     assert failed.status_code == 503
     assert failed.json()["error"]["code"] == "operations_unavailable"
+    # The same storage fault reaches the support reads (#2542).
+    for refused in (
+        web.client.get("/api/v1/operations/support/preview"),
+        web.client.post(
+            "/api/v1/operations/support/export",
+            headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+        ),
+    ):
+        assert refused.status_code == 503
+        assert refused.json()["error"]["code"] == "support_unavailable"
 
 
 _REFUSED_BOOK = {
@@ -1296,7 +1353,9 @@ def _signed_in_updates(
     _signed_in(web)
     # A closed channel ends an admitted stream at once, so the read is finite.
     web.client.app.state.review_application.updates.close()
-    return web.client.get("/api/v1/updates", headers=headers)
+    return web.client.get(
+        "/api/v1/updates", headers={"Accept": "text/event-stream", **headers}
+    )
 
 
 def _expired_read(web: ReviewWebContext[FakeReviewRepository]) -> object:
@@ -2311,6 +2370,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         (
@@ -2324,6 +2384,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2340,6 +2401,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2404,6 +2466,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "writes_kept_for_readback": 4,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # The fields the upgrade's build writes for the first time (#2184).
@@ -2420,6 +2483,29 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": ["explicit", "narrators"],
                 "restore_point_kept": False,
+                "reset": [],
+            },
+        ),
+        # What the upgrade's ledger migrations reset, in the steps' words
+        # (#2156).
+        (
+            replace(
+                _regeneration(kept=0, asked_again=0),
+                reset=("the test shelf and its labels", "notes you made on test items"),
+            ),
+            {
+                "regeneration_id": "7-900",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
+                "restore_point_kept": False,
+                "reset": [
+                    "the test shelf and its labels",
+                    "notes you made on test items",
+                ],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
@@ -2783,6 +2869,338 @@ def test_duplicates_answer_unavailable_when_the_store_fails(
     assert response.status_code == 503
 
 
+def test_file_health_is_read_only_signed_in_and_closed(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1343: a signed-in GET of the first page of every kind; both parameters
+    are closed."""
+    route = "/api/v1/library/file-health"
+    web.repository.file_health = FileHealthPage(
+        {"format_not_prepared": 51},
+        51,
+        51,
+        (
+            FileHealthWork(
+                "primary",
+                "ebooks",
+                "item-1",
+                "Synthetic work",
+                tuple(f"Author {index}" for index in range(40)),
+                False,
+                None,
+                excluded=("format_not_prepared", "pdf", False),
+            ),
+        ),
+    )
+    refused = web.client.get(route)
+    assert refused.status_code == 401
+    assert web.repository.file_health_reads == []
+    web.login()
+    response = web.client.get(route)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store, private"
+    body = response.json()
+    assert (body["schema_version"], body["page"], body["total"]) == (
+        "review-file-health-v2",
+        1,
+        51,
+    )
+    (item,) = body["items"]
+    assert item["authors"] == [f"Author {index}" for index in range(32)]
+    assert item["excluded"] == {
+        "reason": "format_not_prepared",
+        "format": "pdf",
+        "audiobook": False,
+    }
+    paged = web.client.get(route, params={"kind": "format_not_prepared", "page": "2"})
+    assert (paged.status_code, paged.json()["page"]) == (200, 2)
+    assert [read[1:] for read in web.repository.file_health_reads] == [
+        (None, 50, 0),
+        ("format_not_prepared", 50, 50),
+    ]
+    for params in (
+        # Its work fails as `multi_file_budget_exceeded`, so it is no kind here.
+        {"kind": "too_many_audio_files"},
+        {"kind": "multi_file_time_exceeded"},
+        {"kind": ""},
+        {"page": "0"},
+        {"page": "1000001"},
+    ):
+        assert web.client.get(route, params=params).status_code == 422, params
+    assert web.client.post(route).status_code in {403, 405}
+
+
+def test_file_health_answers_unavailable_when_the_store_fails(
+    web: ReviewWebContext[FakeReviewRepository], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web.login()
+    monkeypatch.setattr(
+        web.repository,
+        "read_file_health",
+        lambda *_: (_ for _ in ()).throw(MetadataReportError("unavailable")),
+    )
+    response = web.client.get("/api/v1/library/file-health")
+    assert response.status_code == 503
+
+
+_NAME_LABELS = {("primary", "ebooks"): "Ebooks"}
+_NAME_TOKEN = "a" * 64
+_NAME_ROUTES: tuple[tuple[str, dict[str, str]], ...] = (
+    ("/api/v1/library/names", {}),
+    (
+        "/api/v1/library/names/groups",
+        {"connection": "primary", "library": "ebooks", "role": "authors"},
+    ),
+    (
+        "/api/v1/library/names/works",
+        {
+            "connection": "primary",
+            "library": "ebooks",
+            "role": "narrators",
+            "form": _NAME_TOKEN,
+        },
+    ),
+)
+
+
+@pytest.fixture
+def names_web(
+    web: ReviewWebContext[FakeReviewRepository], monkeypatch: pytest.MonkeyPatch
+) -> ReviewWebContext[FakeReviewRepository]:
+    """The transport application with one configured library (#1522)."""
+    monkeypatch.setattr(
+        web.client.app.state.review_application,
+        "_library_labels",
+        lambda: dict(_NAME_LABELS),
+    )
+    return web
+
+
+def test_name_routes_are_read_only_signed_in_and_private(
+    names_web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1522: three signed-in GETs, never cached, over the store's reads."""
+    web = names_web
+    for path, params in _NAME_ROUTES:
+        signed_out = web.client.get(path, params=params)
+        assert signed_out.status_code == 401, path
+    web.login()
+    web.repository.name_variant_counts = (
+        NameVariantCount("primary", "ebooks", "narrators", 1, 2),
+        # A library no longer configured is not listed.
+        NameVariantCount("primary", "retired", "authors", 4, 9),
+    )
+    web.repository.name_groups = NameGroupsPage(
+        1,
+        2,
+        (
+            HeldNameGroup(
+                2,
+                (
+                    HeldNameForm("Given Family", "b" * 64, 1),
+                    HeldNameForm("GIVEN FAMILY", "c" * 64, 1),
+                ),
+            ),
+        ),
+    )
+    web.repository.name_works = NameWorksPage(
+        "Reader One",
+        1,
+        (NameWork("item-1", "A Title", ("Given Family",), None),),
+    )
+    bodies = []
+    for path, params in _NAME_ROUTES:
+        response = web.client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store, private"
+        bodies.append(response.json())
+    summary, groups, works = bodies
+    assert summary == {
+        "schema_version": "review-name-variants-v1",
+        "libraries": [
+            {
+                "connection": "primary",
+                "library": "ebooks",
+                "label": "Ebooks",
+                "authors": {"groups": 0, "works": 0},
+                "narrators": {"groups": 1, "works": 2},
+            }
+        ],
+    }
+    (group,) = groups["groups"]
+    assert group == {
+        "token": "c" * 64,
+        "works": 2,
+        "forms": [
+            {
+                "form": "GIVEN FAMILY",
+                "token": "c" * 64,
+                "works": 1,
+                "composition_only": False,
+            },
+            {
+                "form": "Given Family",
+                "token": "b" * 64,
+                "works": 1,
+                "composition_only": False,
+            },
+        ],
+        "more_forms": 0,
+        "folds": ["case"],
+    }
+    assert (groups["role"], groups["next_cursor"], groups["previous_cursor"]) == (
+        "authors",
+        None,
+        None,
+    )
+    assert works["form"] == {"form": "Reader One", "works": 1}
+    assert works["works"] == [
+        {
+            "title": "A Title",
+            "authors": ["Given Family"],
+            "review_case_id": None,
+            "work_id": library_work_id("primary", "ebooks", "item-1"),
+        }
+    ]
+    # Each page is read at its bound plus one, from the cursor's offset.
+    assert web.repository.name_reads == [
+        ("groups", "primary", "ebooks", "authors", 51, 0),
+        ("works", "primary", "ebooks", "narrators", _NAME_TOKEN, 21, 0),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "status", "code"),
+    [
+        ("/api/v1/library/names", {"q": "Given Family"}, 422, "invalid"),
+        ("/api/v1/library/names", {"library": "ebooks"}, 422, "invalid"),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "name": "Given Family"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "limit": "500"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "role": "publishers"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {"connection": "primary", "library": "ebooks"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            [*_NAME_ROUTES[1][1].items(), ("role", "narrators")],
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "library": "unconfigured"},
+            400,
+            "request",
+        ),
+        (
+            "/api/v1/library/names/groups",
+            {**_NAME_ROUTES[1][1], "cursor": "not-a-cursor"},
+            400,
+            "request",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "form": "Given Family"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "form": "A" * 64},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "item": "item-1"},
+            422,
+            "invalid",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {**_NAME_ROUTES[2][1], "connection": "other"},
+            400,
+            "request",
+        ),
+        (
+            "/api/v1/library/names/works",
+            {
+                **_NAME_ROUTES[2][1],
+                "cursor": _encode_cursor(20, "name-groups", "narrators", None),
+            },
+            400,
+            "request",
+        ),
+    ],
+    ids=[
+        "summary_text_search",
+        "summary_takes_no_parameter",
+        "groups_name_text",
+        "groups_limit",
+        "groups_role",
+        "groups_missing_role",
+        "groups_repeated_role",
+        "groups_unconfigured_library",
+        "groups_malformed_cursor",
+        "works_form_text",
+        "works_token_alphabet",
+        "works_item",
+        "works_unconfigured_connection",
+        "works_foreign_cursor",
+    ],
+)
+def test_name_routes_refuse_anything_outside_their_closed_parameters(
+    names_web: ReviewWebContext[FakeReviewRepository],
+    path: str,
+    params: object,
+    status: int,
+    code: str,
+) -> None:
+    names_web.login()
+    response = names_web.client.get(path, params=params)
+    assert response.status_code == status, response.text
+    assert response.json() == {
+        "error": {"code": code},
+        "schema_version": "review-error-v1",
+    }
+    assert names_web.repository.name_reads == []
+
+
+def test_name_routes_answer_unavailable_when_the_store_fails(
+    names_web: ReviewWebContext[FakeReviewRepository],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names_web.login()
+
+    def fail(*_args: object) -> object:
+        raise MetadataReportError("review library is unavailable")
+
+    for method in ("read_name_variant_counts", "read_name_groups", "read_name_works"):
+        monkeypatch.setattr(names_web.repository, method, fail)
+    for path, params in _NAME_ROUTES:
+        response = names_web.client.get(path, params=params)
+        assert response.status_code == 503, path
+        assert response.json()["error"] == {"code": "unavailable"}
+
+
 def _locked_read(*_args: object, **_kwargs: object) -> object:
     raise sqlite3.OperationalError("database is locked")
 
@@ -2862,6 +3280,41 @@ def test_admission_closed_after_committed_automatic_pause_is_not_a_refusal(
     assert web.repository.automatic_safety.paused is True
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    (
+        (
+            PolicyContentionError("processing", "state moved"),
+            409,
+            "policy_transition_is_processing",
+        ),
+        (MetadataReportError("state moved"), 503, "persistence"),
+    ),
+)
+def test_entering_preview_says_when_a_policy_change_is_still_running(
+    web: ReviewWebContext[FakeReviewRepository],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    status: int,
+    code: str,
+) -> None:
+    """A refusal that changed nothing is not an answer that never came (#2715)."""
+    login = web.login()
+
+    def refused(*_: object) -> str:
+        raise failure
+
+    monkeypatch.setattr(web.repository, "enter_shadow_preview", refused)
+
+    response = web.client.post(
+        "/api/v1/metadata-policy/preview-mode/enter",
+        headers={**web.origin, "x-csrf-token": login["csrf_token"]},
+    )
+
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code
 
 
 @pytest.mark.parametrize(
@@ -3387,6 +3840,8 @@ def test_review_page_rotates_one_memory_only_csrf_token(
         "first_boot_works": None,
         "presentation": None,
         "provider_throttling": None,
+        "reviewer_pauses": [],
+        "reviewer_limits": [],
     }
     page = web.client.get(f"/review/{web.case.review_case_id}")
     assert page.status_code == 200, page.text
@@ -4072,6 +4527,10 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/library"),
         ("get", "/api/v1/library/cover"),
         ("get", "/api/v1/library/duplicates"),
+        ("get", "/api/v1/library/file-health"),
+        ("get", "/api/v1/library/names"),
+        ("get", "/api/v1/library/names/groups"),
+        ("get", "/api/v1/library/names/works"),
         ("get", "/api/v1/library/progress"),
         ("get", "/api/v1/library/report"),
         ("post", "/api/v1/library/visit"),
@@ -4089,6 +4548,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/covers/calibration"),
         ("get", "/api/v1/covers/replaced"),
         ("get", "/api/v1/covers/earlier-choice"),
+        ("get", "/api/v1/covers/history-choice"),
         ("get", "/api/v1/covers/taste"),
         ("get", "/api/v1/covers/taste/preview"),
         ("post", "/api/v1/covers/taste/retry"),
@@ -4175,11 +4635,13 @@ def test_openapi_is_deterministic_and_secret_free(
     }
     assert response_statuses[("get", "/api/v1/restore-point")] == {
         "200",
+        "400",
         "401",
         "503",
     }
     assert response_statuses[("delete", "/api/v1/restore-point")] == {
         "204",
+        "400",
         "401",
         "403",
         "409",
@@ -4203,6 +4665,7 @@ def test_openapi_is_deterministic_and_secret_free(
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
@@ -4223,12 +4686,23 @@ def test_openapi_is_deterministic_and_secret_free(
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[
         ("post", "/api/v1/review-cases/{review_case_id}/decisions")
-    ] == {"200", "400", "401", "403", "404", "409", "413", "422", "503"}
+    ] == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     for operation in _REVIEWER_MUTATIONS:
         assert "413" in response_statuses[operation]
     for path in (
@@ -4246,14 +4720,22 @@ def test_openapi_is_deterministic_and_secret_free(
             "422",
         }
     for path in ("/api/v1/library", "/api/v1/attention"):
-        assert response_statuses[("get", path)] == {"200", "400", "401", "422", "503"}
+        assert response_statuses[("get", path)] == {
+            "200",
+            "400",
+            "401",
+            "422",
+            "503",
+        }
     assert response_statuses[("get", "/api/v1/review-preparation")] == {
         "200",
+        "400",
         "401",
         "503",
     }
     assert response_statuses[("get", "/api/v1/field-effects/{plan_id}")] == {
         "200",
+        "400",
         "401",
         "404",
         "422",
@@ -4265,10 +4747,12 @@ def test_openapi_is_deterministic_and_secret_free(
     ):
         assert response_statuses[("post", path)] == {
             "200",
+            "400",
             "401",
             "403",
             "404",
             "409",
+            "413",
             "422",
             "503",
         }
@@ -4278,18 +4762,22 @@ def test_openapi_is_deterministic_and_secret_free(
     ):
         assert response_statuses[("post", path)] == {
             "204",
+            "400",
             "401",
             "403",
             "409",
+            "413",
             "422",
             "503",
         }
     assert response_statuses[("post", "/api/v1/field-effects/{plan_id}/retry")] == {
         "204",
+        "400",
         "401",
         "403",
         "404",
         "409",
+        "413",
         "422",
         "503",
     }
@@ -4298,29 +4786,63 @@ def test_openapi_is_deterministic_and_secret_free(
             "post",
             "/api/v1/review-preparation/{connection}/{library_name}/scan",
         )
-    ] == {"202", "400", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "202",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     assert response_statuses[("post", "/api/v1/review-preparation/pause")] == {
         "200",
+        "400",
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[("post", "/api/v1/review-preparation/resume")] == {
         "200",
+        "400",
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[
         ("post", "/api/v1/review-preparation/{connection}/{library_name}/retry")
-    ] == {"202", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "202",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     assert response_statuses[
         ("post", "/api/v1/review-preparation/{connection}/check-connection")
-    ] == {"200", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     headers = {
         value["name"]: value
         for value in decision_operation["parameters"]
@@ -4552,7 +5074,7 @@ def test_store_composition_fault_preserves_pending_restart_acknowledgement(
             side_effect=FileNotFoundError,
         ),
         patch(
-            "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
+            "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
             return_value=SimpleNamespace(
                 tls_certificate_file=Path(tls.certificate_file),
                 tls_private_key_file=Path(tls.private_key_file),
@@ -4907,6 +5429,51 @@ def test_description_response_rejects_mixed_selected_snapshot(tmp_path, fault):
         changed.update(
             selection=None, selected_advice=None, application_outcome="verified"
         )
+    with pytest.raises(ValidationError):
+        _DescriptionAdviceResponse.model_validate(changed)
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "partial-attempt",
+        "candidate-without-attempt",
+        "current-without-attempt",
+        "no-selection-without-attempt",
+    ],
+)
+def test_description_response_without_attempt_carries_only_a_selection(tmp_path, fault):
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+
+    from mechanical_librarian.interfaces.web.app import _DescriptionAdviceResponse
+    from tests.support.description_advice import _prepared
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
+    advice = store.read(binding.review_case_id)
+    carried = deepcopy(advice)
+    carried.update(
+        state=None,
+        engine=None,
+        model=None,
+        attempt_id=None,
+        failure=None,
+        candidate=None,
+        current=False,
+    )
+    assert _DescriptionAdviceResponse.model_validate(carried).attempt_id is None
+    changed = deepcopy(carried)
+    if fault == "partial-attempt":
+        changed["engine"] = advice["engine"]
+    elif fault == "candidate-without-attempt":
+        changed["candidate"] = advice["candidate"]
+    elif fault == "current-without-attempt":
+        changed["current"] = True
+    else:
+        changed.update(selection=None, selected_advice=None)
     with pytest.raises(ValidationError):
         _DescriptionAdviceResponse.model_validate(changed)
     repository.close()
@@ -5501,7 +6068,8 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
 def test_pin_and_unpin_through_the_decision_route(tmp_path: Path) -> None:
     """Pin and unpin are owner decisions on the guarded route, and each store
     refusal is a conflict (#1346, AC1, AC12-AC14)."""
-    from tests.unit.test_owner_answer_holds import _queued, _store
+    from tests.support.automatic_title import queued_write as _queued
+    from tests.support.automatic_title import title_store as _store
 
     store, report, _ = _store(tmp_path)
     store.publish(report)

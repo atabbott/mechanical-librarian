@@ -26,13 +26,11 @@ from mechanical_librarian.domain.field_value_comparison import (
 )
 from mechanical_librarian.domain.human_decision import (
     PART_TOKEN,
-    _cased,
     _letter,
-    roman_numeral,
-    single_case,
     split_author,
     split_trailing_part,
 )
+from mechanical_librarian.domain.letter_case import title_single_case
 from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetDestination,
@@ -124,16 +122,6 @@ def _credit_prefixed(member: str) -> bool:
         return False
 
 
-def _qualifying_words(title: str) -> int:
-    """Space-separated words with two or more cased letters, not a numeral."""
-    count = 0
-    for word in title.split(" "):
-        letters = "".join(character for character in word if _cased(character))
-        if len(letters) >= 2 and not roman_numeral(letters):
-            count += 1
-    return count
-
-
 def _title_flags(
     title: str, authors: tuple[str, ...], source_titles: frozenset[str]
 ) -> set[ValueFlagRule]:
@@ -155,12 +143,11 @@ def _title_flags(
         found.add("title_is_author")
     if split_author(title, authors) is not None:
         found.add("title_has_author")
-    case = single_case(title)
-    if case is not None and _qualifying_words(title) >= 2:
-        if case == "Lu":
-            found.add("title_all_capitals")
-        elif not stated:
-            found.add("title_all_lower_case")
+    case = title_single_case(title)
+    if case == "Lu":
+        found.add("title_all_capitals")
+    elif case is not None and not stated:
+        found.add("title_all_lower_case")
     parts = [part for part in _TITLE_PART_BOUNDARY.split(title) if part.strip()]
     if len(parts) >= 2 and any(promotional_announcement(part) for part in parts[1:]):
         found.add("title_announcement")

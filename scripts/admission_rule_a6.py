@@ -21,8 +21,8 @@ parent then:
   against the source's own verdict for every candidate;
 - evaluates one closed relaxation per scalar destination under the current
   checkout's checks: the unique candidate that fails only one named support
-  threshold, passes it relaxed by one step, and is not degraded. Ordering is
-  never used;
+  threshold, passes it relaxed by one step, is not degraded, and is not
+  refused because of another candidate. Ordering is never used;
 - screens an admitted candidate by identity (the ledger's natural controls),
   by AO's field classes (tied, discriminable, no right-work alternative), by
   whether it only preserves the current value, and by value agreement with
@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from mechanical_librarian.domain import shadow_decision
+from mechanical_librarian.domain.shadow_review_actions import PolicyAction, _action_id
 
 # Direct execution puts scripts/ on sys.path and the ledger aliases itself
 # there before importing this module; the test import resolves the scripts
@@ -101,9 +102,11 @@ _WORK = frozenset({"title", "authors"})
 _PUBLICATION = "publishedDate"
 _PRECISIONS = frozenset({"year", "month", "day"})
 _ENGINE = re.compile(r"^deterministic-shadow-decision-policy-v([1-9][0-9]{0,2})$")
-Table = Literal["v9", "v22", "v23"]
-# v23 is v22 plus the degraded-candidate refusal; everything else is shared.
-_V22_FAMILY: frozenset[str] = frozenset({"v22", "v23"})
+Table = Literal["v9", "v22", "v23", "v38"]
+# v23 is v22 plus the degraded-candidate refusal, and v38 is v23 plus the
+# two-source fill of an empty language (#2251); everything else is shared.
+_V22_FAMILY: frozenset[str] = frozenset({"v22", "v23", "v38"})
+_DEGRADED_TABLES: frozenset[str] = frozenset({"v23", "v38"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +172,7 @@ OUTCOMES = (
     "admitted",
     "refused_none",
     "refused_degraded",
+    "refused_rival",
     "refused_ambiguous",
     "refused_conflict",
     "refused_reason",
@@ -495,10 +499,23 @@ def table_for(version: str) -> Table | None:
 
     v22 has its own table. v23 added the degraded-candidate refusal (#1283),
     and every version from v23 through v27 shares that one
-    _candidate_is_eligible. The checkout's v28 adds only the owner-link gate
+    _candidate_is_eligible. v28 adds only the owner-link gate
     (#1477), which no measured snapshot's packet can meet: each predates the
     owner link, so its summaries never mark a value link-only. v29 extends that
     gate to the rich fields' Automatic outcome, outside the mirrored clauses.
+    v30 changes which eligible title is selected (#2634, #2635), and leaves
+    _candidate_is_eligible as it was.
+    v31 widens the degraded refusal to titles and to marks no decomposition
+    separates (#2555), and v32 to a title moved behind its article (#2796); the
+    mirror calls the engine's own refusal, so it reads the same. v33 refuses a
+    chosen name list, not a candidate (#2820). v34 adds full-width names to the
+    refusal the mirror calls (#2823), and v35 the accents of one-letter words
+    beside added ones (#2809). A source older than a widening is read by the
+    wider refusal, and mirror_disagreements counts each candidate that this
+    changes. v36 again refuses a chosen name list only (#2824),
+    and v37 moves how a title and its subtitle are decided together (#2838).
+    The checkout's v38 lets two independent sources fill an empty language
+    with no local evidence (#2251), which is its own table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -508,8 +525,10 @@ def table_for(version: str) -> Table | None:
         return "v9"
     if number == 22:
         return "v22"
-    if 23 <= number <= 29:
+    if 23 <= number <= 37:
         return "v23"
+    if number == 38:
+        return "v38"
     return None
 
 
@@ -517,6 +536,18 @@ def language_conflict(proposal: Proposal) -> bool:
     return (
         proposal.destination == "language"
         and "field_policy_conflict" in proposal.reasons
+    )
+
+
+def source_language_fill(proposal: Proposal, candidate: Candidate) -> bool:
+    """v38's exception to local support: the only candidate fills an empty
+    language on two independent sources (#2251)."""
+    return (
+        proposal.destination == "language"
+        and candidate.assessment == "fills_empty"
+        and len(proposal.candidates) == 1
+        and candidate.local == 0
+        and candidate.correlations >= 2
     )
 
 
@@ -581,6 +612,7 @@ def failing_checks(
             and not field_support
             and not proposal.tidy_title
             and not candidate.independent_title
+            and not (table == "v38" and source_language_fill(proposal, candidate))
             and candidate.local != (0 if proposal.consensus_title else 1)
         ):
             failing.add("support_local")
@@ -596,7 +628,7 @@ def failing_checks(
             if work_publication
             else "manifestation_publication"
         )
-        if table == "v23" and degraded(proposal, candidate):
+        if table in _DEGRADED_TABLES and degraded(proposal, candidate):
             failing.add("degraded")
     if candidate.scope != expected_scope or candidate.evidence_scope != expected_scope:
         failing.add("scope")
@@ -656,6 +688,36 @@ def degraded(proposal: Proposal, candidate: Candidate) -> bool:
     )
 
 
+def refused_for_rival(proposal: Proposal, candidate: Candidate) -> bool:
+    """The checkout's own refusals of a choice because of another candidate: a
+    title beside a withheld one (#2555), and authors or narrators without a
+    current name that another list has (#2820, #2824)."""
+    packet: dict[str, object] = {
+        "destination": proposal.destination,
+        "current": proposal.current,
+        "candidates": [
+            {"candidate_id": item.candidate_id, "value": item.value}
+            for item in proposal.candidates
+        ],
+    }
+    kind = "recommend_candidate"
+    action = PolicyAction(
+        action_id=_action_id(KEY, kind, candidate.candidate_id),
+        proposal_id=KEY,
+        destination=proposal.destination,
+        recommendation=kind,
+        candidate_id=candidate.candidate_id,
+        citation_ids=(),
+        combination_ids=(),
+    )
+    if proposal.destination == "title":
+        return (
+            shadow_decision._changes_title(packet, (action,))
+            and shadow_decision._title_rival_withheld(packet) is not None
+        )
+    return shadow_decision._name_rival_withheld(packet, action) is not None
+
+
 def preserves_current(proposal: Proposal, candidate: Candidate) -> bool:
     return shadow_decision._packet_value(
         candidate.value
@@ -707,10 +769,14 @@ def relax(proposal: Proposal) -> tuple[str, Candidate | None]:
     candidates = [
         candidate
         for candidate in proposal.candidates
-        if candidate.action and evaluated(proposal, candidate, "v22", report_only)
+        if candidate.action and evaluated(proposal, candidate, "v38", report_only)
     ]
     failing = {
-        candidate.candidate_id: failing_checks(proposal, candidate, "v22", report_only)
+        candidate.candidate_id: tuple(
+            check
+            for check in failing_checks(proposal, candidate, "v38", report_only)
+            if check != "degraded"
+        )
         for candidate in candidates
     }
     if any(
@@ -728,6 +794,8 @@ def relax(proposal: Proposal) -> tuple[str, Candidate | None]:
     ]
     clean = [candidate for candidate in admissible if not degraded(proposal, candidate)]
     if len(clean) == 1:
+        if refused_for_rival(proposal, clean[0]):
+            return "refused_rival", None
         return "admitted", clean[0]
     if len(clean) > 1:
         return "refused_ambiguous", None
@@ -1403,7 +1471,8 @@ def _relaxation_cells(entry: Mapping[str, object]) -> list[str]:
         _n(evaluated_fields),
         _n(outcomes["main_passes"]),
         f"{_n(outcomes['refused_none'])} / {_n(outcomes['refused_degraded'])} / "
-        f"{_n(outcomes['refused_ambiguous'])} / {_n(outcomes['refused_conflict'])}",
+        f"{_n(outcomes['refused_rival'])} / {_n(outcomes['refused_ambiguous'])} / "
+        f"{_n(outcomes['refused_conflict'])}",
         _n(outcomes["admitted"]),
         f"{entry['true_positive']}/{entry['false_positive']}/{entry['unlabelled']}",
         _ratio(entry),
@@ -1493,7 +1562,7 @@ def render(section: Mapping[str, object]) -> list[str]:
             )
     header = (
         "| Relaxation | Snapshot | Population | Evaluated | Main already passes | "
-        "Refused: none / degraded / ambiguous / conflict | Admitted | "
+        "Refused: none / degraded / rival / ambiguous / conflict | Admitted | "
         "Cited records: right work / wrong work / unlabelled | "
         "Identity precision (Wilson 95% lower limit) | "
         "Fields: tied / decided (admitted is the right-work one) / no right-work | "

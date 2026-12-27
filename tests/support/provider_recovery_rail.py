@@ -2,13 +2,18 @@
 
 from dataclasses import replace
 
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    ProviderRecoveryJob,
+)
 from mechanical_librarian.application.metadata_report import (
     ProviderLaneResult,
     TargetSnapshot,
     metadata_discovery_plan,
     provider_observation,
 )
+from mechanical_librarian.domain.audio_inspection import AudioTrackDigest
 from mechanical_librarian.domain.metadata_report import (
+    AudioFacts,
     ClaimKind,
     ClaimScope,
     MetadataReport,
@@ -172,3 +177,31 @@ def publish_provider_failure_case(
     if project:
         repository.persist_shadow_outcome(case_id, 3)
     return case_id, report, policy, proposal
+
+
+def _job(member_id: str) -> ProviderRecoveryJob:
+    return ProviderRecoveryJob(
+        "google",
+        "google_books",
+        "books",
+        1,
+        member_id,
+        "primary",
+        "books",
+        member_id,
+        f"file-{member_id}",
+        f"report-{member_id}",
+        "proposal",
+        f"report-{member_id}",
+        "case",
+        1,
+        "admitted",
+        '["work"]',
+    )
+
+
+# One retained manifest for the source report every successor case reopens:
+# currentness re-proves the ordered track set, so the document has to name it.
+_RETAINED_AUDIO = AudioFacts(
+    tracks=(AudioTrackDigest(1, "b" * 64, "c" * 64, "m4b", "book.m4b"),)
+)

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import cast
 from unittest import mock
 
 import pytest
@@ -27,8 +26,6 @@ from mechanical_librarian.application.cover_packets import prepare_cover_packet
 from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
-    CoverContext,
-    CoverContextField,
     CoverDesignation,
     CoverProvenance,
     CoverSource,
@@ -41,150 +38,29 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     Comparison,
     FieldState,
-    FileFacts,
     IdentifierRelation,
-    LocalClaim,
     MetadataReport,
-    ProviderCandidate,
-    ProviderClaim,
     ProviderEvidenceKind,
-    ProviderLaneCandidate,
-    ProviderLaneObservation,
-    ProviderObservation,
     ProviderQueryKind,
-    ProviderStatus,
-    TargetDestination,
-    TargetFacts,
-    TargetField,
-    TargetFieldState,
-    provider_lane_candidate_reference,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     WorkIdentityLevel,
     level_admission,
 )
 from tests.support.cover_producers import _preview
+from tests.support.listed_edition_covers import (
+    _BOOK,
+    _EDITION,
+    _candidate,
+    _claim,
+    _default_source,
+    _isbn_lane_report,
+    _listed_source,
+    _report,
+    _target,
+)
 
-_BOOK = "hardcover-work-0000000007"
-_EDITION = "hardcover-edition-0000000099"
 _ISBN_EDITION = "hardcover-edition-0000000005"
-
-
-def _listed_source(
-    index: int = 3, *, edition: str = _EDITION, work: str = _BOOK
-) -> CoverSource:
-    return CoverSource(
-        cover_source_id(CoverSourceKind.HARDCOVER, f"hardcover:listed:{index}"),
-        CoverSourceKind.HARDCOVER,
-        CoverSourceState.RETRIEVED,
-        CoverArtifact.create(
-            f"listed-{index}".encode(), _preview(index), "image/png", 400, 600
-        ),
-        provenance=CoverProvenance(
-            "hardcover",
-            CoverDesignation.LISTED_EDITION,
-            work,
-            edition,
-            (CoverContext(CoverContextField.LANGUAGE, "en"),),
-        ),
-    )
-
-
-def _default_source(index: int = 4) -> CoverSource:
-    return CoverSource(
-        cover_source_id(CoverSourceKind.HARDCOVER, f"hardcover:work:{index}"),
-        CoverSourceKind.HARDCOVER,
-        CoverSourceState.RETRIEVED,
-        CoverArtifact.create(
-            f"default-{index}".encode(), _preview(index), "image/png", 400, 600
-        ),
-        provenance=CoverProvenance("hardcover", CoverDesignation.DEFAULT, _BOOK),
-    )
-
-
-def _claim(
-    kind: ClaimKind,
-    value: str,
-    *,
-    raw_order: int = 0,
-    scope: ClaimScope = ClaimScope.WORK,
-    state: FieldState = FieldState.VALID,
-    links: tuple[object, ...] = (),
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        kind=kind,
-        value=value,
-        raw_order=raw_order,
-        scope=scope,
-        state=state,
-        links=links,
-        role=None,
-    )
-
-
-def _candidate(
-    title: str | None = "Synthetic Title",
-    creators: tuple[str, ...] = ("Ada Author",),
-    *,
-    identity: str = _BOOK,
-    creator_links: tuple[object, ...] = (),
-    evidence: tuple[object, ...] = (),
-    extra: tuple[SimpleNamespace, ...] = (),
-) -> SimpleNamespace:
-    claims = (
-        *(() if title is None else (_claim(ClaimKind.TITLE, title),)),
-        *(
-            _claim(ClaimKind.CREATOR, value, raw_order=index + 1, links=creator_links)
-            for index, value in enumerate(creators)
-        ),
-        *extra,
-    )
-    return SimpleNamespace(
-        identity=identity, work_identity=_BOOK, claims=claims, evidence=evidence
-    )
-
-
-def _target(
-    title: str = "Synthetic Title", authors: tuple[str, ...] | None = ("Ada Author",)
-) -> TargetFacts:
-    fields = []
-    for destination in TargetDestination:
-        if destination is TargetDestination.TITLE:
-            fields.append(TargetField(destination, TargetFieldState.VALUE, title))
-        elif destination is TargetDestination.AUTHORS and authors is not None:
-            fields.append(TargetField(destination, TargetFieldState.VALUE, authors))
-        else:
-            fields.append(TargetField(destination, TargetFieldState.MISSING))
-    return TargetFacts("synthetic", "books", "item", tuple(fields))
-
-
-def _report(
-    *candidates: SimpleNamespace,
-    target: TargetFacts | None = None,
-    identifier_evidence: tuple[object, ...] = (),
-    lanes: tuple[object, ...] = (),
-) -> MetadataReport:
-    # A duck-typed stand-in: the classifier reads only these members.
-    return cast(
-        "MetadataReport",
-        SimpleNamespace(
-            audio=None,
-            target=_target() if target is None else target,
-            providers=(
-                SimpleNamespace(
-                    provider="hardcover",
-                    candidates=candidates,
-                    query_kind=ProviderQueryKind.DISCOVERY,
-                    lanes=lanes,
-                    identity_refused_candidates=(),
-                    identity_refused_truncated=0,
-                ),
-            ),
-            identifier_evidence=identifier_evidence,
-            local_claims=(),
-            owner_link=None,
-        ),
-    )
 
 
 def _identifier(relation: IdentifierRelation, identity: str = _BOOK) -> object:
@@ -285,6 +161,17 @@ def test_a_contradicted_listed_edition_cannot_be_chosen() -> None:
             ],
             [],
         )
+
+
+def test_a_creator_the_file_names_does_not_contradict_a_listed_edition() -> None:
+    """One disagreeing link does not outweigh a creator the file itself states."""
+    disagreement = SimpleNamespace(outcome=Comparison.DISAGREEMENT)
+    stated = SimpleNamespace(
+        kind=ClaimKind.CREATOR, observed="Ada Author", canonical="Ada Author"
+    )
+    report = _report(_candidate(creator_links=(disagreement,)), local_claims=(stated,))
+    _outcome, reasons, _evidence = _classify(report, (_listed_source(),))
+    assert "retained_creator_or_contributor_disagreement" not in reasons
 
 
 def test_a_listed_edition_keeps_the_existing_conflicts() -> None:
@@ -454,79 +341,6 @@ def test_the_classifier_reference_names_the_listed_edition_rule() -> None:
         in cover_identity._CLASSIFIER_RULES
     )
     assert CLASSIFIER_REFERENCE == cover_identity._CLASSIFIER_REFERENCE
-
-
-def _isbn_lane_report(source: CoverSource, *more: CoverSource) -> MetadataReport:
-    isbn = LocalClaim.create(
-        kind=ClaimKind.ISBN,
-        observed="9780306406157",
-        canonical="9780306406157",
-        excerpt="ISBN 9780306406157",
-        applicability="unknown",
-        checksum="valid_isbn_13",
-        applicability_basis="unlabelled",
-    )
-    book = ProviderCandidate(
-        _BOOK,
-        _BOOK,
-        (
-            ProviderClaim.create(
-                provider="hardcover",
-                candidate=_BOOK,
-                kind=ClaimKind.TITLE,
-                value="Synthetic Title",
-                state=FieldState.VALID,
-                scope=ClaimScope.WORK,
-                applicability="not_applicable",
-            ),
-            ProviderClaim.create(
-                provider="hardcover",
-                candidate=_BOOK,
-                kind=ClaimKind.CREATOR,
-                value="Ada Author",
-                state=FieldState.VALID,
-                scope=ClaimScope.WORK,
-                applicability="not_applicable",
-                role="author",
-                raw_order=1,
-            ),
-        ),
-    )
-    lane_identity = "lane_" + "a" * 64
-    lane = ProviderLaneObservation(
-        lane_identity,
-        ProviderQueryKind.ISBN,
-        ProviderStatus.CANDIDATES,
-        (isbn.reference,),
-        "9780306406157",
-        (
-            ProviderLaneCandidate(
-                provider_lane_candidate_reference(
-                    "hardcover", lane_identity, _BOOK, _BOOK
-                ),
-                _BOOK,
-                _BOOK,
-            ),
-        ),
-    )
-    return MetadataReport.create(
-        target=_target(),
-        file=FileFacts(0, "a" * 64, "b" * 64),
-        local_claims=(isbn,),
-        local_reasons=("package_metadata_creator",),
-        providers=(
-            ProviderObservation(
-                "hardcover",
-                ProviderStatus.CANDIDATES,
-                (isbn.reference,),
-                (book,),
-                ProviderQueryKind.ISBN,
-                "hardcover",
-                lanes=(lane,),
-            ),
-        ),
-        cover_sources=(source, *more),
-    )
 
 
 def test_a_listed_edition_report_binds_its_packet_and_identity_documents() -> None:

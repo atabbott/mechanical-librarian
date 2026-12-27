@@ -36,7 +36,6 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.application.field_effects import (
     CapabilityObservation,
     GuardedApplicationError,
-    GuardedFieldApplication,
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import (
@@ -47,8 +46,10 @@ from mechanical_librarian.domain.field_effect import (
     canonical_json,
 )
 from mechanical_librarian.domain.human_decision import HumanDecisionError
+from tests.support.activity_ledger_reads import _facts, _ledger
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.connection_probes import _automatic_tags_lane, _kinds, _probes, _sent
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
@@ -69,29 +70,6 @@ from tests.support.field_effects import (
 from tests.support.genre_reports import genre_report, publish_genre_case
 from tests.support.ledger_partition import copied_store, opens, run_regeneration
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_activity_end_to_end import _facts, _ledger
-
-
-def _sent(effects: _EffectEnvironment) -> list[str]:
-    """Count every request the fake library receives, sent or refused."""
-    sent: list[str] = []
-    apply = effects.target.apply
-
-    def counted(plan):
-        sent.append(plan.plan_id)
-        return apply(plan)
-
-    effects.target.apply = counted  # type: ignore[method-assign]  # reason: the fake's write is the seam counted here, so a re-plan is proven to have issued no second request.
-    return sent
-
-
-def _kinds(effects: _EffectEnvironment, plan_id: str) -> list[tuple[str, object]]:
-    return [
-        (event["kind"], event["failure"])
-        for event in map(
-            json.loads, effects.repository.field_effect_event_documents(plan_id)
-        )
-    ]
 
 
 def _plans(effects: _EffectEnvironment) -> list[tuple[str, str, str | None]]:
@@ -107,19 +85,6 @@ def _plans(effects: _EffectEnvironment) -> list[tuple[str, str, str | None]]:
             ),
         )
     )
-
-
-def _probes(capabilities: FakeCapabilityObserver) -> list[str]:
-    """Count every capability observation, the connection probe's included."""
-    observed: list[str] = []
-    observe = capabilities.observe
-
-    def counted(plan):
-        observed.append(plan.destination)
-        return observe(plan)
-
-    capabilities.observe = counted  # type: ignore[method-assign]  # reason: the observer is the probe traffic counted here.
-    return observed
 
 
 def test_connection_stale_is_planned_again_with_its_own_identity(
@@ -326,6 +291,66 @@ def test_an_unknown_outcome_is_never_sent_again(
         effects.target.drift(operation.plan, "third")
         assert effects.service.apply(plan_id).failure == "target_changed"
     assert sent == [plan_id]
+
+
+@pytest.mark.parametrize(
+    ("holds", "decision", "outcome"),
+    (
+        ("the_change", "replaced", ("verified", None)),
+        ("the_change_restated", "replaced", ("stale", "authority")),
+        ("the_value_before", "replaced", ("stale", "authority")),
+        ("unreachable", "replaced", ("stale", "authority")),
+        ("the_change_restated", "current", ("stale", "target_changed")),
+    ),
+    ids=(
+        "landed",
+        "restated",
+        "unwritten",
+        "unreachable",
+        "restated_and_current",
+    ),
+)
+def test_an_unknown_outcome_is_verified_only_by_the_change_as_it_was_written(
+    effects: _EffectEnvironment,
+    holds: str,
+    decision: str,
+    outcome: tuple[str, str | None],
+) -> None:
+    """A replaced decision's write is recorded only where the library shows
+    it landed: the desired value at the version that write leaves (#1402).
+    Anything else, or no answer, refuses it by its own reason."""
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    sent = _sent(effects)
+    effects.target.fail_read_after_apply_for.add(plan_id)
+    effects.service.apply(plan_id)
+    assert effects.service.reconcile(plan_id).failure == "target_failure"
+    effects.target.fail_reads_for.clear()
+    if holds == "the_change_restated":
+        effects.target._versions[effects.target._key(operation.plan)] = "another"
+    elif holds == "the_value_before":
+        effects.target.seed(operation.plan)
+    elif holds == "unreachable":
+        effects.target.unavailable_scope_next = "connection"
+    if decision == "replaced":
+        effects.authority.revoked.add(operation.plan.authority.decision_id)
+    result = effects.service.apply(plan_id)
+    assert (result.state, result.failure) == outcome
+    assert sent == [plan_id]
+
+
+def test_a_change_made_elsewhere_after_an_unwritten_send_is_not_taken_as_written(
+    effects: _EffectEnvironment,
+) -> None:
+    """Its read-back showed the write had not landed, so the same value
+    appearing later is somebody else's change."""
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    effects.target.ambiguous_next = "pre"
+    assert effects.service.apply(plan_id).failure == "not_applied"
+    effects.target.drift(operation.plan, operation.plan.desired_value)
+    result = effects.service.apply(plan_id)
+    assert (result.state, result.failure) == ("stale", "target_changed")
 
 
 def test_a_revived_unsent_retry_takes_the_unrevived_guarded_path(
@@ -575,50 +600,6 @@ def test_a_server_failing_every_item_keeps_each_waiting_decision_waiting(
     assert sent == []
 
 
-def _automatic_tags_lane(
-    effects: _EffectEnvironment,
-) -> tuple[
-    AutomaticDecision,
-    GuardedFieldApplication,
-    FieldEffectOperation,
-    ContinuousGuardedApplication,
-]:
-    report, category, option, _ = _automatic_no_change_inputs("genres_fill_empty")
-    (decision,) = (
-        value
-        for value in _automatic_decisions(
-            effects,
-            report,
-            category,
-            option,
-            qualified=True,
-            also=(("tags", "fill_empty"),),
-        )
-        if value.outcome == "candidate"
-    )
-    authority = PersistedFieldEffectAuthority(effects.repository)
-    effects.repository.grant_field_effect_consents("primary", ("ebooks",), ("tags",), 5)
-    snapshot = authority.resolve(decision)
-    key = (snapshot.connection, snapshot.library, snapshot.work_id, "tags")
-    effects.target._values[key] = snapshot.pre_value
-    effects.target._versions[key] = snapshot.target_version
-    service = effects.persisted_service(effects.repository, effects.target, authority)
-    lane = ContinuousGuardedApplication(
-        effects.repository,
-        {("primary", "ebooks"): service},
-        {("primary", "ebooks"): effects.capabilities},
-        authority,
-        (("primary", "ebooks"),),
-        effects.clock,
-        lambda *_: None,
-    )
-    assert lane.schedule() == 1
-    ((document,),) = effects.repository._connection.execute(
-        "SELECT document FROM field_effects"
-    ).fetchall()
-    return decision, service, FieldEffectOperation.from_json(document), lane
-
-
 def _restore_authority(effects: _EffectEnvironment, decision_id: str) -> None:
     """Stand for the owner returning the field to automatic, which makes the
     automatic authority current again."""
@@ -660,6 +641,15 @@ def test_superseding_a_retry_sends_nothing_and_never_revives_a_sent_request(
     else:
         assert service.revoke_consent(operation.plan.consent.consent_id) == 1
     closed = effects.repository.get_field_effect(plan_id)
+    if (history, withdrawn) == ("sent", "consent"):
+        # A request that left is read before it closes, so its outcome is
+        # known; the read finds the earlier value and sends nothing (#2812).
+        assert (closed.state, closed.failure) == ("reconciling", "restart_readback")
+        read = service.apply(plan_id)
+        assert (read.state, read.failure) == ("stale", "consent")
+        assert service.apply(plan_id).state == "stale"
+        assert sent == before
+        return
     assert (closed.state, closed.failure) == (
         "superseded",
         "authority_superseded" if withdrawn == "authority" else "consent_revoked",
@@ -1162,6 +1152,44 @@ def test_a_failing_waiting_plan_does_not_hide_an_unplanned_recovery(
     } == {failing: 3, answering: 0}
 
 
+def test_a_failing_waiting_plan_does_not_hide_another_waiting_plans_recovery(
+    effects: _EffectEnvironment, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The library's probe moves through its waiting plans, so the first one
+    failing on every pass cannot keep the other from being written (#1402)."""
+    _, lane = _description_and_tags_lane(effects)
+    sent = _sent(effects)
+    failing, answering = (
+        (row[0], row[1])
+        for row in effects.repository._connection.execute(
+            "SELECT plan_id,destination FROM field_effects ORDER BY plan_id"
+        )
+    )
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    assert {failure for _, _, failure in _plans(effects)} == {"connection"}
+    fake = effects.capabilities.observe
+
+    def observe(plan: FieldEffectPlan) -> CapabilityObservation:
+        if plan.destination == failing[1]:
+            return CapabilityObservation(
+                "connection_unavailable", effects.capabilities.digest, False
+            )
+        return fake(plan)
+
+    effects.capabilities.observe = observe  # type: ignore[method-assign]  # reason: the first waiting plan's item keeps failing while the other answers.
+    effects.capabilities.category = "allowed"
+    capsys.readouterr()
+    for _ in range(4):
+        lane._run_until_idle()
+    assert effects.repository.get_field_effect(answering[0]).state == "verified"
+    assert sent == [answering[0]]
+    causes = {
+        json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()
+    }
+    assert causes == {"connection"}
+
+
 def test_a_withdrawn_waiting_plan_leaves_the_unplanned_decision_its_probe(
     owner: OwnerStore,
 ) -> None:
@@ -1371,7 +1399,7 @@ def test_a_cover_waits_three_times_then_stops_and_is_cleaned_up(
     row = next(event for event in _ledger(effects) if event["state"] == "stale")
     assert "Why it stopped" not in _facts(row)
     assert _facts(row)["What happened"] == (
-        "Audiobookshelf could not be reached for this book, and this change "
+        "Audiobookshelf could not be reached for this work, and this change "
         "stopped after it was prepared again 3 times"
     )
     assert effects.service.recover_pending() == (0, 1)
@@ -1726,6 +1754,24 @@ def test_a_reached_refusal_settles_a_withdrawn_read_back(
     assert sent == []
 
 
+def test_a_withdrawn_read_back_waits_while_the_check_itself_gets_no_answer(
+    effects: _EffectEnvironment,
+) -> None:
+    """A capability check that fails proves nothing reached, so the write
+    keeps its read and waits for the connection."""
+    kept = _withdrawn_read_back(effects)
+    effects.target.unavailable_scope_next = "connection"
+
+    def lost(plan: FieldEffectPlan) -> CapabilityObservation:
+        raise RuntimeError("synthetic check failure")
+
+    effects.capabilities.observe = lost  # type: ignore[method-assign]  # reason: the fake observer is the seam that fails here.
+    result = effects.service.reconcile(kept.plan.plan_id)
+    assert (result.state, result.failure) == ("reconciling", "restart_readback")
+    assert _read_action(effects, kept.plan.plan_id) == ("claimed",)
+    assert _suspensions(effects) == [("connection", "", "connection_unavailable")]
+
+
 def test_a_read_back_waiting_for_its_connection_is_held_not_applying(
     effects: _EffectEnvironment,
 ) -> None:
@@ -1746,6 +1792,7 @@ def test_a_read_back_waiting_for_its_connection_is_held_not_applying(
 
     before = waiting()
     assert (before["applying"], before["held_for_recovery"]) == (1, 0)
+    assert before["retrying"] == 0
     effects.target.unavailable_scope_next = "connection"
     effects.target.unavailable_reason_next = "connection_unavailable"
     effects.capabilities.category = "connection_unavailable"

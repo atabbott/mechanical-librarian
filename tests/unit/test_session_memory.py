@@ -20,6 +20,8 @@ def test_a_value_reads_back_until_its_time_to_live_passes() -> None:
     memory: SessionMemory[str] = SessionMemory(900, clock)
     memory.put("token-a", "first")
     clock.now += 900
+    # Another session's put at the same moment keeps it too.
+    memory.put("token-b", "other")
     assert memory.get("token-a") == "first"
     clock.now += 0.001
     assert memory.get("token-a") is None
@@ -54,12 +56,22 @@ def test_the_oldest_session_is_evicted_at_the_bound() -> None:
     memory.put("token-c", 3)
     assert memory.get("token-a") is None
     assert (memory.get("token-b"), memory.get("token-c")) == (2, 3)
+    # Replacing a held session's value at the bound evicts nobody.
+    clock.now += 1
+    memory.put("token-c", 4)
+    assert (memory.get("token-b"), memory.get("token-c")) == (2, 4)
 
 
 def test_the_token_itself_is_never_held() -> None:
     memory: SessionMemory[str] = SessionMemory(900, _Clock())
     memory.put("secret-session-token", "value")
     assert "secret-session-token" not in repr(vars(memory))
+
+
+def test_any_non_empty_text_is_a_token() -> None:
+    memory: SessionMemory[str] = SessionMemory(900, _Clock())
+    memory.put("\ud800", "value")
+    assert memory.get("\ud800") == "value"
 
 
 @pytest.mark.parametrize("token", ["", 7, None], ids=["empty", "integer", "none"])

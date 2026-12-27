@@ -19,14 +19,22 @@ from mechanical_librarian.domain.decision_question import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_effect import (
     CLEARABLE_DESTINATIONS,
     EMPTY_DECISION_KIND,
+    SERIES_DESTINATION,
     FieldEffectError,
     field_value_version,
     project_decision_value,
 )
+from mechanical_librarian.domain.letter_case import (
+    cased,
+    roman_numeral,
+    single_case,
+)
+from mechanical_librarian.domain.metadata_report import MAX_SERIES
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -80,6 +88,12 @@ _OUTCOMES = {
     "unpin",
 }
 VALUE_OUTCOMES = frozenset({"accept", "owner_entered"})
+# What each answer about a cover did, as its event and its Activity row say it.
+OWNER_COVER_EVENT_KINDS: Final = {
+    "accept": "selected",
+    "keep_current": "kept_incumbent",
+    "reject": "no_action",
+}
 # The owner may type a value only for these, and choose a genre subset; every
 # other destination keeps the proposal-only choices (ADR-0085).
 OWNER_TEXT_DESTINATIONS = ("title", "subtitle", "publisher")
@@ -91,13 +105,20 @@ OWNER_ENTRY_DESTINATIONS = (
     *OWNER_TEXT_DESTINATIONS,
     OWNER_SUBSET_DESTINATION,
     *OWNER_NAMES_DESTINATIONS,
+    # A list of series, each a name and an optional number (#2110).
+    SERIES_DESTINATION,
 )
 OWNER_TEXT_MAXIMUM = 512
 OWNER_SUBSET_MAXIMUM = 32
 OWNER_NAMES_MAXIMUM = 32
+# A book with more series than the report reads is oversized, so no more are
+# entered; a number is as long as a write carries, in UTF-8.
+OWNER_SERIES_MAXIMUM = MAX_SERIES
+OWNER_SERIES_NUMBER_BYTES = 128
 # These refuse an empty owner value as required: identity admission and
-# provider searches read them (ADR-0105).
-OWNER_REQUIRED_DESTINATIONS = frozenset({"title", "authors"})
+# provider searches read title and authors (ADR-0105), and a series list is
+# entered but not cleared (#2110).
+OWNER_REQUIRED_DESTINATIONS = frozenset({"title", "authors", SERIES_DESTINATION})
 # An owner's clear: the one closed empty envelope, only on `owner_entered`.
 EMPTY_VALUE: Final[Mapping[str, object]] = {"kind": EMPTY_DECISION_KIND, "value": None}
 OWNER_SUBSET_OPTIONS_MAXIMUM = 160
@@ -405,6 +426,190 @@ def owner_text(value: object) -> bool:
     return True
 
 
+def _canonical_text(value: str) -> str:
+    """The one spelling owner text has: composed, with single inner spaces."""
+    return " ".join(unicodedata.normalize("NFC", value).split())
+
+
+def owner_name(value: object) -> bool:
+    """One name of the list an owner enters: owner text, or a name that is
+    owner text but for its invisible spelling marks (ADR-0018).
+
+    The owner types no mark. The form opens with the field's names, though, so
+    a name the library or a source spells with one comes back as spelled;
+    `validate_owner_value` admits it only where the field lists that name.
+    """
+    if type(value) is not str:
+        return False
+    plain = without_spelling_marks(value)
+    if plain == value:
+        return owner_text(value)
+    if value != _canonical_text(value):
+        return False
+    try:
+        validate_projection_text(value, "owner value", OWNER_TEXT_MAXIMUM)
+    except EvidenceValueError:
+        return False
+    return owner_text(_canonical_text(plain))
+
+
+def owner_names(value: object) -> bool:
+    """A whole list of names an owner may enter, each name once: names that
+    differ only by case, composition or an invisible mark are one (#1523)."""
+    return (
+        list_of(owner_name, OWNER_NAMES_MAXIMUM)(value)
+        and bool(value)
+        and len({_name_key(item) for item in cast("list[str]", value)})
+        == len(cast("list[str]", value))
+    )
+
+
+def _series_text(value: object) -> bool:
+    """A series name or number as a field may list it: bounded, printable text.
+
+    Text the owner typed meets the owner-text rules too, which
+    `validate_owner_value` checks for whatever the field does not list.
+    """
+    try:
+        validate_projection_text(value, "owner value", OWNER_TEXT_MAXIMUM)
+    except EvidenceValueError:
+        return False
+    return True
+
+
+def owner_series(value: object) -> bool:
+    """A whole list of series an owner may enter, each series once.
+
+    Names that differ only by case, composition or an invisible mark are one
+    series, as Audiobookshelf holds them. "Mistborn" and "The Mistborn Trilogy"
+    are two: a book can be in a trilogy and in the series around it (#2110).
+    """
+    if (
+        not list_of(
+            closed_document(name=_series_text, sequence=optional(_series_text)),
+            OWNER_SERIES_MAXIMUM,
+        )(value)
+        or not value
+    ):
+        return False
+    entries = cast("list[dict[str, str | None]]", value)
+    return len({_name_key(str(entry["name"])) for entry in entries}) == len(
+        entries
+    ) and all(
+        len((entry["sequence"] or "").encode()) <= OWNER_SERIES_NUMBER_BYTES
+        for entry in entries
+    )
+
+
+def _series_entries(value: object) -> list[dict[str, str | None]]:
+    """A field value's series, or none where it holds no series list."""
+    return [
+        cast("dict[str, str | None]", item)
+        for item in (value if type(value) is list else ())
+        if type(item) is dict and type(item.get("name")) is str
+    ]
+
+
+def offered_series(
+    proposal: Mapping[str, object], current: object
+) -> tuple[dict[str, str | None], ...]:
+    """Each series an eligible source gives that the field does not list so,
+    once each and in the sources' order (#2110)."""
+    result = proposal.get("result")
+    alternatives = result.get("alternatives") if type(result) is dict else None
+    listed = _series_entries(current)
+    offered: list[dict[str, str | None]] = []
+    for alternative in alternatives if type(alternatives) is list else ():
+        value = alternative.get("value") if type(alternative) is dict else None
+        if (
+            type(value) is not dict
+            or alternative.get("assessment") == "preserves_target"
+        ):
+            continue
+        for entry in _series_entries(value.get("value")):
+            item = {"name": entry["name"], "sequence": entry.get("sequence")}
+            if item not in listed and item not in offered:
+                offered.append(item)
+    return tuple(offered)
+
+
+def series_enterable(
+    value: object, proposal: Mapping[str, object], current: object, previous: object
+) -> bool:
+    """Whether an owner may enter these series here: each name and number is
+    owner text, or stands as the field, a source or the previous value lists
+    it, such as a name with an invisible spelling mark (#2110)."""
+    listed = [
+        *_series_entries(current),
+        *offered_series(proposal, current),
+        *_series_entries(previous),
+    ]
+    names = {entry["name"] for entry in listed}
+    numbers = {entry.get("sequence") for entry in listed}
+    return owner_series(value) and all(
+        (entry["name"] in names or owner_text(entry["name"]))
+        and (
+            entry["sequence"] is None
+            or entry["sequence"] in numbers
+            or owner_text(entry["sequence"])
+        )
+        for entry in _series_entries(value)
+    )
+
+
+def series_writable(current: object) -> bool:
+    """Whether a write can carry the field's own series, which its plan states
+    as the value it replaces: a very long number is past that."""
+    try:
+        field_value_version(SERIES_DESTINATION, current)
+    except FieldEffectError:
+        return False
+    return True
+
+
+def _validate_owner_series(
+    value: list[dict[str, str | None]],
+    proposal: Mapping[str, object],
+    current: object,
+    previous: object,
+) -> None:
+    """The case half for series: listed text, and the order the write leaves.
+
+    Audiobookshelf keeps the series a book already has first, in its own order
+    and capitals, and adds new ones after them. It knows a series by its name in
+    small letters. A list in any other form would be read back differently from
+    what was recorded, so it is refused here rather than rewritten (#2110).
+    """
+    if not series_writable(current):
+        raise HumanDecisionError("unsupported")
+    if not series_enterable(value, proposal, current, previous):
+        raise HumanDecisionError("owner_value_invalid")
+    held = [str(entry["name"]) for entry in _series_entries(current)]
+    held_keys = {name.lower() for name in held}
+    kept: list[int] = []
+    for position, entry in enumerate(value):
+        name = str(entry["name"])
+        if name.lower() not in held_keys:
+            continue
+        if name not in held or len(kept) != position:
+            raise HumanDecisionError("owner_value_invalid")
+        kept.append(held.index(name))
+    if kept != sorted(kept):
+        raise HumanDecisionError("owner_value_invalid")
+
+
+def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
+    """Whether the field's proposal is withheld only because its policy
+    setting is Ignore: it offers nothing, yet a choice the owner made before
+    is still written (#2721)."""
+    result = proposal.get("result")
+    return (
+        type(result) is dict
+        and result.get("outcome") == "ineligible"
+        and result.get("reasons") == ["policy_ignored"]
+    )
+
+
 def owner_value_admitted(proposal: Mapping[str, object]) -> bool:
     """Whether this field takes an owner-entered value, subset or names at all."""
     result = proposal.get("result")
@@ -486,8 +691,10 @@ def genre_subset_available(
 
 
 def _name_key(name: str) -> str:
-    """The form two names compare in: composed and case-folded."""
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+    """The form two names compare in: composed, case-folded and without the
+    spelling marks nobody sees (ADR-0018)."""
+    plain = _canonical_text(without_spelling_marks(name))
+    return unicodedata.normalize("NFC", plain.casefold())
 
 
 def _validate_owner_command(
@@ -527,12 +734,9 @@ def _validate_owner_command(
             and len(set(items)) == len(items)
         )
     elif destination in OWNER_NAMES_DESTINATIONS:
-        valid = (
-            list_of(owner_text, OWNER_NAMES_MAXIMUM)(value)
-            and bool(value)
-            # Names that differ only by case or composition are one (#1523).
-            and len({_name_key(item) for item in items}) == len(items)
-        )
+        valid = owner_names(value)
+    elif destination == SERIES_DESTINATION:
+        valid = owner_series(value)
     else:
         valid = owner_text(value)
     try:
@@ -671,6 +875,20 @@ def validate_owner_value(
             or positions != sorted(positions)
         ):
             raise HumanDecisionError("owner_value_invalid")
+    if destination in OWNER_NAMES_DESTINATIONS and value is not None:
+        # An invisible mark is written back only as the field lists the name.
+        # The library may hold that name in another composition or with wider
+        # blank space; the form sends it as owner text is spelled.
+        assert type(value) is list
+        listed = {
+            _canonical_text(item)
+            for item, *_ in list_union(proposal, current, previous)
+        }
+        if any(not owner_text(item) and item not in listed for item in value):
+            raise HumanDecisionError("owner_value_invalid")
+    if destination == SERIES_DESTINATION:
+        assert type(value) is list
+        _validate_owner_series(value, proposal, current, previous)
     if field_value_version(destination, value) == field_value_version(
         destination, current
     ):
@@ -715,7 +933,6 @@ _SMALL_WORDS = frozenset(
         "via",
     }
 )
-_ROMAN = re.compile(r"(?:X{0,3})(?:IX|IV|V?I{0,3})", re.IGNORECASE)
 _ROMAN_ONE_TO_TWENTY = "|".join(
     sorted(
         (
@@ -749,41 +966,15 @@ def _letter(text: str) -> bool:
     return any(unicodedata.category(character).startswith("L") for character in text)
 
 
-def _cased(character: str) -> bool:
-    return unicodedata.category(character) in {"Lu", "Ll", "Lt"}
-
-
 def _capitalized(segment: str) -> str:
     lowered = segment.lower()
     for index, character in enumerate(lowered):
-        if _cased(character):
+        if cased(character):
             titled = character.title()
             if len(titled) != 1:
                 return lowered
             return lowered[:index] + titled + lowered[index + 1 :]
     return lowered
-
-
-def single_case(value: str) -> str | None:
-    """Whether every cased letter of a value is upper case, or every one lower.
-
-    Returns "Lu" or "Ll" when at least two letters are cased and all share
-    that category, otherwise None. Title-case suggestions and the value flags
-    (#1334) read this one test.
-    """
-    cased = [
-        unicodedata.category(character) for character in value if _cased(character)
-    ]
-    if len(cased) >= 2:
-        for category in ("Lu", "Ll"):
-            if all(value == category for value in cased):
-                return category
-    return None
-
-
-def roman_numeral(word: str) -> bool:
-    """Whether a word is a non-empty Roman numeral, as title case keeps it."""
-    return bool(word) and _ROMAN.fullmatch(word) is not None
 
 
 def _title_case(value: str) -> str | None:
@@ -1173,14 +1364,26 @@ class HumanDecision:
         proposal = next(
             (value for value in offer if value["destination"] == destination), None
         )
-        if proposal is None or case_question(case, offer, destination) != expected:
-            raise HumanDecisionError("stale")
         settled = (
             written
             or original.outcome not in VALUE_OUTCOMES
             or original.application == "settled"
         )
-        if not settled:
+        question = None if proposal is None else case_question(case, offer, destination)
+        ignored = proposal is not None and policy_ignored_proposal(proposal)
+        if (
+            question is None
+            or question.target_part != expected.target_part
+            or (question.offer_part != expected.offer_part and not ignored)
+            or (ignored and settled)
+        ):
+            raise HumanDecisionError("stale")
+        assert proposal is not None
+        if ignored:
+            # Ignore offers nothing to choose again, so the choice the owner
+            # made in its own offer is written as it stands (#2721).
+            _require_projectable(destination, original.selected_value)
+        elif not settled:
             _require_owner_medium(case, proposal, original.outcome)
             validate_decision_action(
                 proposal, original.outcome, original.selected_value
@@ -1514,6 +1717,14 @@ class HumanDecision:
                 raise HumanDecisionError("invalid")
         elif new_command:
             validate_decision_action(proposal, self.outcome, self.selected_value)
+        elif (
+            self.carried_from is not None
+            and self.outcome in VALUE_OUTCOMES
+            and self.destination not in _UNBOUND_OFFER_DESTINATIONS
+            and policy_ignored_proposal(proposal)
+        ):
+            # A waiting choice carried onto a field now on Ignore (#2721).
+            _require_projectable(self.destination, self.selected_value)
         else:
             _validate_retained_decision_action(
                 proposal, self.outcome, self.selected_value
@@ -1661,6 +1872,14 @@ def _decision_id(request_digest: str, occurred_at: int) -> str:
     return "human_decision_" + _sha256(
         _canonical({"request_digest": request_digest, "occurred_at": occurred_at})
     )
+
+
+def _require_projectable(destination: str, selected_value: object) -> None:
+    """Refuse a carried value the field could not be written with."""
+    try:
+        project_decision_value(destination, selected_value)
+    except FieldEffectError as error:
+        raise HumanDecisionError("invalid") from error
 
 
 def _require_owner_medium(

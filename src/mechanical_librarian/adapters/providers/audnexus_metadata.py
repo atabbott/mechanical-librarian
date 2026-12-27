@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import random
 import time
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import httpx
 
@@ -22,8 +22,9 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
+from mechanical_librarian.adapters.providers.sdk import UNPROJECTABLE as _UNPROJECTABLE
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
@@ -34,10 +35,18 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_bounds,
     provider_client_lifetime,
 )
+from mechanical_librarian.adapters.providers.sdk import contributor_names as _names
+from mechanical_librarian.adapters.providers.sdk import lane_asin as _lane_asin
+from mechanical_librarian.adapters.providers.sdk import lane_lookup as _lane_lookup
+from mechanical_librarian.adapters.providers.sdk import (
+    whole_minute_duration as _duration,
+)
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    claim_text,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryLane,
@@ -48,10 +57,7 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
     qualify_provider_lane,
 )
-from mechanical_librarian.domain.evidence_bounds import (
-    EvidenceValueError,
-    validate_projection_text,
-)
+from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
 from mechanical_librarian.domain.metadata_report import (
     AUDIOBOOK_MARKETPLACES,
     MAX_DESCRIPTION_CHARACTERS,
@@ -74,16 +80,18 @@ from mechanical_librarian.domain.metadata_report import (
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
+    listed_translator_claim,
     normalize_date_value,
+    valid_isbn,
     validate_observed_title,
 )
+from mechanical_librarian.domain.work_identity import listed_translator_name
 
 AUDNEXUS_ORIGIN = "https://api.audnex.us"
 # The one origin this adapter may reach, and the two paths it may build under
 # it. Every URL below is constructed here from a canonical ASIN, so no provider
 # value ever becomes part of a host.
 AUDNEXUS_BOOKS_URL = AUDNEXUS_ORIGIN + "/books"
-_MAX_VALUES = 8
 # A book record is around 3.5 KB and a chapter document around 3 KB, so nine of
 # the caller's per-response ceiling is a whole observation's aggregate.
 _MAX_AGGREGATE_RESPONSE_BYTES = 1_048_576
@@ -125,7 +133,6 @@ _BOOK_KEYS = frozenset(
 # stays byte-identical to the anonymous request the provider documents.
 _DEFAULT_REGION = "us"
 _REGION_UNAVAILABLE = "REGION_UNAVAILABLE"
-_UNPROJECTABLE = object()
 
 
 class AudnexusMetadataProvider(SchemaRejections):
@@ -402,36 +409,6 @@ class AudnexusMetadataProvider(SchemaRejections):
         )
 
 
-def _lane_asin(lane: MetadataDiscoveryLane) -> str:
-    if lane.canonical_asin is None:
-        raise ValueError("provider lookup is invalid")
-    return lane.canonical_asin
-
-
-def _lane_lookup(
-    lane: MetadataDiscoveryLane, plan: MetadataDiscoveryPlan
-) -> MetadataLookup:
-    return MetadataLookup(
-        lane.kind,
-        plan.local_claims,
-        lane.title if lane.kind is ProviderQueryKind.WORK else None,
-        lane.authors if lane.kind is ProviderQueryKind.WORK else (),
-        audio=plan.audio,
-        companion=plan.companion,
-        owner_link=plan.owner_link,
-        owner_link_stands=plan.owner_link_stands,
-        companion_linked_asins=plan.companion_linked_asins,
-        work_title=plan.work_title,
-        work_authors=plan.work_authors,
-        recording_corroboration=plan.recording_corroboration,
-        corroborated_rule=plan.corroborated_rule,
-        library_languages=plan.library_languages,
-        echoed_languages=plan.echoed_languages,
-        echoed_narrators=plan.echoed_narrators,
-        requested_asin=lane.canonical_asin,
-    )
-
-
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
     """Read Audnexus's own status and error-code vocabulary off one response.
 
@@ -444,7 +421,7 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
             ProviderStatus.RATE_LIMITED,
             category="http_429",
             retryable=True,
-            retry_after=bounded_retry_after(
+            retry_after=retry_after_seconds(
                 facts.headers.get("retry-after"), now=facts.now
             ),
         )
@@ -543,9 +520,19 @@ def _candidate(
     add(ClaimKind.TITLE, payload.get("title"))
     add(ClaimKind.SUBTITLE, payload.get("subtitle"))
     authors = _names(payload.get("authors"), schema_rejections)
+    # A credit listed as "Name - translator" names the translator, not an
+    # author (#1878): a translator claim of the bare name, keeping the credit
+    # as listed. A listing left with no author states none.
+    credited = 0
     for author in authors:
-        add(ClaimKind.CREATOR, author, role="author")
-    if not authors:
+        translator = listed_translator_name(author)
+        if translator is None:
+            add(ClaimKind.CREATOR, author, role="author")
+            credited += 1
+        else:
+            add(ClaimKind.CONTRIBUTOR, translator, role="translator")
+            claims[-1] = listed_translator_claim(claims[-1], cast("str", author))
+    if not credited:
         add(ClaimKind.CREATOR, None, role="author")
     narrators = _names(payload.get("narrators"), schema_rejections)
     for narrator in narrators:
@@ -586,13 +573,9 @@ def _candidate(
             ClaimScope.EDITION,
         ),
     ]
-    format_type = payload.get("formatType")
+    format_type = trimmed_text(payload.get("formatType"))
     if format_type is not None:
-        if (
-            type(format_type) is not str
-            or not format_type.strip()
-            or len(format_type) > 128
-        ):
+        if type(format_type) is not str or not format_type or len(format_type) > 128:
             raise ValueError("provider recording format is malformed")
         evidence.append(
             ProviderEvidence(
@@ -670,6 +653,7 @@ def _chapter_structure(
     total = 0
     for chapter in chapters:
         if type(chapter) is not dict:
+            schema_rejections(1)
             return None
         length = chapter.get("lengthMs")
         if (
@@ -677,6 +661,7 @@ def _chapter_structure(
             or isinstance(length, bool)
             or not 0 <= length <= _MAX_RUNTIME_SECONDS * 1000
         ):
+            schema_rejections(1)
             return None
         total += length
         if len(durations) < MAX_PROVIDER_CHAPTER_DURATIONS:
@@ -698,28 +683,6 @@ def _chapter_structure(
     )
 
 
-def _names(
-    value: object, schema_rejections: Callable[[int], None]
-) -> tuple[object, ...]:
-    if value is None:
-        return ()
-    if type(value) is not list or len(value) > _MAX_VALUES:
-        schema_rejections(1)
-        return (_UNPROJECTABLE,)
-    names: list[object] = []
-    for item in value:
-        if type(item) is not dict:
-            schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-            continue
-        try:
-            names.append(_text(item.get("name")))
-        except (ValueError, EvidenceValueError):
-            schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-    return tuple(names)
-
-
 def _series(
     value: object, schema_rejections: Callable[[int], None]
 ) -> tuple[object, object]:
@@ -735,16 +698,10 @@ def _series(
     position = value.get("position")
     if type(position) is int and not isinstance(position, bool):
         position = str(position)
+    elif type(position) is str and not position.strip():
+        # A blank position is an unnumbered membership, as on Audible.
+        position = None
     return name, position
-
-
-def _duration(value: object, schema_rejections: Callable[[int], None]) -> object:
-    if value is None:
-        return None
-    if type(value) is not int or isinstance(value, bool) or not 1 <= value <= 10_080:
-        schema_rejections(1)
-        return _UNPROJECTABLE
-    return f"{value * 60}.000"
 
 
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
@@ -756,7 +713,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             # This provider transports day-valued releases at UTC midnight.
             # Other timestamps do not silently lose their stated precision.
@@ -764,6 +721,10 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        # A stated ISBN that is not one costs that claim, not the record
+        # (#2452).
+        if kind is ClaimKind.ISBN and not valid_isbn(text):
+            raise ValueError("provider ISBN invalid")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (
@@ -772,10 +733,6 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             else FieldState.MALFORMED,
             None,
         )
-
-
-def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
 
 
 AudnexusPacer = ProviderRequestPacer

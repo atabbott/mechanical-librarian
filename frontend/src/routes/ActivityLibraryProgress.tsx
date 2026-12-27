@@ -11,10 +11,12 @@ import { StaleBuildRead } from '../components/StaleBuildRead'
 import { retryInPlace } from '../focusAfterRetry'
 import { destinationLabel } from '../labels'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { useRetryButton, useStandingFailure } from '../standingFailure'
 
 // The hash a link to the card carries: /activity#activity-library-progress.
 const libraryProgressHash = 'activity-library-progress'
 const headingId = 'activity-library-progress-heading'
+const heading = () => document.getElementById(headingId)
 
 export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
   // Under Library's key, so a live Library update refreshes it as it does
@@ -28,6 +30,8 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
   const section = useRef<HTMLElement>(null)
   // Try again, or Reload once the tab is on an earlier build.
   const retry = useRef<HTMLButtonElement>(null)
+  const retryButton = useRetryButton(retry, heading)
+  const { failure, retried } = useStandingFailure(query)
   const arrived = useRef(false)
   // A library with no works has nothing to count; a read not yet answered or
   // refused still shows where the counts will be.
@@ -62,24 +66,17 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
       <h2 id={headingId} tabIndex={-1}>
         Library progress
       </h2>
-      {query.isPending ? (
-        <>
-          <p role="status">Counting works…</p>
-          <p>
-            <LibraryProgressLine counts={undefined} linked={false} />
-          </p>
-        </>
-      ) : query.error instanceof BuildMismatchError ? (
-        <StaleBuildRead lead="Library progress was not loaded." ref={retry} />
-      ) : query.isError ? (
+      {failure instanceof BuildMismatchError ? (
+        <StaleBuildRead lead="Library progress was not loaded." ref={retryButton} />
+      ) : failure ? (
         <div role="alert">
           <p>Library progress could not be loaded.</p>
           <button
             type="button"
-            ref={retry}
+            ref={retryButton}
             onClick={() => {
+              retried()
               // The heading, which stays, holds focus while the counts read.
-              const heading = () => document.getElementById(headingId)
               retryInPlace(
                 heading,
                 () => query.refetch(),
@@ -90,6 +87,13 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
             Try again
           </button>
         </div>
+      ) : query.data === undefined ? (
+        <>
+          <p role="status">Counting works…</p>
+          <p>
+            <LibraryProgressLine counts={undefined} linked={false} />
+          </p>
+        </>
       ) : (
         <LibraryProgress view={query.data} />
       )}

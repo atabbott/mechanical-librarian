@@ -55,6 +55,7 @@ from tests.support.genre_reports import audiobook_genre_report
 
 _SYNOPSIS = "A voyage reveals a hidden city."
 _CUT = "A voyage reveals a hid…"
+_LONG = "A voyage reveals a hidden city. " * 20 + "The crew "
 
 
 def _preview(
@@ -189,7 +190,33 @@ def test_header_removal_is_never_a_different_synopsis_or_another_option():
         ("A voyage reveals a hid", _SYNOPSIS, False),
         ("<p>A voyage reveals a hid…</p>", _SYNOPSIS, False),
         ("…", _SYNOPSIS, False),
+        (_LONG + "cho…", _LONG + "chooses who returns.", True),
+        # Markup cut inside its tag, in either text, is not plain text.
+        (
+            "A voyage reveals a hidden city <i…",
+            "A voyage reveals a hidden city in ice.",
+            False,
+        ),
+        ("A voyage reveals…", "A voyage reveals a hidden city <i", False),
+        ("A voyage reveals…", "A voyage reveals a hidden city/p>", False),
+        ("A voyage reveals…", "A voyage reveals a hidden… \n", False),
     ],
+    ids=(
+        "ellipsis",
+        "dots",
+        "header_and_dashes",
+        "another_word",
+        "nothing_more",
+        "complete_is_cut_too",
+        "not_cut",
+        "marked_up",
+        "no_words",
+        "long",
+        "cut_inside_a_tag",
+        "complete_opens_a_tag",
+        "complete_closes_a_tag",
+        "complete_cut_before_space",
+    ),
 )
 def test_description_extends_reads_only_an_opening(cut_off, complete, expected):
     assert description_extends(cut_off, complete) is expected
@@ -278,11 +305,19 @@ def test_the_default_option_fills_over_a_placeholder_and_never_elects_one(curren
         ("<p></p>", True),
         ("Narrated by Example Narrator...", False),
         ("<p>Chapter 1</p>", False),
+        ("Chapter 1\x07", False),
     ],
-    ids=("credit", "empty-markup", "cut-off-credit", "marked-up-placeholder"),
+    ids=(
+        "credit",
+        "empty-markup",
+        "cut-off-credit",
+        "marked-up-placeholder",
+        "unreadable",
+    ),
 )
 def test_only_a_whole_placeholder_is_a_missing_synopsis(current, missing):
-    """A cut-off credit line or a marked-up placeholder is the owner's text."""
+    """A cut-off credit line, a marked-up placeholder or text that cannot be
+    read is the owner's."""
     assert synopsis_missing(current, _SYNOPSIS) is missing
 
 

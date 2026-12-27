@@ -2,6 +2,10 @@
 
 Status: Accepted
 
+Amended by
+[ADR-0091](0091-decode-browser-responses-and-report-uncertain-writes.md)
+(accepted 2026-11-15: build identity delivery).
+
 ## Context
 
 ADR-0043 established an exact, packaged React platform without changing the

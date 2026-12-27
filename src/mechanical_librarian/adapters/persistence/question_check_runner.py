@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
-from typing import Literal, Protocol, cast
+from collections.abc import Callable, Mapping, Sequence
+from typing import Final, Literal, Protocol, cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     chosen_description_value,
@@ -40,6 +40,8 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     case_question,
+    case_target_part,
+    policy_ignored_proposal,
 )
 from mechanical_librarian.domain.owner_field_answer import ItemKey
 from mechanical_librarian.domain.question_check import (
@@ -49,6 +51,7 @@ from mechanical_librarian.domain.question_check import (
     check_question,
 )
 from mechanical_librarian.domain.review_case import (
+    LEVEL_COMBINATION_DESTINATIONS,
     ReviewCase,
     ReviewCaseValueError,
     current_offer,
@@ -85,10 +88,25 @@ class AuthoredCarry(Protocol):
         """Form the carried row inside the check's savepoint."""
         ...
 
+    def chosen_description_writes(self, answer_id: str) -> bool:
+        """Whether the owner's chosen description may still write its text
+        on the case it was chosen on or carried to."""
+        ...
 
+
+# An owner's chosen description given on the case and episode, which is its
+# work's current case, and not yet written: the check holds it to whether it
+# may still write there (ADR-0108, chosen-description amendment, #2175).
+_OWN_DESCRIPTION_SQL = (
+    "(record.source='authored_description' AND NOT "
+    + answer_written_sql("record.answer_id")
+    + " AND EXISTS (SELECT 1 FROM current_review_case_lineages own_case "
+    "WHERE own_case.review_case_id=:case))"
+)
 # The record's answers of the case's book the check has not settled on the
-# case and episode: every field but the cover, other than one answered there.
-# `{settled}` says which existing outcome rows settle it.
+# case and episode: every field but the cover, other than one answered there
+# but an owner's chosen description (`_OWN_DESCRIPTION_SQL`), and whether it
+# was answered there. `{settled}` says which existing outcome rows settle it.
 _UNCHECKED_SQL = (
     "SELECT record.destination,record.source,record.answer_id,record.outcome,"
     "record.pin_fingerprint IS NOT NULL,record.carry_eligible,record.offer_digest,"
@@ -97,11 +115,14 @@ _UNCHECKED_SQL = (
     "WHERE decision.decision_id=record.answer_id),"
     "(SELECT outcome.outcome FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
-    "AND outcome.episode=:episode) "
+    "AND outcome.episode=:episode),"
+    "record.review_case_id=:case AND record.episode=:episode "
     "FROM owner_field_answers record WHERE record.connection_name=:connection "
     "AND record.library_name=:library AND record.item_id=:item "
     "AND record.destination<>'cover' "
-    "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
+    "AND NOT (record.review_case_id=:case AND record.episode=:episode AND NOT "
+    + _OWN_DESCRIPTION_SQL
+    + ") "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
     "AND outcome.episode=:episode AND {settled}) ORDER BY record.destination"
@@ -250,7 +271,9 @@ def check_case_answers(
     is still owed, or whose report no longer binds the book's link, writes
     nothing: its offer is not yet the one the owner would answer. An owner's
     chosen description is checked against ``authored``'s question and
-    carried by its recorder.
+    carried by its recorder; one not yet written is also checked on its own
+    case and episode, where it stands while it may write and is otherwise
+    asked again (ADR-0108, chosen-description amendment, #2175).
     """
     target = case.target
     item = (str(target["connection"]), str(target["library"]), str(target["item"]))
@@ -342,10 +365,25 @@ def _check_answer(
             offer_digest=cast("str | None", row[6]),
             seen_target_digest=cast("str | None", row[7]),
             unchanged_target=None if unchanged is None else unchanged[0],
+            read_during_write=existing == "deferred",
         )
         carry, authored = recorders
-        question, actionable = _question(connection, case, offer, answer, authored)
-        step = check_question(answer, question, actionable)
+        question: DecisionQuestion | None = None
+        if row[10]:
+            # Its own case: it stands while it may write, and is otherwise
+            # no longer the case's question, after steps 0 to 2 (#2175).
+            if authored.chosen_description_writes(answer_id):
+                connection.execute("RELEASE question_check")
+                return
+            step = check_question(answer, None, False)
+        else:
+            question, actionable = _question(connection, case, offer, answer, authored)
+            step = check_question(
+                answer,
+                question,
+                actionable,
+                ignored=ignored_field(connection, offer, item, destination),
+            )
         outcome = step.outcome
         if outcome is None or outcome == existing:
             connection.execute("RELEASE question_check")
@@ -403,17 +441,100 @@ def _check_answer(
         connection.execute("RELEASE question_check")
 
 
+# The book's record answers that may still be written: an owner's accept
+# or entry, carry-eligible, unpinned and not yet written, as (field, answer,
+# seen target, selected value), for the work `?`, `?`, `?`.
+_WAITING_CHOICES_SQL = (
+    "SELECT record.destination,record.answer_id,record.seen_target_digest,"
+    "decision.selected_value_document FROM owner_field_answers record "
+    "JOIN human_decisions decision ON decision.decision_id=record.answer_id "
+    "WHERE record.connection_name=? AND record.library_name=? "
+    "AND record.item_id=? AND record.source='human' "
+    "AND record.carry_eligible=1 AND record.pin_fingerprint IS NULL "
+    "AND record.outcome IN ('accept','owner_entered') "
+    "AND record.destination<>'cover' "
+    f"AND NOT {answer_written_sql('record.answer_id')}"
+)
+_OFFERED_OUTCOMES: Final = frozenset(
+    {"propose_change", "acceptable_choice", "unresolved_choice"}
+)
+
+
+def _waiting_fields(
+    connection: sqlite3.Connection, item: tuple[str, str, str]
+) -> dict[str, tuple[str, str | None, str]]:
+    return {
+        str(destination): (str(answer), seen, str(value))
+        for destination, answer, seen, value in connection.execute(
+            _WAITING_CHOICES_SQL, item
+        )
+    }
+
+
+def ignored_field(
+    connection: sqlite3.Connection,
+    offer: Sequence[Mapping[str, object]],
+    item: tuple[str, str, str],
+    destination: str,
+) -> bool:
+    """Whether ``destination`` is withheld only because it is on Ignore, so a
+    choice there not yet written is written all the same (#2721). Title,
+    subtitle and series share one question: where a member the case still
+    offers a choice on has its own unwritten choice, the ignored member is
+    not written alone either: it waits, whether that other choice is carried
+    or asked again, and is written at a later check."""
+    by_destination = {proposal.get("destination"): proposal for proposal in offer}
+    proposal = by_destination.get(destination)
+    if proposal is None or not policy_ignored_proposal(proposal):
+        return False
+    if destination not in LEVEL_COMBINATION_DESTINATIONS:
+        return True
+    waiting = _waiting_fields(connection, item)
+    return not any(
+        sibling != destination
+        and sibling in waiting
+        and cast(
+            "dict[str, object]", by_destination.get(sibling, {}).get("result", {})
+        ).get("outcome")
+        in _OFFERED_OUTCOMES
+        for sibling in LEVEL_COMBINATION_DESTINATIONS
+    )
+
+
+def ignored_choice_waits(
+    connection: sqlite3.Connection, case: ReviewCase, item: tuple[str, str, str]
+) -> bool:
+    """Whether ``case``'s question check will write an owner's choice on a
+    field the case withholds only for Ignore (#2721): it is not yet written,
+    its write is not stopped for the owner, its value can be written, and
+    the library still holds the value the owner saw."""
+    for destination, (answer, seen, value) in _waiting_fields(connection, item).items():
+        if not ignored_field(connection, case.proposals, item, destination):
+            continue
+        if seen != case_target_part(case, destination):
+            continue
+        if _chain_plan(connection, answer, destination)[0] == "stopped":
+            continue
+        try:
+            project_decision_value(destination, json.loads(value))
+        except (FieldEffectError, ValueError):
+            continue
+        return True
+    return False
+
+
 class _Transient(Exception):
     """The carried row was refused for a reason a retry may not meet again."""
 
 
 # The book's published current case, where the record's answer of a field
 # was given on another case or episode, or is a cover answer, which its own
-# case checks once its comparison is replaced (#2289), and the check has no
-# final outcome there; `{scope}` narrows it.
+# case checks once its comparison is replaced (#2289), or is an owner's chosen
+# description its own case left provisional (#2175), and the check has no
+# final outcome there; `{answers}` joins the record to the case, `{scope}`
+# narrows it.
 _RETRY_CASES_SQL = (
-    "SELECT DISTINCT lineage.review_case_id FROM owner_field_answers record "
-    "JOIN current_review_case_lineages lineage "
+    "SELECT DISTINCT lineage.review_case_id FROM {answers} "
     "ON lineage.connection_name=record.connection_name "
     "AND lineage.library_name=record.library_name AND lineage.item_id=record.item_id "
     "JOIN current_review_packages package ON package.connection_name=lineage.connection_name "
@@ -427,7 +548,13 @@ _RETRY_CASES_SQL = (
     "AND NOT (record.destination<>'cover' "
     "AND record.review_case_id=lineage.review_case_id AND record.episode="
     "COALESCE((SELECT episode.decision_floor FROM review_case_episodes episode "
-    "WHERE episode.review_case_id=lineage.review_case_id),0)) "
+    "WHERE episode.review_case_id=lineage.review_case_id),0) "
+    "AND NOT (record.source='authored_description' AND NOT "
+    + answer_written_sql("record.answer_id")
+    + " AND EXISTS (SELECT 1 "
+    "FROM carry_outcomes own WHERE own.answer_id=record.answer_id "
+    "AND own.review_case_id=record.review_case_id "
+    "AND own.episode=record.episode AND own.outcome IN ({provisional})))) "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id "
     "AND outcome.review_case_id=lineage.review_case_id "
@@ -451,17 +578,26 @@ def retry_cases(
     is listed only for a provisional outcome, and not once it is written:
     its comparison runs its check otherwise (#2240)."""
     provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
+    answers = "owner_field_answers record JOIN current_review_case_lineages lineage"
     scope = ""
     parameters: tuple[str, ...] = ()
     if library is not None:
         scope += "AND record.connection_name=? AND record.library_name=? "
         parameters = library
     if provisional_only:
+        # Each pass of the write loop asks this and mostly nothing waits, so
+        # it starts from the waiting outcomes, each with its one case. SQLite
+        # would walk every answer, or a library's every work, instead: CROSS
+        # JOIN and INDEXED BY keep it from that (#2467).
+        answers = (
+            "carry_outcomes waiting CROSS JOIN current_review_case_lineages lineage "
+            "INDEXED BY current_review_case_lineages_case "
+            "CROSS JOIN owner_field_answers record"
+        )
         scope += (
-            "AND EXISTS (SELECT 1 FROM carry_outcomes waiting "
-            "WHERE waiting.answer_id=record.answer_id "
+            "AND waiting.answer_id=record.answer_id "
             "AND waiting.review_case_id=lineage.review_case_id "
-            f"AND waiting.outcome IN ({provisional})) "
+            f"AND waiting.outcome IN ({provisional}) "
             "AND (record.destination<>'cover' OR NOT "
             + answer_written_sql("record.answer_id")
             + ")"
@@ -471,7 +607,10 @@ def retry_cases(
     return tuple(
         str(row[0])
         for row in connection.execute(
-            _RETRY_CASES_SQL.format(provisional=provisional, scope=scope), parameters
+            _RETRY_CASES_SQL.format(
+                answers=answers, provisional=provisional, scope=scope
+            ),
+            parameters,
         )
     )
 

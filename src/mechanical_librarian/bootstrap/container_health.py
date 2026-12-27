@@ -18,21 +18,27 @@ canonical hostname. The probe never reads a credential or disables TLS checks.
 
 from __future__ import annotations
 
+import os
 import socket
 import ssl
+from collections.abc import Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
-from mechanical_librarian.infrastructure.settings_authority import load_review_bootstrap
+from mechanical_librarian.infrastructure.settings_authority import (
+    REVIEW_BOOTSTRAP_PATH,
+    resolve_review_bootstrap,
+)
 
-# Kept equal to the paths and port `container.py` fixes, without importing it:
+# Kept equal to the path and port `container.py` fixes, without importing it:
 # that module reaches the composition root and so loads uvicorn and every
 # adapter, 2.2s of import the probe would pay on every interval to read two
 # constants. `tests/unit/test_container_health.py` fails if the two drift.
+# Without a configuration file the probe reads the store-mode bootstrap the
+# way the server does, from its file or the container's variables.
 CONFIG = Path("/data/config.json")
-BOOTSTRAP = Path("/run/secrets/review-bootstrap.json")
 HOST = "127.0.0.1"
 PORT = 8443
 ROUTE = "/health/ready"
@@ -60,7 +66,8 @@ def _status(payload: bytes) -> int | None:
 def check(
     config_path: Path = CONFIG,
     *,
-    bootstrap_path: Path = BOOTSTRAP,
+    bootstrap_path: Path = REVIEW_BOOTSTRAP_PATH,
+    environment: Mapping[str, str] = os.environ,
     host: str = HOST,
     port: int = PORT,
     timeout: float = TIMEOUT_SECONDS,
@@ -76,7 +83,7 @@ def check(
         tls_certificate_file = review.tls_certificate_file
     except FileNotFoundError:
         try:
-            bootstrap = load_review_bootstrap(bootstrap_path)
+            bootstrap = resolve_review_bootstrap(environment, bootstrap_path)
         except ValueError:
             return "configuration_unavailable"
         canonical_origin = bootstrap.canonical_origin

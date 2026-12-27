@@ -132,7 +132,7 @@ h1{margin:0 0 .75rem;font-family:Georgia,"Times New Roman",serif;font-size:clamp
 form{display:grid;grid-template-columns:minmax(0,1fr);gap:.75rem;margin-top:1.5rem}
 label{font-weight:800;font-size:.85rem}
 .password-row{display:flex;gap:.5rem}
-input{flex:1 1 auto;min-width:0;min-height:44px;padding:.7rem;border:1px solid var(--line-strong);border-radius:.45rem;background:var(--field);color:var(--ink)}
+input{flex:1 1 auto;min-width:0;min-height:44px;padding:.7rem;border:1px solid color-mix(in srgb,var(--line-strong) 64%,var(--ink));border-radius:.45rem;background:var(--field);color:var(--ink)}
 input[aria-invalid=true]{border:2px solid var(--danger)}
 .reveal{flex:0 0 auto;min-height:44px;padding:.6rem .8rem;border:1px solid var(--line-strong);border-radius:.5rem;background:var(--surface);color:var(--accent-strong);font-weight:700}
 .reveal[aria-pressed=true]{background:var(--accent-soft)}
@@ -185,6 +185,10 @@ LOGIN_JS = r"""
     401: 'That password was not accepted. Check it and try again.',
     429: 'Too many sign-in attempts from this device. Wait five minutes, then try again.',
   };
+  // The limit over every device refused it, and this device is under its own
+  // (#2616).
+  const overallRefusal =
+    'Too many sign-in attempts in the last five minutes. Wait five minutes, then try again.';
   // The server names a return page only after checking it; this check keeps
   // the destination on this origin even so (#1371).
   const returnPath = () => {
@@ -212,6 +216,7 @@ LOGIN_JS = r"""
     button.disabled = true;
     message.textContent = '';
     let status = 0;
+    let code = null;
     try {
       const response = await fetch('/api/v1/session/login', {
         method: 'POST',
@@ -224,10 +229,17 @@ LOGIN_JS = r"""
         window.location.assign(returnPath());
         return;
       }
+      if (status === 429) {
+        try {
+          code = (await response.json()).error.code;
+        } catch (_) {
+          code = null;
+        }
+      }
     } catch (_) {
       status = 0;
     }
-    message.textContent = refusals[status] ?? "Sign-in isn't available right now. Wait a moment, then try again.";
+    message.textContent = (code === 'throttled_all' ? overallRefusal : refusals[status]) ?? "Sign-in isn't available right now. Wait a moment, then try again.";
     // A refused password is cleared; focus returns to the field to type it again.
     if (status === 401) {
       password.value = '';

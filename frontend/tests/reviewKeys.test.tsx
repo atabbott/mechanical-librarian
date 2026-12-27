@@ -35,6 +35,7 @@ const control = (value: Partial<OwnerControlView>): OwnerControlView => ({
   entry: null,
   subset: null,
   names: null,
+  series: null,
   clear: false,
   current: null,
   withdraw: null,
@@ -636,7 +637,7 @@ describe('review keys', () => {
       },
     ]
     await press('1')
-    const next = await screen.findByRole('button', { name: 'Review next work →' })
+    const next = await screen.findByRole('button', { name: 'Review next work' })
     expect(next).toBeVisible()
     // Hidden, it is not pressed.
     next.hidden = true
@@ -898,7 +899,7 @@ describe('review keys', () => {
       })
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    await screen.findByRole('button', { name: 'Reload current case' })
+    await screen.findByRole('button', { name: 'Reload this work' })
     await press('j')
     await press('2')
     expect(router.state.location.search.field).toBe('title')

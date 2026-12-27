@@ -21,12 +21,13 @@ database rows, pointers or artifact files to force a store open.
 | Provider-response database | `/data/private/provider-responses.sqlite` | Optional. Losing it means providers are asked again. Holds provider answers that name your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Reviewer-answer database | `/data/private/reviewer-answers.sqlite` | Optional. Losing it means the reviewer is asked again, and paid again. Holds rewritten descriptions of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Cover-download database | `/data/private/cover-downloads.sqlite` | Optional, up to 8 GiB. Losing it means covers are downloaded again. Delete it to free the space; it does not shrink on its own. Holds covers of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
+| Activity-facts file | `/data/private/activity-facts.sqlite` | Needs no backup. A restored copy is checked like any other, or discarded and written again from the application database while Activity answers as before. Holds what Activity shows of your books, so keep it as private as the rest. |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
-| Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken or reached the volume, whichever is later: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed when it was taken and the replaced covers it can still put back. Every file on the list is kept while the copy is. See [the restore point](upgrades.md#the-restore-point). |
+| Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old, counted from when it was moved or reached the volume, whichever is later. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
-| Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
+| Deploy-side files | outside `/data` | Store mode: your `compose.yaml` with its variables, or `review-bootstrap.json`, and the TLS files they name. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
 Where each store's schema and recovery rules are defined is in
 [SQLite topology](../architecture/sqlite-topology.md).
@@ -126,7 +127,8 @@ reports from the library but loses history and, in store mode, settings.
 
 ### Session database refused
 
-The session database opens only when absent or at its exact current schema.
+The session database opens only when absent, left empty by an interrupted
+start, or at its exact current schema.
 A container start moves a healthy file of another schema to
 `/data/set-aside/` and creates a fresh one. Anything else stops startup
 without changing the file. To recover:
@@ -138,6 +140,79 @@ without changing the file. To recover:
 Every browser must sign in again and at most five minutes of failed-sign-in
 throttle history is lost. Do not edit the file in place.
 
+## Rehearsing a backup and restore
+
+The repository has a drill, `scripts/backup_restore_drill.py`, that rehearses
+this page and the upgrade restore point end to end. Release qualification runs
+it on each release candidate, and you can run it on any machine with Docker.
+It never touches an existing installation or its `/data` volume. It works only
+on a library it makes itself: a disposable Audiobookshelf 2.26.0 container
+with three invented ebooks, and fresh Docker volumes it labels and removes
+afterwards. It needs network access to pull the Audiobookshelf image and
+build the product images.
+
+Run it from a clean checkout of the build to test. It refuses uncommitted
+or untracked changes and a checkout whose commit differs from `--source-sha`.
+Write the verdict outside the checkout, as here, or the file it leaves makes
+the next run refuse to start:
+
+```text
+uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD)" --previous-source-sha <previous release commit> --output ../drill.json
+```
+
+- **Backup and restore.** The drill sets the build up through first run,
+  prepares the library and uses it as you would: it accepts a value and a
+  sharper cover and lets both be written to Audiobookshelf, keeps one field as
+  it is, pins one, grants write permission, and pauses writes and preparation.
+  Before taking the backup, it checks that every file the build left in
+  `/data` is owner-only, because startup refuses files with the wrong owner
+  or mode.
+  It follows [Taking a backup](#taking-a-backup) for both the `/data` volume
+  and the deploy-side files: with the `/data` volume it copies the volume
+  that holds the deploy-side files (its `review-bootstrap.json`). It verifies
+  the `/data` copy with that section's checks (integrity, foreign keys and
+  the cover query) and checks that each kept cover original in
+  `private/retained-covers/` is named by the SHA-256 of its content, then
+  `.retained`. It deletes both original volumes and, before the start,
+  restores both copies into fresh volumes as [Restoring](#restoring) says, so
+  the restored container can use neither original. Then it checks two things,
+  both in Mechanical Librarian itself, not Audiobookshelf, which a restore
+  never changes. First, with the container stopped, before its first start and
+  again after it, the drill compares the database's ledger (every answer,
+  setting, permission and write history entry, by row digests) with the
+  census it took before the backup. Second, with the container running, it
+  checks through Mechanical Librarian's API that the owner password still
+  signs in, that writes and preparation are still paused, that write
+  permission and the pin are still in force, and that a new scan, once
+  preparation is resumed, completes with every book checked and none that
+  could not finish, and loses no report.
+- **Upgrade rollback.** Only with `--previous-source-sha`. The drill uses the
+  previous build the same way, starts the build under test on its volume,
+  which regenerates and keeps the restore point, and answers one more
+  question. It goes back by the steps in
+  [The restore point](upgrades.md#the-restore-point). Everything from before
+  the upgrade must be back and the later answer gone, as that section says.
+  When the two builds do not differ in what a start regenerates (neither the
+  derived-state version nor the ledger format moved), there is nothing to
+  roll back, and the verdict marks this case not applicable instead of
+  failing.
+
+The result is one JSON verdict on standard output and, with `--output`, in a
+new file only you can read; an existing file is not overwritten. It holds only
+step names, counts and digests, never a title, value, path or password. The
+command exits 0 when every case passed and 1 otherwise. A command-line
+mistake, such as an `--output` file that already exists, stops it with status
+2 before it writes any verdict. A failure is named by a short code such as
+`ledger_rows_lost_after_rollback`. On a small 4-core
+cloud machine, with the two product images already built, both cases together
+took a little over two minutes in each of three runs (125 to 135 seconds).
+Building a product image from scratch takes longer. The drill builds the
+images itself unless `--image` and `--previous-image` name images already
+built from those commits and labelled with the commit.
+
+The drill does not replace checking your own backups as
+[Taking a backup](#taking-a-backup) says.
+
 ## Guarded field-effect recovery
 
 A field effect is one planned write to Audiobookshelf. Restart reads each
@@ -148,7 +223,7 @@ persisted state and never assumes a write completed:
 | `planned`, `retryable` | Crosses every gate again before it can be claimed. |
 | `claimed` | Nothing was sent. Returns to `retryable` and needs a fresh claim. |
 | `applying`, ambiguous | Reads the target field back, then reconciles. |
-| `verified`, `stale`, `superseded`, `abandoned` | Stays terminal. Any pending cover cleanup is retried. |
+| `verified`, `stale`, `superseded`, `abandoned` | Stays terminal. Any pending cover cleanup that is due is tried again. |
 
 Reconciliation compares the read-back value:
 
@@ -158,7 +233,8 @@ Reconciliation compares the read-back value:
 - any other value: the effect is stale and the field is re-evaluated.
 
 Each recovery pass handles at most 100 read-back or re-evaluation actions, then
-at most 100 pending cover cleanups. An interrupted action stays restartable.
+at most 100 cover cleanups that are due. An interrupted action stays
+restartable.
 
 Never repeat an ambiguous write by hand. Another change to the same field
 during a write can be overwritten, because Audiobookshelf has no
@@ -170,7 +246,8 @@ The per-write rules are in
 
 Before replacing a cover, the runtime captures the current cover to a private,
 owner-only file so the write can be reconciled. The file is removed when that
-cover's work ends, with a failed removal retried on restart. It is not a backup
+cover's work ends. A removal that fails is tried again on the next passes and,
+after three failed tries, once a day until it succeeds. It is not a backup
 and not an undo. A failed or invalid capture blocks only that cover.
 
 ### Suspended destinations
@@ -186,7 +263,10 @@ response, for a while. Suspensions survive restart.
   shape. Other destinations stay eligible. A fresh successful capability check
   clears it if it disproves the cause. After a restored permission, the writes
   that stopped on it are tried again on the next pass; after a field shape
-  that works again, they keep the wait they already had.
+  that works again, they keep the wait they already had. While a stopped
+  write waits on the field, Mechanical Librarian asks Audiobookshelf about
+  the field again about every ten minutes, and Try again in Activity asks
+  at once. An outage during that check changes nothing.
 - **`unexpected_effect_behavior`.** Any other non-success response, or an HTTP
   protocol error. A capability check never clears it. It lifts an hour after
   the last such response, and each later hold on the same field lasts twice as
@@ -215,8 +295,14 @@ filesystem) have no status of their own. Depending on what they stop, the
 `operations_unavailable`, preparation shows
 [Preparation stopped](observability.md#preparation-stopped), or a start shows
 the [waiting page](upgrades.md#the-waiting-page) or is refused. Fix
-the cause and restart. A cleanup that has failed three times shows in neither
-status nor `/health/owner`, and a restart does not try it again. One kind is
-tried again once a day: removing the kept original of an automatically
-replaced cover. Do not edit the database or recovery files to get past
+the cause and restart. A cleanup removes a cover recovery file or the kept
+original of an automatically replaced cover. The first three tries are on the
+next passes, seconds apart. After three failed tries it is tried again once a
+day, a day after each failed try, until it succeeds. A restart does not try it
+sooner. While it waits, signed-in status lists it as automatic recovery with
+cause `cleanup_retry` and a count of those waiting. `/health/owner` does not
+count it and Activity does not show it. A kept original that a held restore
+point names is not removed until that restore point is deleted or lapses, 30
+days after it was taken. If its removal has failed three times, it stays
+listed until then. Do not edit the database or recovery files to get past
 either.

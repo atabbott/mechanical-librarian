@@ -20,6 +20,7 @@ import sys
 from _thread import RLock
 from collections.abc import Callable
 from functools import wraps
+from types import TracebackType
 from typing import TYPE_CHECKING, Concatenate, ParamSpec, Protocol, TypeVar, cast
 
 from mechanical_librarian.application.operation_admission import OperationAdmission
@@ -75,6 +76,31 @@ def sqlite_busy(error: sqlite3.Error) -> bool:
     """
     code = getattr(error, "sqlite_errorcode", None)
     return type(code) is int and code & 0xFF in (5, 6)
+
+
+def database_revision(connection: sqlite3.Connection) -> tuple[int, int] | None:
+    """What moves with every change this connection or another commits; None
+    when it cannot be read. A rollback does not move it back."""
+    try:
+        row = connection.execute("PRAGMA data_version").fetchone()
+        return None if row is None else (row[0], connection.total_changes)
+    except sqlite3.Error:
+        return None
+
+
+def released_plain_busy(error: BaseException, scope: TransactionScope) -> bool:
+    """Whether a failure is plain ``SQLITE_BUSY`` after a proven release.
+
+    Only a scope that no longer owns a transaction, on a connection outside
+    any, leaves the database exactly as it was. Any other code, an extended
+    busy code, or a release that cannot be read is not (#2463, #2466).
+    """
+    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+        return False
+    try:
+        return not scope.started and not scope._connection.in_transaction
+    except sqlite3.Error:
+        return False
 
 
 def _deny_sqlite(*_args: object) -> int:
@@ -381,6 +407,30 @@ class TransactionScope:
         if failure is not None:
             raise failure from None
         self._started = True
+
+    def __enter__(self) -> TransactionScope:
+        """Begin; the block commits on success and rolls back on any failure."""
+        self.begin()
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        # The hand-written form this replaces: ``try: begin(); ...; commit()``
+        # then ``except BaseException: rollback(); raise``. A failing commit is
+        # rolled back too, and rollback still sees the failure as the exception
+        # being handled, so it never replaces it.
+        if error is not None:
+            self.rollback()
+            return
+        try:
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
 
     def commit(self, *, after_commit: Callable[[], None] | None = None) -> None:
         """Release this scope's writes, committing only when outermost.

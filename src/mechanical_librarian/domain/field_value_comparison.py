@@ -12,21 +12,104 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Final, TypeGuard, cast
 
-from mechanical_librarian.domain.evidence_bounds import validate_incumbent_description
+from mechanical_librarian.domain.epub_inspection import DatePrecision
+from mechanical_librarian.domain.evidence_bounds import (
+    validate_incumbent_description,
+    without_spelling_marks,
+)
 from mechanical_librarian.domain.field_outcomes import language_outcomes_compatible
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
+    ReportValueError,
     TargetDestination,
     TargetSeries,
     isbn_family,
+    normalize_date_value,
     normalize_title,
 )
+from mechanical_librarian.domain.script_spelling import library_spelling_stands
+
+
+def one_text_form(value: object) -> object:
+    """A value with its text in one Unicode form and spacing (#2670).
+
+    The library keeps text as it was typed or tagged, so a decision that reads
+    a current value literally reads it through this form. Letter case and
+    every other spelling stay, and anything but text is returned as it is.
+    """
+    if type(value) is dict:
+        return {key: one_text_form(member) for key, member in value.items()}
+    if type(value) is str:
+        return " ".join(unicodedata.normalize("NFC", value).split())
+    return value
+
+
+# The fields whose text is the same whichever apostrophe it was typed with
+# (accepted 2026-12-25, #2638), and the curly marks that stand for one: the
+# opening mark is what a keyboard writes in "‘Salem’s Lot".
+_APOSTROPHE_FOLDED: Final = frozenset(
+    {TargetDestination.TITLE, TargetDestination.AUTHORS}
+)
+_STRAIGHT_APOSTROPHES: Final = str.maketrans({"\u2018": "'", "\u2019": "'"})
+
+
+def with_library_spelling(
+    destination: TargetDestination, current: object, candidate: object
+) -> object:
+    """A title or author list in the library's own spelling (#2638, #2790).
+
+    A candidate that differs from what the library holds only by a straight or
+    curly apostrophe, or by a spelling its script treats as the same ("oe" for
+    "ö", another style of quotation marks), is the same title or name, so the
+    library's form stands. So it does where the candidate alone sets the
+    article behind the title or uses full-width letters, while one that puts
+    either right is returned as it is. Any other candidate is too, also one that
+    corrects nothing but small and capital letters.
+    """
+    if destination not in _APOSTROPHE_FOLDED:
+        return candidate
+    if type(candidate) is tuple and type(current) is tuple:
+        # Each held name stands for one stated name, its exact match first.
+        free = [name for name in current if type(name) is str and name not in candidate]
+        kept: list[object] = []
+        for name in candidate:
+            held = next(
+                (
+                    held
+                    for held in free
+                    if type(name) is str
+                    and name not in current
+                    and _spelled_alike(held, name, name=True)
+                ),
+                None,
+            )
+            if held is not None:
+                free.remove(held)
+            kept.append(name if held is None else held)
+        return tuple(kept)
+    if (
+        type(candidate) is str
+        and type(current) is str
+        and _spelled_alike(current, candidate, name=False)
+    ):
+        return current
+    return candidate
+
+
+def _spelled_alike(held: str, stated: str, *, name: bool) -> bool:
+    ours, theirs = (value.translate(_STRAIGHT_APOSTROPHES) for value in (held, stated))
+    if ours == theirs:
+        return True
+    letters = [" ".join(value.split()).casefold() for value in (ours, theirs)]
+    return letters[0] != letters[1] and library_spelling_stands(ours, theirs, name=name)
 
 
 def canonical_text(destination: TargetDestination, value: str) -> str:
     """Return the proposal evaluator's comparison form for one text field.
 
-    A synopsis compares without a leading boilerplate header line (#1317).
+    A synopsis compares without a leading boilerplate header line (#1317). A
+    title or an author's name compares with straight and curly apostrophes
+    alike (#2638).
     """
     if destination is TargetDestination.DESCRIPTION:
         return " ".join(
@@ -41,7 +124,33 @@ def canonical_text(destination: TargetDestination, value: str) -> str:
                 ),
             ).split()
         ).casefold()
-    return normalize_title(value).casefold()
+    if destination in _APOSTROPHE_FOLDED:
+        value = value.translate(_STRAIGHT_APOSTROPHES)
+    return _comparison_title(value)
+
+
+def _comparison_title(value: str) -> str:
+    """A title-like value's comparison form.
+
+    A current value may hold format characters a source value never does,
+    such as the zero-width joiner inside an emoji or a soft hyphen; they show
+    nothing on their own, so they fold away here rather than make the
+    comparison refuse the value (#2359). The target already admitted the value
+    as stated, and this form is never shown or stored, so the folded text is
+    not checked again; a value of nothing else compares as empty. Text without
+    them reads exactly as before.
+    """
+    folded = without_format_characters(value)
+    if folded == value:
+        return normalize_title(value).casefold()
+    return " ".join(unicodedata.normalize("NFC", folded).split()).casefold()
+
+
+def without_format_characters(value: str) -> str:
+    """Drop the characters that show nothing on their own (#2359)."""
+    return "".join(
+        character for character in value if unicodedata.category(character) != "Cf"
+    )
 
 
 # A closed boilerplate heading a synopsis may open with, alone on its first
@@ -83,7 +192,7 @@ def title_identity_key(value: str) -> str:
 
     This comparison form never replaces an original candidate's stored text.
     """
-    return canonical_text(TargetDestination.TITLE, value.replace("’", "'"))
+    return canonical_text(TargetDestination.TITLE, value)
 
 
 _LEADING_TITLE_ARTICLES: Final = frozenset({"the", "a", "an"})
@@ -131,6 +240,8 @@ def values_match(
         return current_series is not None and current_series == candidate_series
     if destination is TargetDestination.ISBN:
         return _isbn_values_match(current, candidate)
+    if destination is TargetDestination.PUBLISHED_DATE:
+        return _calendar_date(current) == _calendar_date(candidate)
     current_sequence = _text_sequence(current)
     candidate_sequence = _text_sequence(candidate)
     if current_sequence is not None and candidate_sequence is not None:
@@ -145,6 +256,42 @@ def values_match(
             == canonical_text(destination, candidate)
         )
     return current == candidate
+
+
+def value_already_written(
+    destination: TargetDestination,
+    current: object,
+    candidate: object,
+) -> bool:
+    """Whether the field already holds ``candidate``, so writing it changes
+    nothing. As `values_match`, except a language: another spelling of the
+    same language is the respelling the policy writes, not the same value
+    (#1496, #2714)."""
+    if destination is TargetDestination.LANGUAGE:
+        return type(current) is str and type(candidate) is str and current == candidate
+    return values_match(destination, current, candidate)
+
+
+def _calendar_date(value: object) -> object:
+    """A date without its time of day, or anything else as it stands.
+
+    A timestamp states its own calendar day without conversion, so a library
+    date holding one already is that day (#2674).
+    """
+    return dated[0] if (dated := stated_calendar_date(value)) else value
+
+
+def stated_calendar_date(value: object) -> tuple[str, DatePrecision] | None:
+    """The year, month or day a stored date states, and which of them it is."""
+    if type(value) is not str:
+        return None
+    try:
+        normalized, precision = normalize_date_value(value)
+    except ReportValueError:
+        return None
+    if precision is DatePrecision.TIMESTAMP:
+        return normalized[:10], DatePrecision.DAY
+    return normalized, precision
 
 
 def creator_list_reordered(current: object, candidate: object) -> bool:
@@ -250,7 +397,9 @@ def audiobook_format_only_genres(values: object) -> bool:
         and all(
             type(value) is str
             and audiobook_format_word(
-                " ".join(unicodedata.normalize("NFC", value).split()).casefold()
+                " ".join(
+                    unicodedata.normalize("NFC", without_spelling_marks(value)).split()
+                ).casefold()
             )
             for value in cast(Sequence[object], values)
         )
@@ -712,6 +861,7 @@ __all__ = [
     "genre_alternative_immaterial",
     "marketing_copy",
     "mostly_quoted_praise",
+    "one_text_form",
     "plain_audiobook_synopsis",
     "promotional_announcement",
     "recognized_synopsis_placeholder",

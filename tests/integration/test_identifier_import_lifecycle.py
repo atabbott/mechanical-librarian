@@ -51,7 +51,11 @@ from mechanical_librarian.application.owner_search import OwnerSearchService
 from mechanical_librarian.application.review_pipeline import PreparationTrigger
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkAction
-from tests.integration.test_owner_link_preparation import (
+from tests.support.book_search_doubles import (
+    _Configuration as _RouteConfiguration,
+)
+from tests.support.book_search_doubles import _Preparation as _RoutePreparation
+from tests.support.linked_books import (
     WORK_LINK,
     _open_library,
     _volume,
@@ -68,10 +72,6 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_find_this_book_routes import (
-    _Configuration as _RouteConfiguration,
-)
-from tests.unit.test_find_this_book_routes import _Preparation as _RoutePreparation
 
 ORIGIN = "https://review.test"
 NOW = 1_000

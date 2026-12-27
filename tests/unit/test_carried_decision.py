@@ -21,6 +21,7 @@ from mechanical_librarian.domain.human_decision import (
     case_question,
     decision_actions,
 )
+from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -39,7 +40,12 @@ from tests.support.proposal_evidence import (
 from tests.support.review_cases import _report as _plain_report
 
 
-def _case(target: str, *, providers: tuple[str, ...] = ("Plain Work", "Other Work")):
+def _case(
+    target: str,
+    *,
+    providers: tuple[str, ...] = ("Plain Work", "Other Work"),
+    ignore: str | None = None,
+):
     title = TargetField(TargetDestination.TITLE, TargetFieldState.VALUE, target)
     report = _report(
         title=target,
@@ -53,7 +59,15 @@ def _case(target: str, *, providers: tuple[str, ...] = ("Plain Work", "Other Wor
         ),
     )
     report = MetadataReport.from_json(report.to_json())
-    return ReviewCase.create(evaluate_report(report), report)
+    if ignore is None:
+        return ReviewCase.create(evaluate_report(report), report)
+    # The same report's case once the ``ignore`` category is on Ignore.
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    destinations[ignore] = "ignore"
+    return ReviewCase.create(evaluate_report(report, None, destinations), report)
 
 
 def _field(case: ReviewCase, destination: str) -> dict[str, object] | None:
@@ -209,6 +223,77 @@ def test_a_different_question_is_refused() -> None:
         )
 
 
+def test_an_unwritten_choice_is_carried_onto_a_field_now_on_ignore() -> None:
+    """Ignore offers nothing, yet a choice not yet written is written: the
+    copy keeps its value and application in the ignored field (#2721)."""
+    case = _case("Current Title")
+    original = _answer(case, "accept", _PLAIN)
+    ignored = _case("Current Title", ignore="title_layout")
+    result = _proposal(ignored)["result"]
+    assert (result["outcome"], result["reasons"]) == ("ineligible", ["policy_ignored"])
+    expected = DecisionQuestion(_asked(case).offer_part, _asked(ignored).target_part)
+
+    carried = HumanDecision.carried(
+        ignored,
+        original,
+        offer=ignored.proposals,
+        expected=expected,
+        written=False,
+        episode=1,
+        occurred_at=2_000,
+    )
+
+    assert (carried.application, carried.outcome, carried.selected_value) == (
+        "apply",
+        "accept",
+        _PLAIN,
+    )
+    assert carried.proposal_id == _proposal(ignored)["proposal_id"]
+    assert HumanDecision.from_json(carried.to_json()) == carried
+    carried.validate_for(ignored)
+
+
+def test_only_a_waiting_choice_is_carried_onto_ignore_and_only_unchanged() -> None:
+    case = _case("Current Title")
+    ignored = _case("Current Title", ignore="title_layout")
+    asked = _asked(case)
+
+    def carry(original: HumanDecision, expected: DecisionQuestion, written: bool):
+        return HumanDecision.carried(
+            ignored,
+            original,
+            offer=ignored.proposals,
+            expected=expected,
+            written=written,
+            episode=1,
+            occurred_at=2_000,
+        )
+
+    choice = _answer(case, "accept", _PLAIN)
+    keep = _answer(case, "keep_current", None)
+    same = DecisionQuestion(asked.offer_part, _asked(ignored).target_part)
+    # A written value, and a keep, have nothing left to write on Ignore.
+    with pytest.raises(HumanDecisionError, match="stale"):
+        carry(choice, same, True)
+    with pytest.raises(HumanDecisionError, match="stale"):
+        carry(keep, same, False)
+    # The library value must still be the one the owner saw.
+    with pytest.raises(HumanDecisionError, match="stale"):
+        carry(choice, DecisionQuestion(asked.offer_part, "0" * 64), False)
+    # Another field's Ignore leaves the title's offer to compare.
+    other = _case("Current Title", ignore="publisher_preference")
+    with pytest.raises(HumanDecisionError, match="stale"):
+        HumanDecision.carried(
+            other,
+            choice,
+            offer=other.proposals,
+            expected=DecisionQuestion("0" * 64, _asked(other).target_part),
+            written=False,
+            episode=1,
+            occurred_at=2_000,
+        )
+
+
 def test_an_unwritten_accept_keeps_full_validation() -> None:
     """An unwritten value plans, so the new offer must still offer it (R2)."""
     before = _case("Current Title")
@@ -316,8 +401,8 @@ def test_a_new_command_never_names_a_root() -> None:
 def test_existing_decision_ids_do_not_move() -> None:
     """carried_from enters the request digest only when not null (contract
     T7): an owner request's decision keeps the id it had at human-decision-v8
-    (values measured at 881a92c, restated under fixed-conservative-v52 and
-    metadata-report-v88, #2251)."""
+    (values measured at 881a92c, restated under metadata-report-v94, #2819,
+    metadata-report-v95, #1343, and fixed-conservative-v63, #2787)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(
@@ -348,12 +433,12 @@ def test_existing_decision_ids_do_not_move() -> None:
 
     assert ids == {
         "accept": (
-            "human_decision_c2f35a3176400ce17a6480636481436773da86f262e5dc33067290ee4520373b",
-            "e558cec4f451dd7a854fa84fcab274833f088228859da35a145e9fb57e2b0357",
+            "human_decision_5080105638abf72c1779c6c8ea87e5c50829c76ed8124b124dbb9e4b99320be8",
+            "d0408f674a133c2473f4d6f91b0f28c01b1ce215b415572b4dc720fa1ff85c70",
         ),
         "keep_current": (
-            "human_decision_53adee21c3bba2887808e1d840cf501ae0c9691e36c7656f9bb3e7c655de5bc6",
-            "848555f94420aac4cbcf42312c2dd942fb8d65f4a121c0a7d39323c42efc2d21",
+            "human_decision_70e49a46c9a969d37687dff008ce6e1ee8da90badd1460da36b754a5e7c1f273",
+            "0642ab8c2a328a2c0beb08325ec944031e13e3d6f3bc3dd89017ae9274f7c74e",
         ),
     }
 

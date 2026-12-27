@@ -93,15 +93,11 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_recording_asin,
     owner_band_recordings,
     recording_identity_decides,
+    recording_match_basis,
     recording_runtime_refused,
     recording_unmatched,
 )
 from mechanical_librarian.domain.human_decision import HumanDecisionError
-from mechanical_librarian.domain.metadata_policy import (
-    MetadataPolicyProfile,
-    human_review_destinations,
-    resolve_policy,
-)
 from mechanical_librarian.domain.metadata_report import (
     AudioChapter,
     ClaimKind,
@@ -129,8 +125,10 @@ from mechanical_librarian.domain.proposal_set import evaluate_report, owner_link
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
+from tests.support.audiobook_reports import document_admits
 from tests.support.close_recordings import (
     _EMPTY,
+    _LINK_ALONE,
     _NAMED,
     ASIN,
     CLOSE,
@@ -140,6 +138,7 @@ from tests.support.close_recordings import (
     _audible,
     _audnexus,
     _beside_another_listing,
+    _case,
     _Covers,
     _local,
     _own_cover_beside,
@@ -208,48 +207,6 @@ def _automatic(
 ) -> tuple[set[str], dict[str, tuple[str, str]]]:
     """What is decided with every qualified category Automatic, and the routes."""
     return _case(path, report)[:2]
-
-
-def _case(
-    path: Path, report: MetadataReport, covers: Any = None
-) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, dict[str, Any]]]:
-    """The same, and each field as its case's page reads it."""
-    path.mkdir(mode=0o700)
-    profile = _profile("automatic")
-    resolved = resolve_policy(profile, report.target.library)
-    with closing(open_repository(path / "state.sqlite3")) as repository:
-        repository.enter_shadow_preview(1, ())
-        repository.create_metadata_policy_draft(profile.canonical_json)
-        repository.activate_metadata_policy(
-            profile.policy_id,
-            MetadataPolicyProfile.builtin().policy_id,
-            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
-            2,
-            expected_active_generation=1,
-        )
-        repository.activate_qualified_automatic(3)
-        proposal = evaluate_report(
-            report, resolved.resolved_id, human_review_destinations(resolved)
-        )
-        repository.publish(report, lambda: True)
-        repository.publish_proposal(proposal)
-        case = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-        if case is None:
-            return set(), {}, {}
-        outcomes = json.loads(repository.persist_shadow_outcome(case, 4))["outcomes"]
-        decided = {
-            json.loads(raw)["destination"]
-            for raw in repository.get_review_case_decisions(case)
-        }
-        fields = InspectCurrentReviewCase(repository, covers).run(case)["fields"]
-    return (
-        decided,
-        {
-            value["destination"]: (value["disposition"], value["reason_code"])
-            for value in outcomes
-        },
-        {value["destination"]: value for value in fields},
-    )
 
 
 # --- B1 and B2: the card ----------------------------------------------------
@@ -456,6 +413,8 @@ def test_preparation_keeps_a_close_recording_the_owner_chose_from_a_search(
     assert facts.runtime_confirmed is (provider is not None)
     assert bool(facts.anchor) is kept
     assert bool(owner_band_recordings(report)) is band
+    # File health reads the same answer from the report's document (#1521).
+    assert document_admits(report) is admitted_audiobook_identity(report)
 
 
 @pytest.mark.parametrize(
@@ -553,6 +512,15 @@ def test_the_band_is_a_recording_links_alone_and_leaves_its_digest() -> None:
         OwnerLinkLookup("audiobook", OwnerLinkScope.WORK, "audible_catalog", ASIN, True)
     with pytest.raises(OwnerLinkError):
         OwnerLinkLookup("ebook", OwnerLinkScope.EDITION, None, prep.ISBN, True)
+
+
+def test_a_recording_kept_on_the_owners_band_states_no_source_agreement(
+    tmp_path: Path,
+) -> None:
+    """Only the sources' tight band is said to agree (#1300)."""
+    report = _report(tmp_path)
+    assert owner_band_recordings(report)
+    assert recording_match_basis(report) is None
 
 
 def test_a_report_says_whose_band_kept_its_link_and_replays_from_itself(
@@ -768,7 +736,7 @@ def test_a_close_link_decides_nothing_beside_a_copy_inside_the_tight_band(
     [
         # Audible may still show the running time the owner saw, so the link
         # waits for it rather than reading contradicted.
-        pytest.param(_fails, ("unavailable", None), id="does-not-answer"),
+        pytest.param(_fails, ("unavailable", "runtime"), id="does-not-answer"),
         pytest.param(_answers_none, ("contradicted", "runtime"), id="has-no-record"),
     ],
 )
@@ -790,6 +758,17 @@ def test_without_audibles_product_another_source_keeps_the_tight_band(
     assert admitted_audiobook_identity(searched)
 
 
+def _connection(
+    name: str, answer: Callable[[httpx.Request], httpx.Response] | None
+) -> ProviderBinding:
+    return ProviderBinding(
+        name,
+        answer is not None,
+        lambda: _audio_client(AudibleCatalogMetadataProvider, name, answer or _fails),
+        authority="audible_catalog",
+    )
+
+
 @pytest.mark.parametrize(
     ("first", "second", "outcome"),
     [
@@ -806,24 +785,12 @@ def test_every_audible_connection_can_show_the_running_time(
     second: Callable[[httpx.Request], httpx.Response],
     outcome: str,
 ) -> None:
-    def connection(
-        name: str, answer: Callable[[httpx.Request], httpx.Response] | None
-    ) -> ProviderBinding:
-        return ProviderBinding(
-            name,
-            answer is not None,
-            lambda: _audio_client(
-                AudibleCatalogMetadataProvider, name, answer or _fails
-            ),
-            authority="audible_catalog",
-        )
-
     report = _report(
         tmp_path,
         instead={
             "audible_catalog": (
-                connection("audible_catalog", first),
-                connection("audible_second", second),
+                _connection("audible_catalog", first),
+                _connection("audible_second", second),
             )
         },
     )
@@ -947,7 +914,7 @@ def test_a_retried_source_is_read_beside_what_audible_listed(
 
 def test_a_waiting_link_is_kept_once_audible_answers(tmp_path: Path) -> None:
     waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
-    assert _outcome(waiting) == ("unavailable", None)
+    assert _outcome(waiting) == ("unavailable", "runtime")
     successor, afresh = _retried(waiting, "audible_catalog", _audible(), CLOSE)
     assert _outcome(successor) == ("admitted", None)
     assert {name for name, _ in owner_band_recordings(successor)} == {"audible_catalog"}
@@ -955,23 +922,63 @@ def test_a_waiting_link_is_kept_once_audible_answers(tmp_path: Path) -> None:
     assert afresh
 
 
-def test_a_waiting_link_reads_missing_once_audible_has_no_record(
+def test_a_waiting_link_reads_what_one_preparation_would_once_audible_has_no_record(
     tmp_path: Path,
 ) -> None:
     # Audnexus holds a copy past the tight band, which only Audible's own
-    # product could have kept.
+    # product could have kept (#2349).
     waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
-    assert _outcome(waiting) == ("unavailable", None)
+    assert _outcome(waiting) == ("unavailable", "runtime")
+    at_once = _report(tmp_path / "at-once", CLOSE, audible=_answers_none)
+    assert _outcome(at_once) == ("contradicted", "runtime")
     # An ordinary recording link, which Audnexus has no record of either.
     ordinary = _report(
         tmp_path / "o", CLOSE, audible=_fails, audnexus=_answers_none, link=FILED
     )
-    for source in (waiting, ordinary):
+    assert _outcome(ordinary) == ("unavailable", None)
+    for source, outcome in (
+        (waiting, _outcome(at_once)),
+        (ordinary, ("missing", None)),
+    ):
         successor, _ = _retried(source, "audible_catalog", _answers_none, CLOSE)
-        assert _outcome(successor) == ("missing", None)
+        assert _outcome(successor) == outcome
         assert all(not lane.candidates for _, lane in owner_link_lanes(successor))
         assert not owner_band_recordings(successor)
         assert not admitted_audiobook_identity(successor)
+
+
+def test_a_copy_read_by_a_retry_waits_for_audible_too(tmp_path: Path) -> None:
+    # Neither answered. Audnexus answers its retry first, then Audible (#2349).
+    source = _report(tmp_path / "r", CLOSE, audible=_fails, audnexus=_fails)
+    assert _outcome(source) == ("unavailable", None)
+    copied, _ = _retried(source, "audnexus", _audnexus(CLOSE // 60), CLOSE)
+    waiting, _ = _retried(source, "audnexus", _audnexus(STATED // 60), CLOSE)
+    # A copy inside the tight band waits for nothing.
+    assert _outcome(copied) == ("admitted", None)
+    assert _outcome(waiting) == ("unavailable", "runtime")
+    for answer, outcome in (
+        (_answers_none, ("contradicted", "runtime")),
+        (_audible(), ("admitted", None)),
+    ):
+        successor, _ = _retried(waiting, "audible_catalog", answer, CLOSE)
+        assert _outcome(successor) == outcome
+
+
+def test_a_withheld_copy_waits_for_every_audible_connection(tmp_path: Path) -> None:
+    # One connection has no record; the other may still show the running time
+    # the owner saw (#2349).
+    source = _report(
+        tmp_path / "r",
+        instead={
+            "audible_catalog": (
+                _connection("audible_catalog", _fails),
+                _connection("audible_second", _fails),
+            )
+        },
+    )
+    assert _outcome(source) == ("unavailable", "runtime")
+    successor, _ = _retried(source, "audible_catalog", _answers_none, CLOSE)
+    assert _outcome(successor) == ("unavailable", "runtime")
 
 
 # --- B6: the recording's values reach the owner -----------------------------
@@ -1083,6 +1090,35 @@ def test_a_record_another_lane_also_holds_counts_as_the_links(tmp_path: Path) ->
                 assert not linked & set(value.evidence_references)
 
 
+def test_lanes_that_hold_one_dramatised_listing_still_join(tmp_path: Path) -> None:
+    """One copy is kept by the link and one without a running time (#2787)."""
+
+    def answered(request: httpx.Request) -> httpx.Response:
+        answer = _audnexus(STATED // 60)(request)
+        if request.url.path.endswith("/chapters"):
+            return answer
+        body = json.loads(answer.content)
+        return prep._json(body | {"publisherName": "GraphicAudio"})
+
+    def dramatised(product: dict[str, Any]) -> None:
+        product["subtitle"] = "A Radio Drama"
+
+    report = _report(
+        tmp_path,
+        CLOSE,
+        _OWN_ASIN,
+        audible=_audible(dramatised),
+        audnexus=answered,
+        current=_NAMED,
+    )
+    for name, count in (("audible_catalog", 3), ("audnexus", 2)):
+        provider = prep._provider(report, name)
+        assert [lane.status for lane in provider.lanes] == (
+            [ProviderStatus.CANDIDATES] * count
+        )
+        assert len(provider.candidates) == 1
+
+
 def test_another_record_decides_nothing_beside_a_close_link(tmp_path: Path) -> None:
     report = _beside_another_listing(tmp_path / "r")
     audible = prep._provider(report, "audible_catalog")
@@ -1125,9 +1161,6 @@ def test_review_never_lists_a_close_recording_as_one_that_does_not_match(
     assert refused(_unconfirmed(report)) == {"Audible", "Audnexus"}
 
 
-_LINK_ALONE = "Only the book you linked supports this value, so it is left to you."
-
-
 @pytest.mark.parametrize("current", [_EMPTY, _NAMED], ids=["unnamed", "named"])
 def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
     tmp_path: Path, current: dict[TargetDestination, object]
@@ -1156,12 +1189,13 @@ def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
         assert close[name][:2] == ("manual_fallback", "This field needs your choice.")
     # No field says both that nothing is asked and that a value is left over.
     for _, reason, withheld in close.values():
-        assert "No review is needed" not in str(reason) or "left to you" not in str(
-            withheld
-        )
+        assert "Nothing to decide. You can still" not in str(
+            reason
+        ) or "left to you" not in str(withheld)
 
 
-_FALLBACK = "No value was chosen for you, and no more specific reason is known."
+_KEPT = "No change is needed, so the current value stays."
+_NOT_MADE = "This change is not made for you on this book, so it is left to you."
 _RUNNING_TIME = (
     "The recording you linked has a different running time from your files, "
     "so this is left to you."
@@ -1186,9 +1220,11 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
     tight = _case(tmp_path / "t", _report(tmp_path / "q", STATED, current=_NAMED))[2]
     for destination in kept:
         assert not fields[destination]["decision_actions"]
-        assert fields[destination]["automatic_withheld_reason"] == _FALLBACK
-    for key in ("classification_reason", "automatic_withheld_reason"):
-        assert fields["title"][key] == tight["title"][key]
+        assert fields[destination]["automatic_withheld_reason"] == _KEPT
+    assert (
+        fields["title"]["classification_reason"]
+        == tight["title"]["classification_reason"]
+    )
     for destination in ("publisher", "subtitle"):
         assert fields[destination]["automatic_withheld_reason"] == _LINK_ALONE
     assert fields["series"]["automatic_withheld_reason"] == (
@@ -1196,7 +1232,9 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
     )
     for field in fields.values():
         if "left to you" in str(field["automatic_withheld_reason"]):
-            assert "No review is needed" not in field["classification_reason"]
+            assert (
+                "Nothing to decide. You can still" not in field["classification_reason"]
+            )
     # Nothing else held them: the same outcome decides them all where the
     # recording may.
     with (
@@ -1257,7 +1295,7 @@ def test_a_change_automatic_is_not_offered_for_keeps_that_reason(
         "Automatic is not offered for this kind of change, so it is left to you."
     )
     # What such a field says without a link too.
-    assert fields["narrators"]["automatic_withheld_reason"] == _FALLBACK
+    assert fields["narrators"]["automatic_withheld_reason"] == _NOT_MADE
 
 
 @pytest.mark.parametrize("facts", [_SAME_VALUES, _OWN_VALUES], ids=["same", "own"])
@@ -1276,7 +1314,8 @@ def test_a_reason_the_tight_band_gives_too_is_not_the_running_time(
         assert reason != _RUNNING_TIME, destination
         if reason is not None:
             assert close[destination]["automatic_withheld_reason"] == reason
-    assert tight["title"]["automatic_withheld_reason"] == _FALLBACK
+    # Not settled with its subtitle, so the title keeps its own words (#2326).
+    assert tight["title"]["automatic_withheld_reason"] is None
 
 
 def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -> None:
@@ -1473,7 +1512,9 @@ def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
             _stored_choose(considered, "item")
             repository.bind_cover_taste_switching("automatic")
             judge = repository.cover_taste_judge_store()
-            CoverTasteSwitching(lambda: judge).wake(NOW + 6)
+            switching = CoverTasteSwitching(lambda: judge)
+            if not switching.retire(NOW + 6):
+                switching.admit(NOW + 6)
             walk = taste_preview_walk(
                 repository._connection,
                 repository._current_cover_authority,
@@ -1492,13 +1533,13 @@ def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
     ("seconds", "stage", "reason"),
     [
         pytest.param(CLOSE, "replace", _RUNNING_TIME, id="close-better"),
-        pytest.param(CLOSE, "keep", _FALLBACK, id="close-kept"),
-        pytest.param(CLOSE, "hold", _FALLBACK, id="close-held"),
-        pytest.param(STATED, "replace", _FALLBACK, id="tight-better"),
+        pytest.param(CLOSE, "keep", None, id="close-kept"),
+        pytest.param(CLOSE, "hold", None, id="close-held"),
+        pytest.param(STATED, "replace", None, id="tight-better"),
     ],
 )
 def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
-    tmp_path: Path, seconds: int, stage: str, reason: str
+    tmp_path: Path, seconds: int, stage: str, reason: str | None
 ) -> None:
     report = _report(tmp_path / "r", seconds, cover_observer=_Covers())
     comparison = _comparison(report)
@@ -1510,8 +1551,8 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
         "owner_choosable" if optional else "needs_attention"
     )
     assert cover["automatic_withheld_reason"] == reason
-    assert ("No review is needed" in cover["classification_reason"]) is (
-        optional and reason == _FALLBACK
+    assert ("Nothing to decide. You can still" in cover["classification_reason"]) is (
+        optional and reason is None
     )
 
 
@@ -1519,11 +1560,13 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
     ("reads", "reason"),
     [
         pytest.param(lambda report: report, _RUNNING_TIME, id="close"),
-        pytest.param(_unconfirmed, _FALLBACK, id="without-the-owners-word"),
+        pytest.param(_unconfirmed, None, id="without-the-owners-word"),
     ],
 )
 def test_a_first_cover_beside_a_close_link_names_the_running_time(
-    tmp_path: Path, reads: Callable[[MetadataReport], MetadataReport], reason: str
+    tmp_path: Path,
+    reads: Callable[[MetadataReport], MetadataReport],
+    reason: str | None,
 ) -> None:
     report = reads(_own_cover_beside(tmp_path / "r", None))
     comparison = _comparison(report)

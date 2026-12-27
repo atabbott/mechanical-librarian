@@ -160,6 +160,41 @@ def test_counted_editions_are_kept_with_runtime_narrator_and_asin() -> None:
     assert observation == _provider_from_data(observation.to_data())
 
 
+def test_an_unreadable_credit_does_not_hide_the_narrator_after_it() -> None:
+    edition = _edition(3, _LOCAL_SECONDS)
+    unreadable = {"id": 1, "contribution": 7, "author": {"id": 1, "name": "Someone"}}
+    edition["contributions"] = [unreadable, *edition["contributions"]]  # type: ignore[misc]
+    observation, _sent = _observe(lambda _book, _offset: _page(edition))
+
+    (kept,) = observation.audio_editions
+    assert ["Imra Vossel"] == [
+        claim.value for claim in kept.claims if claim.role == "narrator"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("local", "seconds", "kept"),
+    (
+        ("40.000", 0, False),
+        ("604800.000", 604_800, True),
+        ("604800.000", 604_801, False),
+    ),
+    ids=("no_running_time", "seven_days", "over_seven_days"),
+)
+def test_an_edition_needs_a_running_time_a_recording_can_have(
+    local: str, seconds: int, kept: bool
+) -> None:
+    observation, _sent = _observe(
+        lambda _book, _offset: _page(_edition(3, seconds)),
+        replace(
+            work_plan(local_runtime_claim(local)), audio=single_track_audio_facts()
+        ),
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert kept is bool(observation.audio_editions)
+
+
 def test_an_ebook_lane_never_asks_for_audio_editions() -> None:
     observation, sent = _observe(
         lambda _book, _offset: _page(_edition(3, _LOCAL_SECONDS)),

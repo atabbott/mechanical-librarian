@@ -244,7 +244,7 @@ def test_every_runtime_pin_is_looked_up_where_its_image_pin_is() -> None:
     "tool,manifest_pattern,docker_count",
     [
         ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 1),
-        ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 2),
+        ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 3),
         ("uv", r'^\s+version: "(\d+\.\d+\.\d+)"$', 1),
     ],
 )
@@ -254,7 +254,7 @@ def test_native_managed_toolchain_declarations_agree(
     workflow = (ROOT / ".github/workflows/public-gate.yml").read_text()
     workflow_pins = re.findall(manifest_pattern, workflow, re.MULTILINE)
     # `container-lifecycle` installs Python and uv but builds no frontend.
-    assert len(workflow_pins) == {"node": 7, "python": 8, "uv": 8}[tool]
+    assert len(workflow_pins) == {"node": 8, "python": 9, "uv": 9}[tool]
     prefix = "ghcr.io/astral-sh/uv" if tool == "uv" else tool
     docker_pins = re.findall(
         re.escape(prefix) + r":(\d+\.\d+\.\d+)", (ROOT / "Dockerfile").read_text()
@@ -283,7 +283,8 @@ def test_uv_python_pin_is_the_image_python_minor_version() -> None:
         (ROOT / "Dockerfile").read_text(),
         re.MULTILINE,
     )
-    assert len(images) == 2
+    # The build, notices and final stages.
+    assert len(images) == 3
     assert set(images) == {pin.strip()}
     requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
         "requires-python"
@@ -309,30 +310,52 @@ def _matches(manager: dict[str, object], path: str) -> list[re.Match[str]]:
     return list(re.finditer(pattern.replace("(?<", "(?P<"), (ROOT / path).read_text()))
 
 
-def test_custom_managers_are_exactly_the_osv_and_ffmpeg_pins() -> None:
+def test_custom_managers_are_exactly_the_image_and_ffmpeg_pins() -> None:
     assert CONFIG["ignorePresets"] == ["customManagers:tsconfigNodeVersions"]
     assert sorted(m["depNameTemplate"] for m in CONFIG["customManagers"]) == [
         "ffmpeg",
+        "ghcr.io/anchore/syft",
         "ghcr.io/google/osv-scanner",
+        "registry",
     ]
 
 
 def test_osv_custom_manager_is_narrow_and_digest_bound() -> None:
     manager = _custom_manager("ghcr.io/google/osv-scanner")
     assert manager["managerFilePatterns"] == [
-        r"/^\.github/workflows/(?:public-gate|scheduled-audit)\.yml$/"
+        r"/^\.github/workflows/(?:public-gate|release|scheduled-audit)\.yml$/"
     ]
     assert manager["datasourceTemplate"] == "docker"
     pins = set()
     for path in (
         ".github/workflows/public-gate.yml",
+        ".github/workflows/release.yml",
         ".github/workflows/scheduled-audit.yml",
     ):
         (match,) = _matches(manager, path)
         assert re.fullmatch(r"sha256:[a-f0-9]{64}", match["currentDigest"])
         pins.add(match[0])
-    # Both workflows run one scanner, so Renovate moves them together.
+    # The three workflows run one scanner, so Renovate moves them together.
     assert len(pins) == 1
+
+
+@pytest.mark.parametrize(
+    ("dep_name", "image"),
+    (
+        ("ghcr.io/anchore/syft", "ghcr.io/anchore/syft"),
+        ("registry", "docker.io/library/registry"),
+    ),
+    ids=("syft", "registry"),
+)
+def test_release_tool_images_are_each_watched_once_by_digest(
+    dep_name: str, image: str
+) -> None:
+    manager = _custom_manager(dep_name)
+    assert manager["managerFilePatterns"] == [r"/^\.github/workflows/release\.yml$/"]
+    assert manager["datasourceTemplate"] == "docker"
+    (match,) = _matches(manager, ".github/workflows/release.yml")
+    assert match[0].startswith(f"{image}:")
+    assert re.fullmatch(r"sha256:[a-f0-9]{64}", match["currentDigest"])
 
 
 @pytest.mark.parametrize(
@@ -369,7 +392,7 @@ def test_ffmpeg_release_tags_read_as_versions() -> None:
         assert found is not None and found["currentValue"] == version
 
 
-@pytest.mark.parametrize("index", range(7))
+@pytest.mark.parametrize("index", range(8))
 def test_workflow_npm_install_expands_the_actual_manifest_pin(index: int) -> None:
     commands = [
         line.strip().removeprefix("run: ")
@@ -378,7 +401,7 @@ def test_workflow_npm_install_expands_the_actual_manifest_pin(index: int) -> Non
         .splitlines()
         if "run: npm install --global" in line
     ]
-    assert len(commands) == 7
+    assert len(commands) == 8
     # Intercept only installation; the workflow's shell and Node expression run.
     result = subprocess.check_output(
         ["sh", "-eu", "-c", 'npm() { printf "%s\\n" "$@"; }; ' + commands[index]],

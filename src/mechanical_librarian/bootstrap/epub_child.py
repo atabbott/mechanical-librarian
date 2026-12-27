@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import resource
 import signal
 import sys
 import threading
@@ -16,7 +15,13 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import cast
 
+from mechanical_librarian.adapters.child_confinement import (
+    apply_child_limits as _apply_limits,
+)
 from mechanical_librarian.adapters.child_confinement import confine_interpreter
+from mechanical_librarian.adapters.child_confinement import (
+    install_parent_guard as _install_parent_guard,
+)
 from mechanical_librarian.adapters.evidence_extractors import (
     epub_opening as opening_parser,
 )
@@ -52,6 +57,9 @@ from mechanical_librarian.adapters.evidence_extractors.epub_package_model import
     EpubPackageSourceError,
     epub_resource_identity,
 )
+from mechanical_librarian.adapters.evidence_extractors.kindle_header import (
+    inspect_kindle_descriptor,
+)
 from mechanical_librarian.domain.cover_evidence import (
     EpubCoverFallback,
     EpubCoverRecovery,
@@ -78,46 +86,13 @@ from mechanical_librarian.domain.identifiers import (
     SchemaVersion,
     TargetId,
 )
+from mechanical_librarian.domain.kindle_inspection import KindleInspection
 
-_ADDRESS_SPACE = 256 * 1024 * 1024
-_CPU_SECONDS = 30
-_OPEN_FILES = 64
+# Room for one snapshot of the largest archive the settings allow (256 MiB)
+# and for the interpreter and the parse beside it (#2572).
+_ADDRESS_SPACE = 384 * 1024 * 1024
 _CONTEXT_LIMIT = 65_536
 _STDOUT_LIMIT = 1_048_576
-
-
-def _apply_limits() -> None:
-    for limit, value in (
-        (resource.RLIMIT_CORE, 0),
-        (resource.RLIMIT_NOFILE, _OPEN_FILES),
-        (resource.RLIMIT_CPU, _CPU_SECONDS),
-    ):
-        current_soft, current_hard = resource.getrlimit(limit)
-        hard = (
-            value
-            if current_hard == resource.RLIM_INFINITY
-            else min(value, current_hard)
-        )
-        resource.setrlimit(limit, (min(value, hard), hard))
-    try:
-        current_soft, current_hard = resource.getrlimit(resource.RLIMIT_AS)
-        hard = (
-            _ADDRESS_SPACE
-            if current_hard == resource.RLIM_INFINITY
-            else min(_ADDRESS_SPACE, current_hard)
-        )
-        resource.setrlimit(resource.RLIMIT_AS, (min(_ADDRESS_SPACE, hard), hard))
-    except ValueError:
-        # Darwin's framework build rejects RLIMIT_AS/DATA/RSS values below its
-        # existing shared-library reservations. macOS is therefore a
-        # development-only compatibility target for this command; Linux
-        # production must fail closed if RLIMIT_AS cannot be installed.
-        if sys.platform != "darwin":
-            raise
-    if sys.platform.startswith("linux"):
-        current_soft, current_hard = resource.getrlimit(resource.RLIMIT_NPROC)
-        hard = 1 if current_hard == resource.RLIM_INFINITY else min(1, current_hard)
-        resource.setrlimit(resource.RLIMIT_NPROC, (hard, hard))
 
 
 def _closed_object(value: object, keys: set[str]) -> dict[str, object]:
@@ -185,40 +160,7 @@ def _fingerprint(value: object) -> Fingerprint:
     )
 
 
-def _parent_watch(descriptor: int, done: threading.Event) -> None:
-    try:
-        while os.read(descriptor, 1):
-            pass
-    except OSError:
-        pass
-    finally:
-        os.close(descriptor)
-    if not done.is_set():
-        os._exit(70)
-
-
-def _install_parent_guard(
-    descriptor: int, done: threading.Event, expected_parent: int
-) -> None:
-    if sys.platform.startswith("linux"):
-        import ctypes
-
-        if os.getppid() != expected_parent:
-            os._exit(70)
-        library = ctypes.CDLL(None, use_errno=True)
-        if library.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
-            raise OSError(ctypes.get_errno(), "could not install parent-death signal")
-        if os.getppid() != expected_parent:
-            os._exit(70)
-        os.close(descriptor)
-        return
-    watcher = threading.Thread(
-        target=_parent_watch, args=(descriptor, done), daemon=True
-    )
-    watcher.start()
-
-
-def _write_report(report: EpubInspection) -> None:
+def _write_report(report: EpubInspection | KindleInspection) -> None:
     payload = (report.to_json() + "\n").encode("utf-8")
     if len(payload) > _STDOUT_LIMIT:
         raise ValueError("child report exceeded protocol")
@@ -581,7 +523,11 @@ def _inspection(
     )
 
 
-def _snapshot_source(descriptor: int, maximum: int) -> bytes:
+# The archive is held once, in one buffer filled in place and handed out as a
+# read-only view: a buffer grown read by read and then copied would hold it
+# twice, and the address-space limit would refuse a book far inside the
+# archive limit (#2572).
+def _snapshot_source(descriptor: int, maximum: int) -> memoryview:
     information = os.fstat(descriptor)
     if (
         type(maximum) is not int
@@ -590,14 +536,13 @@ def _snapshot_source(descriptor: int, maximum: int) -> bytes:
         or information.st_size > maximum
     ):
         raise ValueError("source snapshot exceeds its limit")
-    snapshot = bytearray()
-    while len(snapshot) < information.st_size:
-        amount = min(1_048_576, information.st_size - len(snapshot))
-        value = os.pread(descriptor, amount, len(snapshot))
-        if len(value) != amount:
+    view, offset = memoryview(bytearray(information.st_size)), 0
+    while offset < information.st_size:
+        amount = min(1_048_576, information.st_size - offset)
+        if os.preadv(descriptor, [view[offset : offset + amount]], offset) != amount:
             raise ValueError("source changed while snapshotting")
-        snapshot.extend(value)
-    return bytes(snapshot)
+        offset += amount
+    return view.toreadonly()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -615,10 +560,15 @@ def main(argv: list[str] | None = None) -> int:
         # thread and the threads it starts later, never one already running.
         confine_interpreter()
         _install_parent_guard(control_descriptor, done, expected_parent)
-        _apply_limits()
+        _apply_limits(_ADDRESS_SPACE)
         signal.signal(signal.SIGXCPU, lambda *_arguments: os._exit(71))
         context = _read_context()
         capability = context.get("capability", "opening")
+        # A Kindle header is read in this child's limits through the same
+        # descriptor, with three positional reads and no snapshot (#751).
+        if capability == "kindle_header":
+            _write_report(inspect_kindle_descriptor(source_descriptor, context))
+            return 0
         if capability not in {"opening", "cover"}:
             raise ValueError("invalid child context")
         limits = _opening_limits(context["limits"])
@@ -653,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
             FileReference("local", f"{logical_identity}.epub"),
             EpubPackageSource(
                 len(snapshot),
-                lambda offset, size: snapshot[offset : offset + size],
+                lambda offset, size: bytes(snapshot[offset : offset + size]),
             ),
             expected,
             EpubPackageCapability.OPENING_MATTER,

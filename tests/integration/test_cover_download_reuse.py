@@ -42,7 +42,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.interfaces.cli import regenerate as cli
-from tests.integration.test_audiobook_provider_activation import (
+from tests.support.audiobook_preparation import (
     _FILE_IDENTITY,
     _PRODUCER,
     _art,

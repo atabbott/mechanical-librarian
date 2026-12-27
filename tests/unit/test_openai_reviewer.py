@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from typing import Any
 
 import httpx
 import pytest
@@ -20,11 +19,14 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.domain.description_advice import DESCRIPTION_OUTPUT_SCHEMA
 from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
+    CANARY,
     KEY,
     LabCase,
     build,
+    refusal_code,
     run_description,
     test_a_call_past_its_deadline_is_timed_out,
+    test_a_question_is_counted_once_when_it_is_sent,
     test_a_reply_past_its_bound_is_too_large_declared_or_streamed,
     test_a_transport_loss_is_one_closed_failure,
     test_an_unknown_model_or_unusable_key_builds_no_client,
@@ -39,83 +41,76 @@ from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
     test_the_client_ignores_the_environment_and_follows_no_redirect,
     test_the_key_check_is_one_model_lookup_on_the_fixed_origin,
 )
-
-
-def _reply(text: str, model: str, kind: str, usage: bool) -> dict[str, object]:
-    """A recorded Responses API answer; `kind` names how it is unusable."""
-    part: dict[str, object] = {"type": "output_text", "text": text, "annotations": []}
-    if kind == "refusal":
-        part = {"type": "refusal", "refusal": "synthetic refusal"}
-    message: dict[str, object] = {
-        "type": "message",
-        "id": "msg_synthetic",
-        "status": "completed",
-        "role": "assistant",
-        "content": [part, part] if kind == "two_parts" else [part],
-    }
-    output: list[dict[str, object]] = [
-        {"type": "reasoning", "id": "rs_synthetic", "summary": []},
-        message,
-    ]
-    if kind == "two_messages":
-        output.append(message)
-    if kind == "function_call":
-        output.append({"type": "function_call", "name": "x", "arguments": "{}"})
-    return {
-        "id": "resp_synthetic",
-        "object": "response",
-        "status": "incomplete" if kind == "incomplete" else "completed",
-        "model": model,
-        "output": output,
-        **(
-            {"incomplete_details": {"reason": "max_output_tokens"}}
-            if kind == "incomplete"
-            else {}
-        ),
-        **(
-            {"usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
-            if usage
-            else {}
-        ),
-    }
-
-
-def _content(body: dict[str, Any]) -> tuple[str, list[tuple[str, str]]]:
-    [message] = body["input"]
-    assert message["role"] == "user"
-    text, *images = message["content"]
-    assert text["type"] == "input_text"
-    sent: list[tuple[str, str]] = []
-    for image in images:
-        assert image["type"] == "input_image" and image["detail"] == "high"
-        header, data = image["image_url"].split(",", 1)
-        assert header.startswith("data:") and header.endswith(";base64")
-        sent.append((header[len("data:") : -len(";base64")], data))
-    return text["text"], sent
-
-
-OPENAI = LabCase(
-    reviewer=OpenAIReviewer,
-    model="gpt-6-luna",
-    host="api.openai.com",
-    completion_path="/v1/responses",
-    reply=_reply,
-    model_object=lambda model: {
-        "id": model,
-        "object": "model",
-        "created": 1,
-        "owned_by": "openai",
-    },
-    content=_content,
-    schema=lambda body: body["text"]["format"]["schema"],
-    max_tokens=lambda body: body["max_output_tokens"],
-    unusable=("refusal", "incomplete", "two_parts", "two_messages", "function_call"),
-)
+from tests.support.openai_answers import OPENAI, _reply
 
 
 @pytest.fixture
 def lab() -> LabCase:
     return OPENAI
+
+
+def _error(code: object, kind: str = "invalid_request_error") -> dict[str, object]:
+    """OpenAI's documented error body (developers.openai.com error codes)."""
+    return {"error": {"message": CANARY, "type": kind, "param": None, "code": code}}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    (
+        (
+            429,
+            _error("credit_balance_exhausted", "insufficient_quota"),
+            "quota_exhausted",
+        ),
+        (429, _error("credit_balance_exhausted"), "quota_exhausted"),
+        # The older form: type and code both insufficient_quota.
+        (429, _error("insufficient_quota", "insufficient_quota"), "quota_exhausted"),
+        (429, _error(None, "insufficient_quota"), "quota_exhausted"),
+        # A spend limit is checked first, whatever the broader type.
+        *(
+            (
+                429,
+                _error(f"{scope}_spend_limit_exceeded", "insufficient_quota"),
+                "spend_limit_reached",
+            )
+            for scope in ("organization", "project", "api_key")
+        ),
+        (429, _error("rate_limit_exceeded", "requests"), "rate_limited"),
+        (429, _error(None, "rate_limit_error"), "rate_limited"),
+        (429, {"error": "insufficient_quota"}, "rate_limited"),
+        # A code that is no string names nothing.
+        (429, _error(["credit_balance_exhausted"]), "rate_limited"),
+        (429, _error({}, "insufficient_quota"), "quota_exhausted"),
+        (
+            400,
+            _error("credit_balance_exhausted", "insufficient_quota"),
+            "request_refused",
+        ),
+        (400, _error(None), "request_refused"),
+        (503, _error("insufficient_quota", "insufficient_quota"), "transport"),
+    ),
+    ids=(
+        "credit-exhausted",
+        "credit-exhausted-code-only",
+        "insufficient-quota",
+        "insufficient-quota-type-only",
+        "organization-spend-limit",
+        "project-spend-limit",
+        "api-key-spend-limit",
+        "rate-limit",
+        "slow-down",
+        "misshapen-error",
+        "listed-code",
+        "object-code",
+        "credit-code-on-400",
+        "unknown-400",
+        "server-error",
+    ),
+)
+def test_openai_refusals_each_have_their_own_code_without_echo(
+    status: int, body: object, code: str
+) -> None:
+    assert refusal_code(OPENAI, status, body) == code
 
 
 @pytest.mark.parametrize(

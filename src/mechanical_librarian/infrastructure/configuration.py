@@ -19,6 +19,7 @@ from pydantic import (
     StrictStr,
     ValidationError,
     WithJsonSchema,
+    field_validator,
     model_validator,
 )
 
@@ -26,6 +27,7 @@ from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     ConfigSchemaVersion,
     ConfigurationError,
+    ConfigurationFileInvalid,
     LibraryConfiguration,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
@@ -34,11 +36,16 @@ from mechanical_librarian.application.configuration import (
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.domain.field_outcomes import MAX_LIBRARY_LANGUAGES
-from mechanical_librarian.domain.owner_settings import WorkIdentityLevelValue
+from mechanical_librarian.domain.owner_settings import (
+    BrowserAddress,
+    WorkIdentityLevelValue,
+    opens_in_a_browser,
+)
 from mechanical_librarian.domain.validation import (
     OWNER_SESSION_LIFETIME_DEFAULT,
     OWNER_SESSION_LIFETIME_MAXIMUM,
     OWNER_SESSION_LIFETIME_MINIMUM,
+    boolean_constants_hold_booleans,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
@@ -90,12 +97,31 @@ _MARKETPLACE_DEFAULT: list[Marketplace] = list(get_args(Marketplace))
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _constant_booleans_are_booleans(cls, value: object) -> object:
+        """The published schema's `const` admits the boolean alone."""
+        if not boolean_constants_hold_booleans(
+            {name: field.annotation for name, field in cls.model_fields.items()},
+            value,
+        ):
+            raise ValueError("a boolean constant is required")
+        return value
+
 
 class ConnectionInput(_Closed):
     name: Name
     adapter: Literal["audiobookshelf"]
     endpoint: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
     secret_file: BoundedAbsolutePath
+    browser_address: BrowserAddress | None = None
+
+    @field_validator("browser_address")
+    @classmethod
+    def _opens_in_a_browser(cls, value: str | None) -> str | None:
+        if value is not None and not opens_in_a_browser(value):
+            raise ValueError("a web address with no query or sign-in is required")
+        return value
 
 
 class _ProviderInput(_Closed):
@@ -352,7 +378,7 @@ class ReviewInput(_Closed):
         Field(max_length=16),
     ] = []
     library_polling_interval_seconds: Annotated[StrictInt, Field(ge=60, le=86_400)] = (
-        900
+        300
     )
     graceful_shutdown_seconds: Annotated[StrictInt, Field(ge=1, le=300)] = 30
     diagnostic_timings_enabled: StrictBool = False
@@ -376,6 +402,13 @@ class ReviewInput(_Closed):
     work_identity: WorkIdentityLevelValue = "identifier"
     cover_taste_build_daily_requests: Annotated[StrictInt, Field(ge=1, le=100)] = 8
     cover_taste_judge_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
+        5_000
+    )
+    # The daily limits on paid cover and description requests (#2773).
+    cover_observation_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
+        5_000
+    )
+    description_rewrite_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
         5_000
     )
 
@@ -484,6 +517,8 @@ def load_configuration_document(payload: bytes) -> ApplicationConfiguration:
                 work_identity=WorkIdentityLevel(value.review.work_identity),
                 cover_taste_build_daily_requests=value.review.cover_taste_build_daily_requests,
                 cover_taste_judge_daily_requests=value.review.cover_taste_judge_daily_requests,
+                cover_observation_daily_requests=value.review.cover_observation_daily_requests,
+                description_rewrite_daily_requests=value.review.description_rewrite_daily_requests,
             ),
         )
     except ConfigurationError:
@@ -495,14 +530,16 @@ def load_configuration_document(payload: bytes) -> ApplicationConfiguration:
 
 
 def load_configuration_file(path: Path) -> ApplicationConfiguration:
+    """Read the configuration file; any failure but its absence is
+    ``ConfigurationFileInvalid`` with the reason it gives today."""
     try:
         return load_configuration_document(_read_regular(path))
-    except ConfigurationError:
-        raise
+    except ConfigurationError as error:
+        raise ConfigurationFileInvalid(str(error)) from None
     except FileNotFoundError:
         raise
     except (OSError, UnicodeError, ValueError, ValidationError, RecursionError):
-        raise ConfigurationError("configuration document is invalid") from None
+        raise ConfigurationFileInvalid("configuration document is invalid") from None
 
 
 def _provider_connection(value: ProviderInput) -> ProviderConnectionConfiguration:

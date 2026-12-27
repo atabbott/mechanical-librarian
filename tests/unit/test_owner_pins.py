@@ -27,9 +27,6 @@ from mechanical_librarian.adapters.persistence.decisions import pin_in_force_sql
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_record_sql,
 )
-from mechanical_librarian.adapters.persistence.review_sql import (
-    _ATTENTION_FACT_SOURCE_SQL,
-)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -56,6 +53,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.audiobook_reports import synthetic_audiobook_bibliographic_report
+from tests.support.automatic_title import ORIGINAL, SOURCES, _hold
+from tests.support.automatic_title import automatic_decisions as _automatic
+from tests.support.automatic_title import case_field as _field
+from tests.support.automatic_title import queued_write as _queued
+from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
@@ -63,16 +65,8 @@ from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
 )
 from tests.support.owner_field_record import resume as resume_field
+from tests.support.owner_pins import _ASKED_AGAIN, _asked, _read
 from tests.support.owner_values import CAPABILITY, OwnerStore, rewritten
-from tests.unit.test_owner_answer_holds import (
-    ORIGINAL,
-    SOURCES,
-    _automatic,
-    _field,
-    _hold,
-    _queued,
-    _store,
-)
 
 ORCHARD = {"kind": "text", "value": "The Silent Orchard"}
 ANOTHER = "Another Example Title"
@@ -104,26 +98,6 @@ def _record(
 def _pin(store: OwnerStore, destination: str = "title") -> object:
     record = _record(store, destination)
     return None if record is None else record["pin"]
-
-
-def _asked(store: OwnerStore, destination: str = "title") -> bool:
-    """Whether the work asks about the field, live and in the persisted facts,
-    which must agree."""
-    connection = store.repository._connection
-    target = store.case.target
-    key = (target["connection"], target["library"], target["item"], destination)
-    live = connection.execute(
-        "SELECT count(*) FROM (" + _ATTENTION_FACT_SOURCE_SQL + ") derived "
-        "WHERE connection_name=? AND library_name=? AND item_id=? AND destination=?",
-        key,
-    ).fetchone()[0]
-    persisted = connection.execute(
-        "SELECT count(*) FROM review_attention_facts WHERE connection_name=? "
-        "AND library_name=? AND item_id=? AND destination=?",
-        key,
-    ).fetchone()[0]
-    assert live == persisted, (destination, live, persisted)
-    return bool(live)
 
 
 def _rows(store: OwnerStore) -> tuple[int, int, int]:
@@ -836,37 +810,6 @@ def test_a_pinned_title_is_not_asked_again_when_automatic_abstains(
     assert _asked(store) is False
     assert _field(store, "title")["classification_cause"] == "pinned"
     store.close()
-
-
-def _in_attention(store: OwnerStore, destination: str = "title") -> bool:
-    """Whether `library.attention()` lists the field of the store's case."""
-    page = BrowseReviewLibrary(store.repository).attention(
-        search=None, limit=50, cursor=None
-    )
-    return any(
-        item["review_case_id"] == store.case.review_case_id
-        and item["destination"] == destination
-        for item in cast("list[dict[str, object]]", page["items"])
-    )
-
-
-def _read(store: OwnerStore, destination: str = "title") -> tuple[object, ...]:
-    """The field as the case page shows it, and whether Attention lists it,
-    live, persisted and in `library.attention()`."""
-    field = _field(store, destination)
-    asked = _asked(store, destination)
-    assert _in_attention(store, destination) is asked
-    return (
-        field["inventory_role"],
-        field["classification"],
-        field["classification_cause"],
-        field["needs_attention"],
-        field["manual_hold"],
-        asked,
-    )
-
-
-_ASKED_AGAIN = ("primary", "needs_attention", "review_needed", True, False, True)
 
 
 # C2b-27, ADR-0085 Amendment 2: an unpin row settles nothing, so a pin taken

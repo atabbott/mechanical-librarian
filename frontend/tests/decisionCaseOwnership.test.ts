@@ -4,7 +4,7 @@ import {
   mountBackgroundWork,
 } from '../src/queryWork'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { submitDecisionCase } from '../src/decisionEcho'
 import { detail, recordedAcknowledgement } from './fixtures'
 import type { CaseDetailView, DecisionAcknowledgementView } from '../src/api/http'
@@ -140,4 +140,25 @@ it('retains superseded currentness and durable unavailable acknowledgement witho
   expect(hasBackgroundDebt(client, query)).toBe(false)
   expect(query.state.isInvalidated).toBe(true)
   expect(query.state.fetchStatus).toBe('idle')
+})
+
+it('starts no refresh of the case until the last overlapping command is answered', async () => {
+  const { client, query, key } = harness()
+  const read = vi.fn(async () => detail)
+  query.setOptions({ ...query.options, queryFn: read })
+  const answers: ((value: DecisionAcknowledgementView) => void)[] = []
+  const submit = () =>
+    submitDecisionCase(client, detail.id, () => new Promise((resolve) => answers.push(resolve)))
+  const first = submit()
+  const second = submit()
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  answers[0]?.(acknowledgement('first'))
+  await first
+  await vi.waitFor(() => expect(answers).toHaveLength(2))
+  await invalidateBackgroundQueries(client, { queryKey: key, exact: true })
+  expect(read).not.toHaveBeenCalled()
+
+  answers[1]?.(acknowledgement('second'))
+  await second
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
 })

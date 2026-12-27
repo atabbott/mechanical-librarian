@@ -161,6 +161,12 @@ class ProviderRetryDisabled(ProviderRetrySuccessorError):
     """The exact configured provider was disabled before recovery egress."""
 
 
+_DELAY_KINDS = {"http_429": "rate_limited", "http_503": "transient"}
+# A 503 whose wait fits within one request (the provider session's one-minute
+# in-request bound) was already retried there; recovery keeps its own schedule
+# for it rather than asking again within seconds (#2432).
+_TRANSIENT_HELD_ABOVE_SECONDS = 60
+
 _RETRYABLE = frozenset(
     {
         ProviderStatus.RATE_LIMITED,
@@ -184,6 +190,7 @@ class ConfiguredProviderRetry:
     adapter: str
     generation: int
     google_burst_remaining: Callable[[], int | None] | None = None
+    quota_remaining: Callable[[], int | None] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -345,23 +352,35 @@ class GenerateProviderRetrySuccessor:
                 or not 0 <= reading <= MAX_TIMESTAMP
             ):
                 raise ProviderRetrySuccessorError("provider retry clock is invalid")
+
+            # The source's own final delay rides only on the decision of its
+            # kind: a 429's on a rate limit, a 503's on an unavailable source,
+            # never on an incomplete one (#2432). A retry the spent daily quota
+            # held back reads that hold instead (#2652).
+            def held(kind: str) -> int | None:
+                if kind == "quota_exhausted":
+                    reader = live_provider.quota_remaining
+                    return None if reader is None else reader()
+                return (
+                    retry_after[1]
+                    if retry_after is not None and retry_after[0] == kind
+                    else None
+                )
+
             decision = provider_recovery_decision(
                 replacement,
                 now=int(reading),
                 google_burst_remaining=live_provider.google_burst_remaining,
+                retry_after_remaining=held,
             )
             if decision is not None:
                 failure, scheduled_delay = decision
                 raise ProviderRetrySharedFailure(
                     failure,
-                    scheduled_delay
-                    if scheduled_delay is not None
-                    else retry_after
-                    if failure == "rate_limited"
-                    else None,
+                    scheduled_delay,
                     evidence=replace(evidence, outcome=failure),
                 )
-            replacement, reason = scope.rechecked(replacement)
+            replacement, retried = scope.rechecked(replacement)
             merged = scope.rejoined(self._merged(plan, original, selected, replacement))
             providers = tuple(
                 sorted(
@@ -373,7 +392,7 @@ class GenerateProviderRetrySuccessor:
                 )
             )
             _refuse_moved_companion_links(source, providers)
-            successor = _successor(source, providers, reason)
+            successor = _successor(source, providers, retried)
 
             def currentness() -> bool:
                 if not require_report_current(
@@ -400,7 +419,7 @@ class GenerateProviderRetrySuccessor:
                 # ordinary preparation runs the anchor (S22).
                 if owner_link_newly_admitted(source, report) or (
                     source.owner_link is not None
-                    and owner_link_anchor_moved(source.owner_link, providers, reason)
+                    and owner_link_anchor_moved(source.owner_link, providers, retried)
                 ):
                     self._owner_link_admitted(bound, report)
 
@@ -567,7 +586,7 @@ class GenerateProviderRetrySuccessor:
                 ),
                 (plan, main_part),
                 lookup,
-                source.target.current_title or "",
+                source.target.work_title,
                 source.providers,
             )
         return _RetryScope(
@@ -756,7 +775,7 @@ class GenerateProviderRetrySuccessor:
         target: TargetFacts,
         *,
         deadline: float,
-    ) -> tuple[ProviderObservation, int | None, RecoveryAttemptEvidence]:
+    ) -> tuple[ProviderObservation, tuple[str, int] | None, RecoveryAttemptEvidence]:
         """Dispatch the selected lanes once, within the recovery window.
 
         The dispatch's failures, throttles and deadline stops are written as
@@ -880,8 +899,14 @@ class GenerateProviderRetrySuccessor:
             raise ProviderRecoveryAttemptFailure(evidence) from error
 
     @staticmethod
-    def _retry_after(evidence: ProviderOperationalEvidence) -> int | None:
-        """Read only a canonical final bounded delay from the result snapshot."""
+    def _retry_after(
+        evidence: ProviderOperationalEvidence,
+    ) -> tuple[str, int] | None:
+        """Read only a canonical final bounded delay and the kind it holds.
+
+        A final 429's delay belongs to ``rate_limited`` and a final 503's to
+        ``transient``; no other record carries one.
+        """
         records = evidence.attempt_records
         if type(records) is not tuple or not records:
             return None
@@ -892,17 +917,21 @@ class GenerateProviderRetrySuccessor:
             outcome = record.outcome
         except (AttributeError, TypeError, ValueError):
             return None
-        if category != "http_429" or outcome not in {"exhausted", "terminal"}:
+        kind = _DELAY_KINDS.get(category) if type(category) is str else None
+        if kind is None or outcome not in {"exhausted", "terminal"}:
             return None
         if delay is None or type(delay) not in {int, float} or isinstance(delay, bool):
             return None
+        # A fractional delay is rounded up, so the source is never asked early.
         try:
-            integer = int(delay)
+            integer = math.ceil(delay)
         except (OverflowError, ValueError):
             return None
-        if float(integer) != float(delay) or not 1 <= integer <= 86_400:
+        if not 1 <= integer <= 86_400:
             return None
-        return integer
+        if kind == "transient" and integer <= _TRANSIENT_HELD_ABOVE_SECONDS:
+            return None
+        return kind, integer
 
     def _merged(
         self,
@@ -1044,8 +1073,8 @@ class _RetryScope:
 
     def rechecked(
         self, replacement: ProviderObservation
-    ) -> tuple[ProviderObservation, str | None]:
-        """A retried link lane, re-checked, and why its record failed."""
+    ) -> tuple[ProviderObservation, OwnerLinkFacts | None]:
+        """A retried link lane, re-checked, and what it alone read."""
         if self.link is None:
             return replacement, None
         phase = settle_owner_link(
@@ -1056,8 +1085,7 @@ class _RetryScope:
             work_title=self.work_title,
             others=self.providers,
         )
-        facts = cast("OwnerLinkFacts", phase.facts)
-        return phase.observations[0], facts.reason
+        return phase.observations[0], phase.facts
 
     def rejoined(self, merged: ProviderObservation) -> ProviderObservation:
         """The merged phase beside the other, link lanes first as prepared."""
@@ -1073,7 +1101,7 @@ class _RetryScope:
 def _successor(
     source: MetadataReport,
     providers: tuple[ProviderObservation, ...],
-    reason: str | None,
+    retried: OwnerLinkFacts | None,
 ) -> MetadataReport:
     """The successor report: the source with one provider's lanes replaced."""
     return MetadataReport.create(
@@ -1091,6 +1119,8 @@ def _successor(
         audio=source.audio,
         library_languages=source.library_languages,
         cover_recovery=source.cover_recovery,
+        # So does what a Kindle file's header stated (#751).
+        kindle=source.kindle,
         # The companion EPUB is evidence the source read, and its lanes
         # replay against it (#1319, #1468).
         companion=source.companion,
@@ -1100,7 +1130,7 @@ def _successor(
             source.owner_link
             if source.owner_link is None
             or source.owner_link.outcome == "medium_changed"
-            else resettled_owner_link(source.owner_link, providers, reason)
+            else resettled_owner_link(source.owner_link, providers, retried)
         ),
         # The carried records travel unchanged: the record lanes replay
         # against them (#1353).
@@ -1221,6 +1251,7 @@ def resolve_configured_retry(
         [ProviderConnectionConfiguration, tuple[str, ...]], MetadataProvider
     ],
     google_burst_remaining: Callable[[], int | None] | None,
+    retry_after_remaining: Callable[[str, str], int | None] | None = None,
 ) -> ConfiguredProviderRetry | None:
     """Resolve one recorded retry against the current configuration.
 
@@ -1263,6 +1294,11 @@ def resolve_configured_retry(
         generation,
         google_burst_remaining=(
             google_burst_remaining if adapter == "google_books" else None
+        ),
+        quota_remaining=(
+            None
+            if retry_after_remaining is None
+            else partial(retry_after_remaining, adapter, "quota_exhausted")
         ),
     )
 

@@ -7,7 +7,10 @@ read one description of the recording rather than two (#966).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
+
+import pytest
 
 from mechanical_librarian.application.metadata_report import (
     MetadataLookup,
@@ -15,13 +18,26 @@ from mechanical_librarian.application.metadata_report import (
     qualify_provider_observation,
     with_lane_dispatch,
 )
-from mechanical_librarian.domain import human_decision
-from mechanical_librarian.domain.audio_inspection import AudioChapter
+from mechanical_librarian.domain import audio_health, human_decision
+from mechanical_librarian.domain.audio_inspection import (
+    AudioChapter,
+    AudioChapterComposition,
+    AudioInspectionField,
+    AudioObservation,
+    AudioObservationKind,
+    AudioSidecarBinding,
+    AudioSidecarByteOrderMark,
+    AudioSidecarDigest,
+    AudioSidecarKind,
+    AudioSidecarRefusal,
+    AudioTrackDigest,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     AUDIOBOOK_PROVIDER_AUTHORITIES,
     TARGET_ADMISSION_BASIS,
+    AudioFacts,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -42,6 +58,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
     WorkDispatchLineage,
+    audio_set_content_digest,
     default_target_fields,
     edition_marketplace_evidence,
     finalize_candidate_comparisons,
@@ -63,9 +80,11 @@ __all__ = [
     "audiobook_candidate",
     "recorded_dispatch",
     "manual_audiobook_observation",
+    "numbered_audiobook_report",
     "qualified_audiobook",
     "recording_lookup_hint_report",
     "retained_recorded_only_decision",
+    "set_aside_sidecars",
 ]
 
 
@@ -126,8 +145,13 @@ def audiobook_candidate(
     chapters: ProviderChapterStructure | None = None,
     series: tuple[str, str] | None = None,
     title: str = "Ember Tide Protocol",
+    isbn: str | None = None,
 ) -> ProviderCandidate:
-    """One candidate shaped exactly as the audiobook adapters build it."""
+    """One candidate shaped exactly as the audiobook adapters build it.
+
+    ``isbn`` adds the ISBN the record states, of unknown applicability as the
+    audiobook adapters read it.
+    """
     specifications: tuple[tuple[ClaimKind, str, ClaimScope, str | None], ...] = (
         (ClaimKind.TITLE, title, ClaimScope.WORK, None),
         (ClaimKind.CREATOR, "Corin Halloway", ClaimScope.WORK, "author"),
@@ -157,6 +181,19 @@ def audiobook_candidate(
         )
         for order, (kind, value, scope, role) in enumerate(specifications)
     )
+    if isbn is not None:
+        claims += (
+            ProviderClaim.create(
+                provider=provider,
+                candidate=identity,
+                kind=ClaimKind.ISBN,
+                value=isbn,
+                state=FieldState.VALID,
+                scope=ClaimScope.EDITION,
+                applicability="unknown",
+                raw_order=len(claims),
+            ),
+        )
     chapters = chapters or ProviderChapterStructure(2, 58_200, (29_100, 29_100), False)
     evidence = tuple(
         sorted(
@@ -260,6 +297,14 @@ def recorded_dispatch(observation: ProviderObservation) -> ProviderObservation:
     return with_lane_dispatch(observation, ProviderResult(observation), audio=True)
 
 
+# The admitted edition's two chapters, each with a title of its own, so the
+# recording has nothing for File health to list (#1521).
+NAMED_CHAPTERS = (
+    AudioChapter(1, 0, 29_100_000, "The Lighthouse"),
+    AudioChapter(2, 29_100_000, 58_200_000, "Low Water"),
+)
+
+
 def admitted_audiobook_report(
     local_claims: tuple[LocalClaim, ...] | None = None,
     *,
@@ -270,6 +315,7 @@ def admitted_audiobook_report(
     content_digest: str = "b" * 64,
     additional_providers: tuple[ProviderObservation, ...] = (),
     chapters: tuple[AudioChapter, ...] = (),
+    sidecars: tuple[AudioSidecarDigest, ...] = (),
 ) -> MetadataReport:
     """One published recording whose work identity the runtime band admits.
 
@@ -293,7 +339,160 @@ def admitted_audiobook_report(
                 key=lambda value: value.provider,
             )
         ),
-        audio=single_track_audio_facts(content_digest, chapters=chapters),
+        audio=replace(
+            single_track_audio_facts(content_digest, chapters=chapters),
+            sidecars=sidecars,
+        ),
+    )
+
+
+def document_admits(report: MetadataReport) -> bool:
+    """Whether File health, reading only the report's document, finds that its
+    recording was admitted (#1521)."""
+    read: list[bool] = []
+
+    def admission(evidence: audio_health._HealthEvidence) -> tuple[()]:
+        read.append(evidence.admitted())
+        return ()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(audio_health, "_observations", admission)
+        audio_health.document_audio_health(report.to_json())
+    return read == [True]
+
+
+def numbered_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted two-track recording whose audio states both numbering kinds.
+
+    A container observation rides beside them, so the gate is seen to hold back
+    exactly the two kinds awaiting qualification and nothing else.
+    """
+    admitted = admitted_audiobook_report(library=library, item=item)
+    digests = (f"{1:064x}", f"{2:064x}")
+    return MetadataReport.create(
+        target=admitted.target,
+        file=FileFacts(0, "a" * 64, audio_set_content_digest(digests), "m4b"),
+        local_claims=admitted.local_claims,
+        local_reasons=admitted.local_reasons,
+        providers=admitted.providers,
+        audio=AudioFacts(
+            composition=AudioChapterComposition.PER_TRACK,
+            tracks=(
+                AudioTrackDigest(1, "c" * 64, digests[0], "mp3", "01.mp3", 2),
+                AudioTrackDigest(2, "d" * 64, digests[1], "mp3", "02.mp3", 2),
+            ),
+            observations=(
+                AudioObservation(AudioObservationKind.TRACK_SEQUENCE_GAP, (1,)),
+                AudioObservation(AudioObservationKind.TRACK_SEQUENCE_DISORDER, (2,)),
+                AudioObservation(AudioObservationKind.CONTAINER_UNEXPECTED, (2,)),
+            ),
+        ),
+    )
+
+
+def per_file_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted set of three files, each one chapter titled by its number,
+    where the edition states two chapters (#1521)."""
+    admitted = admitted_audiobook_report(library=library, item=item)
+    digests = tuple(f"{ordinal:064x}" for ordinal in (1, 2, 3))
+    return MetadataReport.create(
+        target=admitted.target,
+        file=FileFacts(0, "a" * 64, audio_set_content_digest(digests), "m4b"),
+        local_claims=admitted.local_claims,
+        local_reasons=admitted.local_reasons,
+        providers=admitted.providers,
+        audio=AudioFacts(
+            chapters=tuple(
+                AudioChapter(
+                    ordinal,
+                    (ordinal - 1) * 19_400_000,
+                    ordinal * 19_400_000,
+                    f"Chapter {ordinal}",
+                )
+                for ordinal in (1, 2, 3)
+            ),
+            composition=AudioChapterComposition.PER_TRACK,
+            tracks=tuple(
+                AudioTrackDigest(
+                    ordinal, f"{ordinal + 9:064x}", digest, "mp3", f"{ordinal}.mp3"
+                )
+                for ordinal, digest in enumerate(digests, 1)
+            ),
+        ),
+    )
+
+
+def one_chapter_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted single file of sixteen hours that is one named chapter."""
+    return admitted_audiobook_report(
+        library=library,
+        item=item,
+        chapters=(AudioChapter(1, 0, 58_200_000, "The Lighthouse"),),
+    )
+
+
+def set_aside_sidecars() -> tuple[AudioSidecarDigest, ...]:
+    """A manifest with every reason a file beside the audio is set aside (#1795).
+
+    Each of the six ending reasons once (Audiobookshelf's record twice, and
+    one long unbroken name), an edition file, a series position two files
+    dispute and a description three do, and two files nothing was set aside
+    from: one repeating the target's language and one whose byte-order mark
+    hid a refusal.
+    """
+    folder = AudioSidecarBinding.FOLDER
+    opf, nfo = AudioSidecarKind.OPF, AudioSidecarKind.NFO
+    record = AudioSidecarKind.AUDIOBOOKSHELF_RECORD
+    refused = AudioSidecarRefusal
+    disputed = (AudioInspectionField.SERIES_SEQUENCE, AudioInspectionField.DESCRIPTION)
+    entries = (
+        ("Author interview.nfo", nfo, (refused.OTHER_BOOK,), ()),
+        ("Folder notes.nfo", nfo, (refused.SHARED_FOLDER,), ()),
+        ("R. F. Author.opf", opf, (refused.INITIALS_SPELLING,), ()),
+        ("Recorded audiobook.cue", AudioSidecarKind.CUE, (refused.OTHER_FILE,), ()),
+        (
+            "Recorded audiobook.metadata.json",
+            AudioSidecarKind.LIBATION,
+            (refused.OTHER_EDITION, refused.SIDECARS_DISAGREE),
+            (AudioInspectionField.DESCRIPTION,),
+        ),
+        ("Recorded audiobook.nfo", nfo, (refused.SIDECARS_DISAGREE,), disputed),
+        ("Recorded audiobook.opf", opf, (refused.SIDECARS_DISAGREE,), disputed),
+        (
+            "RecordedAudiobookCompleteBoxSetBooksOneThroughNineUnabridged.opf",
+            opf,
+            (refused.COLLECTION,),
+            (),
+        ),
+        ("metadata.abs", record, (refused.TARGET_RECORD,), ()),
+        ("metadata.json", record, (refused.TARGET_RECORD,), ()),
+    )
+    return tuple(
+        sorted(
+            (
+                *(
+                    AudioSidecarDigest(
+                        name, f"{index:064x}", kind, folder, codes, disputed=fields
+                    )
+                    for index, (name, kind, codes, fields) in enumerate(entries)
+                ),
+                AudioSidecarDigest(
+                    "Language.opf",
+                    "e" * 64,
+                    opf,
+                    folder,
+                    echoed=(AudioInspectionField.LANGUAGE,),
+                ),
+                AudioSidecarDigest(
+                    "Marked.nfo",
+                    "f" * 64,
+                    nfo,
+                    folder,
+                    byte_order_mark=AudioSidecarByteOrderMark((refused.OTHER_BOOK,)),
+                ),
+            ),
+            key=lambda entry: entry.name,
+        )
     )
 
 
@@ -322,13 +521,14 @@ def asin_lane_observation(
 def asserted_asin_report(
     *,
     provider_duration: str,
+    local_duration: str = "58244.201",
     local_asin: str | None = None,
     connection: str = "primary",
     library: str = "audio",
     item: str = "item-1",
 ) -> MetadataReport:
     """A recording whose only provider answer came from an ASIN lane."""
-    claims = audio_local_claims()
+    claims = audio_local_claims(local_duration)
     if local_asin is not None:
         claims = (
             *claims,
@@ -434,8 +634,11 @@ def corroborated_audiobook_report(
     identity: str = "a" * 64,
     content_digest: str = "b" * 64,
     series: tuple[str, str] | None = ("Reading Order", "2"),
+    isbn: str | None = None,
 ) -> MetadataReport:
     """One recording two independent audiobook authorities agree about.
+
+    ``isbn`` has both authorities state that ISBN for the recording.
 
     F46's tranches are measured on recordings whose narrator, series and ASIN
     claims two authorities state alike, so the case that asks what a qualified
@@ -451,7 +654,9 @@ def corroborated_audiobook_report(
                     authority=authority,
                     provider=provider,
                     candidates=(
-                        audiobook_candidate(claims, provider=provider, series=series),
+                        audiobook_candidate(
+                            claims, provider=provider, series=series, isbn=isbn
+                        ),
                     ),
                 )
                 for provider, authority in (
@@ -1040,6 +1245,8 @@ def synthetic_audiobook_isbn_reason_report(shape: str) -> MetadataReport:
         "unassociated": ("9781250077004", None),
         "conflict": ("9781250077004", "9780593135204"),
         "malformed": ("9781250077004", {}),
+        # An EAN-13 is no ISBN: that claim alone is malformed (#2452).
+        "ean": ("9781250077004", "1234567890128"),
         "unavailable": (None, None),
     }[shape]
     return synthetic_audiobook_product_lookup_report(

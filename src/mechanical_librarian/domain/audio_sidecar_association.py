@@ -57,7 +57,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
     TargetSeries,
-    normalize_title,
+    title_key,
 )
 from mechanical_librarian.domain.validation import (
     exact_type,
@@ -507,7 +507,7 @@ def _number(value: str) -> Decimal | None:
 def _text_key(value: str) -> str | None:
     """The proposal evaluator's comparison form for a name (`canonical_text`)."""
     try:
-        return normalize_title(value).casefold()
+        return title_key(value)
     except ReportValueError:
         return None
 

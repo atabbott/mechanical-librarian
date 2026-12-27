@@ -33,27 +33,23 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from tests.integration.test_owner_field_record import _read_back
 from tests.support.audiobook_reports import admitted_audiobook_report
+from tests.support.automatic_title import SOURCES
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import automatic_decisions as _automatic
+from tests.support.automatic_title import case_field as _field
+from tests.support.automatic_title import title_profile as _profile
+from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     request_resume,
 )
+from tests.support.owner_field_writes import _read_back
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, prepared
-from tests.unit.test_owner_answer_holds import SOURCES, _activate, _profile, _store
-
-
-def _outcomes(store: OwnerStore) -> list[tuple[str, str, int, str | None]]:
-    """Every check outcome: answer, case, episode, outcome, carried row."""
-    return [
-        tuple(row)
-        for row in store.repository._connection.execute(
-            "SELECT review_case_id,outcome,episode,carried_decision_id "
-            "FROM carry_outcomes ORDER BY checked_at,episode"
-        )
-    ]
+from tests.support.question_outcomes import _outcomes, _publisher_changed, _record
 
 
 def _carried(store: OwnerStore, decision_id: str) -> HumanDecision:
@@ -61,16 +57,6 @@ def _carried(store: OwnerStore, decision_id: str) -> HumanDecision:
         "SELECT document FROM human_decisions WHERE decision_id=?", (decision_id,)
     ).fetchone()
     return HumanDecision.from_json(document)
-
-
-def _record(store: OwnerStore, destination: str = "title") -> tuple[object, ...]:
-    row = store.repository._connection.execute(
-        "SELECT answer_id,review_case_id,episode,previous_answer_id,carry_eligible "
-        "FROM owner_field_answers WHERE destination=?",
-        (destination,),
-    ).fetchone()
-    assert row is not None
-    return tuple(row)
 
 
 def _review_store(tmp_path: Path, report: MetadataReport) -> OwnerStore:
@@ -86,12 +72,6 @@ def _review_store(tmp_path: Path, report: MetadataReport) -> OwnerStore:
     )
     store.repository._connection.commit()
     return store
-
-
-def _publisher_changed(report: MetadataReport) -> MetadataReport:
-    """The same work read again with only an unrelated field changed, so the
-    later case asks the title question it asked before."""
-    return rewritten(report, publisher="Changed Elsewhere")
 
 
 @pytest.mark.parametrize(
@@ -297,6 +277,65 @@ def test_withdrawing_a_carried_answer_restores_its_root_not_carried(
     store.close()
 
 
+def test_withdrawing_a_carried_answer_its_root_wrote_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A carried copy is written wherever its chain was: the title an earlier
+    case's answer wrote cannot be taken back through the copy on the later
+    case, and the record keeps the copy (ADR-0108)."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    store.write(accepted)
+    store.publish(rewritten(report, title=SOURCES, publisher="Changed Elsewhere"))
+    ((_, outcome, _, carried_id),) = _outcomes(store)
+    assert outcome == "carried"
+
+    with pytest.raises(HumanDecisionError, match="decision_written"):
+        store.decide("withdraw")
+
+    assert _record(store)[0] == carried_id
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_genres_put_back_after_a_write_are_carried_unwritten(tmp_path: Path) -> None:
+    """The owner puts back genres only the write before them removed: a value
+    the case offers because the field held it before its latest verified
+    write. A later case that asks the same question offers it too, so the
+    unwritten answer is carried and waits to be written there."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    store.publish(report)
+    store.write(
+        store.decide(
+            "owner_entered",
+            {"kind": "list", "value": ["Fantasy"]},
+            destination="genres",
+        )
+    )
+    store.publish(rewritten(report, genres=("Fantasy",)))
+    entered = store.decide(
+        "owner_entered", {"kind": "list", "value": ["Drama"]}, destination="genres"
+    )
+
+    later = store.publish(
+        rewritten(report, genres=("Fantasy",), publisher="Changed Elsewhere")
+    ).review_case_id
+
+    case, outcome, _, carried_id = _outcomes(store)[-1]
+    assert (case, outcome) == (later, "carried")
+    carried = _carried(store, str(carried_id))
+    assert (carried.carried_from, carried.selected_value, carried.application) == (
+        entered.decision_id,
+        {"kind": "list", "value": ["Drama"]},
+        "apply",
+    )
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
 def test_the_retry_runs_a_check_the_projection_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -371,6 +410,85 @@ def test_a_plan_in_flight_defers_until_the_schedule_sweep(tmp_path: Path) -> Non
         == 0
     )
     assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_carried_answer_starts_from_the_write_its_case_landed_meanwhile(
+    tmp_path: Path,
+) -> None:
+    """ADR-0108, step 4: a carried answer's write follows what the case's
+    episode last wrote. Automatic's write of the first case is sent but its
+    read-back fails; the owner answers on a later case, and the work returns
+    to the first one before the read-back confirms the write. The answer
+    carried there follows that write and starts from the value it left."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    first = store.publish(report).review_case_id
+    (automatic,) = _automatic(store, "genres")
+    sent = store.plan(automatic).plan
+    store.target.fail_read_after_apply_for.add(sent.plan_id)
+    assert store.service.apply(sent.plan_id).state == "reconciling"
+
+    store.publish(_publisher_changed(report))
+    entered = store.decide(
+        "owner_entered", {"kind": "list", "value": ["Mystery"]}, destination="genres"
+    )
+    waiting = store.plan(entered, seed=False).plan
+    assert store.publish(report).review_case_id == first
+    assert [outcome for _, outcome, *_ in _outcomes(store)] == ["deferred"]
+
+    store.target.fail_reads_for.clear()
+    store.service.recover_startup()
+    assert store.repository.get_field_effect(sent.plan_id).state == "verified"
+    assert store.service.apply(waiting.plan_id).state == "stale"
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((case, outcome, _, carried_id),) = _outcomes(store)
+    assert (case, outcome) == (first, "carried")
+    carried = _carried(store, str(carried_id))
+    assert carried.follows == automatic.decision_id
+    written = store.write(carried).plan
+    assert (written.pre_value, written.desired_value) == (
+        ["Fantasy", "Mystery"],
+        ["Mystery"],
+    )
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_an_answer_equal_to_the_write_its_case_landed_is_asked_again(
+    tmp_path: Path,
+) -> None:
+    """#1523 S5: an entry equal to the value the case's own write left is
+    refused as unchanged. The owner types that value on a later case while the
+    first case's write has no read-back; once it is confirmed, the entry is
+    not carried to the first case and the owner is asked again there."""
+    report = genre_report(current=("Drama",), genres=("Fantasy", "Mystery"))
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    first = store.publish(report).review_case_id
+    (automatic,) = _automatic(store, "genres")
+    sent = store.plan(automatic).plan
+    store.target.fail_read_after_apply_for.add(sent.plan_id)
+    assert store.service.apply(sent.plan_id).state == "reconciling"
+
+    store.publish(_publisher_changed(report))
+    entered = store.decide(
+        "owner_entered",
+        {"kind": "list", "value": ["Fantasy", "Mystery"]},
+        destination="genres",
+    )
+    waiting = store.plan(entered, seed=False).plan
+    assert store.publish(report).review_case_id == first
+    store.target.fail_reads_for.clear()
+    store.service.recover_startup()
+    assert store.repository.get_field_effect(sent.plan_id).state == "verified"
+    assert store.service.apply(waiting.plan_id).state == "stale"
+
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (first, "invalid")
+    ]
     store.close()
 
 
@@ -541,7 +659,7 @@ def test_a_carried_description_plans_only_once_its_case_is_published(
     inside a savepoint, as a projection that has only staged it leaves it),
     it is neither pending nor counted; once the case is published, it is
     pending and the root is not."""
-    from tests.integration import test_authored_description_carry as carry
+    from tests.support import authored_descriptions as carry
 
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         root = library.root
@@ -589,7 +707,7 @@ def test_an_answer_on_the_tidied_case_is_carried_at_the_next_case(
     question, so it is asked once. The same question under new proposal ids,
     as after a regeneration, is `test_decision_question`'s; the whole flow
     across the offline command is the shared regeneration proof (packet 7)."""
-    from tests.unit.test_decision_question import _DECORATED, _title_report
+    from tests.support.decorated_titles import _DECORATED, _title_report
 
     report = _title_report("Plain Work", _DECORATED, ("Plain Work", "Plain Work"))
     store = OwnerStore(tmp_path, None)
@@ -712,3 +830,119 @@ def test_recovery_and_scan_start_retry_the_question_check(
             (library.case_id(),),
         ).fetchall() == [("carried",)]
         assert_record_recomputes(root._connection)
+
+
+def test_a_put_off_choice_still_reads_as_the_owners_until_it_is_written(
+    tmp_path: Path,
+) -> None:
+    """#2264: while the check is put off over the owner's plan in flight, the
+    later case shows the owner's choice as the earlier case did, with no
+    withdraw of its own, rather than the field's current value. Once the old
+    plan ends and the retry carries it, the carried row is the case's own,
+    and once written the field says so.
+
+    Negative control (main at 2a5b817): the later case shows no human
+    decision while the check is put off."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    later = store.publish(_publisher_changed(report)).review_case_id
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (later, "deferred")
+    ]
+
+    field = _field(store, "title")
+    human = cast("dict[str, Any]", field["human_decision"])
+    assert (human["decision_id"], human["outcome"], human["selected_value"]) == (
+        accepted.decision_id,
+        "accept",
+        {"kind": "text", "value": SOURCES},
+    )
+    assert field["needs_attention"] is False
+    assert field["no_change_required"] is False
+    assert field["pin"] is None
+    assert (
+        field["owner_control"] is None
+        or cast("dict[str, Any]", field["owner_control"])["withdraw"] is None
+    )
+
+    ended = store.service.apply(operation.plan.plan_id)
+    assert (ended.state, ended.failure) == ("stale", "authority")
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((_, outcome, _, carried_id),) = _outcomes(store)
+    assert outcome == "carried"
+    field = _field(store, "title")
+    human = cast("dict[str, Any]", field["human_decision"])
+    assert (human["decision_id"], human["review_case_id"]) == (carried_id, later)
+    assert cast("dict[str, Any]", field["owner_control"])["withdraw"] == "available"
+
+    store.write(_carried(store, str(carried_id)))
+    field = _field(store, "title")
+    assert cast("dict[str, Any]", field["human_decision"])["decision_id"] == (
+        carried_id
+    )
+    assert cast("dict[str, Any]", field["owner_control"])["withdraw"] == "written"
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_put_off_choice_already_written_is_not_shown_as_waiting(
+    tmp_path: Path,
+) -> None:
+    """#2264 guard: an answer whose plan lands while the work is read again
+    is written, so the later case does not show it as a choice waiting to be
+    written, though the check put it off."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    published: list[str] = []
+    store.target.before_apply = lambda _: published.append(
+        store.publish(_publisher_changed(report)).review_case_id
+    )
+    written = store.service.apply(operation.plan.plan_id)
+    assert (written.state, written.failure) == ("verified", None)
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (published[0], "deferred")
+    ]
+
+    field = _field(store, "title")
+    assert field["human_decision"] is None
+    assert field["owner_control"] is None or (
+        cast("dict[str, Any]", field["owner_control"])["withdraw"] is None
+    )
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_reading_published_while_its_write_is_sent_asks_nothing(
+    tmp_path: Path,
+) -> None:
+    """#2695: a reading published while the owner's write is being sent (here
+    between its claim and its PATCH, by `before_apply`) saw
+    the value the write replaces. Once that write is verified, the check put
+    off there carries the choice as written instead of asking it again as a
+    changed value.
+
+    Negative control (main at 1cc238b): the retry records `target_changed`
+    and the title is asked again."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    published: list[str] = []
+    store.target.before_apply = lambda _: published.append(
+        store.publish(_publisher_changed(report)).review_case_id
+    )
+    written = store.service.apply(operation.plan.plan_id)
+    assert (written.state, written.failure) == ("verified", None)
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((case, outcome, _, carried_id),) = _outcomes(store)
+    assert (case, outcome) == (published[0], "carried")
+    field = _field(store, "title")
+    assert field["needs_attention"] is False
+    assert field["asked_again"] is None
+    assert cast("dict[str, Any]", field["human_decision"])["decision_id"] == carried_id
+    assert_record_recomputes(store.repository._connection)
+    store.close()

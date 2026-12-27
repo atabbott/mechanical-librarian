@@ -40,12 +40,12 @@ from mechanical_librarian.domain.reviewer_access import (
     ReviewerAccessDocument,
     ReviewerEngine,
 )
+from tests.support.anthropic_answers import ANTHROPIC
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_producers import _preview, _source
 from tests.support.lab_reviewers import LabCase
-from tests.unit.test_anthropic_reviewer import ANTHROPIC
-from tests.unit.test_database_copy import other_unicode
-from tests.unit.test_openai_reviewer import OPENAI
+from tests.support.openai_answers import OPENAI
+from tests.support.unicode_versions import other_unicode
 
 KEY = "sk-or-synthetic-key-0123456789"
 MODEL = "example/vision-model"

@@ -1,7 +1,7 @@
 """Taste judgements: storage, the daily ceiling, charge, cadence and order
 (#1372 PR 4, J5-J7).
 
-Fields are prepared by the real producers (`tests/unit/test_cover_taste_judge.py`);
+Fields are prepared by the real producers (`tests/support/cover_taste_library.py`);
 the engine is a fake whose answers each test chooses.
 """
 
@@ -69,6 +69,7 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
+    ReviewerAccessOperations,
 )
 from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.cover_automatic_decision import (
@@ -88,14 +89,14 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import _Library, _version
-from tests.unit.test_cover_taste_judge import WORKS, _library
-from tests.unit.test_cover_taste_suggestions import (
+from tests.support.cover_taste_judgements import (
     _choose,
     _judge,
     _other,
     _suggested,
     _taste,
 )
+from tests.support.cover_taste_library import WORKS, _library
 
 NOW = 1_000_000
 DAY = 86_400
@@ -122,11 +123,21 @@ def _verdict(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
 
 
 class _Client:
+    """The engine: it sends each question, then answers it; `unsent` is
+    raised before a question is sent, as a refused lookup is (#2189)."""
+
     def __init__(self, library: _Library, answer: Answer | None = None) -> None:
         self.library = library
         self.answer = answer
         self.items: list[str] = []
         self.check: Callable[[], None] = lambda: None
+        self.unsent: BaseException | None = None
+        # Whether another question is the paused service's check (#2817), and
+        # how often this one was about to be sent.
+        self.taken = False
+        self.checks = 0
+        # Whether each question came with a count for the upgrade notice.
+        self.counted: list[bool] = []
 
     def item(self, request: AdmittedTasteJudgeRequest) -> str:
         real = {reference for _opaque, reference in request.references}
@@ -138,8 +149,17 @@ class _Client:
         )
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        self.counted.append(sent is not None)
+        if self.unsent is not None:
+            raise self.unsent
+        if sent is not None:
+            sent()
         item = self.item(request)
         self.items.append(item)
         self.check()
@@ -150,6 +170,11 @@ class _Client:
             raise answer
         return cast(TasteJudgeReply, answer)
 
+    def take_check(self) -> None:
+        self.checks += 1
+        if self.taken:
+            raise ReviewerAccessApplicationError("quota_exhausted")
+
     def close(self) -> None:
         pass
 
@@ -159,6 +184,7 @@ class _Access:
         self.client = client
         self.engine = "openrouter"
         self.out = False
+        self.tasks: list[str] = []
 
     def current_taste_judge_model(self) -> str | None:
         return "example/vision"
@@ -167,6 +193,14 @@ class _Access:
         if self.out:
             raise ReviewerAccessApplicationError("unreachable")
         return self.engine, "example/vision", b"profile", self.client
+
+    def counting(self, task: str) -> Callable[[], None]:
+        """Reviewer access's own count, over the library's store."""
+        self.tasks.append(task)
+        store = self.client.library.repository.reviewer_access_store()
+        return ReviewerAccessOperations(
+            store, openrouter_factory=lambda *_args: pytest.fail("no client")
+        ).counting(cast(Any, task))
 
 
 class _Clock:
@@ -367,9 +401,29 @@ def test_an_engine_that_cannot_open_pauses_without_recording(library) -> None:
     access.out = True
     service.wake(NOW)
     assert _rows(library) == [] and _count(library) == []
+    assert client.checks == 0
     access.out = False
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS - 1) is False
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS)
+
+
+def test_a_check_another_question_took_pauses_without_recording(library) -> None:
+    """While its service is out of credit, a judgement whose turn another
+    question took is not sent, counted or recorded, and is tried again
+    (#2817)."""
+    _version(library.repository)
+    client = _Client(library)
+    clock = _Clock()
+    service, _access = _service(library, client, clock)
+    client.taken = True
+    service.wake(NOW)
+    assert (client.checks, client.items) == (1, [])
+    assert _rows(library) == [] and _count(library) == []
+    client.taken = False
+    clock.now = NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+    assert service.wake(clock.now - 1) is False
+    assert service.wake(clock.now)
+    assert len(client.items) == 1 and _count(library) == [(1, None)]
 
 
 def test_a_missing_preview_ends_the_attempt_unavailable_uncounted(library) -> None:
@@ -452,9 +506,10 @@ def test_changed_is_called_at_most_every_ten_seconds_and_when_a_pass_ends(
     library.repository.close()
 
 
-def test_the_background_lane_runs_a_due_build_before_any_judgement() -> None:
-    """One step per wake: a due build, else a taste switch retired or
-    admitted (#1372 PR 5), else at most one judgement."""
+def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
+    """One step per wake (ADR-0095 K6, #2382): stale unwritten taste switches
+    are revoked first, before a due build; else a due build; else a taste
+    switch admitted (#1372 PR 5); else at most one judgement."""
     calls: list[str] = []
 
     class _Lane:
@@ -465,19 +520,67 @@ def test_the_background_lane_runs_a_due_build_before_any_judgement() -> None:
             calls.append(self.name)
             return self.ran
 
-    def lanes(build: bool, switch: bool) -> CoverTasteBackground:
-        return CoverTasteBackground(
+    class _Switching:
+        def __init__(self, retired: bool, admitted: bool) -> None:
+            self.retired, self.admitted = retired, admitted
+
+        def retire(self, _now: int) -> bool:
+            calls.append("retire")
+            return self.retired
+
+        def admit(self, _now: int) -> bool:
+            calls.append("admit")
+            return self.admitted
+
+    def wake(retired: bool, build: bool, admitted: bool) -> list[str]:
+        calls.clear()
+        changed: list[str] = []
+        ran = CoverTasteBackground(
             _Lane("build", build),  # type: ignore[arg-type]  # reason: wake-only lanes
             _Lane("judge", True),  # type: ignore[arg-type]  # reason: as above
-            _Lane("switch", switch),  # type: ignore[arg-type]  # reason: as above
-        )
+            _Switching(retired, admitted),  # type: ignore[arg-type]  # reason: as above
+        ).wake(1, lambda: changed.append("changed"))
+        assert ran
+        return [*calls, *changed]
 
-    assert lanes(True, True).wake(1)
-    assert calls == ["build"]
-    assert lanes(False, True).wake(1)
-    assert calls == ["build", "build", "switch"]
-    assert lanes(False, False).wake(1)
-    assert calls == ["build", "build", "switch", "build", "switch", "judge"]
+    # A due build waits for the withdrawal, which tells the browser.
+    assert wake(True, True, True) == ["retire", "changed"]
+    assert wake(False, True, True) == ["retire", "build"]
+    assert wake(False, False, True) == ["retire", "build", "admit", "changed"]
+    assert wake(False, False, False) == ["retire", "build", "admit", "judge"]
+
+
+def test_switching_retires_and_admits_as_separate_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`retire` only revokes and `admit` never revokes, and neither touches
+    the store until a qualification record exists (#2382)."""
+    from mechanical_librarian.application import cover_taste_switching
+
+    calls: list[str] = []
+
+    class _Store:
+        def retire_switches(self, _now: int, limit: int) -> int:
+            calls.append(f"retire {limit}")
+            return 1
+
+        def taste_switching(self) -> bool:
+            calls.append("switching")
+            return False
+
+    store = _Store()
+    switching = cover_taste_switching.CoverTasteSwitching(lambda: store)  # type: ignore[arg-type, return-value]  # reason: two-method store
+    assert not switching.retire(1)
+    assert not switching.admit(1)
+    assert calls == []
+
+    monkeypatch.setattr(
+        cover_taste_switching, "taste_replacement_record", lambda: object()
+    )
+    assert switching.retire(1)
+    assert calls == [f"retire {cover_taste_switching.RETIRE_LIMIT}"]
+    assert not switching.admit(1)
+    assert calls[1:] == ["switching"]
 
 
 def test_binding_admission_reaches_every_aggregate_store(tmp_path: Path) -> None:
@@ -1218,8 +1321,9 @@ def test_the_preview_keeps_checking_while_a_judgement_is_in_flight(
     assert store.due(1, 64) == ()
     in_flight = taste.preview("unprotected")
     assert (in_flight["checked"], in_flight["state"]) == (0, "checking")
-    for judgement_id in claimed:
-        store.fail(cast(str, judgement_id), NOW + 1, "invalid_output")
+    for claim in claimed:
+        assert claim is not None
+        store.fail(claim[0], NOW + 1, "invalid_output")
     assert taste.preview("unprotected")["state"] == "done"
 
 
@@ -1427,25 +1531,106 @@ def _reviewer_requests(library) -> list[tuple[str, int]]:
     ).fetchall()
 
 
-def test_the_upgrade_notice_counts_a_first_attempt_but_not_a_try_again(
+def test_the_upgrade_notice_counts_a_first_question_once_it_is_sent(
     library,
 ) -> None:
-    """A claim the cadence makes is a question the reviewer had not answered;
-    the owner's Try again of a failed check is not (#2155)."""
+    """A claim says whether it is the pair's first question and counts it
+    only against the day's ceiling; the upgrade notice counts a first
+    question as it is sent, and not one a restart ended before it was, nor
+    the owner's Try again (#2189, #2155).
+
+    Negative control: with the count made in the claim (main before
+    #2189), the claim the restart interrupted is counted too."""
     version = _version(library.repository)
     store = library.repository.cover_taste_judge_store()
     due = store.due_one(store.due(version, 1)[0], version)
     assert due is not None
-    assert store.claim(due.consideration_id, version, NOW, "example/vision", 50)
-    assert _reviewer_requests(library) == [("cover_taste_judge", 1)]
-    service, _access = _service(library, _Client(library), _Clock())
+    claimed = store.claim(due.consideration_id, version, NOW, "example/vision", 50)
+    assert claimed is not None and claimed[1] is True
+    assert _reviewer_requests(library) == []
+    assert _count(library) == [(1, None)]
+    client = _Client(library)
+    service, access = _service(library, client, _Clock())
+    # The restart ends that claim, never sent; the wake's own first question
+    # at the next field is sent and counted.
     assert service.wake(NOW + 5)
     assert _rows(library)[0][2:] == ("failed", "interrupted")
-    # The wake's own first attempt at the next field counts too.
-    counted = _reviewer_requests(library)
-    assert counted == [("cover_taste_judge", 2)]
+    assert (client.counted, access.tasks) == ([True], ["cover_taste_judge"])
+    assert _reviewer_requests(library) == [("cover_taste_judge", 1)]
+
     assert library.repository.cover_taste_store().request_judge_retry(version, NOW + 6)
     again = store.due_one(store.due(version, 1)[0], version)
     assert again is not None and again.consideration_id == due.consideration_id
-    assert store.claim(again.consideration_id, version, NOW + 7, "example/vision", 50)
+    retried = store.claim(
+        again.consideration_id, version, NOW + 7, "example/vision", 50
+    )
+    assert retried is not None and retried[1] is False
+    assert _reviewer_requests(library) == [("cover_taste_judge", 1)]
+
+
+def test_the_owners_try_again_is_sent_without_a_count(library) -> None:
+    """The owner's Try again of a failed check asks a question asked before:
+    it is sent with no count (#2189)."""
+    version = _version(library.repository)
+    replies: list[TasteJudgeReply] = [TasteJudgeReply(None, True)]
+
+    def answer(_item: str, request: AdmittedTasteJudgeRequest) -> object:
+        return replies.pop() if replies else _verdict(request)
+
+    client = _Client(library, answer)
+    clock = _Clock()
+    service, access = _service(library, client, clock)
+    assert service.wake(NOW)
+    [first] = client.items
+    assert _rows(library)[0][2:] == ("failed", "invalid_output")
+    assert library.repository.cover_taste_store().request_judge_retry(version, NOW + 1)
+    for _wake in range(len(WORKS)):
+        if first in client.items[1:]:
+            break
+        clock.now += 1
+        assert service.wake(clock.now)
+    asked = list(zip(client.items, client.counted, strict=True))
+    # Every question is a pair's first one but the Try again.
+    assert [counted for item, counted in asked[1:] if item == first] == [False]
+    firsts = sum(counted for _item, counted in asked)
+    assert firsts == len(asked) - 1
+    assert access.tasks == ["cover_taste_judge"] * firsts
+    assert _reviewer_requests(library) == [("cover_taste_judge", firsts)]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state", "counted"),
+    (
+        ("unsent", ("failed", "unavailable"), []),
+        ("unknown_charge", ("failed", "unknown_charge"), [("cover_taste_judge", 1)]),
+        ("ceiling", ("succeeded", None), [("cover_taste_judge", 1)]),
+    ),
+    ids=("unsent", "unknown_charge", "ceiling"),
+)
+def test_a_first_question_is_counted_only_when_it_was_sent(
+    library,
+    outcome: str,
+    state: tuple[str, str | None],
+    counted: list[tuple[str, int]],
+) -> None:
+    """A question refused before it is sent is not counted; one whose charge
+    is unknown was sent and is; past the day's ceiling nothing more is
+    claimed or sent (#2189)."""
+    _version(library.repository)
+    client = _Client(
+        library,
+        (lambda _item, _request: TasteChargeUnknownError("taste outcome unknown"))
+        if outcome == "unknown_charge"
+        else None,
+    )
+    if outcome == "unsent":
+        client.unsent = OpenRouterReviewerError("model_unavailable")
+    service, _access = _service(
+        library, client, _Clock(), limit=1 if outcome == "ceiling" else 50
+    )
+    assert service.wake(NOW)
+    if outcome == "ceiling":
+        assert service.wake(NOW + 1) is False
+    assert client.counted == [True]
+    assert [row[2:] for row in _rows(library)] == [state]
     assert _reviewer_requests(library) == counted

@@ -29,11 +29,28 @@ WORKFLOW_SUFFIXES = frozenset({".yml", ".yaml"})
 # place a write scope can be granted -- named, reasoned, and narrow, the same
 # discipline `osv-scanner.toml` applies to an advisory.
 #
-# Empty today: no workflow in this repository needs write authority of any
-# kind. CodeQL runs as GitHub's default setup, outside these workflows, and
-# `dependency-review` reads the dependency graph with `contents: read` and
-# posts nothing to the pull request (#674).
-PERMITTED_WRITE_SCOPES: Mapping[tuple[str, str], str] = {}
+# Only the release workflow holds any, and only in the jobs that publish what
+# its read-only `build` job made (ADR-0116 decision 6; its own contract test
+# holds each scope to those jobs). CodeQL runs as GitHub's default setup,
+# outside these workflows, and `dependency-review` reads the dependency graph
+# with `contents: read` and posts nothing to the pull request (#674).
+PERMITTED_WRITE_SCOPES: Mapping[tuple[str, str], str] = {
+    ("release.yml", "contents"): (
+        "The publish job opens the draft GitHub Release and uploads its files."
+    ),
+    ("release.yml", "packages"): (
+        "The publish job pushes the image by digest; the tag and move-latest"
+        " jobs tag it once the maintainer has published the Release."
+    ),
+    ("release.yml", "id-token"): (
+        "Keyless Sigstore signing and the attestations bind to the run's own"
+        " OIDC identity, so no signing key is stored."
+    ),
+    ("release.yml", "attestations"): (
+        "The publish job stores the image's SLSA provenance and SPDX SBOM"
+        " attestations and the release files' provenance."
+    ),
+}
 
 # An acceptance is a deadline, not a decision to live with an advisory. Ninety
 # days is long enough to wait out an upstream release and short enough that the
@@ -195,6 +212,17 @@ def test_the_weekly_audit_runs_the_gate_scan_on_main() -> None:
     assert "  schedule:\n    - cron: " in workflow
     assert "pull_request" not in workflow and "push:" not in workflow
     assert _audit_command(SCHEDULED_AUDIT) == _audit_command(PUBLIC_GATE)
+    # The frontend lockfile is audited weekly too, through the same register
+    # the gate applies to it.
+    assert "python3 ../scripts/verify_npm_advisories.py" in workflow
+    assert "working-directory: frontend" in workflow
+    # Its toolchain pin is the gate's, so Renovate's grouped bump moves both.
+    node_pin = r'^\s+node-version: "(\d+\.\d+\.\d+)"$'
+    weekly = re.findall(node_pin, workflow, re.MULTILINE)
+    assert len(weekly) == 1
+    assert set(weekly) == set(
+        re.findall(node_pin, PUBLIC_GATE.read_text(encoding="utf-8"), re.MULTILINE)
+    )
 
 
 def test_the_scanner_is_pinned_by_image_digest() -> None:
@@ -426,6 +454,7 @@ def test_a_workflow_without_read_only_defaults_is_flagged() -> None:
 def test_the_sweep_covers_the_repository_workflows() -> None:
     assert [name for name, _ in workflow_sources(WORKFLOWS)] == [
         "public-gate.yml",
+        "release.yml",
         "scheduled-audit.yml",
     ]
 
@@ -453,8 +482,8 @@ def test_every_workflow_satisfies_the_hardening_floor(
 
 
 def test_every_permitted_write_scope_names_a_workflow_scope_and_reason() -> None:
-    # Empty today, so the loop stays a loop: parameterizing an empty mapping
-    # would collect no case at all and retire the guard silently.
+    # A loop, not a parameterization: an emptied mapping would collect no
+    # case at all and retire the guard silently.
     for (workflow, scope), reason in PERMITTED_WRITE_SCOPES.items():
         assert workflow.strip() and scope.strip()
         assert len(reason.strip()) >= MIN_REASON_CHARACTERS

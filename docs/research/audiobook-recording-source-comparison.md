@@ -4,11 +4,11 @@
 Releases as recording authorities.** A bounded sample showed that Hardcover can
 supply compatible work and runtime facts, but no independent recording evidence.
 AudiobookDB was not queried, because its terms require written permission for
-use with a product or service. Hardcover remains a work-fact source on
-audiobooks
-([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md));
-filling recording gaps from its audio editions is open in
-[#962](https://github.com/atabbott/mechanical-librarian/issues/962).
+use with a product or service. Hardcover is a work-fact source on audiobooks
+([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)). Its
+audio editions are a witness to which recording a file is, and never become
+recording authority
+([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)).
 
 ## Method
 

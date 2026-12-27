@@ -35,14 +35,15 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_SETTLE_SECONDS,
 )
-from tests.integration.test_cover_taste_build import _Built, _client
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.cover_taste import JUDGE_MODEL, _answer, _first_version, _Library
-from tests.unit.test_cover_taste_judge import WORKS, _library
-from tests.unit.test_cover_taste_suggestions import _choose
+from tests.support.cover_taste_builds import _Built, _client
+from tests.support.cover_taste_judgements import _choose
+from tests.support.cover_taste_library import WORKS, _library
 
 MODEL = JUDGE_MODEL
 NOW = 30 * 86_400
@@ -70,8 +71,14 @@ class _JudgeOpenRouter:
         )
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         self.requests.append(request)
         answer = self.answer(request)
         if isinstance(answer, BaseException):
@@ -147,6 +154,53 @@ def _judged(
         yield _Judged(library, access, service, clients, clock)
     finally:
         library.repository.close()
+
+
+def test_a_judge_out_of_credit_pauses_its_service_until_it_answers(
+    tmp_path: Path,
+) -> None:
+    """On a service only taste uses, one refused judgement stops the rest.
+    Its work stays due, however often it is refused, so there is always a
+    check to start them again, and no work is lost (#2817)."""
+    with _judged(tmp_path) as judged:
+        judged.access._clock = lambda: judged.clock[0]
+        counted = (
+            "SELECT requests,stopped FROM reviewer_task_requests "
+            "WHERE task='cover_taste_judge'"
+        )
+        judged.clients.append(_JudgeOpenRouter("synthetic-key", MODEL))
+        judged.clients[0].answer = lambda _request: OpenRouterReviewerError(
+            "quota_exhausted"
+        )
+        judged.run(NOW)
+        for waited in (600, 1_800, 3_599):
+            judged.run(NOW + waited)
+        assert len(judged.requests()) == 1
+        assert judged.rows(counted) == [(1, None)]
+        [pause] = judged.access.paused_services()
+        assert pause == {
+            "service": "openrouter",
+            "reason": "quota_exhausted",
+            "next_check_at": None,
+        }
+        # More refusals than there are works.
+        for refusals, waited in enumerate((3_600, 10_800, 25_200, 54_000), 2):
+            judged.run(NOW + waited - 1)
+            assert len(judged.requests()) == refusals - 1
+            judged.run(NOW + waited + 600)
+            assert len(judged.requests()) == refusals
+        assert set(judged.rows("SELECT state,failure FROM cover_taste_judgements")) == {
+            ("requested", None)
+        }
+        judged.clients[0].answer = _answer
+        judged.run(NOW + 86_400 * 2)
+        assert len(judged.requests()) == 5 + 3
+        assert len(_verdicts(judged)) == 3
+        assert judged.access.paused_services() == ()
+        # Each judgement counts once for the upgrade notice.
+        assert judged.rows(
+            "SELECT requests FROM reviewer_requests WHERE task='cover_taste_judge'"
+        ) == [(3,)]
 
 
 def _verdicts(judged: _Judged) -> list[dict[str, object]]:
@@ -398,8 +452,14 @@ class _JudgeLab(_JudgeOpenRouter):
         return None
 
     def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         self.profiles.append(profile)
         return super().run_taste_judge(profile, request)
 

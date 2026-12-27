@@ -90,6 +90,10 @@ exact schema) or its exact current state, and rejects anything else clearly
 and without mutation. Its clean rebuild is deleting the file, at the cost of
 one owner re-login; it never needs adoption machinery of its own.
 
+Amendment (#2552), accepted by the owner on 2026-12-25. An empty `0600`
+session database, which a start stopped before the creation's commit leaves,
+counts as absent.
+
 This change originally shipped an exact-predecessor offline plan that dropped
 the two session tables and retargeted the two then-current older plans. ADR-0062
 retires all three plans and their command because F31 changes the current
@@ -128,3 +132,36 @@ placement and its absent-or-exact-current restart contract remain accepted.
 - The topology map's session rows describe state that now lives in the
   dedicated session database; ADR-0057 continues to govern the aggregates
   that remain in the application database.
+
+## Amendment: a commit also writes the folder (#2587)
+
+- Status: accepted (accepted by the owner on 2026-12-25).
+
+The session database uses `synchronous=EXTRA` in place of `synchronous=FULL`,
+as the application and provider-recovery databases do. The journal mode stays
+`DELETE`.
+
+With `FULL`, a commit removes the rollback journal but does not write the
+folder it was in. After a power cut the journal can be back, and the next open
+then undoes the last commit. `EXTRA` writes the folder before commit returns.
+It costs one more disk write for each commit. A kill of the process never lost
+a commit under either setting.
+
+## Amendment: the catalogue uses a write-ahead log (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This corrects "no WAL is adopted anywhere", which the Decision says twice. The
+catalogue database uses a write-ahead log, and did before this record was
+written (#308, 2026-07-24). It is the only store the product puts in that
+mode. The session database this record creates uses `journal_mode=DELETE`, as
+decided.
+
+The first-boot rule is unchanged: while setup states are classified, a `-wal`
+or `-shm` file in `private` still keeps the volume failing closed. Its reason
+is that the session database uses no write-ahead log, not that no store does.
+The catalogue is not in `private`.
+
+The record changes because moving the catalogue to another journal mode would
+gain the owner nothing. No owner decision was found on record before
+2026-12-24.

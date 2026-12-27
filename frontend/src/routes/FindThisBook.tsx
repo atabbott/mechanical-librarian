@@ -2,6 +2,7 @@
 // one source, reads the cards, and links the work to the record that is its
 // book. The dialog is a native modal (L3); Close, Escape and None of these
 // record nothing. The link view it opens on a linked work is in `BookLink.tsx`.
+import { Isolates } from '../components/Isolates'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -98,7 +99,8 @@ export function FindThisBookEntry({
   readAddress?: () => void
   row: FindEntryRow | undefined
   work: FindWork
-  /** A work with no case has no Evidence or More, so the entry brings its own nav. */
+  /** A work with no case has no Evidence or More, so the entry brings its own nav,
+   * asked for with null while there is no entry to show. */
   wrap?: (entry: ReactNode) => ReactNode
 }) {
   const { http, queryClient } = useReviewContext()
@@ -226,15 +228,16 @@ export function FindThisBookEntry({
         {failed}
       </p>
     ) : null
-  const entryParts = (
-    <>
-      {control}
-      {failure}
-    </>
-  )
+  const entryParts =
+    control === null ? null : (
+      <>
+        {control}
+        {failure}
+      </>
+    )
   return (
     <>
-      {control === null ? null : wrap ? wrap(entryParts) : entryParts}
+      {wrap ? wrap(entryParts) : entryParts}
       {status}
       {open && data && address ? (
         <FindThisBookDialog
@@ -463,8 +466,13 @@ function FindThisBookDialog({
             {headingText}
           </h2>
           <p>
-            {work.title}
-            {work.authors.length ? ` · ${work.authors.join(', ')}` : ''}
+            <bdi>{work.title}</bdi>
+            {work.authors.length ? (
+              <>
+                {' '}
+                · <bdi>{work.authors.join(', ')}</bdi>
+              </>
+            ) : null}
           </p>
         </div>
         <Button type="button" onClick={() => end()}>
@@ -631,6 +639,7 @@ function SearchForm({
             <span>Title</span>
             <input
               type="text"
+              dir="auto"
               value={draft.title}
               maxLength={512}
               onChange={(event) => setDraft({ title: event.target.value })}
@@ -644,6 +653,7 @@ function SearchForm({
               <div key={index} className="find-book-author">
                 <input
                   type="text"
+                  dir="auto"
                   aria-label={`Author ${String(index + 1)}`}
                   value={author}
                   maxLength={512}
@@ -810,7 +820,7 @@ function Confirmation({
         <Preview search={search} card={card} />
         <div className="find-book-card-body">
           <p className="find-book-question" tabIndex={-1} data-step-start="">
-            {confirmQuestion(card, search.provider)}
+            <Isolates text={confirmQuestion(card, search.provider)} />
           </p>
           <CardLines card={card} />
         </div>

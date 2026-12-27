@@ -205,6 +205,8 @@ def test_work_identity_contradiction_requires_complete_unambiguous_evidence(
             (". B. Example",),
             WorkIdentityContradiction.EXPLICIT,
         ),
+        ((), ("Ada Example",), WorkIdentityContradiction.UNAVAILABLE),
+        (("",), ("Ada Example",), WorkIdentityContradiction.UNAVAILABLE),
     ),
     ids=(
         "provider_inversion",
@@ -219,6 +221,8 @@ def test_work_identity_contradiction_requires_complete_unambiguous_evidence(
         "permutation",
         "ambiguous_complete_pairings",
         "punctuation_is_not_a_given_name",
+        "no_target_author",
+        "empty_target_author",
     ),
 )
 def test_work_identity_contradiction_uses_creator_display_only_for_negative_proof(
@@ -693,6 +697,43 @@ def test_complete_creator_order_and_comma_inversion_are_conservative(
         assert (
             organization_candidate.claims[0].links[0].outcome is Comparison.DISAGREEMENT
         )
+
+
+def test_an_identity_bound_creator_reads_one_inverted_name() -> None:
+    local = LocalClaim.create(
+        kind=ClaimKind.CREATOR,
+        observed="Ada Example",
+        canonical="Ada Example",
+        excerpt="Ada Example",
+        applicability="not_applicable",
+        basis="package_metadata",
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+        scope=ClaimScope.WORK,
+        role="author",
+    )
+    claim = ProviderClaim.create(
+        provider="catalogue",
+        candidate="candidate",
+        kind=ClaimKind.CREATOR,
+        value="Example, Ada",
+        state=FieldState.VALID,
+        scope=ClaimScope.WORK,
+        applicability="not_applicable",
+        role="author",
+    )
+    binding = ProviderIdentityBinding(
+        claim.reference, "author-1", ClaimScope.WORK, "author"
+    )
+
+    candidate = finalize_candidate_comparisons(
+        ProviderCandidate("candidate", "work", (claim,), (), (binding,)), (local,)
+    )
+
+    (link,) = candidate.claims[0].links
+    assert link.local_reference == local.reference
+    assert link.outcome is Comparison.AGREEMENT
+    assert link.method is ComparisonMethod.CONSERVATIVE_COMMA_INVERSION
 
 
 def test_identity_bound_aliases_collapse_only_one_complete_creator_set() -> None:
@@ -1364,6 +1405,28 @@ def test_publication_date_relation_preserves_shared_precision_and_conflict(
         right_precision=DatePrecision.YEAR,
         manifestation_compatible=False,
     )
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    (
+        ("2021-09-14T10:30:00", "2021-09-14T10:30:00Z"),
+        ("2021-09-14T10:30:00Z", "2021-09-14T10:30:00"),
+    ),
+    ids=("left", "right"),
+)
+def test_a_date_relation_refuses_a_timestamp_without_an_offset(
+    left: str, right: str
+) -> None:
+    with pytest.raises(ReportValueError, match="explicit offset"):
+        publication_date_relation(
+            left_value=left,
+            left_event=DateEvent.MANIFESTATION_PUBLICATION,
+            left_precision=DatePrecision.TIMESTAMP,
+            right_value=right,
+            right_event=DateEvent.MANIFESTATION_PUBLICATION,
+            right_precision=DatePrecision.TIMESTAMP,
+        )
 
 
 def test_maximum_description_comparison_is_field_appropriate() -> None:

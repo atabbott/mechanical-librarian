@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 
+from mechanical_librarian._version import SOURCE_USER_AGENT
 from mechanical_librarian.application.metadata_report import CredentialError
 from mechanical_librarian.domain.validation import credential, http_origin
 
@@ -79,14 +80,10 @@ def target_client_token(
 ) -> httpx.Client:
     if not _target_origin_allowed(endpoint):
         raise CredentialError("target endpoint is invalid")
-    return httpx.Client(
+    return _confined_client(
+        timeout_seconds,
         base_url=endpoint.rstrip("/"),
         auth=_TargetAuth(endpoint.rstrip("/"), token),
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
     )
 
 
@@ -104,14 +101,10 @@ def hardcover_client(
 def hardcover_client_token(
     token: str, timeout_seconds: int, *, transport: httpx.BaseTransport | None = None
 ) -> httpx.Client:
-    return httpx.Client(
-        auth=_HardcoverAuth(token),
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+    return _confined_client(
+        timeout_seconds,
         transport=transport,
+        auth=_HardcoverAuth(token),
     )
 
 
@@ -127,14 +120,10 @@ def open_library_client(
         or any(not 0x21 <= ord(value) <= 0x7E for value in contact_email)
     ):
         raise CredentialError("provider contact is invalid")
-    return httpx.Client(
-        headers={"User-Agent": f"Mechanical-Librarian ({contact_email})"},
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+    return _confined_client(
+        timeout_seconds,
         transport=transport,
+        headers={"User-Agent": f"Mechanical-Librarian ({contact_email})"},
     )
 
 
@@ -144,29 +133,16 @@ def google_books_client(
     transport: httpx.BaseTransport | None = None,
 ) -> httpx.Client:
     """Construct a credential-free client confined by the adapter's fixed URL."""
-    return httpx.Client(
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-        transport=transport,
-    )
+    return _confined_client(timeout_seconds, transport=transport)
 
 
 def inventaire_client(
     timeout_seconds: int, *, transport: httpx.BaseTransport | None = None
 ) -> httpx.Client:
-    return httpx.Client(
-        headers={
-            "User-Agent": "MechanicalLibrarian/0.19.0 (+https://github.com/atabbott/mechanical-librarian)"
-        },
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+    return _confined_client(
+        timeout_seconds,
         transport=transport,
+        headers={"User-Agent": SOURCE_USER_AGENT},
     )
 
 
@@ -184,14 +160,7 @@ def audible_catalog_client(
     set, exactly as `google_books_client` is confined by its fixed URL, and
     redirects off keeps a marketplace from sending the request elsewhere.
     """
-    return httpx.Client(
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-        transport=transport,
-    )
+    return _confined_client(timeout_seconds, transport=transport)
 
 
 def audnexus_client(
@@ -200,14 +169,7 @@ def audnexus_client(
     transport: httpx.BaseTransport | None = None,
 ) -> httpx.Client:
     """Construct a credential-free client confined to https://api.audnex.us."""
-    return httpx.Client(
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-        transport=transport,
-    )
+    return _confined_client(timeout_seconds, transport=transport)
 
 
 def audiosilo_client(
@@ -216,14 +178,7 @@ def audiosilo_client(
     transport: httpx.BaseTransport | None = None,
 ) -> httpx.Client:
     """Construct a credential-free client confined to https://meta.audiosilo.app."""
-    return httpx.Client(
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-        transport=transport,
-    )
+    return _confined_client(timeout_seconds, transport=transport)
 
 
 def itunes_search_client(
@@ -232,6 +187,23 @@ def itunes_search_client(
     transport: httpx.BaseTransport | None = None,
 ) -> httpx.Client:
     """Construct a credential-free client confined to https://itunes.apple.com."""
+    return _confined_client(timeout_seconds, transport=transport)
+
+
+def _confined_client(
+    timeout_seconds: int,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    base_url: str = "",
+    auth: httpx.Auth | None = None,
+    headers: dict[str, str] | None = None,
+) -> httpx.Client:
+    """One client in the posture every outbound client shares.
+
+    No redirects, no proxy or certificate settings from the environment,
+    verified TLS, one connection and no keep-alive.  Callers add only their
+    origin, authentication or identifying header.
+    """
     return httpx.Client(
         follow_redirects=False,
         trust_env=False,
@@ -239,6 +211,9 @@ def itunes_search_client(
         timeout=httpx.Timeout(float(timeout_seconds)),
         limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
         transport=transport,
+        base_url=base_url,
+        auth=auth,
+        headers=headers,
     )
 
 

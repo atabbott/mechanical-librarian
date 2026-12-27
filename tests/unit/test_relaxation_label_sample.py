@@ -23,14 +23,7 @@ import scripts.hardcover_series_sample as series_sample
 import scripts.relaxation_label_sample as sample
 
 from mechanical_librarian.domain import shadow_decision
-from tests.unit.test_admission_rule_a6 import (
-    SCALAR,
-    admitting_fixture,
-    product_store,
-    replay_all,
-    title_value,
-)
-from tests.unit.test_admission_rule_ledger import (
+from tests.support.admission_ledgers import (
     _SENTINEL,
     EBOOK_REVISION,
     Fixture,
@@ -38,6 +31,13 @@ from tests.unit.test_admission_rule_ledger import (
     _arguments,
     _database,
     _no_series,
+)
+from tests.unit.test_admission_rule_a6 import (
+    SCALAR,
+    admitting_fixture,
+    product_store,
+    replay_all,
+    title_value,
 )
 
 VERSION = shadow_decision.DECISION_POLICY_VERSION

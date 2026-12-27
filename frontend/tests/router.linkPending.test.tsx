@@ -8,6 +8,7 @@ import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ApiError, PageCsrfTokenStore, ReviewApiClient } from '../src/api/http'
 import type { CaseDetailView, LibraryView, LibraryWorkView, ReviewHttp } from '../src/api/http'
 import { coalesceMilliseconds, ownerIdleMilliseconds } from '../src/liveInvalidation'
+import type * as LiveInvalidation from '../src/liveInvalidation'
 import type { LiveUpdate } from '../src/liveUpdates'
 import descriptionAdviceFixture from './descriptionAdviceFixture.json'
 import { card, linked } from './findThisBookFixtures'
@@ -31,6 +32,15 @@ import {
   decisionProjection,
 } from './wireFixtures'
 import closeLinkCapture from './wire/get-review-cases-close-link-suggested-switch.200.json'
+
+// A pending link asks again at most once per Library refresh (1.5 s in the
+// product). These journeys only need that pause to outlast the coalescing
+// window, so they wait a fifth of it in real time. Only linkPendingArrival
+// reads the mocked export; liveInvalidation's own refresh bound keeps 1.5 s.
+vi.mock('../src/liveInvalidation', async (original) => ({
+  ...(await original<typeof LiveInvalidation>()),
+  libraryRefreshMilliseconds: 300,
+}))
 
 beforeAll(loadRouteModules)
 
@@ -59,6 +69,7 @@ const description: CaseDetailView['fields'][number] = {
     entry: { maxCharacters: 4_000, suggestions: [] },
     subset: null,
     names: null,
+    series: null,
     withdraw: null,
     clear: false,
     current: null,
@@ -678,6 +689,10 @@ describe('when a preparation has read the link', () => {
   it('brings the new options in place, though the owner is idle', async () => {
     const { http, prepared, announce, router } = await open(waiting())
     const pill = await screen.findByRole('button', { name: /Linked, preparing/u })
+    // The row says the same words to a screen reader, as its description.
+    expect(document.querySelector('button.library-work-row')).toHaveAccessibleDescription(
+      /Linked, preparing/u,
+    )
     // The route's own first scroll and focus are done.
     await waitFor(() => expect(document.querySelector('[data-restored-path]')).not.toBeNull())
     pill.focus()
@@ -945,6 +960,7 @@ describe('when no new options come', () => {
       chapters: [],
       evidence: [],
       mediaHealth: [],
+      sidecarsSetAside: [],
       coverPresent: false,
     } as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>
 
@@ -1481,6 +1497,7 @@ describe('when a work opened with no case is linked', () => {
           chapters: [],
           evidence: [],
           mediaHealth: [],
+          sidecarsSetAside: [],
           coverPresent: false,
         }) as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>,
     )

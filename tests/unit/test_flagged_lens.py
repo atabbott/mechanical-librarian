@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -35,22 +34,10 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.domain import value_flags as rules
 from mechanical_librarian.domain.metadata_report import (
-    ClaimKind,
-    ClaimScope,
-    FieldState,
-    FileFacts,
     MetadataReport,
-    ProviderCandidate,
-    ProviderClaim,
-    ProviderObservation,
-    ProviderStatus,
-    TargetDestination,
-    TargetFacts,
-    TargetFieldState,
-    default_target_fields,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.support.review_cases import _report
+from tests.support.flagged_library import _publish, _work
 from tests.support.review_web_doubles import (
     FakeReviewRepository,
     ReviewWebContext,
@@ -63,69 +50,6 @@ _PARTITION = (
     "not_matched",
     "preparation_failed",
 )
-
-
-def _titled_provider(index: int, title: str) -> ProviderObservation:
-    """A provider candidate that states `title`, as D8 reads it."""
-    candidate = f"edition-{index}"
-    return ProviderObservation(
-        "hardcover_primary",
-        ProviderStatus.CANDIDATES,
-        (),
-        (
-            ProviderCandidate(
-                candidate,
-                f"{candidate}-work",
-                (
-                    ProviderClaim.create(
-                        provider="hardcover_primary",
-                        candidate=candidate,
-                        kind=ClaimKind.TITLE,
-                        value=title,
-                        state=FieldState.VALID,
-                        scope=ClaimScope.WORK,
-                        applicability="not_applicable",
-                        raw_order=0,
-                    ),
-                ),
-                (),
-            ),
-        ),
-        authority="hardcover",
-    )
-
-
-def _work(
-    index: int,
-    title: str,
-    *,
-    authors: tuple[str, ...] = (),
-    narrators: tuple[str, ...] = (),
-    source_title: str | None = None,
-) -> MetadataReport:
-    """A synthetic ebook; with `source_title`, a provider states that title."""
-    values = {
-        TargetDestination.AUTHORS: authors,
-        TargetDestination.NARRATORS: narrators,
-    }
-    fields = tuple(
-        replace(field, state=TargetFieldState.VALUE, value=values[field.destination])
-        if values.get(field.destination)
-        else field
-        for field in default_target_fields(title)
-    )
-    source = _report(actionable=False)
-    return MetadataReport.create(
-        target=TargetFacts("primary", "ebooks", f"work-{index:04d}", fields),
-        file=FileFacts(0, f"{index + 1:064x}", f"{index + 7001:064x}"),
-        local_claims=source.local_claims,
-        local_reasons=source.local_reasons,
-        providers=(
-            (ProviderObservation(f"provider-{index}", ProviderStatus.NO_MATCH),)
-            if source_title is None
-            else (_titled_provider(index, source_title),)
-        ),
-    )
 
 
 # Each work's title, authors, narrators, source title, and expected findings.
@@ -154,15 +78,6 @@ _WORKS = (
     (7, "Ordinary Example", (), (), None, ()),
     (8, "Example Story (CD 2)", (), (), None, (("title", "title_disc_number"),)),
 )
-
-
-def _publish(
-    repository: SQLiteMetadataReportRepository, report: MetadataReport
-) -> None:
-    repository.publish(report, lambda: True)
-    proposal = evaluate_report(report)
-    repository.publish_proposal(proposal)
-    repository.admit_review_case(proposal)
 
 
 def _library(
@@ -410,7 +325,7 @@ def test_a_changed_rule_makes_the_row_differ_from_the_stored_flags_and_open_refu
     database = tmp_path / "application.sqlite3"
     with monkeypatch.context() as patched:
         # Capitals stop counting, in-process, under the same version.
-        patched.setattr(rules, "single_case", lambda _value: None)
+        patched.setattr(rules, "title_single_case", lambda _value: None)
         with pytest.raises(
             MetadataReportError, match="^database is unavailable or incompatible$"
         ):
@@ -426,7 +341,7 @@ def test_a_changed_rule_names_different_row_findings_than_the_stored_rows(
         stored = _stored(repository._connection)
         assert stored["work-0000"] == [("title", "title_all_capitals")]
         with monkeypatch.context() as patched:
-            patched.setattr(rules, "single_case", lambda _value: None)
+            patched.setattr(rules, "title_single_case", lambda _value: None)
             page = BrowseReviewLibrary(repository).library(
                 lens="flagged", search=None, limit=50, cursor=None
             )
@@ -524,10 +439,26 @@ def test_a_connection_without_the_flag_function_writes_and_validates_nothing(
         unflagged.create_function(
             "ml_casefold", 1, schema._review_casefold, deterministic=True
         )
+        unflagged.create_function(
+            "ml_offer_rule", 6, schema._offer_rule, deterministic=True
+        )
         with pytest.raises(sqlite3.OperationalError, match="ml_value_flags"):
             schema._validate_review_field_facts(unflagged)
     finally:
         unflagged.close()
+    # Nor does it validate without the offer rule function (#2252).
+    unruled = sqlite3.connect(database)
+    try:
+        unruled.create_function(
+            "ml_casefold", 1, schema._review_casefold, deterministic=True
+        )
+        unruled.create_function(
+            "ml_value_flags", 2, schema._review_value_flags, deterministic=True
+        )
+        with pytest.raises(sqlite3.OperationalError, match="ml_offer_rule"):
+            schema._validate_review_field_facts(unruled)
+    finally:
+        unruled.close()
 
 
 @pytest.mark.parametrize("argument", (None, 1, b"[]"))

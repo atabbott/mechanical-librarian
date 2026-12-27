@@ -14,86 +14,46 @@ is already withdrawn stales through its own code instead of starting to wait.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-import tempfile
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 
-from mechanical_librarian.adapters.field_effect_authority import (
-    PersistedFieldEffectAuthority,
-)
-from mechanical_librarian.adapters.field_effect_fakes import (
-    FakeBackupReadiness,
-    FakeCapabilityObserver,
-    FakeForwardReevaluation,
-    FakePreclaimHook,
-    FakeTargetService,
-    PrivateCoverRecoveryStore,
-)
-from mechanical_librarian.adapters.field_effect_runtime import (
-    PersistedEffectConsent,
-    PersistedEffectDependencies,
-)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
-    SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.application.configuration import LibraryConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
-from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
-    FieldEffectOperation,
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support.field_effects import CAPABILITY, Clock, _EffectEnvironment
+from tests.support import waiting_cover_lane
+from tests.support.audiobook_pair import audiobook_pair as audiobook_pair
+from tests.support.connection_probes import _automatic_tags_lane, _sent
+from tests.support.field_effects import _EffectEnvironment
 from tests.support.field_effects import effects as effects
-from tests.unit.test_connection_replan import _automatic_tags_lane, _sent
-from tests.unit.test_cover_activation import _selected_cover
-from tests.unit.test_field_effects import audiobook_pair as audiobook_pair
+from tests.support.waiting_cover_lane import (
+    _cleanup,
+    _CoverLane,
+    _signals,
+    _waiting_cover,
+)
+from tests.support.waiting_writes import decision_plans as _decision_plans
 
-_SITES = ("library_revoke", "matrix_drop", "matrix_envelope", "grant_envelope")
+cover = waiting_cover_lane.cover
 
-
-def _decision_plans(
-    repository: SQLiteMetadataReportRepository, decision_id: str
-) -> list[tuple[str, str, str | None]]:
-    return [
-        (operation.plan.plan_id, operation.state, operation.failure)
-        for operation in (
-            FieldEffectOperation.from_json(row[0])
-            for row in repository._connection.execute(
-                "SELECT document FROM field_effects WHERE decision_id=? ORDER BY rowid",
-                (decision_id,),
-            )
-        )
-    ]
-
-
-def _cleanup(
-    repository: SQLiteMetadataReportRepository, plan_id: str
-) -> list[tuple[object, ...]]:
-    return repository._connection.execute(
-        "SELECT state FROM field_effect_cleanups WHERE plan_id=?", (plan_id,)
-    ).fetchall()
-
-
-def _signals(repository: SQLiteMetadataReportRepository) -> list[tuple[object, ...]]:
-    return [
-        (value["kind"], value["cause"])
-        for value in cast(
-            "list[dict[str, object]]", repository.operational_snapshot()["signals"]
-        )
-    ]
+_SITES = (
+    "library_revoke",
+    "matrix_drop",
+    "matrix_envelope",
+    "grant_envelope",
+    "matrix_library",
+)
 
 
 def _reopen(effects: _EffectEnvironment) -> None:
@@ -117,6 +77,19 @@ def _retire(
     elif site == "matrix_drop":
         repository.grant_field_effect_consent_matrix(
             "primary", (("ebooks", ("description",)),), effects.clock()
+        )
+    elif site == "matrix_library":
+        # The consent was given for another Audiobookshelf library than the
+        # one Settings now names, so the grant replaces it (#2418).
+        repository._connection.execute(
+            "INSERT OR REPLACE INTO field_effect_consent_libraries "
+            "VALUES('primary','ebooks','library-0',1)"
+        )
+        repository.bind_consent_library_ids(
+            (LibraryConfiguration("ebooks", "primary", "library-1", "ebook", None, ()),)
+        )
+        repository.grant_field_effect_consent_matrix(
+            "primary", (("ebooks", ("tags",)),), effects.clock()
         )
     else:
         # A changed envelope stands for a grant made under other semantics;
@@ -310,115 +283,6 @@ def test_a_stopped_connection_stale_keeps_its_code_under_a_withdrawn_consent(
     _reopen(effects)
 
 
-@dataclass
-class _CoverLane:
-    """A real owner cover decision over the store, with persisted consent."""
-
-    root: Path
-    repository: SQLiteMetadataReportRepository
-    application: GuardedFieldApplication
-    capabilities: FakeCapabilityObserver
-    preclaim: FakePreclaimHook
-    recovery: PrivateCoverRecoveryStore
-    connection: str
-    library: str
-    plan: Callable[[], FieldEffectOperation]
-    decision: HumanDecision
-    consideration_id: str
-
-    def lose_connection_after_capture(self) -> None:
-        def lose(_: FieldEffectPlan) -> None:
-            self.capabilities.category = "connection_unavailable"
-
-        self.preclaim.callback = lose
-
-    def reopen(self) -> None:
-        self.repository.close()
-        self.repository = open_repository(
-            self.root / "application.sqlite3", create=False
-        )
-
-
-@pytest.fixture
-def cover() -> Iterator[_CoverLane]:
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        os.chmod(root, 0o700)
-        setup = _selected_cover(root)
-        repository = setup.repository
-        repository.record_human_decision(
-            setup.decision,
-            cover_consideration_id=str(setup.consideration["consideration_id"]),
-            cover_confirmation={
-                "expected_selection_id": None,
-                "confirm_unverified_match": False,
-            },
-        )
-        authority = PersistedFieldEffectAuthority(repository)
-        snapshot = authority.resolve(setup.decision)
-        repository.grant_field_effect_consents(
-            snapshot.connection, (snapshot.library,), ("cover",), 101
-        )
-        capabilities = FakeCapabilityObserver(CAPABILITY)
-        preclaim = FakePreclaimHook()
-        recovery = PrivateCoverRecoveryStore(
-            root / "recovery", lambda _plan: b"incumbent-original"
-        )
-        target = FakeTargetService()
-        application = GuardedFieldApplication(
-            repository,
-            target,
-            FakeBackupReadiness(),
-            capabilities,
-            authority,
-            PersistedEffectDependencies(repository),
-            PersistedEffectConsent(repository),
-            recovery,
-            FakeForwardReevaluation(),
-            Clock(),
-            preclaim,
-            FakePreclaimHook(),
-            FakePreclaimHook(),
-        )
-
-        def plan() -> FieldEffectOperation:
-            resolved = authority.resolve(setup.decision)
-            operation = application.plan(
-                setup.decision,
-                connection=resolved.connection,
-                library=resolved.library,
-                work_id=resolved.work_id,
-                destination=resolved.destination,
-                pre_value=resolved.pre_value,
-                desired_value=resolved.decision_value,
-                target_fingerprint=resolved.target_fingerprint,
-                target_version=resolved.target_version,
-                dependency_digests=resolved.dependency_digests,
-                capability_digest=CAPABILITY,
-            )
-            assert operation is not None
-            target.seed(operation.plan)
-            return operation
-
-        lane = _CoverLane(
-            root,
-            repository,
-            application,
-            capabilities,
-            preclaim,
-            recovery,
-            snapshot.connection,
-            snapshot.library,
-            plan,
-            setup.decision,
-            str(setup.consideration["consideration_id"]),
-        )
-        try:
-            yield lane
-        finally:
-            lane.repository.close()
-
-
 def test_accepting_a_written_owner_cover_again_is_refused_as_unchanged(
     cover: _CoverLane,
 ) -> None:
@@ -452,16 +316,6 @@ def test_accepting_a_written_owner_cover_again_is_refused_as_unchanged(
     assert cover.repository._connection.execute(
         "SELECT COUNT(*) FROM field_effect_no_changes"
     ).fetchone() == (0,)
-
-
-def _waiting_cover(cover: _CoverLane) -> str:
-    waiting_id = cover.plan().plan.plan_id
-    cover.lose_connection_after_capture()
-    stale = cover.application.apply(waiting_id)
-    assert (stale.state, stale.failure) == ("stale", "connection")
-    assert cover.recovery.exists(waiting_id)
-    assert _cleanup(cover.repository, waiting_id) == []
-    return waiting_id
 
 
 def test_a_library_regrant_never_leaves_a_waiting_cover_or_its_bytes_behind(

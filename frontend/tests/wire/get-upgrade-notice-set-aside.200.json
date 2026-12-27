@@ -8,6 +8,7 @@
       "policy_check_settled": true,
       "preparing": false,
       "regeneration_id": "2-1700000000",
+      "reset": [],
       "restore_point_kept": true,
       "reviewer_requests": 0,
       "set_aside": [
@@ -42,7 +43,7 @@
       "set_aside_total": 3,
       "writes_kept_for_readback": 0
     },
-    "schema_version": "upgrade-notice-v4"
+    "schema_version": "upgrade-notice-v5"
   },
   "method": "GET",
   "path": "/api/v1/upgrade-notice",

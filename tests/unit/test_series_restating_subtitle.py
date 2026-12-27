@@ -33,7 +33,10 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 )
 from tests.support.audiobook_reports import synthetic_audiobook_bibliographic_report
 from tests.support.proposal_evidence import _local_subtitle
-from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 
 _SERIES = ("Saltmarsh Chronicles",)
 
@@ -66,6 +69,8 @@ _SERIES = ("Saltmarsh Chronicles",)
         # the trailing noun first, then the article and the noun.
         ("A Saltmarsh Chronicles Novel, 4", _SERIES),
         ("Book 2 of the Saltmarsh Chronicles, Part 1", _SERIES),
+        ("A Saltmarsh Chronicles 4 Novel", _SERIES),
+        ("Saltmarsh Chronicles; 4", _SERIES),
         # A series whose own name ends in a frame word is matched before
         # that word could be removed as framing.
         ("Saltmarsh Story", ("Saltmarsh Story",)),

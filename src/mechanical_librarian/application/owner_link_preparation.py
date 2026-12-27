@@ -150,7 +150,8 @@ def settle_owner_link(
     lane, which then found nothing; the first such failure is the reason. The
     outcome is `admitted` when any source kept the record, otherwise the
     re-check's `contradicted`, then `unavailable` when a source could not be
-    read (recovery retries it), then `merged`, `missing`, and finally
+    read (recovery retries it), then `merged`, `missing`, `not_an_isbn` for
+    a link read by ISBN to thirteen digits that are no ISBN (#2452), and finally
     `source_disabled` when no source of the link was asked.
 
     The wide band follows the running time the owner saw, which is Audible's
@@ -158,8 +159,8 @@ def settle_owner_link(
     a product of Audible's that was kept past it too; otherwise the copy is
     refused on its running time, as under a link from a file. While an Audible
     connection has not answered, that refusal is no contradiction, so the link
-    waits for it. `others` are the observations a recovery retry leaves as they
-    were.
+    waits for it and keeps the reason, which a recovery reads (#2349). `others`
+    are the observations a recovery retry leaves as they were.
     """
 
     def contradiction(candidate: ProviderCandidate) -> OwnerLinkContradiction | None:
@@ -189,6 +190,7 @@ def settle_owner_link(
     )
     kept: list[tuple[str, ProviderCandidate]] = []
     reasons: list[OwnerLinkContradiction] = []
+    withheld = False
     settled: list[ProviderObservation] = []
     for observation in observations:
         if len(observation.lanes) != 1:
@@ -204,7 +206,9 @@ def settle_owner_link(
                 reasons.append(reason)
             elif band_open or not past_tight_band(candidate):
                 survivors.append(candidate)
-            elif not awaited:
+            elif awaited:
+                withheld = True
+            else:
                 reasons.append(OwnerLinkContradiction.RUNTIME)
         kept.extend((observation.provider, value) for value in survivors)
         settled.append(
@@ -217,6 +221,7 @@ def settle_owner_link(
         tuple(lane for value in settled for lane in value.lanes),
         tuple(kept),
         tuple(reasons),
+        withheld=withheld,
     )
     return OwnerLinkPhase(facts, plan, tuple(settled), descriptors)
 
@@ -243,14 +248,21 @@ def _settled_facts(
     lanes: tuple[ProviderLaneObservation, ...],
     kept: tuple[tuple[str, ProviderCandidate], ...],
     reasons: tuple[OwnerLinkContradiction, ...],
+    *,
+    withheld: bool,
 ) -> OwnerLinkFacts:
-    """Name what the link's lanes found, in the outcome precedence."""
+    """Name what the link's lanes found, in the outcome precedence.
+
+    `withheld` says a copy was refused on its running time while Audible has
+    not answered. The link waits and keeps that reason, because it does not
+    keep the copy (#2349).
+    """
     statuses = {lane.status for lane in lanes}
     if kept:
         outcome = OwnerLinkOutcome.ADMITTED
     elif reasons:
         outcome = OwnerLinkOutcome.CONTRADICTED
-    elif not statuses <= _ANSWERED:
+    elif withheld or not statuses <= _ANSWERED:
         outcome = OwnerLinkOutcome.UNAVAILABLE
     elif any(
         OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
@@ -260,6 +272,8 @@ def _settled_facts(
         outcome = OwnerLinkOutcome.MERGED
     elif ProviderStatus.NO_MATCH in statuses:
         outcome = OwnerLinkOutcome.MISSING
+    elif lookup.not_an_isbn:
+        outcome = OwnerLinkOutcome.NOT_AN_ISBN
     else:
         outcome = OwnerLinkOutcome.SOURCE_DISABLED
     anchor = next(
@@ -272,13 +286,18 @@ def _settled_facts(
         ),
         None,
     )
+    reason = None
+    if outcome is OwnerLinkOutcome.CONTRADICTED:
+        reason = reasons[0].value
+    elif withheld and outcome is OwnerLinkOutcome.UNAVAILABLE:
+        reason = OwnerLinkContradiction.RUNTIME.value
     return OwnerLinkFacts(
         lookup.medium,
         lookup.scope.value,
         lookup.provider,
         lookup.identity,
         outcome.value,
-        reasons[0].value if outcome is OwnerLinkOutcome.CONTRADICTED else None,
+        reason,
         anchor,
         lookup.runtime_confirmed,
     )
@@ -287,19 +306,20 @@ def _settled_facts(
 def resettled_owner_link(
     facts: OwnerLinkFacts,
     providers: tuple[ProviderObservation, ...],
-    reason: str | None,
+    retried: OwnerLinkFacts | None,
 ) -> OwnerLinkFacts:
     """A recovery successor's link facts, over every provider's link lane.
 
-    The retried lane was re-checked before it joined (`reason` names its
-    failure, if any); every other link lane is the source's, already
+    The retried lane was re-checked before it joined (`retried` is what that
+    read, if it is the link's); every other link lane is the source's, already
     re-checked, so what each keeps is kept and the earlier contradiction
-    still counts. An admitted source's anchor stays the anchor, none
-    included: the carried main-phase lanes were asked and admitted against
-    it, even when a record the retry newly kept would come first or supply
-    the first anchor (`owner_link_anchor_moved`).
+    still counts. A copy withheld while Audible had not answered counts too,
+    once every Audible connection has (#2349). An admitted source's anchor
+    stays the anchor, none included: the carried main-phase lanes were asked
+    and admitted against it, even when a record the retry newly kept would
+    come first or supply the first anchor (`owner_link_anchor_moved`).
     """
-    settled = _resettled(facts, providers, reason)
+    settled = _resettled(facts, providers, retried)
     if (
         facts.outcome == OwnerLinkOutcome.ADMITTED.value
         and settled.outcome == OwnerLinkOutcome.ADMITTED.value
@@ -312,7 +332,7 @@ def resettled_owner_link(
 def owner_link_anchor_moved(
     facts: OwnerLinkFacts,
     providers: tuple[ProviderObservation, ...],
-    reason: str | None,
+    retried: OwnerLinkFacts | None,
 ) -> bool:
     """Whether a fresh settlement would read a usable anchor the source lacks.
 
@@ -322,14 +342,14 @@ def owner_link_anchor_moved(
     every source with the anchor it would read now.
     """
     return facts.outcome == OwnerLinkOutcome.ADMITTED.value and _resettled(
-        facts, providers, reason
+        facts, providers, retried
     ).anchor not in (None, facts.anchor)
 
 
 def _resettled(
     facts: OwnerLinkFacts,
     providers: tuple[ProviderObservation, ...],
-    reason: str | None,
+    retried: OwnerLinkFacts | None,
 ) -> OwnerLinkFacts:
     lookup = facts.lookup
     identity = owner_link_discovery_lane(lookup).identity
@@ -345,12 +365,25 @@ def _resettled(
                 (observation.provider, candidates[member.edition_identity])
                 for member in lane.candidates
             )
-    reasons = tuple(
-        OwnerLinkContradiction(value)
-        for value in (reason, facts.reason)
-        if value is not None
+    read = tuple(value for value in (retried, facts) if value is not None)
+    waiting = OwnerLinkOutcome.UNAVAILABLE.value
+    reasons = [
+        OwnerLinkContradiction(value.reason)
+        for value in read
+        if value.reason is not None and value.outcome != waiting
+    ]
+    withheld = any(
+        value.reason is not None and value.outcome == waiting for value in read
     )
-    return _settled_facts(lookup, tuple(lanes), tuple(kept), reasons)
+    if withheld and all(
+        lane.status in _ANSWERED for _, lane in _linked_source_lanes(lookup, providers)
+    ):
+        # Audible kept nothing beside the copy, as in one preparation.
+        reasons.append(OwnerLinkContradiction.RUNTIME)
+        withheld = False
+    return _settled_facts(
+        lookup, tuple(lanes), tuple(kept), tuple(reasons), withheld=withheld
+    )
 
 
 def phase_part(

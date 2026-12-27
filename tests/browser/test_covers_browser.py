@@ -24,7 +24,7 @@ from typing import Any, cast
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, expect, sync_playwright
 
-from tests.browser.test_react_platform_artifact import _serve_cohort
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"

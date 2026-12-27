@@ -138,7 +138,6 @@ class EpubPackageLimits:
     )
     MEMBER_NAME_UTF8_BYTES_HARD_CAP = 1_024
     COMPONENT_NAME_UTF8_BYTES_HARD_CAP = 255
-    ARCHIVE_NESTING_DEPTH = 1
     MAX_REPORT_BYTES = MAX_PUBLIC_REPORT_BYTES
     MAX_OBSERVATIONS = MAX_OBSERVATIONS
     MAX_VALUES_PER_FIELD = MAX_VALUES_PER_FIELD
@@ -672,7 +671,9 @@ class EpubInspection:
                 facts,
                 value["rear_resource_limit"],
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, RecursionError, TypeError, ValueError):
+            # An answer nested past what the decoder will follow is as far
+            # outside the protocol as one it cannot parse.
             raise ValueError("EPUB inspection protocol is invalid") from None
         if result.to_json() != serialized:
             raise ValueError("EPUB inspection protocol is not canonical")

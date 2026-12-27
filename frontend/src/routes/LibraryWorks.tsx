@@ -31,8 +31,8 @@ const lensLabels = {
   all: 'All',
   new: 'New',
   flagged: 'Looks wrong',
-  needs_attention: 'Needs attention',
-  no_attention_needed: 'No attention needed',
+  needs_attention: 'Needs you',
+  no_attention_needed: 'Settled',
   not_matched: 'Not matched',
   preparation_failed: 'Could not finish',
 } satisfies Record<LibraryLens, string>
@@ -47,8 +47,8 @@ const lensMatching = {
   all: ['all', undefined],
   new: ['new', 'new since your last visit'],
   flagged: ['flagged', 'looking wrong'],
-  needs_attention: ['attention', 'needing attention'],
-  no_attention_needed: ['clear', 'needing no attention'],
+  needs_attention: ['attention', 'needing you'],
+  no_attention_needed: ['clear', 'settled'],
   not_matched: ['notMatched', 'not matched'],
   preparation_failed: ['failed', 'that could not finish'],
 } as const
@@ -72,9 +72,9 @@ const notMatchedReasons: Partial<Record<WorkSummaryState, string>> = {
   not_matched_adapter_fault: 'Failed in Mechanical Librarian',
   not_matched_no_match: 'No source matched',
 }
-// A failed preparation's group shares its lens's name, so a "needs attention"
-// heading never sits outside the Needs attention lens (#1413). The lens reads
-// a work with an open decision as needing attention ahead of a later failure,
+// A failed preparation's group shares its lens's name, so a "needs you"
+// heading never sits outside the Needs you lens (#1413). The lens reads
+// a work with an open choice as needing you ahead of a later failure,
 // so such a work is grouped there too, as a given-up Book matching check's
 // work is (#1355); its row still says what failed.
 const providerGroup = (work: LibraryWorkView) =>
@@ -83,7 +83,7 @@ const providerGroup = (work: LibraryWorkView) =>
     : work.attention === 'not_matched'
       ? 'Not matched'
       : work.attentionCount === 0
-        ? 'No attention needed'
+        ? 'Settled'
         : work.preparationOutcomes.some(
               // A cover-only lane never limits a work (#1779).
               (outcome) => !outcome.coverOnly && limitingProviderStatuses.has(outcome.status),
@@ -329,16 +329,16 @@ const LibraryWorkRow = ({
   const status =
     (work.summary && !work.preparation ? notMatchedReasons[work.summary.state] : undefined) ??
     (recorded
-      ? 'Recorded evidence available'
+      ? 'Recorded, nothing to decide'
       : work.preparation?.checkGivenUp
         ? 'Not checked'
         : work.preparation
           ? 'Could not finish'
           : needsAttention
             ? work.attentionCount === 1
-              ? '1 field needs attention'
-              : `${String(work.attentionCount)} fields need attention`
-            : 'No attention needed')
+              ? '1 field needs you'
+              : `${String(work.attentionCount)} fields need you`
+            : 'Settled')
   // The fields an owner pin holds on this work, in words (#1346).
   const pinned =
     work.pinnedCount > 0
@@ -357,12 +357,21 @@ const LibraryWorkRow = ({
   const flagsId = work.valueFlags.length ? `value-flags-${work.id}` : undefined
   const preparation = work.preparation
   const preparationId = preparation ? `preparation-${work.id}` : undefined
+  // A screen reader hears the row's written name in place of its text, so
+  // each line the row shows is in the name, in the order shown, or described.
+  // The link stays out of the name, which would then match the link button's.
+  const origin = `${work.libraryDisplayName ?? work.library} · ${mediaKindLabels[work.mediaKind]}`
+  const linkId = work.link ? `row-link-${work.id}` : undefined
   const row = (
     <>
       <BookMark title={work.title} cover={work.cover} />
       <span className="library-work-copy">
-        <strong className="library-work-title">{work.title}</strong>
-        <span className="library-work-author">{authorLine(work)}</span>
+        <strong className="library-work-title">
+          <bdi>{work.title}</bdi>
+        </strong>
+        <span className="library-work-author">
+          <bdi>{authorLine(work)}</bdi>
+        </span>
         <span className="library-work-origin">
           {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
         </span>
@@ -381,7 +390,7 @@ const LibraryWorkRow = ({
           </StatusPill>
           {pinned ? <StatusPill>{pinned}</StatusPill> : null}
           {work.link ? (
-            <StatusPill tone={linkTone(work.link.state)}>
+            <StatusPill id={linkId} tone={linkTone(work.link.state)}>
               {rowLinkPhrase(work.link.state, work.link.provider)}
             </StatusPill>
           ) : null}
@@ -433,9 +442,9 @@ const LibraryWorkRow = ({
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
             aria-disabled={retained || undefined}
-            aria-label={`${work.title}. ${authorLine(work)}. ${status}${pinned ? `. ${pinned}` : ''}`}
+            aria-label={`${work.title}. ${authorLine(work)}. ${origin}. ${status}${pinned ? `. ${pinned}` : ''}`}
             aria-describedby={
-              [preparationId, summaryId, flagsId].filter(Boolean).join(' ') || undefined
+              [preparationId, summaryId, flagsId, linkId].filter(Boolean).join(' ') || undefined
             }
             onClick={() => void select(work)}
             onPointerEnter={() => workIntent(work)}

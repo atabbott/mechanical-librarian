@@ -117,7 +117,12 @@ Run the static architecture-boundary test whenever imports or packages move.
   vocabulary when a check is genuinely new; do not reintroduce a hand-written
   copy of one it already names.
 - No helper without a consumer. A new abstraction, helper or option has a
-  current caller in the same change; one with none is deleted.
+  current caller in the same change; one with none is deleted. The one
+  exception is the ledger reset step
+  ([ADR-0108](docs/architecture/decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)),
+  which the owner chose to build before a change needs it: no migration step
+  resets anything yet, and its tests run it through steps they inject. The
+  first change that ships a reset step ends the exception.
 - A consolidation must remove duplication. Replacing copies of the same logic
   with a shared implementation is worth it only when the result is smaller than
   the copies it replaces, counting the plumbing it forces at the call sites. A
@@ -182,7 +187,12 @@ Every change must include the smallest appropriate combination of:
   the container starts, and declares **Index update**; a ledger change takes a new
   `LEDGER_FORMAT_VERSION` and declares **Ledger migration**, with one
   migration step from the previous version and that version's frozen
-  fixture, or **Clean rebuild required** when its meaning cannot be kept;
+  fixture. When its meaning cannot be kept for some ledger tables, that step
+  is a reset step under ADR-0108's #2156 amendment: it names the tables it
+  empties and the words the owner reads for them, runs only once the owner
+  confirmed it with the owner password, and its **Ledger migration** entry
+  names what it resets. **Clean rebuild required** is left for a change that
+  cannot keep a table no reset may empty, with its own decision record;
 - an ADR when a durable architectural decision changes;
 - changelog entry for user-visible behavior, stating the outcome in at most six
   lines with its issue reference and leaving the arithmetic, proof narrative,

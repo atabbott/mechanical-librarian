@@ -44,7 +44,7 @@ def apply_limits() -> None:
     for limit, value in (
         (resource.RLIMIT_CORE, 0),
         (resource.RLIMIT_NOFILE, _OPEN_FILES),
-        (resource.RLIMIT_CPU, _CPU_SECONDS),
+        (resource.RLIMIT_CPU, _CPU_SECONDS + 1),
         (resource.RLIMIT_FSIZE, 0),
     ):
         current_soft, current_hard = resource.getrlimit(limit)
@@ -53,7 +53,10 @@ def apply_limits() -> None:
             if current_hard == resource.RLIM_INFINITY
             else min(value, current_hard)
         )
-        resource.setrlimit(limit, (min(value, hard), hard))
+        # SIGXCPU ends the probe at its CPU budget, a second before the hard
+        # limit would. That one is SIGKILL, which the parent reads as the
+        # machine stopping the probe, not as the file costing too much (#2573).
+        resource.setrlimit(limit, (hard - (limit == resource.RLIMIT_CPU), hard))
     try:
         current_soft, current_hard = resource.getrlimit(resource.RLIMIT_AS)
         hard = (

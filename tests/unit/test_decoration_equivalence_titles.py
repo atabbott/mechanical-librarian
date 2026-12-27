@@ -8,24 +8,18 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     TargetDestination,
-    TargetField,
-    TargetFieldState,
     TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
-    ProposalResult,
     evaluate_report,
 )
+from tests.support.decorated_titles import _title_result
 from tests.support.proposal_evidence import (
     _claim,
-    _fields,
     _provider,
     _report,
-)
-from tests.support.proposal_evidence import (
-    consensus_local_title as _local_title,
 )
 from tests.support.proposal_evidence import (
     consensus_provider_title as _provider_title,
@@ -40,36 +34,6 @@ _DECORATIONS = (
     ("parenthesized_year", "Plain Work (2012)"),
     ("subtitle_segment", "Plain Work: A Second Look"),
 )
-
-
-def _title_result(
-    *,
-    current: str,
-    providers: tuple,
-    local: str | None = None,
-    series: tuple[TargetSeries, ...] | None = None,
-) -> ProposalResult:
-    overrides = {
-        "title": TargetField(
-            TargetDestination.TITLE,
-            TargetFieldState.VALUE,
-            current,
-        )
-    }
-    if series is not None:
-        overrides["series"] = TargetField(
-            TargetDestination.SERIES,
-            TargetFieldState.VALUE,
-            series,
-        )
-    report = _report(
-        title=current,
-        fields=_fields(current, **overrides),
-        local_claims=(_local_title(current if local is None else local),),
-        providers=providers,
-    )
-    results = {result.destination: result for result in evaluate_report(report).results}
-    return results[TargetDestination.TITLE]
 
 
 def _pair(decorated: str) -> tuple:
@@ -112,6 +76,11 @@ def test_holding_the_decorated_form_tidies_it_to_the_plain_form(
     assert 1 == len(result.alternatives)
     assert result.selected_alternative_id == result.alternatives[0].alternative_id
     assert _PLAIN == result.alternatives[0].value.value
+    # A tidied title still moves with the fields it is linked to.
+    assert (
+        TargetDestination.SUBTITLE,
+        TargetDestination.SERIES,
+    ) == result.dependencies
 
 
 def test_parenthesized_series_tidy_requires_preserved_series_evidence() -> None:
@@ -407,3 +376,19 @@ def test_failed_election_never_creates_component_associations(third_title):
         assert "decoration_equivalence_decorated_consensus" in result.reasons
     else:
         assert result == original
+
+
+@pytest.mark.parametrize("current", ("Cafe\u0301 Tide", "Café  Tide", "Café\u00a0Tide"))
+def test_a_plain_title_is_kept_however_it_is_stored(current: str) -> None:
+    """Before, the longer title was offered to replace it (#2670)."""
+    result = _title_result(
+        current=current,
+        local="Café Tide",
+        providers=(
+            _provider_title("open_library", "Café Tide"),
+            _provider_title("hardcover", "Café Tide: A Second Look"),
+        ),
+    )
+
+    assert result.outcome is ProposalOutcome.KEEP
+    assert result.reasons == ("decoration_equivalent_subtitle_segment",)

@@ -19,6 +19,12 @@ class FirstBootError(ValueError):
     """The data volume is neither a supported normal store nor first boot."""
 
 
+class VolumeUnrecognised(FirstBootError):
+    """The volume could be read, holds no application database, and what it
+    holds is none of the states first boot knows; a failure while reading it,
+    or a volume with a database, stays a `FirstBootError`."""
+
+
 class FirstBootMode(str, Enum):
     FILE = "file"
     NORMAL = "normal"
@@ -36,7 +42,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
             information.st_uid != os.geteuid()
             or stat.S_IMODE(information.st_mode) != 0o700
         ):
-            raise FirstBootError("first boot state is unavailable")
+            raise VolumeUnrecognised("first boot state is unavailable")
         names: list[str] = []
         with os.scandir(descriptor) as entries:
             for entry in entries:
@@ -44,7 +50,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
                     entry.name not in {"auth", "jobs"}
                     and re.fullmatch(r"reviewer-auth-[a-z0-9_]{8}", entry.name) is None
                 ):
-                    raise FirstBootError("first boot state is unavailable")
+                    raise VolumeUnrecognised("first boot state is unavailable")
                 names.append(entry.name)
         empty = True
         for name in names:
@@ -57,7 +63,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
                     information.st_uid != os.geteuid()
                     or stat.S_IMODE(information.st_mode) != 0o700
                 ):
-                    raise FirstBootError("first boot state is unavailable")
+                    raise VolumeUnrecognised("first boot state is unavailable")
                 with os.scandir(child) as entries:
                     if next(entries, None) is not None:
                         empty = False
@@ -71,8 +77,9 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
 def _private_file(path: Path) -> bool:
     try:
         information = path.lstat()
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
     return (
         stat.S_ISREG(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o600
@@ -91,8 +98,9 @@ _SET_ASIDE = "set-aside"
 def _private_directory(path: Path) -> bool:
     try:
         information = path.lstat()
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
     return (
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
@@ -115,8 +123,9 @@ def _kept_set_aside(path: Path) -> bool:
         return False
     try:
         return all(_KEPT_SET_ASIDE.fullmatch(entry.name) for entry in path.iterdir())
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
 
 
 # The stores an owner may carry across a clean rebuild: the providers' answers
@@ -152,8 +161,9 @@ def _only_kept_stores(private: Path, *, emptied: bool = False) -> bool:
     try:
         information = private.lstat()
         names = {entry.name for entry in private.iterdir()}
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
     return (
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
@@ -162,6 +172,58 @@ def _only_kept_stores(private: Path, *, emptied: bool = False) -> bool:
         and names <= _KEPT_NAMES
         and _kept_stores(private, names)
     )
+
+
+# What Start preparation makes before it saves setup as complete, besides the
+# kept stores: the provider-recovery store and folders that stay empty until
+# preparation runs. A start stopped in between, or one that could not finish,
+# leaves them beside an unfinished setup (#2565).
+_RECOVERY = "provider-recovery.sqlite"
+_RECOVERY_NAMES = frozenset({_RECOVERY, _RECOVERY + "-journal"})
+_PREPARATION_FOLDERS = (
+    "artifacts",
+    "private/cover-recovery",
+    "private/retained-covers",
+)
+
+
+def _present(path: Path) -> bool:
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _own_file(path: Path) -> bool:
+    information = path.lstat()
+    return (
+        stat.S_ISREG(information.st_mode)
+        and not information.st_mode & 0o022
+        and information.st_uid == os.geteuid()
+    )
+
+
+def _unfinished_preparation_start(data_path: Path) -> set[str]:
+    """The names, relative to the volume, that such a start left as it makes
+    them: the owner's empty folders, and the store with any journal beside
+    it, each the owner's own file that no one else can write. The store's
+    opener finishes a half-made one."""
+    private = data_path / "private"
+    left = {
+        name
+        for name in _PREPARATION_FOLDERS
+        if _present(data_path / name)
+        and _private_directory(data_path / name)
+        and not any((data_path / name).iterdir())
+    }
+    if _present(private / _RECOVERY) and _own_file(private / _RECOVERY):
+        left |= {
+            f"private/{name}"
+            for name in _RECOVERY_NAMES
+            if _present(private / name) and _own_file(private / name)
+        }
+    return left
 
 
 def select_first_boot_mode(
@@ -188,6 +250,12 @@ def select_first_boot_mode(
             reviewer_empty = _reviewer_setup_entries(data_path)
         except OSError as error:
             raise FirstBootError("first boot state is unavailable") from error
+        except VolumeUnrecognised as error:
+            # Beside a database this may be an install, which an owner must
+            # never be told to empty (#2379).
+            if database_name in entries:
+                raise FirstBootError("first boot state is unavailable") from error
+            raise
     if not entries or (entries == {"reviewer"} and reviewer_empty):
         return FirstBootMode.INITIALIZE_SETUP
     # A clean rebuild may keep the provider and reviewer answers and the
@@ -205,7 +273,7 @@ def select_first_boot_mode(
     ):
         return FirstBootMode.INITIALIZE_SETUP
     if database_name not in entries:
-        raise FirstBootError("first boot state is unavailable")
+        raise VolumeUnrecognised("first boot state is unavailable")
     try:
         if complete_store():
             return FirstBootMode.NORMAL
@@ -226,13 +294,17 @@ def select_first_boot_mode(
     for kept in (_REGENERATION_BACKUP, _SET_ASIDE):
         if kept in entries and _private_directory(data_path / kept):
             setup_entries.discard(kept)
+    try:
+        started = _unfinished_preparation_start(data_path)
+        setup_entries -= started
+        private_entries = (
+            {entry.name for entry in (data_path / "private").iterdir()}
+            if "private" in entries
+            else set()
+        )
+    except OSError as error:
+        raise FirstBootError("first boot state is unavailable") from error
     if "private" in entries:
-        try:
-            private_entries = {
-                entry.name for entry in (data_path / "private").iterdir()
-            }
-        except OSError as error:
-            raise FirstBootError("first boot state is unavailable") from error
         # The rollback journal belongs to the session database, not to a
         # completed runtime: a sign-in interrupted mid-write leaves one behind,
         # and the next open rolls it back. Refusing it would turn a crash
@@ -243,6 +315,7 @@ def select_first_boot_mode(
         # clean rebuild (ADR-0101, ADR-0112, ADR-0113) are admitted only as
         # the owner's regular 0600 files; a link, directory or wider mode is
         # not one.
+        private_entries -= {name.removeprefix("private/") for name in started}
         if private_entries <= {
             "review-sessions.sqlite",
             "review-sessions.sqlite-journal",
@@ -260,6 +333,7 @@ def select_first_boot_mode(
     try:
         if (
             setup_entries == {database_name}
+            and not started
             and ("reviewer" not in entries or reviewer_empty)
             and uninitialized_setup()
         ):
@@ -270,7 +344,16 @@ def select_first_boot_mode(
         raise
     except Exception as error:
         raise FirstBootError("first boot state is unavailable") from error
+    # The volume holds the application database, but the probes could not
+    # show it complete or in setup. They answer no for a database that failed
+    # to read as well as for a foreign one, so this is not an unrecognised
+    # volume: an owner of an install must never be told to empty /data.
     raise FirstBootError("first boot state is unavailable")
 
 
-__all__ = ["FirstBootError", "FirstBootMode", "select_first_boot_mode"]
+__all__ = [
+    "FirstBootError",
+    "FirstBootMode",
+    "VolumeUnrecognised",
+    "select_first_boot_mode",
+]

@@ -19,7 +19,6 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     record_asked_again_sql,
 )
 from mechanical_librarian.application.review_web import (
-    BrowseReviewLibrary,
     InspectCurrentReviewCase,
 )
 from mechanical_librarian.domain.human_decision import (
@@ -27,11 +26,8 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
 )
 from mechanical_librarian.interfaces.web.app import _AttentionItem, _FieldAskedAgain
-from tests.integration.test_question_check_placement import (
-    _outcomes,
-    _publisher_changed,
-    _record,
-)
+from tests.support.automatic_title import attention_item as _attention
+from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_field_record import (
     assert_record_recomputes,
@@ -39,7 +35,11 @@ from tests.support.owner_field_record import (
     retire_record_answer,
 )
 from tests.support.owner_values import OwnerStore, rewritten
-from tests.unit.test_owner_answer_holds import _store
+from tests.support.question_outcomes import (
+    _outcomes,
+    _publisher_changed,
+    _record,
+)
 
 _NOTES = {
     "question_changed": "asked_again_choices",
@@ -81,21 +81,6 @@ def _field(store: OwnerStore, destination: str) -> dict[str, Any]:
     )
 
 
-def _attention(store: OwnerStore, destination: str) -> dict[str, Any] | None:
-    page = BrowseReviewLibrary(store.repository).attention(
-        search=None, limit=50, cursor=None
-    )
-    return next(
-        (
-            item
-            for item in cast(list[dict[str, Any]], page["items"])
-            if item["review_case_id"] == store.case.review_case_id
-            and item["destination"] == destination
-        ),
-        None,
-    )
-
-
 def _agrees(
     store: OwnerStore,
     reason: str,
@@ -122,7 +107,7 @@ def _agrees(
         field["classification_cause"],
         field["classification_reason"],
         field["needs_attention"],
-    ) == ("needs_attention", "asked_again", "This field needs your review.", True)
+    ) == ("needs_attention", "asked_again", "This field needs your choice.", True)
     # The case page's carries the earlier cover's picture, none for a field
     # that is not a cover (#2154, Q2 B).
     assert field["asked_again"] == {**expected, "picture_url": None}
@@ -383,12 +368,12 @@ def test_book_matching_asked_again_on_a_later_case(tmp_path: Path) -> None:
     """`matching_changed`: Book matching asked the title again on its case
     (which reads as main there, C2b-28); a later case of the work asks it
     again for that reason."""
-    from tests.integration.test_book_matching_fields import (
+    from tests.support.book_matching_changes import (
         _change,
         _check,
         _reask_store,
     )
-    from tests.integration.test_book_matching_fields import _report as _level_report
+    from tests.support.book_matching_changes import _report as _level_report
 
     store, standing, changed_to = _reask_store(tmp_path, "group_member_changed")
     try:

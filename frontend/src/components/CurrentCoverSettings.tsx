@@ -178,7 +178,7 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
     <div className="cm-policy-settings-editor">
       {locked ? (
         <div className="cm-policy-settings-note">
-          <p>These settings are managed by deployment configuration.</p>
+          <p>These settings are set in /data/config.json.</p>
         </div>
       ) : null}
       <FieldRow
@@ -258,8 +258,8 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
           {mutation.isSuccess
             ? 'Cover settings saved.'
             : changed
-              ? 'Unsaved. These save with their own button, not with the policy.'
-              : 'Saved with their own button, not with the policy.'}
+              ? 'Unsaved. Activating the policy does not save these.'
+              : ''}
         </p>
       </div>
       {staleLead !== null ? (

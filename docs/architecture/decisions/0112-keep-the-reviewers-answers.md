@@ -8,6 +8,11 @@
   ADR-0108 (the taste judge after a regeneration)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0113](0113-keep-downloaded-covers.md) (accepted 2026-12-13:
+  decision 11); [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted
+  2026-12-16: a file of another schema is set aside); this record's own
+  amendment (#2277, accepted 2026-12-27: decisions 2 and 3 for cover
+  observations)
 
 ## Context
 
@@ -63,7 +68,10 @@ whenever the owner saves any reviewer setting or presses Refresh.
    and replace the kept answer. Retry visual review asks and keeps nothing.
 7. **Not a paid request.** A kept taste answer is stored as a judgement
    without being counted against the day's limit. A day that has reached the
-   limit, or stopped, uses no kept answers either until it ends.
+   limit, or stopped, uses no kept answers either until it ends. Cover
+   comparisons and descriptions use their kept answers on a day at their own
+   limits
+   ([ADR-0109, #2773](0109-direct-lab-reviewer-access.md#amendment-a-daily-limit-on-cover-and-description-requests-2773)).
 8. **Store.** `/data/private/reviewer-answers.sqlite`, beside ADR-0101's
    store and under the same rules: created owner-only when absent, the exact
    schema accepted and anything else refused unchanged, each row checked
@@ -153,6 +161,11 @@ which this decision does not set out to do.
   command.
 - `tests/unit/test_first_boot.py`: setup starts and resumes with the file
   kept; anything else in `private/` fails closed.
+- `tests/unit/test_cover_observation_reuse.py`,
+  `tests/unit/test_cover_packet_subset.py`, the label test in
+  `tests/unit/test_cover_packets.py` and
+  `scripts/cover_observation_reuse_replay.py`: the #2277 amendment's
+  validation below.
 
 ## Amendment: downloaded covers (#2151, ADR-0113)
 
@@ -170,3 +183,52 @@ starts empty
 Decision 10 still holds for a damaged or unsafe file, except that a move that
 cannot finish shows the waiting page. Decision 11 also admits a private
 `set-aside/` folder beside `private/`, and a `private/` that move left empty.
+
+## Amendment note: a deferred item edited in place (2026-12-14)
+
+This note records history and changes nothing. #2185 edited one item under
+"Neutral or deferred". It said the upgrade notice's line about reviewer work
+"comes with #2155"; it now says what the notice counts and when it appears. No
+decision was edited. #2185 says the owner approved the notice's wording before
+it was pushed; no owner decision for this item itself was found on record.
+
+## Amendment: cover observations are kept per picture (#2277)
+
+One re-read of a library, with no change to its files or reviewer, asked 662
+cover questions holding 5,449 pictures. The reviewer had already described
+3,423 of them: a source had returned one cover more or fewer, and the key was
+the whole set. For cover observations only, this replaces decision 2's key and
+the alternative "Reusing cover observations picture by picture".
+
+1. **Key.** An observation is kept per picture, by the digest of the image the
+   reviewer saw, with the observer's instruction, labels and schema versions,
+   and the engine, model and reviewer profile. Which other pictures were in the
+   question is not in the key.
+2. **What is sent.** A comparison sends one request holding only its pictures
+   with no kept observation. If every picture has one, nothing is sent. The
+   comparison's report joins kept and new observations, one per picture, and is
+   admitted as a whole exactly as before.
+3. **Checked like a live answer.** Decision 4 holds for each picture: a refused
+   observation is deleted with one event, and that picture is asked again.
+4. **A failed request.** Decision 5 holds: it keeps nothing and the comparison
+   has no visual review, as today. Observations kept earlier stay.
+5. **Answers already kept.** An answer kept for a whole set is used picture by
+   picture only when its key, worked out again from the pictures it names and
+   the reviewer in use, is the key it was kept under. Where two such answers
+   describe one picture, the one kept last is used. Any other is left alone.
+6. **Retry and limits.** Retry visual review still asks about every picture and
+   keeps nothing. A request counts once against the daily limit and in the
+   upgrade notice, however many pictures it holds.
+
+A reviewer might describe a picture differently alone than beside others. That
+has not been measured: the owner chose on 2026-12-27 not to pay for the test.
+It changes no cover decision, because no admission, exclusion, order or
+automatic choice reads an observation; only the notes beside a cover could
+differ. Before any rule is allowed to read an observation, the effect of asking
+about pictures separately is measured for the labels it reads.
+
+Validation: adding one picture sends that picture; removing one sends nothing;
+a changed instruction, schema, engine, model or profile asks again; a kept set
+answer is used only under its own key; one refused observation asks again for
+one picture; every label set to every value leaves the cover policy's result
+unchanged.

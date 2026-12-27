@@ -103,8 +103,12 @@ export function IdentifierImportPreview({
           render={(row) => (
             <>
               <span className="identifier-import-work">
-                <strong>{row.title}</strong>
-                <small>{authorsText(row.authors)}</small>
+                <strong>
+                  <bdi>{row.title}</bdi>
+                </strong>
+                <small>
+                  <bdi>{authorsText(row.authors)}</bdi>
+                </small>
               </span>
               <span className="identifier-import-id">
                 {identifierKind(row)} <span>{row.identifier}</span>

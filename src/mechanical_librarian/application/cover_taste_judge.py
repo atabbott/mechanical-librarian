@@ -44,6 +44,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
 from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
+from mechanical_librarian.application.reviewer_contracts import (
+    CREDIT_REFUSALS,
+    OpenRouterReviewerError,
+)
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_MAX_ALTERNATIVES,
     TASTE_JUDGE_NOTICE_SECONDS,
@@ -226,7 +230,7 @@ class CoverTasteJudgeRepository(Protocol):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> str | None: ...
+    ) -> tuple[str, bool] | None: ...
 
     def fail(
         self,
@@ -236,6 +240,8 @@ class CoverTasteJudgeRepository(Protocol):
         *,
         stop_day: bool = False,
     ) -> None: ...
+
+    def defer(self, judgement_id: str, now: int) -> None: ...
 
     def succeed(
         self, judgement_id: str, now: int, document: str, *, stop_day: bool = False
@@ -437,26 +443,50 @@ class CoverTasteJudgeService:
                         ),
                     ):
                         return
-            judgement_id = repository.claim(
+            try:
+                client.take_check()
+            except ReviewerAccessApplicationError:
+                # Another question is the paused service's check (#2817), so
+                # nothing is counted, sent or recorded.
+                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+                return
+            claimed = repository.claim(
                 due.consideration_id,
                 active.version,
                 self._clock(),
                 model,
                 self._daily_limit,
             )
-            if judgement_id is None:
+            if claimed is None:
                 return
+            judgement_id, first = claimed
             failure, stop_day = "unknown_charge", True
             try:
-                reply = client.run_taste_judge(profile, request)
+                # The pair's first question is counted for the upgrade
+                # notice once it is sent; the owner's Try again is not
+                # (#2189).
+                reply = client.run_taste_judge(
+                    profile,
+                    request,
+                    sent=self._access.counting("cover_taste_judge") if first else None,
+                )
             except TasteChargeUnknownError:
                 repository.fail(
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
                 )
                 return
-            except Exception:  # noqa: BLE001 - every other outcome sent no verdict
+            except Exception as error:  # noqa: BLE001 - every other outcome sent no verdict
                 failure, stop_day = "unavailable", False
-                repository.fail(judgement_id, self._clock(), "unavailable")
+                if (
+                    isinstance(error, OpenRouterReviewerError)
+                    and error.code in CREDIT_REFUSALS
+                ):
+                    # The field stays due: it is asked again once its paused
+                    # service lets a question through, so there is always one
+                    # to end the pause (#2817).
+                    repository.defer(judgement_id, self._clock())
+                else:
+                    repository.fail(judgement_id, self._clock(), "unavailable")
                 self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
                 return
             # A reply arrived; without usage its charge is unknown (S9).
@@ -505,9 +535,10 @@ class CoverTasteJudgeService:
 
 
 class CoverTasteBackground:
-    """The taste profile's background work on lane 1, one step per wake: a
-    due build; else retiring or admitting a taste switch (#1372 PR 5); else
-    at most one judgement (J6)."""
+    """The taste profile's background work on lane 1, one step per wake:
+    revoking stale unwritten taste switches (K6, #2382); else a due build;
+    else admitting a taste switch (#1372 PR 5); else at most one judgement
+    (J6)."""
 
     def __init__(
         self,
@@ -520,9 +551,12 @@ class CoverTasteBackground:
         self._switching = switching
 
     def wake(self, now: int, changed: Callable[[], object] = lambda: None) -> bool:
+        if self._switching.retire(now):
+            changed()
+            return True
         if self._build.wake(now, changed):
             return True
-        if self._switching.wake(now):
+        if self._switching.admit(now):
             changed()
             return True
         return self._judge.wake(now, changed)

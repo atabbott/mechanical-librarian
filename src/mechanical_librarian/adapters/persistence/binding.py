@@ -18,10 +18,13 @@ import shutil
 import sqlite3
 import stat
 import sys
+import threading
+import time
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import cast
 from urllib.parse import quote
 
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -30,6 +33,31 @@ if sys.platform.startswith("linux"):
     import fcntl
 else:
     fcntl = None
+
+
+# One committed state of the database file: its change counter, then its device,
+# inode, size and modification time.
+DatabaseState = tuple[int, int, int, int, int]
+
+# How many states a run of Library visits remembers; past it, the oldest is
+# forgotten and what was read there is read again.
+_VISIT_RUN_LIMIT = 256
+
+# How long one full consistency check answers for the writes that follow it
+# (ADR-0039, #2654).
+_FULL_CHECK_SECONDS = 900
+
+
+def _elapsed() -> float:
+    """Seconds since the machine started, time asleep included.
+
+    No change of the wall clock moves it, so none can keep a check for longer.
+    A system without that clock gives its monotonic one, which may leave the
+    time asleep out.
+    """
+    if not hasattr(time, "CLOCK_BOOTTIME"):
+        return time.monotonic()
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 class DatabaseInUse(MetadataReportError):
@@ -196,6 +224,30 @@ class _LinuxDatabaseBinding:
         self.alias_path = Path(f"/proc/self/fd/{self.parent_descriptor}/{alias_name}")
         self.closed = False
         self._schema_validated = False
+        # On the root binding, committed states that follow one another by
+        # Library visits alone (#2517), so they differ in `library_visit` only.
+        # Replaced whole, never changed, so another thread reads one true run.
+        self._visit_run: tuple[DatabaseState, ...] = ()
+        # Set by a caller whose transaction ended in a failure it could not
+        # settle: `close` then leaves a journal it finds, with the alias it
+        # belongs to, for the next opted-in open to roll back.
+        self.keep_journal = False
+        # On the root binding: the committed state a full consistency check
+        # passed at, moved on over this process's own commits, and when that
+        # check started (#2654). No other SQLite commit moves it on. An edit in
+        # place that another program makes outside SQLite can show by its new
+        # time stamp alone. So one made during a commit of ours that moves the
+        # change counter (its stamp is taken as the commit's), one made within
+        # the same step of a coarse file clock as that commit (same stamp), one
+        # made through a memory map onto an already dirty page (it gets none)
+        # and one whose stamp is put back are not seen until the next full
+        # check, at most 15 minutes later. None whenever no
+        # check answers, and the next write then checks in full. `_checking` is
+        # the check that started last and has not finished: only that one may
+        # be kept.
+        self._checked: tuple[DatabaseState, float] | None = None
+        self._checking: tuple[DatabaseState, float] | None = None
+        self._check_lock = threading.Lock()
 
     @classmethod
     def create(
@@ -339,6 +391,145 @@ class _LinuxDatabaseBinding:
         finally:
             os.close(current_parent)
 
+    def committed_state(self) -> DatabaseState | None:
+        """Read the file's change counter and identity, or None if it cannot.
+
+        It names the state a connection reads only while that connection holds
+        a SQLite lock: a shared or reserved lock keeps every commit out of the
+        file. Only writes made through SQLite are covered: bytes put into the
+        file in place, at a counter SQLite has already read, are not, and
+        SQLite's own reads are wrong then too. Only a rollback-journal file
+        moves its counter by one at each commit that changes it, and only in
+        the normal locking mode, which every connection here keeps.
+        """
+        if self.closed:
+            return None
+        try:
+            information = os.fstat(self.descriptor)
+            header = os.pread(self.descriptor, 28, 0)
+        except OSError:
+            return None
+        if len(header) != 28 or header[18:20] != b"\x01\x01":
+            return None
+        return (
+            int.from_bytes(header[24:28], "big"),
+            information.st_dev,
+            information.st_ino,
+            information.st_size,
+            information.st_mtime_ns,
+        )
+
+    @property
+    def _root(self) -> "_LinuxDatabaseBinding":
+        return self if self.authority is None else self.authority._root
+
+    def record_library_visit(self, before: DatabaseState | None) -> None:
+        """Note that a visit's commit alone moved the file on from `before`.
+
+        `before` was read under that transaction's write lock, so its commit is
+        the next one, and the caller knows that it changed the file, which
+        moves the counter by one. A counter one higher therefore says that no
+        other commit has followed; any other, a wrapped one included, leaves
+        the visit unrecorded.
+        """
+        after = self.committed_state()
+        if before is None or after is None or after[0] != before[0] + 1:
+            return
+        root = self._root
+        run = root._visit_run
+        if run[-1:] != (before,):
+            run = (before,)
+        root._visit_run = (*run, after)[-_VISIT_RUN_LIMIT:]
+
+    def only_library_visits_between(
+        self, one: DatabaseState | None, other: DatabaseState | None
+    ) -> bool:
+        """Whether two different states are proved to differ by visits alone."""
+        run = self._root._visit_run
+        return one != other and one in run and other in run
+
+    def start_full_check(self) -> tuple[DatabaseState, float] | None:
+        """Drop the kept check and note the state and time a new one starts at.
+
+        None says that one of them cannot be read: that check answers for the
+        write that asked for it and for no other.
+        """
+        root = self._root
+        with root._check_lock:
+            root._checked = root._checking = None
+            try:
+                state, at = self.committed_state(), _elapsed()
+            except Exception:
+                return None
+            if state is None:
+                return None
+            root._checking = state, at
+            return root._checking
+
+    def finish_full_check(
+        self, started: tuple[DatabaseState, float] | None, *, passed: bool
+    ) -> None:
+        """Keep a passed check if nothing has changed the file since it began.
+
+        A later check, already running, answers instead of this one. A check
+        that did not pass also drops whatever another check has kept or may
+        still keep.
+        """
+        root = self._root
+        with root._check_lock:
+            if not passed:
+                root._checked = root._checking = None
+            elif started is not None and root._checking is started:
+                root._checking = None
+                with contextlib.suppress(Exception):
+                    if self.committed_state() == started[0]:
+                        root._checked = started
+
+    @property
+    def keeps_full_check(self) -> bool:
+        """Whether a passed check is kept, so a commit has one to move on."""
+        return self._root._checked is not None
+
+    def record_own_commit(
+        self, before: DatabaseState, alone: Callable[[], bool]
+    ) -> None:
+        """Move the kept check on over a commit this process just made.
+
+        `before` is the state the commit was made on. `alone` says that no
+        other connection has committed since that state was read. It is asked
+        after the new state is read, so another program's commit is never
+        taken as part of this one. Bytes written into the file outside SQLite
+        since `before` are, when the commit moved the change counter. A commit
+        that left the counter alone wrote nothing, so no difference is its own.
+        The check keeps its own start time.
+        """
+        after = self.committed_state()
+        if after is None or after[0] == before[0] or not alone():
+            return
+        root = self._root
+        with root._check_lock:
+            if root._checked is not None and root._checked[0] == before:
+                root._checked = after, root._checked[1]
+
+    def full_check_holds(self) -> bool:
+        """Whether the kept check still answers for the file as it is now.
+
+        Any doubt answers no, and the caller then checks in full.
+        """
+        checked = self._root._checked
+        if checked is None:
+            return False
+        try:
+            if not 0 <= _elapsed() - checked[1] < _FULL_CHECK_SECONDS:
+                return False
+            self.require_current()
+            _require_named_identity(
+                self.parent_descriptor, self.alias_name, self.expected_identity
+            )
+            return self.committed_state() == checked[0]
+        except Exception:
+            return False
+
     def borrows_schema_validation(self) -> bool:
         """Return whether the live root authority admitted this exact inode."""
         if self.authority is None:
@@ -356,6 +547,7 @@ class _LinuxDatabaseBinding:
             return
         self.closed = True
         failure: OSError | None = None
+        kept = False
         for suffix in ("-journal", "-wal", "-shm"):
             name = f"{self.alias_name}{suffix}"
             try:
@@ -375,19 +567,25 @@ class _LinuxDatabaseBinding:
             ):
                 failure = failure or OSError("unsafe private database artifact")
                 continue
+            if suffix == "-journal" and self.keep_journal and information.st_size:
+                # A rollback that did not finish: deleting its journal would
+                # leave the database half rolled back.
+                kept = True
+                continue
             try:
                 os.unlink(name, dir_fd=self.parent_descriptor)
             except OSError as error:
                 failure = failure or error
-        try:
-            _require_named_identity(
-                self.parent_descriptor,
-                self.alias_name,
-                self.expected_identity,
-            )
-            os.unlink(self.alias_name, dir_fd=self.parent_descriptor)
-        except (OSError, MetadataReportError) as error:
-            failure = failure or OSError(str(error))
+        if not kept:
+            try:
+                _require_named_identity(
+                    self.parent_descriptor,
+                    self.alias_name,
+                    self.expected_identity,
+                )
+                os.unlink(self.alias_name, dir_fd=self.parent_descriptor)
+            except (OSError, MetadataReportError) as error:
+                failure = failure or OSError(str(error))
         try:
             os.close(self.descriptor)
         except OSError as error:
@@ -452,6 +650,57 @@ class _PortableDatabaseAuthority:
         self.closed = True
 
 
+class _BoundConnection(sqlite3.Connection):
+    """A connection whose own commits move the kept full check on (#2654).
+
+    `commit` is the one place that does so. A raw `COMMIT`, an autocommitted
+    statement or a `VACUUM` is not followed, and costs the next write a full
+    check.
+    """
+
+    # Set only by `open_repository`; every other database is not followed.
+    binding: _LinuxDatabaseBinding | None = None
+
+    def _data_version(self) -> int:
+        """A number that moves only when another connection has committed.
+
+        `total_changes` and the change counter cannot say whose commit it was:
+        an update that changes nothing raises the first and leaves the second.
+        """
+        return cast(int, self.execute("PRAGMA data_version").fetchone()[0])
+
+    def _before_commit(
+        self,
+    ) -> tuple[_LinuxDatabaseBinding, int, DatabaseState] | None:
+        binding = self.binding
+        if binding is None or not binding.keeps_full_check:
+            return None
+        try:
+            # The version first: without a write lock another program may commit
+            # between the two reads, and must then be in the state or move the
+            # version, never in the version alone.
+            version = self._data_version()
+            before = binding.committed_state()
+        except Exception:
+            return None
+        return None if before is None else (binding, version, before)
+
+    def commit(self) -> None:
+        """Commit, then record the commit as this process's own if proved.
+
+        Nothing the record does can change what the commit did or raised; a
+        commit it cannot prove is left unrecorded.
+        """
+        followed = self._before_commit()
+        super().commit()
+        if followed is not None:
+            binding, version, before = followed
+            with contextlib.suppress(Exception):
+                binding.record_own_commit(
+                    before, lambda: self._data_version() == version
+                )
+
+
 def _connect_bound(
     path: Path,
     descriptor: int,
@@ -459,7 +708,7 @@ def _connect_bound(
     *,
     cross_thread: bool = False,
     allow_rollback_journal: bool = False,
-) -> sqlite3.Connection:
+) -> _BoundConnection:
     absolute = str(path.absolute())
     uri = f"file:{quote(absolute, safe='/')}?mode=rw"
     _reject_database_sidecars(path, allow_rollback_journal=allow_rollback_journal)
@@ -470,6 +719,7 @@ def _connect_bound(
         uri=True,
         isolation_level=None,
         check_same_thread=not cross_thread,
+        factory=_BoundConnection,
     )
     try:
         _validate_connection_binding(connection, path, descriptor)
@@ -799,14 +1049,16 @@ def _open_private_cache(
                     for statement in statements:
                         connection.execute(statement)
                 connection.execute("COMMIT")
-            except sqlite3.Error:
+            except BaseException:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
         if _other_cache_schema(connection, expected):
             raise MetadataReportError(refused)
         return connection
-    except (MetadataReportError, OSError, sqlite3.Error) as error:
+    except (MetadataReportError, OSError, sqlite3.Error, UnicodeError) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
         if connection is not None:
             connection.close()
         if created is not None:

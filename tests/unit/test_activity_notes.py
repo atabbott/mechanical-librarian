@@ -13,21 +13,20 @@ import json
 import sqlite3
 from typing import Any, cast
 
-from mechanical_librarian.adapters.field_effect_authority import (
-    PersistedFieldEffectAuthority,
-)
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.application.continuous_field_effects import (
-    ContinuousGuardedApplication,
-)
+import pytest
+
+from mechanical_librarian.application.operations import aggregate_incidents, needs_owner
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
     AutomaticDecision,
 )
+from mechanical_librarian.domain.field_effect import FIELD_EFFECT_RETRY_ROUNDS
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web.app import _ActivityResponse
+from tests.support.activity_ledger_reads import _activity, _application, _events
+from tests.support.audiobook_pair import _pair_lane, audiobook_pair  # noqa: F401
 from tests.support.field_effects import (  # noqa: F401
     CAPABILITY,
     DEPENDENCY,
@@ -37,48 +36,9 @@ from tests.support.field_effects import (  # noqa: F401
     envelope,
     metadata_report,
 )
-
-
-def _application(repository: object) -> ContinuousGuardedApplication:
-    store = cast("Any", repository)
-    return ContinuousGuardedApplication(
-        store,
-        {},
-        {},
-        PersistedFieldEffectAuthority(store),
-        (("primary", "books"),),
-        lambda: 2_000,
-        lambda *_: None,
-        activity_only=True,
-    )
-
-
-def _activity(
-    environment: _EffectEnvironment, *, search: str | None = None
-) -> dict[str, object]:
-    """Read Activity as the web transport does, from a fresh page reader too."""
-    reader = open_repository(
-        environment.database_path,
-        create=False,
-        authority=environment.repository.authority,
-    )
-    try:
-        reader.configure_activity_page_reader()
-        actual = _application(reader).activity(search=search)
-        assert actual == _application(environment.repository).activity(search=search)
-        # The response model admits exactly the notes the read produces.
-        _ActivityResponse.model_validate(actual)
-        return actual
-    finally:
-        reader.close()
-
-
-def _events(
-    environment: _EffectEnvironment, *, search: str | None = None
-) -> list[dict[str, object]]:
-    events = _activity(environment, search=search)["events"]
-    assert isinstance(events, list)
-    return events
+from tests.support.owner_field_record import resume
+from tests.support.owner_links import WORK_LINK, set_link
+from tests.support.prepared_library import accept
 
 
 def _admit(
@@ -331,3 +291,158 @@ def test_only_the_returned_case_s_choice_is_asked_again(
     # The other work's choice still counts; only the returned case asks
     # again, and the withdrawal itself has no note.
     assert notes == [None, None, "asked_again_withdrawn"]
+
+
+def _stop_pair(pair: Any, failure: str = "retry_exhausted", rounds: int = 1) -> None:
+    plan_id = pair.plan().plan.plan_id
+    clock = pair.env.clock
+    pair.repo.transition_field_effect(plan_id, "planned", "stale", clock(), failure)
+    for _ in range(rounds - 1):
+        clock.value += 2 * 86_400
+        assert pair.repo.revive_due_field_effect_retries(clock()) == 1
+        pair.repo.transition_field_effect(
+            plan_id, "retryable", "stale", clock(), failure
+        )
+    clock.value += 10
+
+
+def _answer_pair(pair: Any, destination: str, outcome: str) -> None:
+    """The owner accepts or keeps one field of the pair on the work's page."""
+    case = ReviewCase.create_from_data(
+        json.loads(pair.repo.get_review_case(pair.case_id))["case"]
+    )
+    key = f"owner-pair-{destination}"
+    if outcome == "accept":
+        decision = accept(case, destination, key, pair.env.clock())
+    else:
+        proposal = next(
+            value for value in case.proposals if value["destination"] == destination
+        )
+        decision = HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination=destination,
+            actor="owner",
+            outcome=outcome,
+            selected_value=None,
+            idempotency_key=key,
+            occurred_at=pair.env.clock(),
+        )
+    pair.repo.record_human_decision(decision)
+    pair.env.clock.value += 10
+
+
+def _pair_row(pair: Any) -> tuple[object, object, object]:
+    """The state, failure and note of the pair's own row, as the page shows it."""
+    page = _application(pair.repo).activity()
+    # The response model admits exactly the notes the read produces.
+    _ActivityResponse.model_validate(page)
+    ((state, failure, note),) = [
+        (event["state"], event["failure"], event["note"])
+        for event in cast("list[dict[str, object]]", page["events"])
+        if event["field_label"] == "Title and subtitle"
+    ]
+    return state, failure, note
+
+
+def _run_pair(pair: Any) -> None:
+    lane = _pair_lane(pair)
+    lane.wake()
+    for _ in range(20):
+        if not lane.run_cycle():
+            return
+    pytest.fail("the writer did not come to rest")
+
+
+@pytest.mark.parametrize("outcome", ("accept", "keep_current"))
+@pytest.mark.parametrize(
+    ("rounds", "before"),
+    ((1, "retry_waiting"), (FIELD_EFFECT_RETRY_ROUNDS, "retry_stopped")),
+)
+def test_a_title_left_when_its_pair_stopped_says_so_until_it_is_chosen(
+    audiobook_pair: Any,  # noqa: F811
+    rounds: int,
+    before: str,
+    outcome: str,
+) -> None:
+    """The owner answers only the subtitle of a stopped pair, so nothing
+    writes the title: its row says so until the title is chosen (#2270)."""
+    pair = audiobook_pair
+    _stop_pair(pair, rounds=rounds)
+    assert _pair_row(pair) == ("stale", "retry_exhausted", before)
+
+    _answer_pair(pair, "subtitle", outcome)
+    _run_pair(pair)
+    pair.env.clock.value += 9 * 86_400
+    assert pair.repo.revive_due_field_effect_retries(pair.env.clock()) == 0
+    assert _pair_row(pair) == ("stale", "retry_exhausted", "title_stopped")
+    # Only the row says it: the counts and the owner's health answer do not.
+    summary = pair.repo.field_effect_activity_summary()
+    assert (summary["retry_waiting"], summary["owner_action_required"]) == (0, 0)
+    signals = pair.repo.owner_stop_snapshot()["signals"]
+    assert not needs_owner(aggregate_incidents(signals))
+
+    _answer_pair(pair, "title", "accept")
+    assert _pair_row(pair) == ("stale", "retry_exhausted", None)
+    _run_pair(pair)
+    assert pair.patches()[-1] == {"metadata": {"title": "Synthetic Journey"}}
+
+
+def test_a_title_left_when_its_pair_stopped_is_tried_again_after_resume(
+    audiobook_pair: Any,  # noqa: F811
+) -> None:
+    pair = audiobook_pair
+    _stop_pair(pair, rounds=FIELD_EFFECT_RETRY_ROUNDS)
+    _answer_pair(pair, "subtitle", "keep_current")
+    assert _pair_row(pair)[2] == "title_stopped"
+    assert resume(pair.repo, pair.case_id, "subtitle", pair.env.clock())
+    assert _pair_row(pair)[2] == "retry_stopped"
+
+
+def test_a_pair_planned_when_its_subtitle_was_chosen_says_the_title_was_left(
+    audiobook_pair: Any,  # noqa: F811
+) -> None:
+    """The pair had not stopped yet: it is planned again without a current
+    subtitle, and its claim refuses it (#2270)."""
+    pair = audiobook_pair
+    pair.plan()
+    _answer_pair(pair, "subtitle", "accept")
+    assert _pair_row(pair) == ("superseded", "authority_superseded", None)
+    _run_pair(pair)
+    assert _pair_row(pair) == ("stale", "authority", "title_stopped")
+    assert pair.patches() == [{"metadata": {"subtitle": "A Tale of Courage"}}]
+
+
+@pytest.mark.parametrize(
+    ("failure", "answered"),
+    (
+        # The mirror: the title was chosen and the subtitle was left.
+        ("retry_exhausted", "title"),
+        # Both automatic rows already say the owner's choice holds them.
+        ("consent", "subtitle"),
+        # The title may already have been written.
+        ("third_value", "subtitle"),
+    ),
+)
+def test_a_stopped_pair_that_left_no_unwritten_title_says_nothing(
+    audiobook_pair: Any,  # noqa: F811
+    failure: str,
+    answered: str,
+) -> None:
+    pair = audiobook_pair
+    _stop_pair(pair, failure)
+    _answer_pair(pair, answered, "keep_current")
+    assert _pair_row(pair) == ("stale", failure, None)
+
+
+def test_a_title_left_when_its_pair_stopped_waits_for_a_changed_book_link_first(
+    audiobook_pair: Any,  # noqa: F811
+) -> None:
+    pair = audiobook_pair
+    _stop_pair(pair)
+    _answer_pair(pair, "subtitle", "keep_current")
+    set_link(pair.repo._connection, pair.report, WORK_LINK)
+    assert _pair_row(pair)[2] == "waiting_for_link"
+    set_link(pair.repo._connection, pair.report, None)
+    assert _pair_row(pair)[2] == "title_stopped"

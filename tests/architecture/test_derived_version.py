@@ -6,7 +6,11 @@ for each version, the digest of those and the issue whose CHANGELOG entry
 declared it. A change that moves the digest fails here until it takes a new
 `DERIVED_VERSION`, a new `PINNED` entry and a **Derived regeneration
 required** entry, so a start of the new build asks the owner to run
-`regenerate-derived`. A change of meaning that moves no digest is a manual
+`regenerate-derived`. The digest also covers the media-health kinds that a few
+fixed reports state, because a start compares each stored report's kinds with
+the rule's own (#1343), and the digest of every qualification record, because
+an automatic decision that carries another one is no longer readable as
+authority and only a regeneration replaces it (#2706). A change of meaning that moves no digest is a manual
 revision: a new version whose digest is unchanged. Review catches one that
 forgets it; no test can.
 
@@ -34,9 +38,20 @@ import sqlite3
 import pytest
 
 from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.domain import (
+    audio_health,
+    automatic_decision,
+    cover_qualification_policy,
+)
+from mechanical_librarian.domain.audio_inspection import AudioChapter
 from tests.architecture.test_document_versions import PINS
 from tests.architecture.test_ledger_pin import declares, ledger_digest
 from tests.support import ledger_documents
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    asserted_asin_report,
+    numbered_audiobook_report,
+)
 from tests.support.plain_indexes import another_index_set
 
 # {derived version: (digest, issue whose CHANGELOG entry declares it)}
@@ -62,6 +77,164 @@ PINNED: dict[int, tuple[str, int]] = {
     16: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2239),
     17: ("4ecb8fa2dcfc12bd1c54a882097c6cd8e8656bcd9d54f1af13e66c0f1f0649a4", 2251),
     18: ("2f0ce63bf7c04202a002c0519dc3554f561ffafbbb44043b42890bce8e584946", 2289),
+    19: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2364),
+    # A manual revision: an undersized cover takes a copy of its own art before
+    # other art (#2381).
+    20: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2381),
+    # A manual revision: a tag list with a tag that only the book linked
+    # through Find this book supports is left to the owner, so an earlier
+    # build's planned tag write is decided again (#2331).
+    21: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2331),
+    22: ("dceb9c8ea806424ecb538b02a91198e259bfb8fbc2c152cafb7ef014ea9d7c59", 2252),
+    23: ("a1e82018f0e875cd455d5c9a0ecd42ea80bd9b0e970992bb124622a0356d8a3d", 2439),
+    24: ("9733a4594eef173433d7a2cf17f8a610e4cf473a11b17fb272dd3b1c235a1cf9", 1522),
+    25: ("947ca3839c716fa0abf94aed8779de88fd1dc19421913903170ecb7b146b95c7", 2253),
+    26: ("0db0471013529006ae2cbabcd68253028c7094a37985a74f31187a0e4caeb042", 1878),
+    # A manual revision: an omnibus never takes one member volume's cover
+    # (#2385).
+    27: ("0db0471013529006ae2cbabcd68253028c7094a37985a74f31187a0e4caeb042", 2385),
+    28: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2367),
+    # A manual revision: the audio reader keeps a chapter whose cut title ends
+    # in a space, and reads some files and covers it refused before (#2406).
+    29: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2406),
+    # A manual revision: an apostrophe after a decomposed letter, and a volume
+    # that names its place in a series, meet their record, so a report an
+    # earlier build stored can hold another answer (#2543, #2545).
+    30: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2543),
+    # A manual revision: a series label or bracketed volume written in another
+    # language asks or refuses, as an English one does (#2557, #2562).
+    31: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2557),
+    32: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2522),
+    # A manual revision: the search fold reads a title in either Unicode form
+    # and Turkish letters as a plain i (#2556), and a title's trailing ISBN is
+    # set off by whitespace, never by a letter (#2667).
+    33: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2556),
+    # A manual revision: a value a source repeats with a stray space is kept
+    # once, and a library title stored with separate accent characters no
+    # longer stops its report, so a report an earlier build stored can hold
+    # another answer (#2636).
+    34: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2636),
+    35: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2634),
+    # A manual revision: text stored with separate accents or doubled spaces is
+    # compared in one form, so a stored report can hold another answer (#2670).
+    # One record behind two connections no longer agrees with itself (#2697).
+    36: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2670),
+    # A rights notice above an ISBN at the back of a book names no format, and
+    # an ISBN-10's check character may be a lower-case x (#2525, #2452).
+    37: ("0b7265e30812daa73eb8b59f8de2695fee1b39ea1c6a1bd18f344b6d21477158", 2525),
+    # A manual revision: the other apostrophe (#2638), a fuller library date
+    # (#2674) and a source description with line breaks (#2637) decide
+    # differently over the same answers. So does a title whose article stands
+    # beside a label (#2724).
+    38: ("0b7265e30812daa73eb8b59f8de2695fee1b39ea1c6a1bd18f344b6d21477158", 2638),
+    # An audiobook takes up to five matching iTunes listings' covers as covers
+    # of one book (#2640; metadata-report-v90).
+    39: ("3dc2b5cee63645ba3968bd05a9ee8fbe330d35e384cbf1889311467fb409bee1", 2640),
+    # A title that loses the current title's accents or marks, or all of its
+    # writing systems, is never automatic (#2555; decision policy v31).
+    40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
+    # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
+    # subtitle not split from the title follows its own setting (#2722, #2729).
+    41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
+    # A title or author that holds an invisible spelling mark is kept as spelled
+    # and compared without it (#2554, #2581; comparison policy -v7).
+    42: ("3458d97062ceef9b5478f9788466c661cbd1ce0073e352f98e362600a7917dc8", 2554),
+    # An ISBN-linked title that would leave a volume with only its series' name
+    # is a material conflict (#2768; fixed-conservative-v57).
+    43: ("47aab1f5bc10efebad70921e0aed72cd0621e26a3ae0c0b0bc71e2ced28ee42a", 2768),
+    # A language's own name is read as that language, and an edition label in
+    # another language refuses what the English one does (#2784;
+    # fixed-conservative-v58).
+    44: ("2b155779a3c16da2940e1103687243a57abc0128f43f7deae323bd5d8dda6823", 2784),
+    # Activity's change numbers: triggers stamp each changed row of a table
+    # that changes in place, so a refresh reads only those rows (#2756).
+    45: ("c777d7da01cfeffb021bbff907f46291547e113f31573fd9c9da8ac07f08d7ef", 2756),
+    # AZW3 and MOBI ebooks are read from their own header (#751;
+    # metadata-report-v91).
+    46: ("0537ab90278bb3063d5f3031350f5d6d5a1dbbd1b3cee559c760a93f465c8c9e", 751),
+    # An audiobook in more than one file that could not be read in time has its
+    # own failure reason (#2597).
+    47: ("f4ce3140920d12d105148f081622fcaa527ca830e32b8a658a11fcf108260bfa", 2597),
+    # A reviewer service refused for credit pauses in its own derived table,
+    # reviewer_service_holds (#2279).
+    48: ("6aef1564e4f88bc99474edbe8320b0480cc341b71c7660abb0ec1dce75570a65", 2279),
+    # A title or author spelled another way in the same script is matched, and
+    # the library's spelling stands (#2790; metadata-report-v92,
+    # fixed-conservative-v59). A title is never moved behind its article
+    # automatically (#2796; decision policy v32).
+    49: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2790),
+    # A manual revision: the stored search and sort keys fold accents (#2794),
+    # and the volume rule also reads a spelling mark as a space (#2768).
+    50: ("f75f881b190a21e370da3f54d91106aa064c64d5549f79c7ba527aef3e18572f", 2794),
+    # A title labelled abridged or unabridged refuses an Audible listing of the
+    # other cut (#2797; metadata-report-v93, fixed-conservative-v60).
+    51: ("30f96f1efd1687b7bec886fc36485317e9122a171b82b05749d57f23a037c96b", 2797),
+    # A name list refused for its marks still counts against one that leaves a
+    # person out (#2820; deterministic-shadow-decision-policy-v33).
+    52: ("d17d08bef7c772dd96a9b5bb2e48abe37c1a03a708783e442497d6cb900fde72", 2820),
+    # A failed cover answer names the reviewer attempt it came from, so a copy
+    # is paced from that attempt (#2292; cover-consideration-v12).
+    53: ("3c911235fc842e2a97cc2d207ab7c2833669df7e905c305c01eef365a49a446a", 2292),
+    # Thirteen digits are an ISBN only under 978 or 979, and a current ISBN or
+    # ASIN that is not valid is offered a valid one with Automatic held
+    # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
+    54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
+    # A name in full-width letters is not written over the ordinary one, nor
+    # does its width hide a dropped mark (#2823; shadow decision policy v34).
+    55: ("46cc8d5252b69502dc2222d1ec0f30dd14ca1653c75c30747a13b66abdf60e12", 2823),
+    # An edition label, statement or performance tag that holds an invisible mark
+    # is read as the same words without it (#2819; fixed-conservative-v62).
+    56: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2819),
+    # A manual revision: Automatic's description needs Description set to
+    # Automatic, so one admitted under Ask me before the upgrade is retired
+    # (#2354).
+    57: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2354),
+    # An accent on a one-letter word is not dropped where the source adds words
+    # around it, and a title is decided alone when its subtitle has nothing to
+    # split (#2809, #2810; shadow decision policy v35).
+    58: ("b651605c3d53fc4ec95463786bd58c44c0e4dced7bee27037e0b008e3ea6c951", 2809),
+    # A description waiting to be asked again says whether the product or the
+    # owner asked, so only the owner's is left out of the upgrade notice's
+    # count (#2833).
+    59: ("efc931a6c46dc54b3e5b3fee8cccb058d4b84ec6c0bd7b877b138aafd80e9399", 2833),
+    # Each manifest track states its declared disc, and its sequence is the
+    # declared track number, not the play position (#1343; metadata-report-v95).
+    60: ("1249b24ff67559e135dc2803066c60259d9d7f46e1d1dee3beecae02ad9f1407", 1343),
+    # A source that names every current person counts against a list that leaves
+    # one out (#2824; shadow decision policy v36).
+    61: ("22f592817bc9ed410069d1d22e6c668cb646cf355918dd0a2c131ef78be70d11", 2824),
+    # Each audiobook report states the kinds of file problem it supports, and a
+    # failed preparation names an audiobook of too many files or an EPUB under
+    # DRM (#1343).
+    62: ("ad765b1198fe0d542ff462a7e38bbe487139e7f78cd98e641fcf82eb12edc025", 1343),
+    # The title half of a split is held beside a stored subtitle that says
+    # something else (#2838; shadow decision policy v37).
+    63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
+    # Media health compares a recording with every edition (#1343).
+    64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
+    # A manual revision: Automatic never writes an adviser's rewrite holding
+    # a link, an address or an invisible character no source holds, so one
+    # admitted before the upgrade is retired (#2771). Pinned again when the
+    # digest began to cover the qualification records (#2706), which had not
+    # changed since before version 1.
+    65: ("99dd5205c1b564f2e586ce7a12d79f58823edfd46f0ab1deb2e4c8da1e41803e", 2771),
+    # A dramatised audiobook matches a listing that says it is a dramatisation
+    # (#2787), and a title is offered in the capitals most sources give it
+    # (#2728; fixed-conservative-v63).
+    66: ("ab22b16c29a05881e34aa10b3de75474ffd5771d1543c02fdf27793e032c65be", 2787),
+    # An empty subtitle one source offers no longer asks unless it comes from
+    # splitting the title (#2766), and each AZW3 or MOBI whose header declares
+    # encryption is a kind of file problem (#2845). A description refused at
+    # its daily limit says so (#2798).
+    67: ("64ff7c8b7233e8768c1e55900cce7e0666edb683d10ad79aa1903ee73919d45a", 2766),
+    # An owner's chosen description not yet written is checked on its own
+    # case, and is asked again once it can no longer write (#2175). An empty
+    # or undetermined language is filled on two independent sources with no
+    # local evidence (#2251; shadow decision policy v38).
+    68: ("190e433a76454f6effa3654e337ee5492d9515043e6bf354afbfa713af206372", 2175),
+    # Media health states a long recording without chapters, and chapters
+    # titled only by their position (#1521).
+    69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -70,6 +243,15 @@ INDEX_PINNED: dict[int, tuple[str, int]] = {
 
 _DOMAIN = "mechanical_librarian.domain."
 _APPLICATION = "mechanical_librarian.application."
+
+# Each module that holds the digest of a qualification record (ADR-0087).
+_QUALIFICATION_MODULES = (
+    "audiobook_decision_qualification",
+    "automatic_decision",
+    "contributor_display_qualification",
+    "cover_qualification_policy",
+    "rich_metadata_qualification",
+)
 # What decides a derived row: derived documents and evaluation constants.
 DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
@@ -96,6 +278,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
         (_APPLICATION + "cover_observation", "OUTPUT_SCHEMA_VERSION"),
         (_DOMAIN + "shadow_review", "PACKET_SCHEMA"),
         (_DOMAIN + "epub_inspection", "EPUB_INSPECTION_SCHEMA"),
+        (_DOMAIN + "kindle_inspection", "KINDLE_INSPECTION_SCHEMA"),
         (_DOMAIN + "cover_qualification", "COVER_ELECTION_QUALIFICATION_SCHEMA"),
     }
 )
@@ -149,6 +332,8 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
         (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),
         ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
+        ("scripts.owner_latency_probe", "OWNER_LATENCY_REPORT_SCHEMA"),
+        ("scripts.settled_library_report", "SETTLED_LIBRARY_REPORT_SCHEMA"),
         ("scripts.qualify_exact_artifact", "EXACT_ARTIFACT_EVIDENCE_SCHEMA"),
         ("scripts.recoverability_evaluator", "INPUT_SCHEMA"),
         ("scripts.recoverability_evaluator", "OUTPUT_SCHEMA"),
@@ -171,6 +356,83 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
 def _value(module: str, constant: str) -> str:
     current = getattr(importlib.import_module(module), constant)
     return str(getattr(current, "value", current))
+
+
+def _qualification_records() -> list[list[str]]:
+    """Every record digest a stored automatic decision is checked against, by
+    name: a new record in one of these modules is covered without being listed
+    here. One that does not exist yet is `None`, and joins when it is made."""
+    records: dict[str, str] = {}
+    for module in _QUALIFICATION_MODULES:
+        names = vars(importlib.import_module(_DOMAIN + module))
+        records.update(
+            (name, str(value))
+            for name, value in names.items()
+            if name.endswith("_SHA256")
+        )
+    return sorted([name, value] for name, value in records.items())
+
+
+def _media_health() -> list[list[str]]:
+    """The kinds each fixed report states, at both sides of each rule's bound.
+
+    The recording runs 58,244.201 s. Its edition's two chapters run 29,100 s
+    each. A recording of 3,601 s stands beside the last four editions, at ten
+    minutes; the long one stands at a tenth of an edition's running time. The
+    last reports hold no chapters at an hour and just under it, then chapter
+    lists whose titles do and do not say more than their position.
+    """
+    chapters = (
+        tuple(
+            AudioChapter(ordinal, start * 1000, end * 1000)
+            for ordinal, start, end in ((1, 0, first), (2, first, 2 * first))
+        )
+        for first in (29_102, 29_103)
+    )
+    return [
+        [value.kind.value for value in audio_health.derive_audio_health(report)]
+        for report in (
+            *(
+                asserted_asin_report(
+                    provider_duration=duration, local_asin="B0SYNE7P1K"
+                )
+                for duration in ("58334.000", "58335.000")
+            ),
+            *(admitted_audiobook_report(chapters=value) for value in chapters),
+            numbered_audiobook_report(library="audio", item="item-1"),
+            *(
+                asserted_asin_report(
+                    provider_duration=stated,
+                    local_duration=local,
+                    local_asin="B0SYNE7P1K",
+                )
+                for local, stated in (
+                    ("58244.201", "64715.000"),
+                    ("58244.201", "64716.000"),
+                    ("58244.201", "52950.000"),
+                    ("58244.201", "52949.000"),
+                    ("3601.000", "4200.000"),
+                    ("3601.000", "4201.000"),
+                    ("3601.000", "3002.000"),
+                    ("3601.000", "3001.000"),
+                    ("3600.000", "3600.000"),
+                    ("3599.000", "3599.000"),
+                )
+            ),
+            *(
+                admitted_audiobook_report(
+                    chapters=tuple(
+                        AudioChapter(ordinal, start, start + 29_100_000, title)
+                        for ordinal, start, title in (
+                            (1, 0, first),
+                            (2, 29_100_000, "Part II"),
+                        )
+                    )
+                )
+                for first in ("Chapter 1", "Ember Tide Protocol 1", "Prologue")
+            ),
+        )
+    ]
 
 
 def derived_digest() -> str:
@@ -198,6 +460,13 @@ def derived_digest() -> str:
         "evaluation": sorted(
             [module, constant, _value(module, constant)] for module, constant in DERIVED
         ),
+        "media_health": _media_health(),
+        "position_words": sorted(
+            audio_health._POSITION_WORDS
+            | audio_health._NUMBER_WORDS
+            | audio_health._JOINING_WORDS
+        ),
+        "qualification": _qualification_records(),
     }
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
@@ -242,6 +511,91 @@ def test_the_pin_moves_with_an_evaluation_constant(
     before = derived_digest()
     module = importlib.import_module(_DOMAIN + "proposal_set")
     monkeypatch.setattr(module, "POLICY_VERSION", "fixed-conservative-v0")
+    assert derived_digest() != before
+
+
+def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
+    absent, positional = "chapters_absent", "chapter_titles_positional"
+    assert _media_health() == [
+        [absent],
+        ["runtime_short_of_provider"],
+        [positional],
+        ["chapter_structure_mismatch", positional],
+        ["container_unexpected", "track_sequence_disorder", "track_sequence_gap"],
+        ["runtime_short_of_provider"],
+        ["runtime_short_of_every_edition", "runtime_short_of_provider"],
+        [],
+        ["runtime_longer_than_every_edition"],
+        ["runtime_short_of_provider"],
+        ["runtime_short_of_every_edition", "runtime_short_of_provider"],
+        [],
+        ["runtime_longer_than_every_edition"],
+        [absent],
+        [],
+        [positional],
+        [positional],
+        [],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("module", "constant", "changed"),
+    (
+        ("audio_health", "derive_audio_health", lambda _report: ()),
+        ("audio_health", "RUNTIME_BAND_TIGHT_SECONDS", 91),
+        ("audio_health", "RUNTIME_FAR_SECONDS", 601),
+        ("audio_health", "RUNTIME_FAR_DIVISOR", 9),
+        ("audio_health", "CHAPTERS_EXPECTED_SECONDS", 3601),
+        ("audio_health", "_POSITION_WORDS", frozenset({"chapter"})),
+        ("audiobook_corroboration", "CHAPTER_DURATION_TOLERANCE_SECONDS", 3),
+    ),
+)
+def test_the_pin_moves_with_a_media_health_rule(
+    monkeypatch: pytest.MonkeyPatch, module: str, constant: str, changed: object
+) -> None:
+    before = derived_digest()
+    monkeypatch.setattr(importlib.import_module(_DOMAIN + module), constant, changed)
+    assert derived_digest() != before
+
+
+def test_every_digest_an_automatic_decision_carries_is_a_covered_record() -> None:
+    covered = {digest for _, digest in _qualification_records()}
+    assert {
+        automatic_decision.qualification_manifest_sha256(*identity.split(":", 1))
+        for identity in automatic_decision.QUALIFIED_POLICY_OPTIONS
+    } <= covered
+    # The one cover record; an audiobook cover carries the audiobook record.
+    assert (
+        cover_qualification_policy.COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256
+        in covered
+    )
+
+
+@pytest.mark.parametrize(
+    ("module", "constant"),
+    (
+        ("automatic_decision", "F19A_QUALIFICATION_MANIFEST_SHA256"),
+        ("rich_metadata_qualification", "F20_QUALIFICATION_CANDIDATE_SHA256"),
+        ("contributor_display_qualification", "F38_QUALIFICATION_MANIFEST_SHA256"),
+        ("audiobook_decision_qualification", "F46_QUALIFICATION_MANIFEST_SHA256"),
+        (
+            "cover_qualification_policy",
+            "COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256",
+        ),
+        ("cover_qualification_policy", "TASTE_REPLACEMENT_QUALIFICATION_SHA256"),
+    ),
+)
+def test_the_pin_moves_with_a_qualification_record(
+    monkeypatch: pytest.MonkeyPatch, module: str, constant: str
+) -> None:
+    """A changed record leaves stored decisions no page can read, so the
+    release that changes it regenerates them (#2706)."""
+    before = derived_digest()
+    # A module that imports the constant holds its own copy of it.
+    for holder in _QUALIFICATION_MODULES:
+        loaded = importlib.import_module(_DOMAIN + holder)
+        if constant in vars(loaded):
+            monkeypatch.setattr(loaded, constant, "f" * 64)
     assert derived_digest() != before
 
 

@@ -298,3 +298,8 @@ def test_nonvalid_date_facts_cannot_retain_canonical_values_or_precision(
                 date_event=rejected_event,
                 date_precision=precision,
             )
+
+
+def test_epub_protocol_refuses_an_answer_nested_past_the_decoder() -> None:
+    with pytest.raises(ValueError, match="protocol"):
+        EpubInspection.from_json("[" * 100_000)

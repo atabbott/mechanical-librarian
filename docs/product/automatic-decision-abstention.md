@@ -20,8 +20,15 @@ records the decision they support: keep the gate.
   revision lists them itself in `shadow_decision._SUPPORTED_DESTINATIONS`. Its
   rich-preview engine handles every other field, such as series. The ebook-744
   source decides with decision policy v9 and the audiobook-1294 source with
-  v22. Main runs v27. The ledger's row A6a is the scalar engine's abstentions,
-  and row A6b is the rich-preview engine's leftover.
+  v22. Main runs v30. Its scalar eligibility check has v27's clauses and one
+  more, which refuses a value only the owner's link supports and which no case
+  in either snapshot can meet. v30 also selects a title differently: the only
+  eligible title, when it equals the current one in any letter case, is kept or
+  left to the owner, and a supported current title competes with a different
+  one a combination selects. The figures here predate those two title rules.
+  The ledger's row
+  A6a is the scalar engine's abstentions, and row A6b is the rich-preview
+  engine's leftover.
 - A field is one destination of one current review case. Both populations count
   fields where the decision abstained for insufficient support
   (`insufficient_support`) or because no action was eligible
@@ -72,11 +79,16 @@ records the decision they support: keep the gate.
   - It refuses when no candidate or several candidates qualify, when the
     proposal conflicts with the language policy, and when main's checks already
     pass a candidate ("main already passes"). It never picks by list order.
+  - Since #2844 it also refuses a value that main refuses because of another
+    candidate (`refused_rival`): a title beside one withheld for its marks,
+    script or article, or a list of authors without a current name that another
+    list has. This changes no number in the tables below.
   - The authors relaxation as measured (`authors_one_correlation`) counts one
     agreeing provider only. It does not check that a record is bound to this
     book's identity, as the version proposed in #1745 does. A later change that
-    activates it would add that check, using the identity rule #1355 is
-    defining. ADR-0092's Decision 3 says what each relaxation in the table
+    activates it would add that check, using the identity rule that
+    [ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)
+    defines. ADR-0092's Decision 3 says what each relaxation in the table
     admits.
 - Each admitted value is screened in four ways.
   - Identity precision: each cited record counts as right work or wrong work
@@ -211,6 +223,12 @@ it. Identity precision is a screen, never the bar, for two reasons.
 The pass mark is not set. It is the owner's to set, and it will apply to
 owner-labelled values, not to identity. ADR-0092 therefore keeps the gate,
 and leaves any later relaxation to the owner labels that #1418 can collect.
+
+The owner has since switched on one relaxation by decision (#2251): a narrowed
+`language_two_correlations_without_local`, for an empty or `und` language
+only. ADR-0092's amendment records it. The tables above were measured before
+that and have not been run again; a new run counts such a field under "Main
+already passes".
 
 ## Reproduce
 

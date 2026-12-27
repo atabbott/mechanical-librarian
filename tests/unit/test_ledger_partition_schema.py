@@ -8,16 +8,18 @@ ledger objects, and a trigger that writes derived state is derived.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence import field_effect_validation, schema
 from mechanical_librarian.adapters.persistence.level_reconciliation import target_level
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.review_preparation import (
@@ -26,8 +28,10 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_KEPT_VALUE_SQL,
 )
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.activity_records import _reported_value
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -64,6 +68,8 @@ DERIVED_TABLES = frozenset(
         "automatic_decisions",
         "automatic_description_decisions",
         "browse_fact_identity",
+        # Activity's change numbers (#2108).
+        "change_numbers",
         "cover_automatic_held",
         "cover_consideration_events",
         "cover_considerations",
@@ -86,6 +92,8 @@ DERIVED_TABLES = frozenset(
         "metadata_report_browse_authors",
         "metadata_report_browse_facts",
         "metadata_report_cover_references",
+        "metadata_report_media_health",
+        "metadata_report_name_forms",
         "metadata_report_value_flags",
         "metadata_reports",
         "proposal_set_browse_facts",
@@ -106,13 +114,16 @@ DERIVED_TABLES = frozenset(
         "review_preparation_work",
         # The upgrade notice's count of reviewer requests (#2155).
         "reviewer_requests",
+        # A reviewer service paused after a credit refusal (#2279).
+        "reviewer_service_holds",
         "shadow_decision_outcomes",
         "shadow_outcome_field_facts",
     }
 )
 DERIVED_VIEWS = frozenset({"review_attention_refresh"})
+# An upsert's DO UPDATE SET writes the table its INSERT names.
 _WRITE = re.compile(
-    r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?"
+    r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|(?<!DO\s)UPDATE(?:\s+OR\s+\w+)?"
     r"|DELETE\s+FROM)\s+(\w+)",
     re.IGNORECASE,
 )
@@ -200,21 +211,26 @@ def test_triggers_writing_derived_state_are_derived_and_ledger_triggers_read_led
             assert not writes & _LEDGER, name
         elif writes - _LEDGER:
             # A trigger that writes derived state, such as an attention
-            # trigger on a ledger table, is derived.
-            assert writes == {"review_attention_refresh"}, name
+            # trigger or a change number (#2108) on a ledger table, is
+            # derived.
+            assert writes in ({"review_attention_refresh"}, {"change_numbers"}), name
             derived_on_ledger.add(table)
         else:
             assert _references(_body(sql), names) <= _LEDGER, name
     assert derived_on_ledger == {
         "automatic_safety_state",
         "carry_outcomes",
+        "field_effect_no_changes",
         "field_effect_suspensions",
+        "field_effects",
         "human_decisions",
         "metadata_policy_resolutions",
         "metadata_policy_state",
+        "metadata_policy_transitions",
         "owner_cover_pointers",
         "owner_field_answers",
         "owner_field_events",
+        "owner_library_edits",
     }
 
 
@@ -601,6 +617,213 @@ def test_a_plan_and_a_no_change_title_agree_with_their_report(
     assert not opens(path)
     regenerate(path)
     assert opens(path)
+
+
+def _answer(ask: Callable[[], object]) -> object:
+    """What a check answers, or the error it raises, by type and text."""
+    try:
+        return ask()
+    except sqlite3.Error as error:
+        return type(error), str(error)
+
+
+# Edits of the store of `_owner_genres`, whether reading each report once finds
+# every copy equal, and what the store is then told.
+_ONCE_READ: dict[str, tuple[tuple[str, ...], bool, object]] = {
+    "none": ((), True, False),
+    **{
+        f"{table} {column}": (
+            (f"UPDATE {table} SET {column}='[\"Another\"]'",),
+            False,
+            True,
+        )
+        for table in ("human_decisions", "field_effects", "field_effect_no_changes")
+        for column in ("display_title", "display_authors")
+    },
+    "a plan without its title": (
+        ("UPDATE field_effects SET display_title=NULL",),
+        False,
+        True,
+    ),
+    "transition": (
+        (
+            "UPDATE metadata_policy_transitions SET state=CASE state "
+            "WHEN 'processing' THEN 'completed' ELSE 'processing' END",
+        ),
+        False,
+        True,
+    ),
+    "a report that is not JSON": (
+        ("UPDATE metadata_reports SET document='{'",),
+        False,
+        (sqlite3.OperationalError, "malformed JSON"),
+    ),
+    # Read once, every report is read; read for its copies, none is.
+    "a report no copy names that is not JSON": (
+        (
+            "DELETE FROM human_decision_events",
+            "DELETE FROM human_decisions",
+            "DELETE FROM field_effects",
+            "DELETE FROM field_effect_no_changes",
+            "UPDATE metadata_reports SET document='{'",
+        ),
+        False,
+        False,
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def owner_genres(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _owner_genres(tmp_path_factory.mktemp("owner-genres") / "store")
+
+
+@pytest.mark.parametrize("edit", tuple(_ONCE_READ))
+def test_reading_each_report_once_only_ever_passes_what_reading_it_again_would(
+    owner_genres: Path, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """Whatever the once-read statement does not pass, the statement that reads
+    each copy's own report answers, as it always has (#2852)."""
+    statements, passed, answer = _ONCE_READ[edit]
+    connection = sqlite3.connect(":memory:")
+    try:
+        with closing(sqlite3.connect(owner_genres)) as source:
+            source.backup(connection)
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        for (trigger,) in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='trigger'"
+        ).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+        for statement in statements:
+            assert connection.execute(statement).rowcount > 0
+        alone = _answer(
+            lambda: (
+                connection.execute(schema._LEDGER_COPY_DISAGREES_SQL).fetchone()
+                is not None
+            )
+        )
+        assert alone == answer
+        assert _answer(lambda: schema._ledger_copy_disagrees(connection)) == answer
+        # Only a pass spares the other statement.
+        monkeypatch.setattr(schema, "_LEDGER_COPY_DISAGREES_SQL", "SELECT asked")
+        asked = _answer(lambda: schema._ledger_copy_disagrees(connection))
+        assert (asked is False) == passed
+    finally:
+        connection.close()
+
+
+def _written(event: dict[str, object]) -> str:
+    return json.dumps(event, separators=(",", ":"), sort_keys=True)
+
+
+def _addressed(event: dict[str, object]) -> str:
+    """An event's id, by the rule its writer names it with."""
+    return (
+        "effect_event_"
+        + hashlib.sha256(
+            _written({k: v for k, v in event.items() if k != "event_id"}).encode()
+        ).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("event_id", ("effect_event_" + "a" * 64, 'a",\\"\u00e9', ""))
+@pytest.mark.parametrize(
+    "held",
+    (
+        None,
+        '"event_id":"effect_event_' + "a" * 64 + '",',
+        {"event_id": "effect_event_" + "a" * 64, "z": 1},
+        [{"event_id": 'a",\\"\u00e9', "z": [{"event_id": "", "z": None}]}],
+        {"event_id": "another", "z": 1},
+    ),
+)
+def test_an_event_is_addressed_by_its_text_without_its_own_id(
+    event_id: str, held: object
+) -> None:
+    event: dict[str, object] = {
+        "decision_id": "human_decision_" + "b" * 64,
+        "desired_value": held,
+        "event_id": event_id,
+        "kind": "planned",
+        "pre_value": held,
+        "sequence": 1,
+    }
+    assert field_effect_validation._event_address(event, _written(event)) == (
+        _addressed(event)
+    )
+
+
+@pytest.mark.parametrize(
+    ("later", "named", "accepted"),
+    (
+        pytest.param(False, "as stored", True, id="as_stored"),
+        pytest.param(False, "another", False, id="another_name"),
+        pytest.param(True, "as stored", False, id="later_under_the_old_name"),
+        # A later instant is as good a fact once the event is named by it.
+        pytest.param(True, "by content", True, id="later_named_by_content"),
+    ),
+)
+def test_an_event_named_by_other_content_is_refused(
+    owner_genres: Path, tmp_path: Path, later: bool, named: str, accepted: bool
+) -> None:
+    with closing(sqlite3.connect(owner_genres)) as connection:
+        event_id, document = connection.execute(
+            "SELECT event_id,document FROM field_effect_events "
+            "ORDER BY plan_id,sequence LIMIT 1"
+        ).fetchone()
+    event = json.loads(document)
+    assert _addressed(event) == event_id
+    if later:
+        event["occurred_at"] += 1
+    event["event_id"] = {
+        "as stored": event_id,
+        "another": "effect_event_" + "0" * 64,
+        "by content": _addressed(event),
+    }[named]
+    path = tmp_path / "store.sqlite3"
+    shutil.copy(owner_genres, path)
+    assert (
+        rewrite(
+            path,
+            "UPDATE field_effect_events SET event_id=?,occurred_at=?,document=? "
+            "WHERE event_id=?",
+            (event["event_id"], event["occurred_at"], _written(event), event_id),
+        )
+        == 1
+    )
+    if accepted:
+        assert opens(path)
+        return
+    with pytest.raises(MetadataReportError) as refused:
+        open_repository(path, create=False)
+    assert (type(refused.value.__cause__), str(refused.value.__cause__)) == (
+        FieldEffectError,
+        "invalid_event",
+    )
+
+
+def test_a_write_event_is_written_out_once(
+    owner_genres: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writings: list[object] = []
+    write = field_effect_validation.canonical_effect_json
+
+    def noted(value: object) -> str:
+        if type(value) is dict and "sequence" in value:
+            writings.append(value["event_id"])
+        return write(value)
+
+    monkeypatch.setattr(field_effect_validation, "canonical_effect_json", noted)
+    with closing(sqlite3.connect(owner_genres)) as connection:
+        field_effect_validation._validate_field_effect_state(connection)
+        events = [
+            event_id
+            for (event_id,) in connection.execute(
+                "SELECT event_id FROM field_effect_events ORDER BY plan_id,sequence"
+            )
+        ]
+    assert events
+    assert writings == events
 
 
 def test_automatic_rows_copy_no_authors(tmp_path: Path) -> None:

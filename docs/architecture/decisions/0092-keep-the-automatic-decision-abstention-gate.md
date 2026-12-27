@@ -8,6 +8,8 @@
   unchanged. ADR-0036's qualified envelope is unchanged.
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0096](0096-owner-chosen-work-identity-strictness.md)
+  (accepted 2026-11-15: the placement of the would-admit note, decision 4)
 
 ## Context
 
@@ -241,6 +243,22 @@ can say that, and none exist yet. Two further limits apply.
   owner's choices. They are asked only if a relaxation is proposed.
 - The rich-preview leftover (row A6b) cannot be separated on ebook-744. On
   audiobook-1294 it is 0.
+
+## Amendment: the language relaxation is switched on for empty fields (#2251)
+
+Status: accepted (accepted by the owner on 2026-12-16) (#2251)
+
+The Decision keeps every abstention until owner labels qualify a relaxation.
+The owner decided on #2251, without waiting for labels, that a language of
+`und` or none is filled when at least two independent sources agree and none
+disagrees. That is `language_two_correlations_without_local`, narrowed: the
+candidate must fill an empty field and be the proposal's only candidate. It
+is placed in the decision's eligibility code, so it acts at once under the
+qualified `language_rendering` option, as point 4 foresaw. No would-admit
+note is built. The other four relaxations stay off, and replacing a language
+that names another one stays with #2256
+([ADR-0065](0065-language-equivalence-classes.md)). The decision policy moves
+to `deterministic-shadow-decision-policy-v38`.
 
 ## Alternatives considered
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { automaticChoiceSelected } from '../src/reviewAutomaticSelection'
+import { automaticChoiceSelected, humanChoiceSelected } from '../src/reviewAutomaticSelection'
 
 describe('automaticChoiceSelected', () => {
   it('restores only the exact scalar or cover candidate', () => {
@@ -67,6 +67,29 @@ describe('automaticChoiceSelected', () => {
     ).toBe(false)
     expect(automaticChoiceSelected({ outcome: 'ignore', selected_value: null }, 'reject')).toBe(
       true,
+    )
+  })
+})
+
+describe('humanChoiceSelected', () => {
+  const title = { kind: 'text', value: 'Title' }
+  it.each([
+    ['the value the owner chose', { outcome: 'accept', selected_value: title }, 'accept', true],
+    [
+      'the current value the owner kept',
+      { outcome: 'keep_current', selected_value: null },
+      'keep_current',
+      true,
+    ],
+    [
+      'the current value where the owner declined the suggestion',
+      { outcome: 'reject', selected_value: null },
+      'keep_current',
+      false,
+    ],
+  ] as const)('reads %s', (_name, decision, outcome, selected) => {
+    expect(humanChoiceSelected(decision, outcome, outcome === 'accept' ? title : null)).toBe(
+      selected,
     )
   })
 })

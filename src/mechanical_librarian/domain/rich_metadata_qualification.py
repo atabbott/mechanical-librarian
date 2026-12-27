@@ -65,6 +65,34 @@ F20_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
 )
 
 
+# An empty ebook ISBN the file itself states is a broader write under the
+# `isbn_form` options above, so each of its two cases waits for its own owner
+# qualification record (ADR-0080 amendment, ADR-0087, #2253). No record exists
+# yet; a record sets the matching digest.
+FILE_STATED_ISBN_QUALIFICATION_SHA256: str | None = None
+FILE_PAGE_ISBN_QUALIFICATION_SHA256: str | None = None
+# Replacing a current ISBN that is not valid, under the evidence that fills an
+# empty one, has its own qualification identity, held the same way for ebooks
+# and audiobooks (ADR-0080 amendment, #2429). No record exists yet.
+MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256: str | None = None
+
+
+def held_isbn_refusal(reason: str | None, *, replaces_invalid: bool) -> str | None:
+    """The refusal holding an elected ISBN until its record exists, if any.
+
+    A replacement of an invalid ISBN waits for its own record first, whatever
+    rule elected it. Read on each ask, like the cover records, so a record
+    activates its case without another edit.
+    """
+    if replaces_invalid and MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256 is None:
+        return "malformed_isbn_unqualified"
+    if reason == "file_stated_isbn" and FILE_STATED_ISBN_QUALIFICATION_SHA256 is None:
+        return "file_isbn_unqualified"
+    if reason == "file_page_isbn" and FILE_PAGE_ISBN_QUALIFICATION_SHA256 is None:
+        return "file_page_isbn_unqualified"
+    return None
+
+
 def disposition(field: object, option: object) -> str:
     """Return the terminal public disposition for one closed F20 option."""
     if type(field) is not str or type(option) is not str:
@@ -95,6 +123,10 @@ __all__ = [
     "F20_PASSING_AUTOMATIC_OPTIONS",
     "F20_QUALIFICATION_CANDIDATE_SHA256",
     "F20_RICH_FIELDS",
+    "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+    "FILE_STATED_ISBN_QUALIFICATION_SHA256",
+    "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
     "disposition",
+    "held_isbn_refusal",
     "public_summary",
 ]

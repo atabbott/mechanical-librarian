@@ -28,8 +28,6 @@ class StoreRuntime:
     """One real store-authority runtime whose activations reach reconcile."""
 
     def __init__(self, root: Path, generation: int) -> None:
-        from argon2 import PasswordHasher
-
         from mechanical_librarian.adapters.persistence.documents import _canonical_json
         from mechanical_librarian.application.operation_admission import (
             OperationAdmission,
@@ -41,6 +39,7 @@ class StoreRuntime:
         from mechanical_librarian.interfaces.web.runtime_dispatch import (
             MutableRuntimeDispatcher,
         )
+        from tests.support.owner_verifier import owner_verifier
 
         self.root = root
         self.database = root / "reports.sqlite"
@@ -78,7 +77,7 @@ class StoreRuntime:
             "INSERT INTO owner_setting_secrets(field_id,value) VALUES(?,?)",
             (
                 ("connection.primary.key", "synthetic-target-key"),
-                ("owner.password.verifier", PasswordHasher().hash("synthetic-owner")),
+                ("owner.password.verifier", owner_verifier("synthetic-owner")),
             ),
         )
         self.control._connection.commit()
@@ -206,6 +205,8 @@ class StoreRuntime:
 
     def close(self) -> None:
         self.stop()
+        if self.activation is not None:
+            self.activation.close()
         self.control.close()
 
 

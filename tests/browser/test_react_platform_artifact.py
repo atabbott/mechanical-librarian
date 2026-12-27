@@ -22,6 +22,15 @@ from mechanical_librarian.interfaces.web.react_assets import (
     load_react_asset_bundle,
 )
 from tests.browser import fidelity_cohort
+from tests.browser.cohort_page import (
+    WRITES_OFF_CONSENT as _WRITES_OFF_CONSENT,
+)
+from tests.browser.cohort_page import (
+    asset_type as _asset_type,
+)
+from tests.browser.cohort_page import (
+    serve_cohort as _serve_cohort,
+)
 from tests.browser.fidelity_cohort import (
     BUILD_IDENTITY as _BUILD_IDENTITY,
 )
@@ -38,10 +47,10 @@ from tests.browser.fidelity_cohort import (
     synthetic_preview,
     synthetic_preview_key,
 )
-from tests.browser.test_live_updates_browser import _ROW_PROMISES, _WIDER_TEXT
 from tests.browser.test_review_browser import _FOCUSED, _POLICY_MID_WORD, _TWO_FRAMES
 from tests.browser.text_size import set_root_text
 from tests.support.cover_images import synthetic_image
+from tests.support.widened_text import _ROW_PROMISES, _WIDER_TEXT
 
 # The outcome the review controller renders when a decision request is lost
 # before any response, which is the only outcome an aborted request can reach.
@@ -68,13 +77,6 @@ def _wire_body(name: str) -> Any:
 
 
 _LABS_VIEW = _wire_body("get-reviewer-access-labs")
-
-
-def _asset_type(relative: str) -> str:
-    """The review server's media type for one bundle asset."""
-    return {"css": "text/css", "woff2": "font/woff2"}.get(
-        relative.rpartition(".")[2], "text/javascript"
-    )
 
 
 def _report(record: dict[str, object]) -> None:
@@ -156,6 +158,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
     documents = 0
     fail_activity_once = False
     activity_failures = 0
+    policy_file_requests: list[str] = []
     transition_failures = 0
     ambiguous_decisions = 0
     fail_policy_persistently = False
@@ -230,6 +233,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                             "judge_metadata": None,
                             "judge_daily_requests": 5000,
                             "judge_recommendations": ["openai/gpt-6-luna"],
+                            "cover_daily_requests": 5000,
+                            "description_daily_requests": 5000,
                         }
                     ),
                 )
@@ -397,6 +402,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         prefix = "/assets/review-app/"
         if path.startswith(prefix):
             relative = path.removeprefix(prefix)
+            if "PolicyPage-" in relative:
+                policy_file_requests.append(route.request.resource_type)
             if (
                 fail_activity_once
                 and "ActivityPage-" in relative
@@ -469,7 +476,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         page.set_viewport_size({"width": width, "height": height})
                         if name == "activity-labels":
                             expect(
-                                page.get_by_role("region", name="Source recovery")
+                                page.get_by_role("region", name="Source retries")
                                 .get_by_text("Waiting to retry", exact=True)
                                 .locator("..")
                             ).to_contain_text(
@@ -847,7 +854,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             if path == "/activity":
                 stage[0] = "activity:compact-initial-geometry"
                 expect(page.locator(".cm-page-heading")).to_be_focused()
-                recovery = page.get_by_role("region", name="Source recovery")
+                recovery = page.get_by_role("region", name="Source retries")
                 expected_recovery = {
                     "Waiting to retry": "2 sources",
                     "Checking the source": "1 source",
@@ -1032,12 +1039,12 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     for connection_state in ("checking",):
                         page.reload()
                         page.get_by_role(
-                            "heading", name="Ledger", exact=True
+                            "heading", name="Events", exact=True
                         ).wait_for()
                         assert_compact_activity_priority(connection_state)
                     connection_state = "paused"
                     page.reload()
-                    page.get_by_role("heading", name="Ledger", exact=True).wait_for()
+                    page.get_by_role("heading", name="Events", exact=True).wait_for()
                     page.get_by_label("Library connection", exact=True).get_by_role(
                         "button", name="Check connection again"
                     ).click()
@@ -1049,9 +1056,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     page.set_viewport_size(prior_viewport)
                 for work, label in (
                     ("Equal automatic title", "No change needed"),
-                    ("Synthetic completed cover advice", "Cover advice completed"),
-                    ("Synthetic unavailable cover advice", "Cover advice unavailable"),
-                    ("Synthetic failed cover advice", "Cover advice failed"),
+                    ("Synthetic completed cover advice", "Cover review completed"),
+                    ("Synthetic unavailable cover advice", "Cover review unavailable"),
+                    ("Synthetic failed cover advice", "Cover review failed"),
                     ("Synthetic stale cover advice", "Closed"),
                     ("Synthetic superseded cover advice", "Replaced"),
                 ):
@@ -1065,18 +1072,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 ).locator("xpath=ancestor::article")
                 automatic_row.get_by_role("button", name="Details").click()
                 expect(automatic_row.get_by_role("alert")).to_contain_text(
-                    "Recorded transitions could not be loaded."
+                    "The steps could not be loaded."
                 )
                 capture_visual_proof("activity-transition-error")
                 automatic_row.get_by_role("button", name="Try again").click()
-                automatic_row.get_by_role(
-                    "button", name="Load more transitions"
-                ).wait_for()
-                automatic_row.get_by_role(
-                    "button", name="Load more transitions"
-                ).click()
+                automatic_row.get_by_role("button", name="Load more steps").wait_for()
+                automatic_row.get_by_role("button", name="Load more steps").click()
                 expect(
-                    automatic_row.get_by_role("button", name="Load more transitions")
+                    automatic_row.get_by_role("button", name="Load more steps")
                 ).to_have_count(0)
                 capture_visual_proof("activity-transition-disclosure")
                 expect(
@@ -1331,14 +1334,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 ).wait_for()
                 page.locator(".activity-consent-library").filter(
                     has_text="Household ebooks"
-                ).get_by_text("6 prepared · Writes enabled").wait_for()
+                ).get_by_text("6 prepared · Writes on").wait_for()
                 spoken = (
                     page.locator(".activity-consent-library")
                     .filter(has_text="Spoken stories")
                     .get_by_role("checkbox")
                 )
                 spoken.check()
-                page.get_by_role("heading", name="Ledger", exact=True).wait_for()
+                page.get_by_role("heading", name="Events", exact=True).wait_for()
                 page.get_by_label("Search activity").wait_for()
                 for width, height in ((1440, 900), (390, 844)):
                     stage[0] = f"activity:escape-dropdown-focus:{width}"
@@ -1409,15 +1412,20 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             assert documents == (before_entry + (4 if path == "/activity" else 1))
 
         for case_id, label, retry in (
-            ("case-1", "Visual review complete", False),
+            ("case-1", "Cover review complete", False),
+            # case-2 is an audiobook, whose covers are never reviewed
+            # visually, so no retry is offered (#2320).
             (
                 "case-2",
-                "Visual review is unavailable.",
-                True,
+                "Cover review is unavailable.",
+                False,
             ),
+            # No reviewer was asked for this cover, so it is a manual
+            # comparison; a reviewer is connected now, so it can be retried
+            # (#2320).
             (
                 "case-3",
-                "Visual review is unavailable.",
+                "Manual cover comparison",
                 True,
             ),
         ):
@@ -1450,10 +1458,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             # Retry is offered once the reviewer-access read answers, which can
             # come after the comparison it belongs to.
             expect(
-                comparison.get_by_role("button", name="Retry visual review")
+                comparison.get_by_role("button", name="Retry cover review")
             ).to_have_count(1 if retry else 0)
             if case_id == "case-1":
-                # Below the cover, the visual checks keep the cover's 10px
+                # Below the cover, the cover review keeps the cover's 10px
                 # inset inside the frame's 1px edge, level with Evidence's
                 # text (#2143).
                 insets = comparison.evaluate("""node => [...node.querySelectorAll(
@@ -1470,8 +1478,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 assert insets and all(inset == [11, 11, 0] for inset in insets), insets
                 # An open Evidence panel, the card's last part, keeps the same
                 # inset on three sides.
+                # Open, the control is named "Hide evidence for …".
                 evidence_toggle = comparison.get_by_role(
-                    "button", name=re.compile(r"^Evidence for ")
+                    "button", name=re.compile(r"^(Hide evidence|Evidence) for ")
                 ).first
                 evidence_toggle.click()
                 panel = comparison.locator(".cover-choice > .choice-evidence")
@@ -1753,7 +1762,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".attention-rail")).to_be_visible()
         expect(
             page.locator(".attention-rail .attention-queue-copy b").first
-        ).to_have_text("Title · This field needs your review.")
+        ).to_have_text("Title · This field needs your choice.")
         assert (
             0
             == page.locator(".attention-rail")
@@ -1837,9 +1846,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 page.get_by_role("button", name="Use light mode").click()
         page.set_viewport_size({"width": 1440, "height": 900})
         capture_visual_proof("library-work-summary")
-        page.get_by_role("link", name="Needs attention", exact=True).click()
+        page.get_by_role("link", name="Needs you", exact=True).click()
         expect(page.locator(".library-work-row")).to_have_count(5)
-        page.get_by_role("link", name="No attention needed", exact=True).click()
+        page.get_by_role("link", name="Settled", exact=True).click()
         expect(page.locator(".library-work-row")).to_have_count(6)
         page.get_by_role("link", name="All", exact=True).click()
         expect(page.locator(".library-work-row")).to_have_count(6)
@@ -1864,7 +1873,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("Unicode shelves:", exact=False).wait_for()
         page.get_by_role("button", name="\u2190 Previous").click()
         page.get_by_text("Catalogue-only work", exact=True).wait_for()
-        assert page.get_by_text("Library couldn't be loaded", exact=False).count() == 0
+        assert page.get_by_text("Library could not be loaded", exact=False).count() == 0
         search_box = page.get_by_label(
             "Search title, author, identifier, library, or format"
         )
@@ -1936,7 +1945,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("Catalogue-only work", exact=True).wait_for()
         page.evaluate("() => { document.body.tabIndex = -1; document.body.focus(); }")
         assert page.evaluate("() => document.activeElement === document.body")
-        for _ in range(20):
+        for _ in range(21):
             page.keyboard.press("Tab")
             if page.evaluate("() => document.activeElement.matches('.lenses a')"):
                 break
@@ -2199,11 +2208,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".field-apply-context")).to_have_count(0)
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
-        # One toolbar in both states, the Library title's Works, Covers and
-        # Duplicates switch (#1337, #1342) beside the Attention toggle and Keys;
-        # Back to works leads the workspace (#1284). The closed key list's
-        # button is not shown.
-        expect(page.locator(".library-header button:visible")).to_have_count(5)
+        # One toolbar in both states, the Library title's Works, Covers,
+        # Duplicates, Names and File health switch (#1337, #1342, #1522, #1343)
+        # beside the Attention toggle and Keys; Back to works leads the workspace
+        # (#1284). The closed key list's button is not shown.
+        expect(page.locator(".library-header button:visible")).to_have_count(7)
         expect(
             page.locator(".library-header .library-title").get_by_role(
                 "heading", level=1, name="Library", exact=True
@@ -2388,7 +2397,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.goto(
             "https://react-platform.invalid/review/case-stale?lens=no_attention_needed&subview=history&field=cover"
         )
-        page.get_by_role("heading", name="This review case is out of date").wait_for()
+        page.get_by_role("heading", name="This review is out of date").wait_for()
         stale_route = page.locator(".diagnostic-route")
         stale_back = page.get_by_role("link", name="Back to work", exact=True)
         assert stale_route.locator(":scope > *").first.evaluate(
@@ -2403,9 +2412,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.goto(
             "https://react-platform.invalid/review/missing-case?lens=needs_attention&subview=evidence&field=authors"
         )
-        page.get_by_role(
-            "heading", name="The review case could not be opened"
-        ).wait_for()
+        page.get_by_role("heading", name="The review could not be opened").wait_for()
         failed_route = page.locator(".diagnostic-route")
         failed_back = page.get_by_role("link", name="Back to work", exact=True)
         assert failed_route.locator(":scope > *").first.evaluate(
@@ -2446,18 +2453,16 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         ).to_be_focused()
         assert return_automatic_requests == 0
         page.get_by_role("button", name="Resume automatic handling").click()
-        page.get_by_role("button", name="Resume after fresh checks").click()
+        page.get_by_role("button", name="Resume after a new check").click()
         page.get_by_text(
-            "Fresh checks requested.",
+            "New check requested.",
             exact=True,
         ).wait_for()
         assert return_automatic_requests == 1
         page.keyboard.press("Escape")
+        expect(page.get_by_role("button", name="New check requested")).to_be_focused()
         expect(
-            page.get_by_role("button", name="Fresh checks requested")
-        ).to_be_focused()
-        expect(
-            page.get_by_role("button", name="Fresh checks requested")
+            page.get_by_role("button", name="New check requested")
         ).to_have_attribute("aria-disabled", "true")
         assert return_automatic_requests == 1
 
@@ -2467,15 +2472,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         )
         # The held field's decision is from an earlier case, so its line
         # already names the button and the failure line says the state once.
-        page.get_by_text("The fresh checks ended with failures.", exact=True).wait_for()
-        assert page.get_by_text("to request them again").count() == 0
+        page.get_by_text("The new check ended with failures.", exact=True).wait_for()
+        assert page.get_by_text("to request it again").count() == 0
         expect(
             page.get_by_role("button", name="Resume automatic handling")
         ).not_to_have_attribute("aria-disabled", "true")
         page.get_by_role("button", name="Resume automatic handling").click()
-        page.get_by_role("button", name="Resume after fresh checks").click()
+        page.get_by_role("button", name="Resume after a new check").click()
         page.get_by_text(
-            "Fresh checks requested.",
+            "New check requested.",
             exact=True,
         ).wait_for()
         assert return_automatic_requests == 2
@@ -2750,7 +2755,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             "heading", name="Activation completed with failures"
         ).wait_for()
         page.get_by_role("button", name="Retry failed works").wait_for()
-        page.get_by_role("button", name="Recover Title suspension").wait_for()
+        page.get_by_role(
+            "button", name="Release the hold on Title", exact=True
+        ).wait_for()
         page.get_by_role("region", name="Title and subtitle").get_by_role(
             "button", name="Ignore"
         ).click()
@@ -2775,7 +2782,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             for field in primary.locator(".write-plan-field").all()
         ] == [
             ("Subtitle", ["Filled"], 1),
-            ("Series memberships", ["Changed"], 1),
+            ("Series", ["Changed"], 1),
             ("Genres", ["Changed"], 1),
             ("Description", ["Filled"], 1),
             ("ISBN", ["Filled"], 1),
@@ -2823,12 +2830,22 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("This tab cannot save changes", exact=False).wait_for()
         fail_policy_persistently = True
         stage[0] = "policy:asset-failure-recovery"
+        policy_file_requests.clear()
         page.goto("https://react-platform.invalid/policy?section=identity")
         page.get_by_role(
             "heading", name="The new version could not be loaded"
         ).wait_for()
         assert documents == (before_navigation + 2)
-        page.get_by_role("button", name="Reload", exact=True).click()
+        # Before the recovery reload the failed page file was asked for
+        # afresh: Safari's engine would otherwise answer a failed modulepreload
+        # from memory after the reload and never ask again (#2596).
+        assert policy_file_requests.index("fetch") < len(policy_file_requests) - 1, (
+            policy_file_requests
+        )
+        # The reload follows the fresh requests for the preloaded files, so
+        # the heading is still the old document's until the new one loads.
+        with page.expect_event("load"):
+            page.get_by_role("button", name="Reload", exact=True).click()
         page.get_by_role(
             "heading", name="The new version could not be loaded"
         ).wait_for()
@@ -3624,141 +3641,6 @@ _REMEDY_LINKS_SETTLED = """async () => {
 }"""
 
 
-# The review server's own policy, so nothing the shell needs is admitted here
-# that production would refuse.
-_PRODUCTION_CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; "
-    "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
-    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-)
-
-# Writes are off and one library may be enabled, so the Library handoff shows.
-_WRITES_OFF_CONSENT = {
-    "backup_ready": None,
-    "configured_libraries": [
-        {"connection": "primary", "library": "Household ebooks", "prepared": None}
-    ],
-    "lapsed_consents": [],
-    "capabilities": [
-        {
-            "connection": "primary",
-            "library": "Household ebooks",
-            "state": "allowed",
-            "destinations": [
-                {
-                    "destination": "title",
-                    "state": "allowed",
-                    "consented": False,
-                    "prepared": 2,
-                }
-            ],
-        }
-    ],
-    "waiting": {
-        "applying": 0,
-        "awaiting_permission": 2,
-        "held_for_recovery": 0,
-        "retrying": 0,
-        "scheduled": 0,
-    },
-}
-
-
-def _serve_cohort(
-    page: Page,
-    *,
-    stylesheet: Callable[[], str] = lambda: "",
-    writes_off_handoff: bool = False,
-    held_library: list[Route] | None = None,
-    library_requests: list[str] | None = None,
-    held_attention: list[Route] | None = None,
-) -> None:
-    """Serve the exact built shell over the mocked cohort, under the production CSP.
-
-    `stylesheet` is appended to the served CSS, `writes_off_handoff` serves a
-    consent state and connections that show the writes-off handoff, `held_library` keeps every
-    `/api/v1/library` request until the test fulfils it, and `library_requests`
-    records each one's query string. `held_attention` keeps every
-    `/api/v1/attention` request the same way.
-    """
-
-    bundle = load_react_asset_bundle(Path(os.environ["ML_REACT_ASSET_DIR"]))
-    assert isinstance(bundle, ReactAssetBundle)
-
-    def fulfill(route: Route) -> None:
-        parts = urlsplit(route.request.url)
-        path = parts.path
-        if path in ("/api/v1/updates", "/api/v1/library/visit"):
-            route.fulfill(status=204, body="")
-        elif path == "/api/v1/appearance":
-            route.fulfill(
-                content_type="application/json",
-                body=json.dumps({"reduced_motion": "follow_system"}),
-            )
-        elif path == "/api/v1/activity/consent-state" and writes_off_handoff:
-            route.fulfill(
-                content_type="application/json", body=json.dumps(_WRITES_OFF_CONSENT)
-            )
-        elif path == "/api/v1/attention" and held_attention is not None:
-            held_attention.append(route)
-        elif path == "/api/v1/library" and (
-            library_requests is not None or held_library is not None
-        ):
-            if library_requests is not None:
-                library_requests.append(parts.query)
-            if held_library is not None:
-                held_library.append(route)
-            else:
-                route.fulfill(
-                    content_type="application/json",
-                    body=json.dumps(rich_payload(route.request.url)),
-                )
-        elif (
-            preview := synthetic_preview_key(path, urlsplit(route.request.url).query)
-        ) is not None:
-            route.fulfill(content_type="image/png", body=synthetic_preview(preview))
-        elif path.startswith("/api/v1/"):
-            try:
-                payload = rich_payload(route.request.url)
-            except AssertionError:
-                route.fulfill(status=404, body="")
-                return
-            if writes_off_handoff and path == "/api/v1/review-preparation":
-                # A paused connection withholds the handoff, so none is paused.
-                assert isinstance(payload, dict)
-                payload["connections"] = []
-            route.fulfill(
-                # The server answers a saved policy snapshot 201 Created, the
-                # one status the browser decodes for it.
-                status=201 if path == "/api/v1/metadata-policy/drafts" else 200,
-                content_type="application/json",
-                body=json.dumps(payload),
-            )
-        elif path.startswith("/assets/review-app/"):
-            relative = path.removeprefix("/assets/review-app/")
-            css = relative.endswith(".css")
-            body = bundle.read(relative)
-            route.fulfill(
-                content_type=_asset_type(relative),
-                body=body + stylesheet().encode() if css else body,
-            )
-        elif route.request.resource_type == "document":
-            route.fulfill(
-                content_type="text/html",
-                headers={"content-security-policy": _PRODUCTION_CSP},
-                body=bundle.read(bundle.entry)
-                .decode("utf-8")
-                .replace(
-                    "<body>",
-                    f'<body data-build-identity="{_BUILD_IDENTITY}" data-csrf-token="{"b" * 32}">',
-                ),
-            )
-        else:
-            route.fulfill(status=404, body="")
-
-    page.route("**/*", fulfill)
-
-
 # Resolves once every finite animation on the page has finished, two frames on.
 _FINITE_MOTION_SETTLED = """() => Promise.all(
   document.getAnimations()
@@ -3858,7 +3740,7 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
         expect(groups).to_have_count(4)
         rows = rail.locator("button.attention-queue-item")
         expect(rows).to_have_count(6)
-        expect(rail.locator("header p")).to_have_text("5 works need a decision")
+        expect(rail.locator("header p")).to_have_text("5 works need you")
         titles = groups.evaluate_all(
             "groups => groups.map(group => group.querySelector('strong').textContent)"
         )
@@ -4152,9 +4034,7 @@ def test_a_settled_field_keeps_an_even_rhythm_down_to_the_recording_match(
             )
         ).to_be_visible()
         expect(page.get_by_role("heading", name="Recording match")).to_be_visible()
-        expect(
-            page.get_by_role("complementary", name="Comparison condition")
-        ).to_have_count(0)
+        expect(page.get_by_role("complementary", name="Notice")).to_have_count(0)
         rhythm = page.evaluate(_SETTLED_FIELD_RHYTHM)
         assert rhythm["headingToContext"] <= 24, rhythm
         assert rhythm["canvasToMatch"] >= 20, rhythm
@@ -4868,7 +4748,7 @@ _PANEL_PINS = """() => {
 
 
 def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
-    """The entry and subset controls, with the previous value among their
+    """The entry, subset and series controls, with the previous value among their
     choices, break no word at any width or text size, in light and dark, with
     motion and reduced (#1285)."""
     styles = {"default": "", "200%": "html { font-size: 200% !important; }"}
@@ -4896,6 +4776,12 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
             word
             for suggestion in title_field["owner_control"]["entry"]["suggestions"]
             for word in suggestion["value"].split()
+        }
+        # And in the series suggestions (#2110).
+        series_words = {
+            "Uncharacteristically",
+            "Interdisciplinary",
+            "Incomprehensibilities",
         }
         backgrounds = {}
         # Light with motion, then dark with reduced motion.
@@ -4951,6 +4837,42 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                     assert (
                         page.evaluate("document.documentElement.scrollWidth") <= width
                     ), where
+                    page.goto(
+                        "https://react-platform.invalid/library?lens=all"
+                        "&preview=case-1&field=series"
+                    )
+                    series = page.get_by_role("region", name="Your value for Series")
+                    series.get_by_role("button", name="Change").click()
+                    series.get_by_role("button", name="Add a series").click()
+                    expect(series.get_by_role("textbox")).to_have_count(4)
+                    page.evaluate(_TWO_FRAMES)
+                    broken = [
+                        word
+                        for word in page.evaluate(_POLICY_MID_WORD, ".owner-controls")
+                        if word.strip("“”") not in series_words
+                    ]
+                    assert not broken, f"{where}, series: {broken}"
+                    assert (
+                        page.evaluate("document.documentElement.scrollWidth") <= width
+                    ), f"{where}, series"
+                    small = page.evaluate(
+                        "() => [...document.querySelectorAll('.owner-series button, "
+                        ".owner-series input')].map(node => "
+                        "node.getBoundingClientRect().height)"
+                        ".filter(height => height < 44)"
+                    )
+                    assert not small, f"{where}, series: {small}"
+                    # Remove never covers the number beside it.
+                    covered = page.evaluate(
+                        "() => [...document.querySelectorAll('.owner-series-row')]"
+                        ".filter(row => { const [number, remove] = ["
+                        "row.querySelector('label:nth-of-type(2) input'), "
+                        "row.querySelector('button')]"
+                        ".map(node => node.getBoundingClientRect()); "
+                        "return number.right > remove.left && "
+                        "number.bottom > remove.top; }).length"
+                    )
+                    assert covered == 0, f"{where}, series"
                     # The controls never animate; reduced motion's global
                     # 0.01ms floor is the only duration they may carry.
                     transitions = page.evaluate(
@@ -5092,7 +5014,7 @@ _PREPARATION_STATES: dict[str, dict[str, object]] = {
     "absent": {"libraries": []},
     "Preparation idle": {"active": False, "actionable": False},
     "Preparing libraries": {"actionable": False},
-    "Preparation needs attention": {},
+    "Preparation needs you": {},
     "Preparation paused": {"paused": True},
     "Preparation stopped": {"recovery_required": True},
 }
@@ -6593,6 +6515,12 @@ _UNDER_THE_DRAFT_BAR = """() => {
 }"""
 
 
+_TASTE_LINK_HEIGHT = """() => {
+  const link = document.querySelector('a.cm-policy-settings-value');
+  return [link.getBoundingClientRect().height, parseFloat(getComputedStyle(link).minHeight)];
+}"""
+
+
 def test_policy_curation_sections_share_the_field_grid() -> None:
     """Current covers, Description advice and Book matching sit on the policy
     field grid: every control and Save start at the Setting column (or the
@@ -6664,6 +6592,11 @@ def test_policy_curation_sections_share_the_field_grid() -> None:
                 bar = page.evaluate(_UNDER_THE_DRAFT_BAR)
                 if bar["hidden"] or bar["end"] < 0:
                     failures.append(f"{where}: under the draft bar {bar}")
+                # Switching by taste's one-line link keeps the height of a
+                # segmented track, also in Safari's engine (#2591).
+                link, least = page.evaluate(_TASTE_LINK_HEIGHT)
+                if abs(link - least) > 1:
+                    failures.append(f"{where}: taste link {link}px, not {least}px")
         # Enlarged text makes segments taller and wraps long names; first
         # lines stay level wherever a name sits beside its control.
         page.set_viewport_size({"width": 1440, "height": 900})
@@ -6793,6 +6726,7 @@ _CONSENTED_HANDOFF = {
     "waiting": {
         "applying": 0,
         "awaiting_permission": 0,
+        "awaiting_preparation": 0,
         "held_for_recovery": 0,
         "retrying": 0,
         "scheduled": 2,
@@ -6848,7 +6782,7 @@ def test_library_handoff_arrives_with_the_works() -> None:
             heading = page.locator(".cm-library-handoff h2")
             expect(heading).to_be_visible()
             if hold_settings:
-                expect(heading).to_contain_text("Writes are enabled")
+                expect(heading).to_contain_text("Writes are on")
             expect(page.locator(".library-work-row").first).to_be_visible()
             page.wait_for_timeout(2_000)
             first = page.evaluate("() => window.__firstRow")

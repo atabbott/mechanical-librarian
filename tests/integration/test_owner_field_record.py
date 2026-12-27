@@ -27,28 +27,36 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
 )
-from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_rules_activation import (
+from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.automatic_title import SOURCES
+from tests.support.automatic_title import title_store as _owner_store
+from tests.support.cover_rule_changes import (
     _planned as _cover_planned,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.cover_rule_changes import (
     _reprepare,
     _selections,
     _service,
 )
-from tests.integration.test_cover_taste_automatic import _keep_cover
-from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
-from tests.support.ledger_partition import regenerate
+from tests.support.cover_taste_carry import _keep_cover
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     complete_resume,
     record_recomputes,  # noqa: F401
     request_resume,
     resume,
+)
+from tests.support.owner_field_writes import (
+    _authors,
+    _fields,
+    _read_back,
+    _regenerated,
+    _write_all,
+    _writes,
 )
 from tests.support.owner_values import CAPABILITY, OwnerStore, rewritten
 from tests.support.pending_case_reads import assert_case_reads_partition
@@ -62,8 +70,6 @@ from tests.support.prepared_library import (
 )
 from tests.support.prepared_library import library as library
 from tests.support.prepared_library import preview_library as preview_library
-from tests.unit.test_owner_answer_holds import SOURCES
-from tests.unit.test_owner_answer_holds import _store as _owner_store
 
 
 def _confirm_automatic(library: Library, at: int) -> None:
@@ -133,6 +139,31 @@ def test_an_automatic_plan_the_record_holds_is_refused_at_authority_time(
     assert_record_recomputes(root._connection)
 
 
+def test_a_store_restarts_after_resume_gives_automatic_its_authority_back(
+    library: Library, tmp_path: Path
+) -> None:
+    """The owner's answer revoked the authority Automatic's plan had recorded,
+    and Resume gives it back. The next start, which refuses a store whose
+    authority documents disagree with their rows, opens it, and Automatic's
+    decision is still the one to write."""
+    root = library.root
+    automatic = library.automatic()
+    root.grant_field_effect_consents("primary", ("ebooks",), ("authors",), 11)
+    library.now[0] = 12
+    applier(library, tmp_path)[0].schedule()
+    root.record_human_decision(
+        accept(library.case(), "authors", "owner-answers-authors", 13)
+    )
+    assert root.field_effect_authority_held(automatic.decision_id) is False
+
+    _resume(library, "authors", 20)
+    library.close()
+    library.reopen()
+
+    assert library.root.field_effect_authority_held(automatic.decision_id) is True
+    assert automatic.decision_id in library.pending()
+
+
 def test_an_owner_cover_keep_revokes_automatics_switch_until_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -182,52 +213,6 @@ def test_an_owner_cover_keep_revokes_automatics_switch_until_resume(
         ]
         assert_case_reads_partition(repository)
         assert_record_recomputes(repository._connection)
-
-
-def _authors(library: Library) -> list[str]:
-    """Every automatic authors decision, in recorded order."""
-    return [
-        str(decision_id)
-        for (decision_id,) in library.root._connection.execute(
-            "SELECT decision_id FROM automatic_decisions WHERE destination='authors' "
-            "ORDER BY rowid"
-        )
-    ]
-
-
-def _writes(target: Any, writes: list[str] | None = None) -> list[str]:
-    """Every decision the fake target is asked to write, in order."""
-    recorded = [] if writes is None else writes
-    apply = target.apply
-
-    def recording(plan: Any) -> Any:
-        recorded.append(plan.authority.decision_id)
-        return apply(plan)
-
-    target.apply = recording
-    return recorded
-
-
-def _write_all(
-    library: Library, scheduler: Any, service: Any, target: Any, at: int
-) -> None:
-    """Plan what is pending and apply every planned plan to the fake target."""
-    library.now[0] = at
-    scheduler.schedule()
-    for operation in planned(library).values():
-        if library.root.get_field_effect(operation.plan.plan_id).state == "planned":
-            target.seed(operation.plan)
-            service.apply(operation.plan.plan_id)
-
-
-def _read_back(library: Library, authors: tuple[str, ...], at: int) -> None:
-    """The library holds `authors` now, and a scan reads the work again."""
-    held = library.held
-    assert held is not None
-    held.write(TargetDestination.AUTHORS, authors)
-    library.root.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, at)
-    library.now[0] = at + 1
-    library.drain()
 
 
 def _value(decision: HumanDecision) -> tuple[str, ...]:
@@ -488,6 +473,33 @@ def test_resume_makes_only_its_own_books_failed_work_due(
     ).fetchone() == ("queued",)
 
 
+def test_a_resume_in_the_second_its_scan_closed_moves_the_scan_past_its_close(
+    library: Library,
+) -> None:
+    """A Resume on a failed book whose scan completed in that same second
+    runs the scan again (#2198) at a time past the close. A queued scan at
+    its finished enrollment's own time is a store the next open refuses
+    (`validate_preparation_presentation`, "invalid terminal presentation
+    cycle"); one second on, that cycle is history.
+
+    Negative control: with the requeue writing `MAX(?,?,updated_at)` (the
+    scan keeps the close's second), this fails."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code='failed',"
+            "outcome=NULL,failure_count=1,failed_retry_at=3620"
+        )
+        root._connection.execute("UPDATE review_preparation_scans SET updated_at=12")
+
+    assert request_resume(root, library.case_id(), "authors", 12) is not None
+    assert root._connection.execute(
+        "SELECT state,updated_at FROM review_preparation_scans"
+    ).fetchone() == ("queued", 13)
+
+
 @pytest.mark.parametrize(
     ("failure_code", "retry_at", "asked_again"),
     (("failed", 3620, 1), ("authentication", None, 0)),
@@ -634,12 +646,19 @@ def test_cover_resume_is_asked_before_it_releases_anything(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_automatic_description_waits_for_resume_under_either_owner_source(
-    tmp_path: Path, source: str
+    tmp_path: Path,
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P11, planning: the owner's description answer, an authored
     description or a decision, is the record's. A later reading's automatic
     advice is recorded on the successor but neither pending nor
     authoritative until Resume completes; then it is pending."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -650,7 +669,7 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.unit.test_description_advice_persistence import _publish_successor
+    from tests.support.description_advice import _publish_successor
 
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
@@ -861,16 +880,6 @@ def test_a_scan_never_counts_fewer_works_checked_across_a_resume(
         assert_record_recomputes(root._connection)
 
 
-def _fields(library: Library) -> dict[str, dict[str, Any]]:
-    from mechanical_librarian.application.review_web import InspectCurrentReviewCase
-
-    detail = InspectCurrentReviewCase(library.root).run(library.case_id())
-    return {
-        str(field["destination"]): field
-        for field in cast(list[dict[str, Any]], detail["fields"])
-    }
-
-
 def _asked(library: Library) -> tuple[set[str], set[str]]:
     """The fields the case page asks for, and the ones Attention lists."""
     return (
@@ -1035,7 +1044,7 @@ def test_a_pin_taken_back_in_preview_reads_held_with_no_resume(
     ) == (
         "unsupported",
         "held_in_preview",
-        "Your earlier decision still holds this field, so turning on Automatic "
+        "Your earlier choice still holds this field, so turning on Automatic "
         "leaves it as it is.",
         None,
         False,
@@ -1177,15 +1186,15 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
     """One of the audit's cases (P1, P2), set up through the owner-values
     store as its unit test sets it up: the store, its report, the field, and
     the values a later read finds the library holding."""
+    from tests.support import automatic_title as audit
     from tests.support.owner_values import OwnerStore, rewritten
-    from tests.unit import test_owner_answer_holds as audit
 
     if case.startswith("genres"):
         store = OwnerStore(tmp_path, None)
         if case == "genres_after_automatic":
             store.automatic("genres", "replace", audit.GENRES.target.library)
             store.publish(audit.GENRES)
-            queued = audit._queued(store, "genres")
+            queued = audit.queued_write(store, "genres")
             assert queued is not None
             store.write(queued)
             store.publish(rewritten(audit.GENRES, genres=("Fantasy",)))
@@ -1204,13 +1213,13 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
         store.repository.activate_qualified_automatic(store.clock())
         store.repository.persist_shadow_outcome(first.review_case_id, store.clock())
         return store, audit.GENRES, "genres", {}
-    store, report, ask = audit._store(
+    store, report, ask = audit.title_store(
         tmp_path,
         title="ask" if case == "kept_under_ask_me" else "automatic",
         posture="preview" if case.endswith("in_preview") else "automatic",
     )
     if case in {"typed_after_automatic", "original_put_back"}:
-        audit._automatic_writes_first(store, report)
+        audit.automatic_writes_first(store, report)
         value = (
             audit.OWN["value"] if case == "typed_after_automatic" else audit.ORIGINAL
         )
@@ -1233,9 +1242,9 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
         store.repository.activate_qualified_automatic(store.clock())
         store.repository.persist_shadow_outcome(first.review_case_id, store.clock())
     else:
-        audit._activate(
+        audit.activate_policy(
             store,
-            audit._profile("Second policy", "automatic"),
+            audit.title_profile("Second policy", "automatic"),
             ask,
             report.target.library,
         )
@@ -1263,8 +1272,9 @@ def test_the_audit_cases_write_nothing_of_automatic_over_the_answer(
     later read nothing of Automatic's is planned or written over the owner's
     answer, and Resume is offered on each case, never reading as nothing to
     decide (ADR-0108, V1, C2b-15)."""
+    from tests.support.automatic_title import case_field as _field
+    from tests.support.automatic_title import queued_write as _queued
     from tests.support.owner_values import rewritten
-    from tests.unit.test_owner_answer_holds import _field, _queued
 
     store, report, destination, held = _audit_case(tmp_path, case)
     try:
@@ -1754,9 +1764,10 @@ def test_resume_completed_with_nothing_to_rearm_asks_the_field(
     """P8: Resume completes on a field Automatic abstains on, so there is
     nothing to re-arm: the record is empty and the field is asked, by
     Automatic's abstention; the same once Automatic is left."""
+    from tests.support.automatic_title import case_field as _field
+    from tests.support.automatic_title import title_store as _store
     from tests.support.evidence_led_titles import isbn_title_report
-    from tests.unit.test_owner_answer_holds import _field, _store
-    from tests.unit.test_owner_pins import _asked as asked_in_attention
+    from tests.support.owner_pins import _asked as asked_in_attention
 
     store, _, _ = _store(tmp_path)
     try:
@@ -1852,13 +1863,20 @@ def test_a_pin_in_force_follows_the_cases_field_with_no_stored_flag(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
-    tmp_path: Path, source: str
+    tmp_path: Path,
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P11, the asked parts: the owner's description answer, authored or a
     decision, given on the work's earlier case; Automatic's advice is
     recorded on the later case. The later case asks the description with
     Resume offered (S16, C2b-15), and a Resume that fails leaves the record
     holding the answer and the field asked."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
@@ -1866,7 +1884,7 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.unit.test_description_advice_persistence import _publish_successor
+    from tests.support.description_advice import _publish_successor
 
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
@@ -1953,17 +1971,6 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
         assert_record_recomputes(repository._connection)
     finally:
         repository.close()
-
-
-def _regenerated(store: OwnerStore) -> OwnerStore:
-    """Close the store, run the real `regenerate-derived` over it, and
-    reopen it on the same policy (#2039, T-W)."""
-    resolved, ticks = store.resolved, store.ticks
-    store.close()
-    regenerate(store.root / "owner.sqlite")
-    reopened = OwnerStore(store.root, None)
-    reopened.resolved, reopened.ticks = resolved, ticks
-    return reopened
 
 
 def _scheduler(store: OwnerStore) -> ContinuousGuardedApplication:

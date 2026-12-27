@@ -19,10 +19,9 @@ that decide a field's attention.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
 from itertools import repeat
@@ -34,7 +33,6 @@ from mechanical_librarian.adapters.persistence import review_cases, review_sql
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
-from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ASKED_BESIDE_PROPOSAL_SQL,
     _AUTOMATIC_SAFETY_ATTENTION_SQL,
@@ -47,22 +45,28 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REVIEW_SEARCH_SQL,
     _browse_scalar_sql,
 )
-from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_web import (
     CoverReadObservation,
     LibraryLensFilter,
 )
-from mechanical_librarian.domain.cover_automatic_decision import (
-    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+from mechanical_librarian.domain.search_fold import search_fold
+from tests.support.attention_states import (
+    _LABELS,
+    _LENSES,
+    _PAGES,
+    _SEARCHES,
+    _automatic_decision,
+    _case_ids,
+    _consideration,
+    _cover_selection,
+    _hex,
+    _human_decision,
+    _library,
+    _outcome,
+    _shadow_outcome,
 )
-from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
-from mechanical_librarian.domain.shadow_decision import (
-    DECISION_POLICY_SHA256,
-    DECISION_POLICY_VERSION,
-)
-from mechanical_librarian.domain.shadow_outcome import SHADOW_OUTCOME_SCHEMA
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.unit.test_report_browse_facts import _resolve_policies
+from tests.support.review_cases import _resolve_policies
 
 # --- Equality oracle: the statements as they read before #1202 (verbatim). ---
 
@@ -138,23 +142,13 @@ _PRE_1202_ATTENTION_SQL = (
     "page.destination,page.review_case_id"
 )
 
-_LABELS = (("primary", "books-1", "Owner room books-1"),)
-_SEARCHES = (None, "work-000", "books-2", "deliberately", "absent")
-_LENSES: tuple[LibraryLensFilter | None, ...] = (
-    None,
-    "needs_attention",
-    "no_attention_needed",
-    "not_matched",
-)
-_PAGES = ((50, 0), (7, 7), (5, 28))
-
 
 def _search_parameters(search: str | None) -> tuple[object, ...]:
     if search is None:
         query, pattern = None, "%"
     else:
         escaped = (
-            search.casefold()
+            search_fold(search)
             .replace("\\", "\\\\")
             .replace("%", "\\%")
             .replace("_", "\\_")
@@ -215,30 +209,6 @@ def _oracle_attention(
     )
 
 
-def _library(
-    repository: SQLiteMetadataReportRepository,
-) -> tuple[object, ...]:
-    """Every Library page, lens and count this state answers."""
-    values: list[object] = []
-    for search in _SEARCHES:
-        values.append(repository.count_current_review_cases(search, _LABELS))
-        for limit, offset in _PAGES:
-            for lens in _LENSES:
-                page = repository.read_current_library_page(
-                    search, limit, offset, lens, _LABELS
-                )
-                values.append(
-                    (
-                        page.rows,
-                        page.total,
-                        page.attention_total,
-                        page.not_matched_total,
-                        page.match_reasons,
-                    )
-                )
-    return tuple(values)
-
-
 def _assert_equal_to_oracle(
     repository: SQLiteMetadataReportRepository, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[int, int]:
@@ -284,173 +254,6 @@ def _assert_equal_to_oracle(
     library = repository.read_current_library_page(None, 1, 0, None, _LABELS)
     attention = repository.read_current_attention_page(None, 1, 0, _LABELS)
     return library.attention_total, attention.total
-
-
-def _hex(label: str) -> str:
-    return hashlib.sha256(label.encode()).hexdigest()
-
-
-def _case_ids(repository: SQLiteMetadataReportRepository) -> list[str]:
-    return [
-        row[0]
-        for row in repository._connection.execute(
-            "SELECT review_case_id FROM current_review_packages "
-            "WHERE review_case_id IS NOT NULL ORDER BY item_id"
-        )
-    ]
-
-
-def _human_decision(
-    repository: SQLiteMetadataReportRepository, case_id: str, destination: str
-) -> None:
-    key = _hex(f"human:{case_id}:{destination}")
-    repository._connection.execute(
-        "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
-        "target_fingerprint,destination,actor,outcome,selected_value_document,"
-        "idempotency_digest,request_digest,occurred_at,document,"
-        "connection_name,library_name,item_id,target_field_document) "
-        "VALUES(?,?,?,?,?,?,'owner','accept','null',?,?,1,'{}',"
-        "'primary','books','work','null')",
-        (
-            next_ordinal(repository._connection),
-            f"human_decision_{key}",
-            case_id,
-            f"review_proposal_{key}",
-            key,
-            destination,
-            key,
-            key,
-        ),
-    )
-
-
-def _automatic_decision(
-    repository: SQLiteMetadataReportRepository, case_id: str, destination: str
-) -> None:
-    key = _hex(f"automatic:{case_id}:{destination}")
-    repository._connection.execute(
-        "INSERT INTO automatic_decisions(decision_id,review_case_id,destination,"
-        "idempotency_digest,occurred_at,document,policy_generation) "
-        "SELECT ?,?,?,?,1,json_object('policy_generation',generation),generation "
-        "FROM metadata_policy_state",
-        (f"automatic_decision_{key}", case_id, destination, key),
-    )
-
-
-def _consideration(
-    repository: SQLiteMetadataReportRepository, case_id: str
-) -> tuple[str, dict[str, object]]:
-    consideration_id, currentness = repository._connection.execute(
-        "SELECT consideration.consideration_id,consideration.currentness_document "
-        "FROM current_cover_considerations current_cover JOIN cover_considerations "
-        "consideration USING(consideration_id) WHERE current_cover.review_case_id=?",
-        (case_id,),
-    ).fetchone()
-    return consideration_id, json.loads(currentness)
-
-
-def _cover_selection(
-    repository: SQLiteMetadataReportRepository,
-    case_id: str,
-    kind: str,
-    consideration_case_id: str,
-    *,
-    point: bool = True,
-) -> str:
-    """Select a cover for the case's work, bound to another case's
-    consideration, and point the work at it unless `point` is false."""
-    consideration_id, _ = _consideration(repository, consideration_case_id)
-    _, target = _consideration(repository, case_id)
-    key = _hex(f"selection:{case_id}:{kind}")
-    document = (
-        json.dumps({"schema_version": COVER_SELECTION_AUTHORITY_SCHEMA})
-        if kind == "owner"
-        else json.dumps(
-            {
-                "decision_document": json.dumps(
-                    {"schema_version": COVER_AUTOMATIC_DECISION_SCHEMA}
-                )
-            }
-        )
-    )
-    decision = (
-        f"human_decision_{key}" if kind == "owner" else f"automatic_decision_{key}"
-    )
-    target_key = (target["connection"], target["library"], target["item"])
-    # The owner's selection names a decision this seed does not record, so
-    # its foreign key is not enforced on these statements.
-    connection = repository._connection
-    connection.commit()
-    connection.execute("PRAGMA foreign_keys=OFF")
-    try:
-        connection.execute(
-            f"INSERT INTO {kind}_cover_selections(selection_id,connection_name,"
-            "library_name,item_id,decision_id,consideration_id,"
-            "supersedes_selection_id,occurred_at,document"
-            + (
-                ",cover_took_over) VALUES(?,?,?,?,?,?,NULL,1,?,0)"
-                if kind == "owner"
-                else ") VALUES(?,?,?,?,?,?,NULL,1,?)"
-            ),
-            (
-                f"cover_selection_{key}",
-                *target_key,
-                decision,
-                consideration_id,
-                document,
-            ),
-        )
-        if point:
-            connection.execute(
-                f"INSERT INTO {kind}_cover_pointers"
-                "(connection_name,library_name,item_id,selection_id) VALUES(?,?,?,?)",
-                (*target_key, f"cover_selection_{key}"),
-            )
-        connection.commit()
-    finally:
-        connection.execute("PRAGMA foreign_keys=ON")
-    return f"cover_selection_{key}"
-
-
-def _shadow_outcome(
-    repository: SQLiteMetadataReportRepository,
-    case_id: str,
-    outcomes: tuple[tuple[str, str, str], ...],
-) -> None:
-    """Project shadow outcome facts: (destination, disposition, policy)."""
-    report_id, proposal_set_id = repository._connection.execute(
-        "SELECT report_id,proposal_set_id FROM review_cases WHERE review_case_id=?",
-        (case_id,),
-    ).fetchone()
-    key = _hex(f"shadow:{case_id}")
-    repository._connection.execute(
-        "INSERT INTO shadow_decision_outcomes(outcome_set_id,review_case_id,"
-        "report_id,proposal_set_id,resolved_policy_id,source_decision_set_id,"
-        "evaluated_at,document) VALUES(?,?,?,?,?,'synthetic',1,?)",
-        (
-            f"shadow_outcome_set_{key}",
-            case_id,
-            report_id,
-            proposal_set_id,
-            f"resolved_policy_{key}",
-            json.dumps(
-                {
-                    "schema_version": SHADOW_OUTCOME_SCHEMA,
-                    "decision_policy_version": DECISION_POLICY_VERSION,
-                    "decision_policy_sha256": DECISION_POLICY_SHA256,
-                    "outcomes": [
-                        {
-                            "destination": destination,
-                            "disposition": disposition,
-                            "policy_destination": policy,
-                            "policy_category": destination,
-                        }
-                        for destination, disposition, policy in outcomes
-                    ],
-                }
-            ),
-        ),
-    )
 
 
 def test_split_cover_probe_rests_on_the_authority_admitting_every_other_field() -> None:
@@ -599,11 +402,61 @@ def test_library_and_attention_equal_the_pre_1202_statements(
         fixture.close()
 
 
-def _outcome(read: Callable[[], object]) -> object:
+@pytest.mark.parametrize("file_format", ["epub", "azw3", "mobi"])
+def test_no_ebook_asks_for_narrators_or_explicit(
+    tmp_path: Path, file_format: str
+) -> None:
+    """An AZW3 or MOBI has no narrators or explicit field to ask about either
+    (#751): the owner would be counted a choice no page shows."""
+    fixture = OwnerResponsivenessFixture(tmp_path, 6, mixed=True)
     try:
-        return read()
-    except MetadataReportError as error:
-        return ("refused", str(error))
+        repository = fixture.repository
+        connection = repository._connection
+
+        def totals() -> tuple[int, int]:
+            connection.execute(
+                "INSERT INTO review_attention_refresh SELECT connection_name,"
+                "library_name,item_id,NULL FROM current_review_packages"
+            )
+            connection.commit()
+            library = repository.read_current_library_page(None, 1, 0, None, _LABELS)
+            attention = repository.read_current_attention_page(None, 1, 0, _LABELS)
+            return library.attention_total, attention.total
+
+        # A stored report and the browse facts projected from it never change,
+        # so their refusals are lifted for the seed.
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN "
+            "('metadata_reports','metadata_report_browse_facts')"
+        ).fetchall():
+            connection.execute(f"DROP TRIGGER {name}")
+        connection.execute(
+            "UPDATE metadata_reports SET document=json_set(document,'$.file.format',?)",
+            (file_format,),
+        )
+        connection.execute(
+            "UPDATE metadata_report_browse_facts SET format=?", (file_format,)
+        )
+        connection.execute(
+            "UPDATE review_case_field_facts SET unresolved_choice=0,"
+            "has_owner_decision_actions=0"
+        )
+        settled = totals()
+        for destination in ("narrators", "explicit"):
+            assert connection.execute(
+                "UPDATE review_case_field_facts SET unresolved_choice=1,"
+                "has_owner_decision_actions=1 WHERE destination=?",
+                (destination,),
+            ).rowcount
+        assert totals() == settled
+        # Negative control: a field an ebook has does ask.
+        connection.execute(
+            "UPDATE review_case_field_facts SET unresolved_choice=1,"
+            "has_owner_decision_actions=1 WHERE destination='title'"
+        )
+        assert totals() > settled
+    finally:
+        fixture.close()
 
 
 def test_package_and_case_reports_are_read_as_before_when_they_differ(

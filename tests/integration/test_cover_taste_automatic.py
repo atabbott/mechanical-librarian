@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -22,6 +21,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObserver
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence import retained_covers
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
@@ -33,6 +33,9 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
+)
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
@@ -46,6 +49,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
 from mechanical_librarian.application.cover_taste_switching import (
     CoverTasteSwitching,
 )
+from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.review_covers import cover_page
@@ -62,29 +66,29 @@ from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
-    ResolvedMetadataPolicy,
     human_review_destinations,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
-    TargetField,
-    TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_rules_activation import (
+from tests.support.audiobook_covers import (
+    SYNTHETIC_MEASURED_RECORD,
+    SYNTHETIC_TASTE_RECORD,
+)
+from tests.support.cover_rule_changes import (
     _planned,
     _prepared,
     _reprepare,
     _selections,
     _service,
 )
-from tests.support.audiobook_covers import (
-    SYNTHETIC_MEASURED_RECORD,
-    SYNTHETIC_TASTE_RECORD,
-)
 from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
+from tests.support.cover_taste_carry import _keep_cover, _republished
+from tests.support.cover_taste_judgements import _detail_suggestion
+from tests.support.cover_taste_library import WORKS, _report
 from tests.support.owner_field_record import (
     complete_resume,
     hold_token,
@@ -92,8 +96,7 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
-from tests.unit.test_cover_taste_judge import WORKS, _report
-from tests.unit.test_cover_taste_suggestions import _detail_suggestion
+from tests.support.waiting_stamp import assert_stamp_lists_what_evaluation_reads
 
 TASTE = "cover_order:fixed_source_order:taste_replacement"
 
@@ -106,8 +109,14 @@ class _Client:
         self.plan = plan
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         real = {reference for _opaque, reference in request.references}
         item = next(
             item
@@ -139,6 +148,9 @@ class _Client:
             True,
         )
 
+    def take_check(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -152,6 +164,9 @@ class _Access:
 
     def open_taste_judge(self) -> tuple[str, str, bytes, _Client]:
         return "openrouter", "example/vision", b"profile", self.client
+
+    def counting(self, _task: str) -> Callable[[], None]:
+        return lambda: None
 
 
 def _automatic_policy(repository: Any, library: str) -> tuple[str, dict[str, str]]:
@@ -275,7 +290,8 @@ def _judge(library: _Library, plan: set[str], now: int = NOW) -> None:
 def _wake(library: _Library, now: int = NOW + 1) -> bool:
     """One switching step of lane 1, as the background lane runs it."""
     store = library.repository.cover_taste_judge_store()
-    return CoverTasteSwitching(lambda: store).wake(now)
+    switching = CoverTasteSwitching(lambda: store)
+    return switching.retire(now) or switching.admit(now)
 
 
 def _wakes(library: _Library, now: int = NOW + 1) -> int:
@@ -283,7 +299,7 @@ def _wakes(library: _Library, now: int = NOW + 1) -> int:
         lambda: library.repository.cover_taste_judge_store()
     )
     count = 0
-    while switching.wake(now):
+    while switching.retire(now) or switching.admit(now):
         count += 1
     return count
 
@@ -541,41 +557,6 @@ def _successor_case(library: _Library, item: str) -> None:
     library.service.refresh_authority()
 
 
-def _republished(repository: Any, report: MetadataReport) -> tuple[str, MetadataReport]:
-    """Publish `report`'s work again with another publisher and admit it as
-    a new review case; return that case and the report it reviews."""
-    target = report.target
-    fields = tuple(
-        TargetField(field.destination, TargetFieldState.VALUE, "Another Publisher")
-        if field.destination.value == "publisher"
-        else field
-        for field in target.fields
-    )
-    successor = MetadataReport.create(
-        target=replace(target, fields=fields),
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=report.providers,
-        cover_sources=report.cover_sources,
-    )
-    row = repository._connection.execute(
-        "SELECT resolution.document FROM metadata_policy_state state "
-        "JOIN metadata_policy_resolutions resolution "
-        "ON resolution.generation=state.generation AND resolution.library_name=? "
-        "WHERE state.singleton=1",
-        (target.library,),
-    ).fetchone()
-    resolved = ResolvedMetadataPolicy.from_data(json.loads(row[0]))
-    repository.publish(successor, lambda: True, expected_current=report.report_id)
-    proposal_set = evaluate_report(
-        successor, resolved.resolved_id, human_review_destinations(resolved)
-    )
-    repository.publish_proposal(proposal_set)
-    case_id = json.loads(repository.admit_review_case(proposal_set))["review_case_id"]
-    return case_id, successor
-
-
 def replace_policy(library: _Library, item: str) -> CoverConsiderationService:
     """Prepare `item` again under a changed cover policy: a new comparison."""
     repository = library.repository
@@ -728,6 +709,12 @@ def test_a_taste_switch_writes_reads_back_lists_and_puts_back(
         assert taste["version"] == 1
         assert [rule["number"] for rule in taste["rules"]] == [1, 2]
         assert all(rule["section"] and rule["text"] for rule in taste["rules"])
+        # Show lists the version and keeps the switch under it alone; a
+        # fault-free cover's switch records no reason to list (#2383).
+        assert page["show_options"] == {"reasons": [], "versions": [1]}
+        for show, kept in (("taste-1", [library.cases["keep"]]), ("taste-2", [])):
+            shown = cover_page(library.repository, "switched", None, show=show)
+            assert [row["review_case_id"] for row in shown["items"]] == kept
         # Activity names the version only (K10).
         events = library.repository.field_effect_activity_page(
             search=None,
@@ -901,34 +888,6 @@ def _cover_field(prepared: Any, service: CoverConsiderationService) -> dict[str,
         row
         for row in cast("list[dict[str, Any]]", detail["fields"])
         if row["destination"] == "cover"
-    )
-
-
-def _keep_cover(prepared: Any, expected_selection_id: str | None) -> None:
-    """The owner keeps the current cover, over a switch when one is named."""
-    repository = prepared.repository
-    case = ReviewCase.create_from_data(
-        json.loads(repository.get_review_case(prepared.review_case_id))["case"]
-    )
-    proposal = next(row for row in case.proposals if row["destination"] == "cover")
-    document = repository.current_cover_consideration_document(prepared.review_case_id)
-    repository.record_human_decision(
-        HumanDecision.create(
-            case,
-            proposal_id=str(proposal["proposal_id"]),
-            target_fingerprint=case.target_fingerprint,
-            destination="cover",
-            actor="owner",
-            outcome="keep_current",
-            selected_value=None,
-            idempotency_key="synthetic-owner-keeps-cover-0001",
-            occurred_at=11,
-        ),
-        cover_consideration_id=json.loads(document)["consideration_id"],
-        cover_confirmation={
-            "expected_selection_id": expected_selection_id,
-            "confirm_unverified_match": False,
-        },
     )
 
 
@@ -1405,3 +1364,28 @@ def test_switching_content_never_reaches_operational_output(
             assert reference not in text, name
         for verdict in verdicts:
             assert verdict not in text, name
+
+
+def test_the_waiting_stamp_lists_what_a_taste_switch_is_evaluated_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: None
+) -> None:
+    """No write permission is given here, so the switch waits, and evaluating
+    it reads the judge's verdict too: the stamp lists it (#2653)."""
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert _wake(library)
+        target = _current_report(library, "keep").target
+        key = (target.connection, target.library)
+        application = ContinuousGuardedApplication(
+            library.repository,
+            # Never asked: an evaluation ends at the missing permission.
+            {key: cast(GuardedFieldApplication, None)},
+            {key: FakeCapabilityObserver("c" * 64)},
+            PersistedFieldEffectAuthority(library.repository),
+            (key,),
+            lambda: NOW + 2,
+            lambda *_: None,
+        )
+        assert_stamp_lists_what_evaluation_reads(
+            library.repository, application, monkeypatch
+        )

@@ -1,16 +1,18 @@
 // The header of the Library's selected work: its cover, title and credits, how
 // many of its fields need the owner or were decided automatically, and its
 // work actions: Evidence, Find this book or its link, and More, which holds
-// History (#1477, L1). Moved out of the Library route under the route-size
-// rule (#1903).
+// History (#1477, L1) and the work's page in Audiobookshelf (#2876). Moved out
+// of the Library route under the route-size rule (#1903).
 import { Link } from '@tanstack/react-router'
-import { useEffect, useId, useRef, useState } from 'react'
+import { Children, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import type { LibraryCoverView, LibrarySearch, MediaKind, WorkAddress } from '../api/http'
 import { BookMark } from '../components/BookMark'
+import { useAudiobookshelfPage } from '../audiobookshelfPage'
+import { AudiobookshelfLink } from '../components/AudiobookshelfLink'
 import type { ReviewField } from '../fieldDecision'
-import { WORK_ACTIONS } from '../findThisBook'
+import { menuShift, WORK_ACTIONS } from '../findThisBook'
 import { mediaKindLabels } from '../labels'
 import { normalizeDetailSearch } from '../router'
 import { FindThisBookEntry } from './FindThisBook'
@@ -22,7 +24,36 @@ function MoreMenu({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLUListElement>(null)
   const list = useId()
+  // The list opens from More's own edge. More can sit anywhere along a wrapped
+  // row of actions, so the list is moved back where it would leave the screen
+  // or the header, whose workspace cuts off what lies outside it.
+  useLayoutEffect(() => {
+    const shown = menu.current
+    if (!open || !shown) return
+    const place = () => {
+      shown.style.translate = ''
+      const box = shown.getBoundingClientRect()
+      if (box.width === 0) return
+      const root = document.documentElement
+      const gap = parseFloat(getComputedStyle(root).fontSize)
+      const header = shown.closest('.selected-work-header')?.getBoundingClientRect()
+      const shift = menuShift(
+        box.left,
+        box.right,
+        Math.max(gap, header?.left ?? 0),
+        Math.min(root.clientWidth - gap, header?.right ?? Infinity),
+      )
+      if (shift !== 0) shown.style.translate = `${String(shift)}px 0`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('resize', place)
+      shown.style.translate = ''
+    }
+  }, [open])
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
@@ -62,15 +93,23 @@ function MoreMenu({ children }: { children: ReactNode }) {
       >
         More
       </button>
-      <ul id={list} className="work-more-list" hidden={!open}>
-        <li
-          onClick={(event) => {
-            // A choice in the list closes it.
-            if (event.target instanceof Element && event.target.closest('a, button')) setOpen(false)
-          }}
-        >
-          {children}
-        </li>
+      <ul id={list} ref={menu} className="work-more-list" hidden={!open}>
+        {Children.toArray(children).map((choice, index) => (
+          <li
+            key={index}
+            onClick={(event) => {
+              // A choice in the list closes it. One that opens a new tab
+              // leaves this page as it was, so More takes the focus back.
+              const chosen =
+                event.target instanceof Element ? event.target.closest('a, button') : null
+              if (!chosen) return
+              if (chosen.getAttribute('target') === '_blank') button.current?.focus()
+              setOpen(false)
+            }}
+          >
+            {choice}
+          </li>
+        ))}
       </ul>
     </div>
   )
@@ -110,6 +149,7 @@ export function SelectedWorkHeader({
   /** The work's Library row, which says whether Find this book or its pill shows. */
   row: FindEntryRow | undefined
 }) {
+  const page = useAudiobookshelfPage(address)
   const detail = (subview: 'evidence' | 'history') =>
     normalizeDetailSearch({ ...search, subview, field: selectedDestination })
   const actions = {
@@ -129,6 +169,7 @@ export function SelectedWorkHeader({
         <Link params={{ reviewCaseId }} search={detail('history')} to="/review/$reviewCaseId">
           History
         </Link>
+        {page ? <AudiobookshelfLink page={page} /> : null}
       </MoreMenu>
     ),
   }
@@ -140,10 +181,15 @@ export function SelectedWorkHeader({
     >
       <BookMark title={identity.title} cover={cover} />
       <div>
-        <h2>{identity.title}</h2>
+        <h2>
+          <bdi>{identity.title}</bdi>
+        </h2>
         <p>
-          {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'} ·{' '}
-          {identity.libraryDisplayName ?? identity.library} · {mediaKindLabels[identity.mediaKind]}
+          <bdi>
+            {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'}
+          </bdi>{' '}
+          · {identity.libraryDisplayName ?? identity.library} ·{' '}
+          {mediaKindLabels[identity.mediaKind]}
         </p>
       </div>
       <dl className="selected-work-status" aria-hidden={countsHeld || undefined}>

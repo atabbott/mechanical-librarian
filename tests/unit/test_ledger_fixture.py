@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import sqlite3
 from pathlib import Path
 
@@ -38,7 +37,11 @@ from mechanical_librarian.application.metadata_report import (
 from tests.support.ledger_chain import chain, identity
 from tests.support.ledger_documents import DOCUMENTS, missing_documents
 from tests.support.ledger_fixture import (
+    _WRITTEN_BY_A_RUN,
     FIXTURE,
+    _copy,
+    _fixture,
+    _not_byte_for_byte,
     generate,
     ledger_dump,
     ledger_projection,
@@ -72,25 +75,12 @@ FIXTURE_SHA256 = {
     5: "e1d6d1aa2a4a00870881a94dd594d4fef6b62956ef19bdc0ab937801875e6fed",
     6: "76b9eafb4b3a5217fc5bd56cc0c94b31aaffd1ef99b4f35d213f29cdc21dddc4",
     7: "50e28cbe8ecbf1553aa6ad21fdfba9547a56df843923899ae9d9d1ce7d660a44",
+    8: "a6c0311b1efb10a022188021c0d8895a960e973f57cb1999940b7998ad242d31",
+    9: "04eeab60a6d44efecbad7a53cdf3b748ec0ebe45220f3df777a5be33590f6934",
+    10: "75dccb6922ea892d4a3936887a2fc2b95473a3b603d3e65799aca4f0c68e9a8c",
+    11: "03deacc3ee1a0afa3e7c4655aadea0e8de5d6d4840bebc0ecba2ed5e408245f6",
+    12: "9ec55d78b401d745b6fa789f2b8977ac402c089b5f49e859a6a4720ed0a41c9e",
 }
-# Ledger rows a regeneration without the flag writes (its record and every
-# current authority revoked); every other ledger row stays.
-_WRITTEN_BY_A_RUN = frozenset(
-    {"ledger_meta", "derived_regenerations", "field_effect_authorities"}
-)
-
-
-def _fixture(version: int) -> Path:
-    return FIXTURE.parent / f"v{version}.sqlite3"
-
-
-def _copy(root: Path, fixture: Path = FIXTURE) -> Path:
-    """A copy of a fixture in a private folder, as `/data` is."""
-    root.mkdir(mode=0o700)
-    path = root / "application.sqlite3"
-    shutil.copyfile(fixture, path)
-    path.chmod(0o600)
-    return path
 
 
 def _opened(path: Path) -> None:
@@ -101,26 +91,6 @@ def _opened(path: Path) -> None:
     except DerivedRegenerationRequired:
         regenerate(path)
         open_repository(path, create=False).close()
-
-
-def _not_byte_for_byte(path: Path) -> list[tuple[str, str]]:
-    """The column of each registered document in the store at ``path`` that
-    does not decode, or does not encode back to its stored bytes."""
-    failed: list[tuple[str, str]] = []
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        for (table, column), document in sorted(DOCUMENTS.items()):
-            for (stored,) in connection.execute(
-                f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL'
-            ):
-                try:
-                    if document.encode(document.decode(stored)) != stored:
-                        failed.append((table, column))
-                except ValueError:
-                    failed.append((table, column))
-    finally:
-        connection.close()
-    return failed
 
 
 def test_the_fixture_is_this_format_at_epoch_one_with_an_empty_derived_partition() -> (

@@ -276,3 +276,33 @@ def test_every_outcome_is_reached() -> None:
         carry_refusal_outcome("invalid"),
     }
     assert reached == set(CARRY_OUTCOMES)
+
+
+def test_a_waiting_choice_on_a_field_now_on_ignore_is_carried() -> None:
+    """Ignore offers no choice and a new offer; only the library value must be
+    the one the owner saw (#2721)."""
+    changed = DecisionQuestion("b" * 64, _SEEN)
+
+    def ignored(question: DecisionQuestion = changed, **changes) -> QuestionStep:
+        return check_question(
+            dataclasses.replace(_ANSWER, **changes),
+            question,
+            False,
+            ignored=True,
+        )
+
+    assert ignored() == QuestionStep("carried")
+    assert ignored(outcome="owner_entered") == QuestionStep("carried")
+    assert ignored(DecisionQuestion("b" * 64, "c" * 64)) == QuestionStep(
+        "target_changed"
+    )
+    assert ignored(plan="stopped") == QuestionStep("asked_again")
+    # Steps 0 to 2 come first.
+    assert ignored(plan="in_flight") == QuestionStep("deferred")
+    assert ignored(carry_eligible=False) == QuestionStep("asked_again")
+    # Nothing is left to write for a written value or a keep.
+    written = ignored(written=("Plain Work",))
+    assert written == QuestionStep("question_changed")
+    assert ignored(outcome="keep_current") == QuestionStep("question_changed")
+    # Without Ignore the changed offer is asked again, as before.
+    assert _check(changed, False) == QuestionStep("question_changed")

@@ -42,6 +42,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -50,7 +51,7 @@ CAPABILITY = "c" * 64
 
 
 def rewritten(
-    report: MetadataReport, **values: str | tuple[str, ...]
+    report: MetadataReport, **values: str | tuple[str, ...] | tuple[TargetSeries, ...]
 ) -> MetadataReport:
     """The work as the library reads it back after a write: the same report
     with those target fields now holding these values."""
@@ -164,7 +165,12 @@ class OwnerStore:
             for name in OPTION_CATALOGUE
         }
         destinations[destination] = "automatic"
-        profile = MetadataPolicyProfile.create("Owner hold", options, destinations)
+        self.activate(
+            MetadataPolicyProfile.create("Owner hold", options, destinations), library
+        )
+
+    def activate(self, profile: MetadataPolicyProfile, library: str) -> None:
+        """Turn automatic writes on under one policy for later publications."""
         self.resolved = resolve_policy(profile, library)
         self.repository.enter_shadow_preview(1, ())
         self.repository.create_metadata_policy_draft(profile.canonical_json)

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import httpx
 import pytest
@@ -79,6 +80,7 @@ from tests.support.audiobook_reports import (
     asserted_asin_report,
     manual_audiobook_observation,
     recorded_dispatch,
+    synthetic_audiobook_product_lookup_report,
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
@@ -343,6 +345,89 @@ def test_a_lookup_walks_the_marketplace_order_and_names_the_one_that_resolved() 
     assert marketplace[0].value in AUDIOBOOK_MARKETPLACES
 
 
+def _unlisted(asin: str = _ASIN, **stated: Any) -> httpx.Response:
+    """What a marketplace answers for a product it does not sell."""
+    return _json(
+        {
+            "product": {
+                "asin": asin,
+                "asset_details": [],
+                "is_vvab": False,
+                **stated,
+            },
+            "response_groups": ["always-returned"],
+        }
+    )
+
+
+def test_a_product_naming_only_its_asin_advances_the_marketplace_walk() -> None:
+    seen, handle = _recorder(
+        {AUDIBLE_CATALOG_URLS["de"]: _json(payload("audible_lookup"))},
+        default=_unlisted(),
+    )
+    result = _provider(handle, marketplaces=("us", "uk", "de")).observe(asin_plan())
+    (candidate,) = result.observation.candidates
+
+    assert ProviderStatus.CANDIDATES is result.observation.status
+    assert [AUDIBLE_MARKETPLACE_HOSTS[code] for code in ("us", "uk", "de")] == [
+        url.host for url in seen
+    ]
+    assert ("Ember Tide Protocol",) == tuple(
+        claim.value for claim in _claims(candidate, ClaimKind.TITLE)
+    )
+    assert ("de",) == tuple(
+        value.value
+        for value in _evidence(candidate, ProviderEvidenceKind.ASIN_MARKETPLACE)
+    )
+    assert [True] == [value.url is not None for value in result.cover_descriptors]
+
+
+def test_a_product_no_marketplace_sells_is_a_no_match() -> None:
+    seen, handle = _recorder(default=_unlisted())
+    result = _provider(handle, marketplaces=("us", "uk")).observe(asin_plan())
+
+    assert ProviderStatus.NO_MATCH is result.observation.status
+    assert 2 == len(seen)
+    assert () == result.observation.candidates
+    assert () == result.cover_descriptors
+
+
+@pytest.mark.parametrize(
+    "stated",
+    (
+        {"title": "Ember Tide Protocol"},
+        {"authors": [{"name": "Corin Halloway"}]},
+        {"runtime_length_min": 971},
+    ),
+    ids=("title", "authors", "runtime"),
+)
+def test_a_product_stating_anything_that_identifies_it_ends_the_walk(
+    stated: dict[str, Any],
+) -> None:
+    seen, handle = _recorder(default=_unlisted(**stated))
+    observation = (
+        _provider(handle, marketplaces=("us", "uk")).observe(asin_plan()).observation
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert 1 == len(seen)
+
+
+def test_a_failure_after_an_unlisted_product_ends_the_lane() -> None:
+    seen, handle = _recorder(
+        {AUDIBLE_CATALOG_URLS["uk"]: _json({"message": "no"}, 401)},
+        default=_unlisted(),
+    )
+    observation = (
+        _provider(handle, marketplaces=("us", "uk", "de"))
+        .observe(asin_plan())
+        .observation
+    )
+
+    assert ProviderStatus.AUTHENTICATION is observation.status
+    assert 2 == len(seen)
+
+
 def test_an_asin_absent_from_every_marketplace_is_a_no_match() -> None:
     seen, handle = _recorder(default=_json({"message": "not found"}, 404))
     observation = (
@@ -391,6 +476,80 @@ def test_a_throttled_request_honours_retry_after_and_retries() -> None:
     assert ProviderStatus.CANDIDATES is observation.status
     assert [7.0] == delays
     assert 2 == len(attempts)
+
+
+def test_a_long_retry_after_is_recorded_without_short_retries() -> None:
+    # A wait of an hour ends the request: it is not asked again after the
+    # session's short backoff, and the hour is kept for recovery (#2432).
+    delays: list[float] = []
+    attempts: list[httpx.URL] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url)
+        return _json({"message": "slow down"}, 429, **{"retry-after": "3600"})
+
+    result = _provider(handle, delays=delays).observe(asin_plan())
+
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    assert [] == delays
+    assert 1 == len(attempts)
+    records = result.evidence.attempt_records
+    assert records is not None
+    assert ("http_429", 3_600.0, "exhausted") == (
+        records[-1].category,
+        records[-1].delay_seconds,
+        records[-1].outcome,
+    )
+
+
+def test_a_throttle_may_name_the_time_to_ask_again() -> None:
+    # HTTP lets Retry-After be a date; this one is seven seconds away.
+    delays: list[float] = []
+    throttled = _json(
+        {"message": "slow down"},
+        429,
+        **{"retry-after": "Tue, 14 Nov 2023 22:13:27 GMT"},
+    )
+    answers = iter((throttled, _json(payload("audible_lookup"))))
+    observation = (
+        _provider(lambda _: next(answers), delays=delays)
+        .observe(asin_plan())
+        .observation
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [7.0] == delays
+
+
+@pytest.mark.parametrize(
+    ("status_code", "named"),
+    [
+        (401, {FailureCategory.AUTHENTICATION}),
+        (403, {FailureCategory.AUTHENTICATION}),
+        (404, {FailureCategory.HTTP_NON_SUCCESS, FailureCategory.EMPTY_NO_MATCH}),
+    ],
+    ids=["unauthenticated", "forbidden", "not_found"],
+)
+def test_a_refused_lookup_is_diagnosed_by_what_the_store_answered(
+    status_code: int, named: set[FailureCategory]
+) -> None:
+    _seen, handle = _recorder(default=_json({"message": "no"}, status_code))
+    observation = _observed(handle, asin_plan()).observation
+
+    assert named == {category for category, _ in _diagnostics(observation)}
+
+
+def test_an_asin_lookup_waits_no_longer_than_its_deadline() -> None:
+    waits: list[float] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        waits.append(request.extensions["timeout"]["read"])
+        return _json(payload("audible_lookup"))
+
+    observation = _provider(handle).observe(asin_plan(), deadline=2.0).observation
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [2.0] == waits
 
 
 def test_a_search_lane_contacts_only_the_first_configured_marketplace() -> None:
@@ -783,6 +942,13 @@ def test_the_widest_stated_product_image_is_the_one_asked_for() -> None:
         "http://m.media-amazon.com/images/I/00SynthEmbr.jpg",
         "https://m.media-amazon.com:8443/images/I/00SynthEmbr.jpg",
         "https://owner:secret@m.media-amazon.com/images/I/00SynthEmbr.jpg",
+        pytest.param(
+            "https://m.media-amazon.com/images/I/00SynthEmbr.jpg#large",
+            id="fragment",
+        ),
+        pytest.param(
+            "https://m.media-amazon.com/images/I/00 SynthEmbr.jpg", id="space"
+        ),
     ),
 )
 def test_a_cover_url_outside_the_closed_host_set_is_refused_with_a_typed_state(
@@ -800,6 +966,16 @@ def test_a_cover_url_outside_the_closed_host_set_is_refused_with_a_typed_state(
     (descriptor,) = provider_result.cover_descriptors
     assert descriptor.url is None
     assert CoverSourceState.UNSAFE_REMOTE is descriptor.terminal_state
+
+
+def test_a_cover_url_may_use_the_marks_an_address_allows() -> None:
+    url = "https://m.media-amazon.com/images/I/00SynthEmbr!~(1)._SL500_.jpg"
+    document = copy.deepcopy(payload("audible_lookup"))
+    document["product"]["product_images"] = {"500": url}
+    _seen, handle = _recorder(default=_json(document))
+
+    (descriptor,) = _provider(handle).observe(asin_plan()).cover_descriptors
+    assert (url, None) == (descriptor.url, descriptor.terminal_state)
 
 
 def test_a_product_that_states_no_art_states_an_absent_cover_source() -> None:
@@ -912,12 +1088,113 @@ def test_all_series_pairs_survive_with_explicit_partial_member_failure() -> None
     ]
 
 
+def _stated_product(**stated: Any) -> tuple[Any, int]:
+    """One product as the adapter read it, and the members it refused."""
+    document = {
+        "product": {
+            "asin": _ASIN,
+            "title": "Synthetic Journey",
+            "authors": [{"name": "Example Author"}],
+            **stated,
+        }
+    }
+    _seen, handle = _recorder(default=_json(document))
+    observation = _provider(handle).observe(asin_plan()).observation
+    (candidate,) = observation.candidates
+    return candidate, sum(count for _, count in _diagnostics(observation))
+
+
+@pytest.mark.parametrize(
+    ("stated", "read"),
+    [
+        ({"format_type": "unabridged"}, ["unabridged"]),
+        ({"format_type": "abridged"}, ["abridged"]),
+        ({"format_type": "original_recording"}, []),
+        ({"format_type": None}, []),
+        ({"format_type": ["abridged"]}, []),
+        ({}, []),
+    ],
+)
+def test_a_listing_keeps_only_whether_it_is_abridged(
+    stated: dict[str, object], read: list[str]
+) -> None:
+    candidate, refused = _stated_product(**stated)
+    cuts = _evidence(candidate, ProviderEvidenceKind.RECORDING_CUT)
+    assert [cut.value for cut in cuts] == read
+    assert all(cut.scope is d.ClaimScope.EDITION for cut in cuts)
+    assert not _evidence(candidate, ProviderEvidenceKind.EDITION_STATEMENT)
+    assert refused == 0
+
+
+@pytest.mark.parametrize(
+    ("narrators", "read", "refused"),
+    [
+        (
+            [{"name": f"Reader {index}"} for index in range(8)],
+            [f"Reader {index}" for index in range(8)],
+            0,
+        ),
+        ([{"name": f"Reader {index}"} for index in range(9)], [None], 1),
+        (
+            [{"name": "Reader 0"}, 42, {"name": 7}, {"name": "Reader 1"}],
+            ["Reader 0", None, None, "Reader 1"],
+            2,
+        ),
+    ],
+    ids=["a_full_list", "a_longer_list", "unreadable_members"],
+)
+def test_a_cast_keeps_every_member_it_can_read(
+    narrators: list[object], read: list[str | None], refused: int
+) -> None:
+    candidate, count = _stated_product(narrators=narrators)
+
+    assert [
+        (value, FieldState.MALFORMED if value is None else FieldState.VALID)
+        for value in read
+    ] == [(c.value, c.state) for c in _claims(candidate, ClaimKind.CONTRIBUTOR)]
+    assert refused == count
+
+
+@pytest.mark.parametrize(
+    ("series", "read", "refused"),
+    [
+        (
+            [{"title": f"Cycle {index}", "sequence": "1"} for index in range(8)],
+            [f"Cycle {index}" for index in range(8)],
+            0,
+        ),
+        (
+            [{"title": f"Cycle {index}", "sequence": "1"} for index in range(9)],
+            [None],
+            1,
+        ),
+        (
+            [{"title": "Cycle 0"}, 42, {"title": "Cycle 1"}],
+            ["Cycle 0", None, "Cycle 1"],
+            1,
+        ),
+    ],
+    ids=["a_full_list", "a_longer_list", "an_unreadable_member"],
+)
+def test_series_memberships_keep_every_member_they_can_read(
+    series: list[object], read: list[str | None], refused: int
+) -> None:
+    candidate, count = _stated_product(series=series)
+
+    assert [
+        (value, FieldState.MALFORMED if value is None else FieldState.VALID)
+        for value in read
+    ] == [(c.value, c.state) for c in _claims(candidate, ClaimKind.SERIES)]
+    assert refused == count
+
+
 def _cast_report(
     third: list[dict[str, str]],
     reverse: bool = False,
     third_language: str | None = None,
     third_first: bool = False,
     local_language: str = "en",
+    listed: int = 3,
 ) -> MetadataReport:
     base = asserted_asin_report(provider_duration="58200.000")
     target = audio_target("The Synthetic Journey", ("Example Author",))
@@ -940,9 +1217,12 @@ def _cast_report(
         products[2]["language"] = third_language
     if third_first:
         products[2]["asin"] = "A000000001"
+    products = products[-listed:]
     if reverse:
         products.reverse()
-    provider = _provider(lambda req: _json({"products": products, "total_results": 3}))
+    provider = _provider(
+        lambda req: _json({"products": products, "total_results": listed})
+    )
     try:
         o = m.observe_provider("audible", "audible_catalog", provider, plan).observation
     finally:
@@ -1017,6 +1297,43 @@ def test_all_plausible_products_must_supply_complete_equal_cast(
     )
 
 
+@pytest.mark.parametrize(
+    ("narrator", "agrees"),
+    (("Example Narrator", True), ("Different Reader", False)),
+    ids=("same_cast", "other_cast"),
+)
+def test_two_plausible_products_agree_only_on_one_cast(
+    narrator: str, agrees: bool
+) -> None:
+    r = _cast_report([{"name": narrator}], listed=2)
+    refs = _cast_references(r)
+    assert len(refs) == 2
+    assert p.narrator_candidate_set_agrees(r, refs) is agrees
+
+
+@pytest.mark.parametrize(
+    ("credit", "complete"),
+    (
+        ("Example Narrator", True),
+        ("Full Cast", False),
+        ("Full-Cast", False),
+        ("Various Narrators", False),
+    ),
+    ids=("person", "full_cast", "hyphenated_full_cast", "various_narrators"),
+)
+def test_a_cast_label_is_not_a_complete_cast(credit: str, complete: bool) -> None:
+    r = _cast_report([{"name": credit}], listed=1)
+    (candidate,) = (
+        candidate
+        for observation in r.providers
+        for candidate in p._plausible_narrator_candidates(r, observation)
+    )
+    assert (
+        p.provider_candidate_supports_complete_narrators(candidate, _cast_references(r))
+        is complete
+    )
+
+
 def test_canonical_input_permutation_retains_cast_members() -> None:
     a = _cast_report([{"name": "Example Narrator"}])
     b = _cast_report([{"name": "Example Narrator"}], True)
@@ -1055,6 +1372,53 @@ def test_explicit_incompatible_language_keeps_review_candidate_but_not_cast_vote
     assert not any(
         x.destination == "narrators" and x.recommendation == "recommend_candidate"
         for x in decisions
+    )
+
+
+def test_a_product_outside_the_librarys_languages_has_no_cast_vote() -> None:
+    r = _cast_report([{"name": "Different Reader"}], third_language="de")
+    report = d.MetadataReport.create(
+        target=r.target,
+        file=r.file,
+        local_claims=tuple(
+            claim for claim in r.local_claims if claim.kind is not d.ClaimKind.LANGUAGE
+        ),
+        local_reasons=r.local_reasons,
+        providers=r.providers,
+        audio=r.audio,
+        library_languages=("en",),
+    )
+    refs = _cast_references(report)
+    assert len(refs) == 2
+    assert p.narrator_candidate_set_agrees(report, refs)
+
+
+@pytest.mark.parametrize(
+    ("edition", "plausible"),
+    (
+        pytest.param("unabridged", True, id="the_titles_edition"),
+        pytest.param("abridged", False, id="another_edition"),
+    ),
+)
+def test_a_product_of_another_edition_than_the_title_names_has_no_cast_vote(
+    edition: str, plausible: bool
+) -> None:
+    report = synthetic_audiobook_product_lookup_report(
+        (
+            {
+                "asin": "B000000001",
+                "title": "Synthetic Journey",
+                "authors": [{"name": "Example Author"}],
+                "narrators": [{"name": "Example Narrator"}],
+                "formatType": edition,
+            },
+        ),
+        target_title="Synthetic Journey (Unabridged)",
+    )
+    lookup = next(o for o in report.providers if o.authority == "audnexus")
+    assert lookup.candidates
+    assert p._plausible_narrator_candidates(report, lookup) == (
+        lookup.candidates if plausible else ()
     )
 
 
@@ -1293,6 +1657,76 @@ def _ladder_report(observation: Any, title: str, authors: tuple[str, ...]):
     )
 
 
+@pytest.mark.parametrize("products", [1, 2], ids=["one_product", "two_products"])
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "The Caf\u00e9 at Low Tide: A Novel",
+        "The Cafe\u0301 at Low Tide: A Novel",
+        "The Caf\u00e9 at Low  Tide: A Novel",
+    ],
+    ids=["composed", "decomposed", "double_space"],
+)
+def test_a_report_is_built_whichever_way_the_library_stores_the_title(
+    stored: str, products: int
+) -> None:
+    """The report replays its searches in the form they were asked in (#2636)."""
+    authors = ("Corin Halloway",)
+    page = _search_page(*[0] * products)
+    for index, product in enumerate(page["products"]):
+        product["title"] = "The Caf\u00e9 at Low Tide: A Novel"
+        product["asin"] = f"B0EXAMPL{index}{index}"
+    _, handle = _recorder(default=_json(page))
+    observation = _observed(handle, _audiobook_work_plan(stored, authors)).observation
+    assert products == len(
+        (*observation.candidates, *observation.recording_lookup_candidates)
+    )
+    report = _ladder_report(observation, stored, authors)
+    assert report.target.current_title == stored
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
+@pytest.mark.parametrize("title", [None, ""], ids=["null", "empty"])
+def test_a_report_without_a_title_keeps_an_author_no_search_could_name(
+    title: str | None,
+) -> None:
+    """An author with an invisible joiner is stored, not searched for (#2636)."""
+    state = d.TargetFieldState.MISSING if title is None else d.TargetFieldState.EMPTY
+    fields = tuple(
+        d.TargetField(d.TargetDestination.TITLE, state)
+        if field.destination is d.TargetDestination.TITLE
+        else field
+        for field in audio_target("Any", ("Ali\u200cReza Amini",)).fields
+    )
+    report = MetadataReport.create(
+        target=d.TargetFacts("primary", "audio", "item-1", fields),
+        file=d.FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=(),
+        local_reasons=("target_metadata_title",),
+        providers=(),
+        audio=single_track_audio_facts(),
+    )
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_a_title_carrying_an_accented_series_replays_in_either_form(
+    form: Literal["NFC", "NFD"],
+) -> None:
+    """The recorded series suffix names the composed form a search used (#2636)."""
+    stored = unicodedata.normalize(form, "Low Tide: Caf\u00e9 Cycle, Book 2")
+    page = _work_page("Low Tide")
+    page["products"][0].pop("subtitle", None)
+    page["products"][0]["series"] = [
+        {"asin": "B0EXAMPLS1", "title": "Caf\u00e9 Cycle", "sequence": "2"}
+    ]
+    _, handle = _recorder(default=_json(page))
+    observation = _observed(handle, _audiobook_work_plan(stored)).observation
+    assert observation.lanes[0].transformation_lineage is not None
+    report = _ladder_report(observation, stored, ("Corin Halloway",))
+    assert MetadataReport.from_json(report.to_json()) == report
+
+
 def test_a_refused_rung_continues_to_the_rung_that_admits() -> None:
     seen, handle = _pages(_search_page(1), _work_page(_SUBTITLED))
     result = _observed(handle, _audiobook_work_plan())
@@ -1364,6 +1798,33 @@ def test_empty_and_refused_rungs_are_counted_apart() -> None:
         (FailureCategory.EMPTY_NO_MATCH, 1),
         (FailureCategory.WORK_IDENTITY_REFUSED, 1),
     ) == _diagnostics(observation)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "state", "value", "refused"),
+    [
+        (1, FieldState.VALID, "60.000", 0),
+        (10_080, FieldState.VALID, "604800.000", 0),
+        (10_081, FieldState.MALFORMED, None, 1),
+        (0, FieldState.MALFORMED, None, 1),
+        ("970", FieldState.MALFORMED, None, 1),
+    ],
+    ids=["a_minute", "a_week", "over_a_week", "zero", "text"],
+)
+def test_a_running_time_is_whole_minutes_up_to_a_week(
+    minutes: object, state: FieldState, value: str | None, refused: int
+) -> None:
+    # The search's one product is another work, which its lane keeps as refused.
+    page = _search_page(1)
+    page["products"][0]["runtime_length_min"] = minutes
+    _seen, handle = _recorder(default=_json(page))
+    observation = _observed(handle, work_plan()).observation
+
+    (candidate,) = observation.identity_refused_candidates
+    (claim,) = _claims(candidate, ClaimKind.DURATION)
+    assert (state, value) == (claim.state, claim.value)
+    counts = dict(_diagnostics(observation))
+    assert refused == counts.get(FailureCategory.SCHEMA_CONSTRUCTION, 0)
 
 
 def test_an_empty_ladder_records_its_dispatches_and_stays_an_empty_no_match() -> None:
@@ -2341,10 +2802,16 @@ def _refused_page(title: str, minutes: int, local_minutes: int) -> dict[str, Any
     return {"total_results": len(products), "products": products}
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "nearest"),
+    [(875, 835, -900), (865, 825, 900)],
+    ids=["the_second_rung", "the_first_rung"],
+)
 def test_the_near_miss_is_the_minimum_over_every_rung_walked(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, first: int, second: int, nearest: int
 ) -> None:
-    # 850 minutes locally: 875 is 1500 s long and 835 is 900 s short.
+    # 850 minutes locally: 875 is 1500 s long and 835 is 900 s short, then
+    # 865 is 900 s long and 825 is 1500 s short.
     plan = m.audiobook_discovery_plan(
         audio_target(_SUBTITLED, ("Corin Halloway",)),
         (target_title_claim(_SUBTITLED), local_runtime_claim("51000.000")),
@@ -2353,8 +2820,8 @@ def test_the_near_miss_is_the_minimum_over_every_rung_walked(
     observation, bare, seen, bare_seen = _observed_twice(
         monkeypatch,
         plan,
-        _refused_page(_SUBTITLED, 875, 850),
-        _refused_page(_SUBTITLED, 835, 850),
+        _refused_page(_SUBTITLED, first, 850),
+        _refused_page(_SUBTITLED, second, 850),
     )
 
     ladder = _ladder(_SUBTITLED, ("Corin Halloway",))
@@ -2362,7 +2829,7 @@ def test_the_near_miss_is_the_minimum_over_every_rung_walked(
     assert seen == bare_seen
     assert _stripped(observation) == _stripped(bare)
     assert d.ProviderLaneDispatch(
-        d.DispatchOutcome.REFUSED, len(ladder), -900
+        d.DispatchOutcome.REFUSED, len(ladder), nearest
     ) == _dispatch(observation, plan)
 
 
@@ -3158,16 +3625,19 @@ def test_a_vetoed_own_product_found_again_by_the_search_merges() -> None:
     _own_asin_report(observation, _ASIN)
 
 
-def test_an_own_asin_no_marketplace_carries_is_searched() -> None:
+@pytest.mark.parametrize(
+    "absent",
+    (_json({"message": "no"}, 404), _unlisted(_WRONG_ASIN)),
+    ids=("not_found", "unlisted"),
+)
+def test_an_own_asin_no_marketplace_carries_is_searched(
+    absent: httpx.Response,
+) -> None:
     plan = _own_asin_plan(_WRONG_ASIN)
     seen, handle = _recorder(
         {
-            AUDIBLE_CATALOG_URLS["us"] + "/" + _WRONG_ASIN: _json(
-                {"message": "no"}, 404
-            ),
-            AUDIBLE_CATALOG_URLS["uk"] + "/" + _WRONG_ASIN: _json(
-                {"message": "no"}, 404
-            ),
+            AUDIBLE_CATALOG_URLS["us"] + "/" + _WRONG_ASIN: absent,
+            AUDIBLE_CATALOG_URLS["uk"] + "/" + _WRONG_ASIN: absent,
         },
         default=_json(_search_page(0)),
     )

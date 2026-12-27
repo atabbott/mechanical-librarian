@@ -10,6 +10,7 @@ import json
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -24,6 +25,42 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
 )
 from mechanical_librarian.domain.cover_evidence import CoverArtifact
+from mechanical_librarian.domain.field_effect import (
+    EffectAuthority,
+    EffectConsent,
+    FieldEffectPlan,
+    field_value_version,
+)
+
+
+def audiobook_snapshot(
+    media: dict[str, object], root: dict[str, object] | None = None
+) -> TargetSnapshot:
+    """Read one audiobook item whose `media` (and root keys) the test states."""
+    payload = {
+        "id": "item-1",
+        "libraryId": "library-id",
+        "isInvalid": False,
+        "isMissing": False,
+        "mediaType": "book",
+        "media": {"metadata": {"title": "Recorded title"}, **media},
+        **(root or {}),
+    }
+    return AudiobookshelfItemReader(
+        client_factory=lambda: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    json=payload,
+                )
+            )
+        ),
+        endpoint="https://example.invalid",
+        library_id="library-id",
+        service_path="/library",
+        maximum_bytes=262_144,
+    ).read("item-1")
 
 
 def target_snapshot(metadata: dict[str, object]) -> TargetSnapshot:
@@ -89,6 +126,8 @@ class FieldEffectTargetCase:
                 "tags": ["old"],
             },
         }
+        # Other works the service holds, by item id: read and written plainly.
+        self.others: dict[str, dict[str, Any]] = {}
         self.cover_bytes: bytes | None = None
         self.write_status = 200
         self.paired_mode = "normal"
@@ -100,6 +139,25 @@ class FieldEffectTargetCase:
         def handle(request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
             self.events.append(request.method)
+            other = next(
+                (
+                    detail
+                    for item, detail in self.others.items()
+                    if request.url.path
+                    in (f"/api/items/{item}", f"/api/items/{item}/media")
+                ),
+                None,
+            )
+            if other is not None and request.method in {"GET", "PATCH"}:
+                if request.method == "PATCH":
+                    other["media"]["metadata"].update(
+                        json.loads(request.content)["metadata"]
+                    )
+                    other["updatedAt"] += 1
+                    return httpx.Response(200, json={"updated": True})
+                return httpx.Response(
+                    200, headers={"content-type": "application/json"}, json=other
+                )
             if request.method == "GET" and request.url.path == "/api/items/item-1":
                 if self.fail_read_once:
                     self.fail_read_once = False
@@ -207,3 +265,51 @@ def synthetic_audio_file(
             "ext": extension,
         },
     }
+
+
+def _plan(
+    destination: str,
+    pre_value: object,
+    desired_value: object,
+    target_version: str | None = None,
+    envelope_identity: str = "a" * 64,
+    desired_form: str | None = None,
+    work_id: str = "item-1",
+) -> FieldEffectPlan:
+    authority = EffectAuthority(
+        "human_decision_" + "a" * 64,
+        "review_case_" + "b" * 64,
+        "c" * 64,
+        "fake_service",
+        "human",
+        "candidate",
+        None,
+        None,
+    )
+    consent = EffectConsent.create(
+        connection="primary",
+        library="books",
+        destination=destination,
+        envelope_identity=envelope_identity,
+        granted_at=1,
+    )
+    return FieldEffectPlan.create(
+        connection="primary",
+        library="books",
+        work_id=work_id,
+        destination=destination,
+        pre_value=pre_value,
+        desired_value=desired_value,
+        target_fingerprint="c" * 64,
+        target_version=(
+            target_version
+            if target_version is not None
+            else field_value_version(destination, pre_value)
+        ),
+        dependency_digests=("d" * 64,),
+        authority=authority,
+        consent=consent,
+        capability_digest="e" * 64,
+        created_at=1,
+        desired_form=desired_form,
+    )

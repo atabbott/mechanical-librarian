@@ -85,6 +85,17 @@ anthology and navigation structure are recorded as facts about the file's
 structure. They are never used as the title or to say which work the file is.
 They never change the chosen title or your choices.
 
+A soft hyphen in a title or subtitle only marks where a word may break, so
+it is dropped and the title is recorded without it. A zero-width joiner,
+zero-width non-joiner, word joiner or byte-order mark, or a left-to-right,
+right-to-left or Arabic letter mark, is part of how the title is spelled, as
+in many Persian, Indic, Hebrew and Arabic titles. The title is kept as
+spelled, compared as if the mark were not there, and shown so that the mark
+cannot rearrange the text around it. A title or subtitle that
+holds any other invisible formatting character, such as a zero-width space or
+a direction override, is left out, and the EPUB offers no title or subtitle
+from that source. The book is still read and its other facts are kept.
+
 Coming early does not make a chapter heading the book's title.
 The author role comes only from a whole attribution line, such as "By" or
 "Author:" and the names. A package creator with no stated role keeps no role.
@@ -131,7 +142,10 @@ never a publication date.
 
 ## Identifiers and editions
 
-- ISBN checksums are validated and ISBN-10 stays ISBN-10.
+- ISBN checksums are validated and ISBN-10 stays ISBN-10. An identifier
+  written in other digits than ASCII ones, such as fullwidth or superscript
+  digits, is never read as a valid ISBN; one labelled as an ISBN is kept as an
+  invalid ISBN.
 - Each ISBN keeps its exact text, an excerpt around it, its checksum result
   and whether it is for the ebook, print, unknown or ambiguous. A label applies
   only to the ISBN it labels, never to its neighbour.
@@ -151,18 +165,23 @@ never a publication date.
   applies to this EPUB. Other ISBNs in the package are not taken to apply
   unless other evidence shows they do.
 
-Each ISBN gets exactly one of these relationships, and the ISBN itself is not
-changed:
+For an ebook, each ISBN gets exactly one of these relationships, and the ISBN
+itself is not changed:
 
 - `accepted`: an explicit ebook ISBN, or a valid ISBN the package names as
   primary. An ISBN with no label is accepted when the package and the opening
   pages both give it, in either form, and nothing conflicts. So is a source's
   ebook ISBN that matches an ISBN accepted from the file.
 - `associated`: another ISBN that one source lists for the same work as an
-  accepted ISBN.
+  accepted ISBN, or the accepted ISBN itself from a source that does not mark
+  it as an ebook ISBN.
 - `unrelated`: an ISBN that the same source lists for a different work.
 - `invalid`: its checksum or its format check failed.
 - `unresolved`: valid, but its relationship cannot be established.
+
+On an audiobook, an ISBN from an audiobook source can instead be
+`recording_associated`. Its ASIN must equal one in the file's own tags, or its
+record must match the work's exact title and authors.
 
 Each place an ISBN appears gets its own relationship. A print, ambiguous or
 inferred one is accepted only on its own evidence, never because the same ISBN
@@ -198,8 +217,10 @@ back-pass values are in
 `src/mechanical_librarian/adapters/evidence_extractors/epub_local.py`. No
 setting or command changes them.
 
-Every EPUB is treated as untrusted. The extractor refuses absolute paths and
-paths that leave the archive. It limits entries, compression ratio, nesting,
+Every EPUB is treated as untrusted. The extractor refuses absolute paths,
+paths that leave the archive, and file names that hold a control or
+text-direction character. Folder entries are not checked for these
+characters. It limits entries, compression ratio, nesting,
 nodes and time. It turns off external entities, DTD retrieval, network access,
 scripts and remote resources. It parses only allowlisted local resource types
 and never rewrites or repairs the file. Active elements stay inert in XHTML,
@@ -213,7 +234,7 @@ metadata is missing and never quarantines the item.
 
 When a file's fingerprint changes, its earlier evidence is replaced. Evidence is
 reused only with the same fingerprint and the current extractor, configuration
-and selection versions (extractor `epub-opening-v5`). A citation from another
+and selection versions (extractor `epub-opening-v10`). A citation from another
 version is refused.
 
 ## Privacy
@@ -226,13 +247,43 @@ the input snapshot and markup are never kept. Whole documents, images and raw
 XHTML never reach logs, API lists, reviewer packets, exports or support
 bundles.
 
+## Kindle files
+
+Only the header of an AZW3 or MOBI file is read, never its text, images or
+cover. The child process that reads an EPUB reads it
+([ADR-0011](../architecture/decisions/0011-isolated-epub-inspector.md),
+Amendment 1). Its claims have the `kindle_header` basis, which review shows
+as Kindle file metadata:
+
+- the title, from the long title (EXTH 503), otherwise the full name;
+- authors (100), publisher (101), publication date (106) and language
+  (524), each under the EPUB's grammar;
+- the description (103), kept as `oversized` past 512 characters;
+- the ISBN (104), recorded unlabelled: it opens no ISBN lane and is never
+  accepted on its own;
+- an ASIN (113 or 504) only in an ASIN's shape; no lane reads it.
+
+A value that holds a control character, a line break included, is dropped
+whole.
+
+The report's `local.kindle` section names the record each claim was read
+from. It also records whether the file declares encryption, its format
+generation (`mobi`, `kf8` or `joint`) and whether it declares a cover.
+
+Discovery searches by the item's title and authors, as for an EPUB. When the
+header's title or authors differ, it adds a second work lane with the
+header's own. That lane admits against what it asked, and is left out where
+it would take the plan past its query bound. Until the qualification for
+these works (#1482) has run, Automatic is withdrawn from every field, so each
+change is your choice.
+
 ## Not supported
 
 Mechanical Librarian does not use OCR on image-only pages, extract PDFs,
 analyse whole-book prose, run scripts, render layout or fetch linked
 resources. It does not remove DRM, repair or write back to an EPUB, or delete,
-convert or replace media. AZW3 and MOBI are planned ([scope](scope.md)), and
-each needs its own format, parser and security review.
+convert or replace media. Only the header of an AZW3 or MOBI file is read
+([Kindle files](#kindle-files)).
 
 The test EPUBs are synthetic and safe to distribute
 (`tests/support/epub_packages.py`).

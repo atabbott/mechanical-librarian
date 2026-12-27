@@ -34,8 +34,8 @@ from mechanical_librarian.application.review_web import (
     OWNER_LINK_VIEW_SCHEMA,
     REVIEW_REPORT_DETAIL_SCHEMA,
 )
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.fidelity_cohort import rich_payload, synthetic_preview
-from tests.browser.test_react_platform_artifact import _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"
@@ -240,6 +240,7 @@ def _report(query: dict[str, list[str]], title: str) -> dict[str, Any]:
         "library": query["library"][0],
         "library_display_name": None,
         "media_health": [],
+        "sidecars_set_aside": [],
         "media_kind": "epub",
         "provider_evidence": [],
         "provider_evidence_truncated": False,
@@ -302,6 +303,8 @@ class _Served:
     paused: bool = False
     # The case work's `preparation` on its Library row.
     preparation: dict[str, Any] | None = None
+    # Where the owner opens the Audiobookshelf the works are in, if set.
+    browser_address: str | None = None
 
 
 def _fulfill(route: Route, body: Any, status: int = 200) -> None:
@@ -345,6 +348,13 @@ def _serve(page: Page, served: _Served) -> None:
                         work["detail_kind"] = "report"
                         work["detail_url"] = _report_url(chosen)
             _fulfill(route, payload)
+        elif path == "/api/v1/settings" and served.browser_address:
+            settings = cast("dict[str, Any]", rich_payload(request.url))
+            (primary,) = settings["document"]["connections"]
+            primary["browser_address"] = served.browser_address
+            # The cohort's works are not all in one connection.
+            settings["document"]["connections"].append(primary | {"name": "synthetic"})
+            _fulfill(route, settings)
         elif path == _CASE + "/successor":
             _fulfill(route, {"review_case_id": served.successor})
         elif path == _CASE and served.successor:
@@ -365,7 +375,9 @@ def _serve(page: Page, served: _Served) -> None:
             _fulfill(route, detail)
         elif path == "/api/v1/review-preparation" and request.method == "GET":
             preparation = cast("dict[str, Any]", rich_payload(request.url))
-            _fulfill(route, preparation | {"paused": served.paused})
+            # No connection check holds the work's own connection, so only the
+            # owner's pause holds its options (#2601).
+            _fulfill(route, preparation | {"paused": served.paused, "connections": []})
         elif path == "/api/v1/library/report":
             item = query["item"][0]
             title = next(
@@ -902,6 +914,195 @@ def test_more_holds_history_and_answers_the_keyboard(browser: Browser) -> None:
         page.close()
 
 
+def _open_more(page: Page) -> dict[str, float]:
+    """Open More, check History can be read, and give the list's box."""
+    _actions(page).get_by_role("button", name="More for this work").click()
+    menu = page.locator(".work-more-list")
+    expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+    box = menu.bounding_box()
+    assert box is not None
+    page.keyboard.press("Escape")
+    return cast("dict[str, float]", box)
+
+
+@pytest.mark.parametrize("width", [320, 390, 430])
+def test_more_stays_on_screen_with_text_at_200_percent(
+    browser: Browser, width: int
+) -> None:
+    """The open menu lies wholly on a phone's screen at twice the text size,
+    wherever More sits in the wrapped row, and is the width it always was at
+    the usual size (#2353, WCAG 1.4.4 and 1.4.10)."""
+    served = _Served()
+    page = _page(browser, served, width=width, height=700)
+    try:
+        _open_case(page)
+        usual = _open_more(page)
+        assert usual["width"] == pytest.approx(192, abs=0.5), usual
+        assert usual["x"] >= 0 and usual["x"] + usual["width"] <= width, usual
+        set_root_text(page, "200%")
+        enlarged = _open_more(page)
+        assert enlarged["x"] >= 0, enlarged
+        assert enlarged["x"] + enlarged["width"] <= width, enlarged
+    finally:
+        page.close()
+
+
+# Whether the list's own left and right edges are what is painted: a box alone would
+# not show that an ancestor cuts the list off.
+_LIST_EDGES_PAINTED = """list => {
+  const box = list.getBoundingClientRect()
+  const at = (x, y) => list.contains(document.elementFromPoint(x, y))
+  const y = box.top + box.height / 2
+  return at(box.left + 0.5, y) && at(box.right - 0.5, y)
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 800])
+def test_more_stays_on_screen_on_a_work_with_no_find_this_book(
+    browser: Browser, width: int
+) -> None:
+    """With no Find this book the row is Evidence and More, and More sits near
+    the left edge: its list still opens on screen and whole, also where the
+    workspace cuts off what lies outside it (#2353)."""
+    served = _Served(view=_view(offered=False))
+    page = _page(browser, served, width=width, height=700)
+    try:
+        _open_case(page)
+        expect(
+            _actions(page).get_by_role("button", name="Find this book")
+        ).to_have_count(0)
+        _actions(page).get_by_role("button", name="More for this work").click()
+        menu = page.locator(".work-more-list")
+        expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+        box = menu.bounding_box()
+        assert box is not None
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+    finally:
+        page.close()
+
+
+# Whether each link in the list holds its own words, not only the list its links.
+_WORDS_INSIDE_THEIR_LINKS = """() =>
+  [...document.querySelectorAll('.work-more-list a')].every((link) => {
+    const words = document.createRange()
+    words.selectNodeContents(link)
+    const [inner, outer] = [words.getBoundingClientRect(), link.getBoundingClientRect()]
+    return inner.width > 0 && inner.left >= outer.left && inner.right <= outer.right
+  })"""
+_ADDRESS = "https://books.example.net/audiobookshelf/"
+_ITEM_ADDRESS = "https://books.example.net/audiobookshelf/item/"
+
+
+def test_more_opens_the_works_page_in_audiobookshelf_in_a_new_tab(
+    browser: Browser,
+) -> None:
+    """Below History, and the page the owner was on stays as it was (#2876)."""
+    served = _Served(browser_address=_ADDRESS)
+    page = _page(browser, served)
+    opened: list[dict[str, str]] = []
+
+    def audiobookshelf(route: Route) -> None:
+        opened.append(route.request.headers)
+        route.fulfill(content_type="text/html", body="<title>A work</title>")
+
+    page.context.route("https://books.example.net/**", audiobookshelf)
+    try:
+        _open_case(page)
+        _actions(page).get_by_role("button", name="More for this work").click()
+        menu = page.locator(".work-more-list")
+        expect(menu.get_by_role("link")).to_have_text(
+            ["History", "Open in Audiobookshelf"]
+        )
+        link = menu.get_by_role("link", name="Open in Audiobookshelf")
+        with page.context.expect_page() as tab:
+            link.click()
+        tab.value.wait_for_load_state()
+        assert tab.value.url.startswith(_ITEM_ADDRESS)
+        assert "/" not in tab.value.url.removeprefix(_ITEM_ADDRESS)
+        # It never says which case it was opened from, and gets no handle back.
+        assert [headers.get("referer") for headers in opened] == [None]
+        assert tab.value.evaluate("window.opener") is None
+        assert page.url.startswith(_CASE_URL)
+        expect(menu).to_be_hidden()
+    finally:
+        page.close()
+
+
+def test_no_browser_address_offers_no_audiobookshelf_link(browser: Browser) -> None:
+    page = _page(browser, _Served())
+    try:
+        with page.expect_response("**/api/v1/settings"):
+            _open_case(page)
+        _actions(page).get_by_role("button", name="More for this work").click()
+        expect(page.locator(".work-more-list").get_by_role("link")).to_have_text(
+            ["History"]
+        )
+        expect(page.locator(".work-more-list > li")).to_have_count(1)
+    finally:
+        page.close()
+
+
+def test_a_not_matched_work_opens_in_audiobookshelf_beside_find_this_book(
+    browser: Browser,
+) -> None:
+    """It has no case, so no History and no More to hold the link (#2876)."""
+    page = _page(browser, _Served(browser_address=_ADDRESS))
+    try:
+        page.goto(_work_url(_NOT_MATCHED))
+        actions = _actions(page)
+        expect(actions.get_by_role("button", name="Find this book")).to_be_visible()
+        link = actions.get_by_role("link", name="Open in Audiobookshelf")
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute("href", _ITEM_ADDRESS + _NOT_MATCHED["item"])
+    finally:
+        page.close()
+
+
+def _field_tab_y(browser: Browser, width: int, address: str | None) -> float:
+    """Where the first field tab stands, once the link has or has not arrived."""
+    page = _page(browser, _Served(browser_address=address), width)
+    try:
+        with page.expect_response("**/api/v1/settings"):
+            _open_case(page)
+        page.evaluate("() => document.fonts.ready")
+        expect(
+            page.locator(".work-more-list a", has_text="Open in Audiobookshelf")
+        ).to_have_count(1 if address else 0)
+        return float(page.evaluate(_FIELD_TAB_Y))
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_the_audiobookshelf_link_moves_no_field_tab(
+    browser: Browser, width: int
+) -> None:
+    assert _field_tab_y(browser, width, _ADDRESS) == _field_tab_y(browser, width, None)
+
+
+@pytest.mark.parametrize("text", ["100%", "200%"])
+@pytest.mark.parametrize("width", [320, 1440])
+def test_the_list_with_the_audiobookshelf_link_stays_on_screen(
+    browser: Browser, width: int, text: str
+) -> None:
+    page = _page(browser, _Served(browser_address=_ADDRESS), width)
+    try:
+        _open_case(page)
+        page.evaluate("() => document.fonts.ready")
+        expect(
+            page.locator(".work-more-list a", has_text="Open in Audiobookshelf")
+        ).to_have_count(1)
+        set_root_text(page, text)
+        box = _open_more(page)
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        _actions(page).get_by_role("button", name="More for this work").click()
+        assert page.evaluate(_WORDS_INSIDE_THEIR_LINKS)
+    finally:
+        page.close()
+
+
 _UNDER_CHOICES_IN_VIEW = """notice => {
   const box = notice.getBoundingClientRect()
   return {
@@ -935,7 +1136,8 @@ def test_a_decision_refused_because_the_link_changed_says_so(
         }
         # One send, never repeated on its own.
         assert len(served.writes) == 1
-        expect(page.get_by_text("Your choice")).to_have_count(0)
+        # Case-sensitive: the field's reason says it "needs your choice".
+        expect(page.get_by_text(re.compile("Your choice"))).to_have_count(0)
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
     finally:
         page.close()

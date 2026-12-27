@@ -9,7 +9,9 @@ them; what each parses, and the bounds on it, is in
 
 Before reading any untrusted byte, each helper confines itself with
 `adapters/child_confinement.py`, on top of its resource limits, minimal
-environment and own session.
+environment and own session. The EPUB child's address space is capped at
+384 MiB: room for one snapshot of the largest archive the settings allow
+(256 MiB) and for the interpreter and the parse beside it.
 
 ## Files (Landlock)
 
@@ -39,9 +41,9 @@ environment and own session.
   `process_vm_writev`, `pidfd_open`, `pidfd_getfd`, `unshare`, `setns`, `bpf`,
   `perf_event_open`, `userfaultfd` and the kernel keyring calls.
 - It refuses the changes Landlock does not cover, by path or descriptor:
-  `truncate` (Landlock handles it only from ABI 3), and every permission,
-  owner, timestamp and extended-attribute change (the `chmod`, `chown`,
-  `utime` and `setxattr`/`removexattr` families).
+  `truncate` and `ftruncate` (Landlock handles truncation only from ABI 3), and
+  every permission, owner, timestamp and extended-attribute change (the
+  `chmod`, `chown`, `utime` and `setxattr`/`removexattr` families).
 - It refuses any new process: `fork`, `vfork` and `clone` without
   `CLONE_THREAD`. Threads still work; `clone3` answers "not implemented" so
   the C library falls back to `clone`.

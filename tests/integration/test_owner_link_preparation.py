@@ -9,9 +9,7 @@ record that matches only the item's local values is not admitted.
 
 from __future__ import annotations
 
-import json
 import sqlite3
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -21,13 +19,6 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.owner_links import (
     current_owner_link,
-)
-from mechanical_librarian.adapters.providers.hardcover_metadata import (
-    HardcoverMetadataProvider,
-)
-from mechanical_librarian.adapters.providers.open_library_metadata import (
-    OpenLibraryMetadataProvider,
-    OpenLibraryPacer,
 )
 from mechanical_librarian.application.metadata_report import (
     ProviderBinding,
@@ -48,6 +39,13 @@ from mechanical_librarian.domain.owner_link import (
     OwnerLinkTarget,
 )
 from tests.support.hardcover_evidence import books_envelope
+from tests.support.linked_books import (
+    EDITION_LINK,
+    _linked_book,
+    _open_library,
+    _volume,
+    _work_link_report,
+)
 from tests.support.owner_link_preparation import (
     ASIN,
     CONNECTION,
@@ -64,84 +62,6 @@ from tests.support.owner_link_preparation import (
     _store,
 )
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
-
-
-def _hardcover(answer: Callable[[], httpx.Response]) -> HardcoverMetadataProvider:
-    def handle(request: httpx.Request) -> httpx.Response:
-        if json.loads(request.content)["operationName"] == "BookById":
-            return answer()
-        return _json({"data": {"books": [], "tags": []}})
-
-    return HardcoverMetadataProvider(
-        "hardcover",
-        httpx.Client(transport=httpx.MockTransport(handle)),
-        65_536,
-        sleep=lambda _: None,
-        jitter=lambda: 0.0,
-    )
-
-
-def _linked_book() -> list[dict[str, object]]:
-    return [
-        {
-            "id": 4321,
-            "title": LINKED_TITLE,
-            "contributions": [
-                {
-                    "id": 1,
-                    "contribution": None,
-                    "author": {"id": 9, "name": LINKED_AUTHOR},
-                }
-            ],
-        }
-    ]
-
-
-def _volume(title: str, author: str, published: str = "2031-01-02") -> object:
-    return {
-        "totalItems": 1,
-        "items": [
-            {
-                "id": "volume_1",
-                "volumeInfo": {
-                    "title": title,
-                    "authors": [author],
-                    "publishedDate": published,
-                    "industryIdentifiers": [{"type": "ISBN_13", "identifier": ISBN}],
-                    "printType": "BOOK",
-                    "language": "en",
-                },
-            }
-        ],
-    }
-
-
-WORK_LINK = OwnerLinkTarget(OwnerLinkScope.WORK, "hardcover", "4321", LINKED_TITLE)
-
-
-def _work_link_report(
-    tmp_path: Path,
-    answer: Callable[[], httpx.Response],
-    google: Callable[[str], object] = lambda _: {"totalItems": 0},
-) -> tuple[MetadataReport, list[str], Path]:
-    path = _store(tmp_path)
-    _link(path, "ebooks", "ebook", WORK_LINK)
-    queries: list[str] = []
-    report = _prepare_ebook(
-        path,
-        (
-            ProviderBinding(
-                "hardcover", True, lambda: _hardcover(answer), authority="hardcover"
-            ),
-            ProviderBinding(
-                "google_books",
-                True,
-                lambda: _google(queries, google),
-                authority="google_books",
-            ),
-        ),
-    )
-    return report, queries, path
 
 
 def test_a_linked_work_is_read_by_key_and_anchors_every_other_search(
@@ -269,62 +189,6 @@ def test_a_link_for_the_other_medium_is_not_read(tmp_path: Path) -> None:
     assert queries and all(LOCAL_TITLE in query for query in queries)
 
 
-EDITION_LINK = OwnerLinkTarget(
-    OwnerLinkScope.EDITION, "open_library", ISBN, LINKED_TITLE, (LINKED_AUTHOR,)
-)
-
-
-def _open_library(
-    queries: list[str], physical_format: str
-) -> OpenLibraryMetadataProvider:
-    documents: dict[str, object] = {
-        "/books/OL9M.json": {
-            "key": "/books/OL9M",
-            "works": [{"key": "/works/OL5W"}],
-            "isbn_13": [ISBN],
-            "title": LINKED_TITLE,
-            "physical_format": physical_format,
-        },
-        "/works/OL5W.json": {
-            "key": "/works/OL5W",
-            "title": LINKED_TITLE,
-            "authors": [
-                {
-                    "author": {"key": "/authors/OL7A"},
-                    "type": {"key": "/type/author_role"},
-                }
-            ],
-        },
-        "/authors/OL7A.json": {"key": "/authors/OL7A", "name": LINKED_AUTHOR},
-    }
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.path != "/search.json":
-            return _json(documents[request.url.path])
-        query = request.url.params.get("q", "")
-        queries.append(query)
-        if query != f"isbn:{ISBN}":
-            return _json({"numFound": 0, "docs": []})
-        return _json(
-            {
-                "numFound": 1,
-                "docs": [
-                    {
-                        "key": "/works/OL5W",
-                        "editions": {"docs": [{"key": "/books/OL9M", "isbn": [ISBN]}]},
-                    }
-                ],
-            }
-        )
-
-    return OpenLibraryMetadataProvider(
-        "open_library",
-        httpx.Client(transport=httpx.MockTransport(handle)),
-        65_536,
-        pacer=OpenLibraryPacer(sleep=lambda _: None),
-    )
-
-
 @pytest.mark.parametrize(
     ("physical_format", "outcome", "reason"),
     [
@@ -410,6 +274,77 @@ def _assert_edition_link(
         (LINKED_TITLE, (LINKED_AUTHOR,)) if outcome == "admitted" else None
     )
     return report
+
+
+# Thirteen digits with a valid check digit outside 978 and 979: an EAN-13
+# product code, never an ISBN (#2452).
+EAN = "1234567890128"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param(
+            OwnerLinkTarget(
+                OwnerLinkScope.EDITION,
+                "open_library",
+                EAN,
+                LINKED_TITLE,
+                (LINKED_AUTHOR,),
+            ),
+            id="search",
+        ),
+        pytest.param(
+            OwnerLinkTarget(OwnerLinkScope.EDITION, None, EAN, None), id="file"
+        ),
+        # A Google Books work link is read by ISBN too, so it reads the same.
+        pytest.param(
+            OwnerLinkTarget(
+                OwnerLinkScope.WORK,
+                "google_books",
+                EAN,
+                LINKED_TITLE,
+                (LINKED_AUTHOR,),
+            ),
+            id="google-books-work",
+        ),
+    ],
+)
+def test_a_stored_ean_isbn_link_settles_not_an_isbn_and_asks_nothing(
+    tmp_path: Path, target: OwnerLinkTarget
+) -> None:
+    """A link stored before #2452 to an EAN names no ISBN: no source is asked."""
+    path = _store(tmp_path)
+    _link(path, "ebooks", "ebook", target)
+    library: list[str] = []
+    google: list[str] = []
+    report = _prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "open_library",
+                True,
+                lambda: _open_library(library, "eBook"),
+                authority="open_library",
+            ),
+            ProviderBinding(
+                "google_books",
+                True,
+                lambda: _google(google, lambda _: {"totalItems": 0}),
+                authority="google_books",
+            ),
+        ),
+    )
+    facts = report.owner_link
+    assert facts is not None
+    assert (facts.outcome, facts.reason, facts.anchor) == ("not_an_isbn", None, None)
+    assert (library, google) == ([], [])
+    assert not any(
+        lane.kind is ProviderQueryKind.LINK or lane.matched_family == EAN
+        for provider in report.providers
+        for lane in provider.lanes
+    )
+    assert MetadataReport.from_json(report.to_json()).owner_link == facts
 
 
 @pytest.mark.parametrize(

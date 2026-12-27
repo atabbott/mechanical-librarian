@@ -135,7 +135,7 @@ _UNBLOCKED_OUTCOMES = frozenset({"propose_change", "acceptable_choice", "keep"})
 _POSITIVE_RELATIONS = frozenset({"accepted", "associated", "recording_associated"})
 _CONTRADICTION_EVIDENCE = "edition_work_relation_contradiction"
 _REFUSING_DISPOSITIONS = frozenset({"abstention", "manual", "conflict", "unsupported"})
-_EPUB_INAPPLICABLE = frozenset({"narrators", "explicit"})
+_EBOOK_INAPPLICABLE = frozenset({"narrators", "explicit"})
 _DESTINATIONS = tuple(value.value for value in TargetDestination)
 _ALL = frozenset(_DESTINATIONS)
 _SAFETY_CAUSE = "automatic_safety_suspended"
@@ -258,7 +258,7 @@ class Case:
 
     def applicable(self, destinations: frozenset[str]) -> frozenset[str]:
         present = destinations & frozenset(self.results)
-        return present - _EPUB_INAPPLICABLE if self.epub else present
+        return present - _EBOOK_INAPPLICABLE if self.medium == "ebook" else present
 
     def reasons(self, destination: str) -> frozenset[str]:
         result = self.results.get(destination, {})

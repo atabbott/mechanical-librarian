@@ -21,16 +21,16 @@ A failure sets the next attempt, on the first report and on every retry:
 | --- | --- |
 | Burst throttling, identified from the provider's own response | After the provider's burst window |
 | Daily quota exhausted | After the provider's daily reset |
-| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | 2, 4, 8, 16 and 24 hours, then once a day |
-| Temporary failure | 2, 4, 8, 16 and 24 hours, then once a day |
+| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` of 1 second to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
+| Temporary failure | After a 503's valid `Retry-After` of more than 1 minute, up to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day. A `Retry-After` of 1 minute or less is retried within the request itself, and if that fails the same schedule applies |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
 
-One response can shorten a step. When a retry ends on a rate-limit response
-whose `Retry-After` is 1 to 60 whole seconds, the next attempt comes after
-that wait; it still uses one of the item's tries. A first report does not use
-`Retry-After`, so other rate limiting starts at the two-hour step, and a
-rate-limit response from Google Books or Open Library never sets the wait
-this way.
+A wait the source asks for replaces the step it falls in, shorter or longer,
+and the attempt that follows still uses one of the item's five tries.
+`Retry-After` may be a number of seconds or a date; a date is rounded up to
+the next whole second. A 503 counts only when it asks for more than a minute.
+Google Books' burst and daily limits keep their own rows, whatever wait the
+response names.
 
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every
@@ -49,11 +49,15 @@ wait, the latest response replaces it, sooner or later.
 Provider specifics:
 
 - **Google Books.** A burst response holds every Google lookup in the running
-  process for 100 seconds; later lookups record a rate limit for the remaining
-  wait instead of sending a request. A daily-limit response waits until the
-  next midnight Pacific time.
-- **Hardcover.** A depleted burst bucket waits at most 60 seconds; a depleted
-  daily bucket waits until the next midnight UTC.
+  process for 100 seconds, and a daily-limit response holds them until the
+  next midnight Pacific time. Google names both as a rate limit; the limit in
+  the response's details says which it is.
+- **Hardcover.** A depleted burst bucket waits 60 seconds. A depleted daily
+  bucket holds every Hardcover lookup until the next midnight UTC, the reset
+  its response gives. Covers are still downloaded.
+- **While a source is held**, later lookups record a rate limit for the
+  remaining wait instead of sending a request, and Find this book says when
+  the source can be asked again.
 - **iTunes Search.** The store throttles with an empty 403 that clears within
   seconds. It is a rate limit, retried after a short backoff and, for an
   ebook, then on the rate-limit schedule above, never a refused key: iTunes
@@ -70,7 +74,8 @@ Provider specifics:
     with a burst of 10
     ([rate limits](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx#rate-limits)),
     so a request of n fields holds the next one for n seconds: 3 for an ISBN
-    search, 2 for a title search or a linked book, 1 for an edition page.
+    search, 2 for a title search or a linked book, 1 for an edition page. Its
+    cover downloads keep their own one-second clock.
   - Open Library starts at most one request a second, its limit for
     unidentified clients (three for identified ones)
     ([API usage](https://openlibrary.org/developers/api)).
@@ -80,8 +85,10 @@ Provider specifics:
     undocumented, and the Audnexus and AudioSilo servers default to 100 a
     minute and 100 a second per client.
 
-  The pacer and an uncommitted Google hold are in memory and are lost on
-  restart; a recorded wait survives restart.
+  The pacer and its holds are in memory: a restart loses them, and so does any
+  settings save in the browser, Retry now included, so the next lookup asks
+  the source again. A recorded wait survives a restart and an ordinary
+  settings save; Retry now ends it for every outstanding lookup.
 
 Header values themselves are never stored.
 
@@ -179,8 +186,8 @@ In file mode you can also run one recovery claim by hand with
 `mechanical-librarian provider-recovery`, giving the server's `--config`,
 `--database`, `--catalogue` and `--artifacts` paths. It uses the same claims
 and leases as the worker but, as a separate process, not the server's pacing
-or Google hold. The command reads a complete `config.json`, so it does not
-run in store mode; use Retry now there.
+or holds. The command reads a complete `config.json`, so it does not run in
+store mode; use Retry now there.
 
 ## Audiobooks and ebooks
 
@@ -203,9 +210,9 @@ other provider closes as `stale` without a request.
 - A lookup the adapter itself failed is recorded as `adapter_fault` and is not
   retried: it fails the same way each time. A provider that could not be
   reached is still retried.
-- An iTunes Search lookup that returns more than five candidates is final;
-  the adapter does not truncate or repeat the query. An audiobook's iTunes
-  lookup is never retried, whatever it returned.
+- An ebook's iTunes Search lookup that returns more than five candidates is
+  final; the adapter does not truncate or repeat the query. An audiobook's
+  keeps the first five that match and is never retried, whatever it returned.
 - A construction or dispatch error during a retry publishes nothing; only the
   provider's final `http_429` response can set the retry delay.
 

@@ -3,6 +3,7 @@
     "authority": "none",
     "items": [],
     "next_cursor": null,
+    "none_decided": true,
     "schema_version": "preview-outcome-sample-v2"
   },
   "method": "GET",

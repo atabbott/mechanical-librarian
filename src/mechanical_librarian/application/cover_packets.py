@@ -61,7 +61,6 @@ class CoverPacketImage:
 class PreparedCoverPacket:
     document: str
     images: tuple[CoverPacketImage, ...]
-    packet_digest: str
     omitted_count: int
 
 
@@ -407,7 +406,6 @@ def _finalize_cover_packet(
     return PreparedCoverPacket(
         document=document,
         images=tuple(images),
-        packet_digest=hashlib.sha256(document.encode("utf-8")).hexdigest(),
         omitted_count=len(omissions),
     )
 

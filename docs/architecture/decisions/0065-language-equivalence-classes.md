@@ -156,6 +156,40 @@ name writes the name, and one without writes its recased tag. A library's own
 language list still accepts only canonical tags. Proposal policy
 `fixed-conservative-v52` and derived version 17 carry the change.
 
+## Amendment: a language's own name is read (#2784)
+
+- Status: accepted (2026-12-25, by the owner)
+
+A language's name in the language itself, such as "Deutsch", "Français" or
+"日本語", is read as that language in any letter case. The list is closed: the
+languages books are most often sold in, in `domain/language_names.py`. It names
+"简体中文" and "繁體中文" as Chinese with their script. These names are only read.
+The value written is still the display name, so "Deutsch" becomes "German" as
+`de` does. A tag is still read before a name.
+
+## Amendment: two sources fill a language that names none (#2251)
+
+Status: accepted (accepted by the owner on 2026-12-16) (#2251)
+
+`und` in any letter case already gave no authority: a current `und` is read as
+an empty field, and `und` evidence is never an alternative. The decision step
+still asked, because a language candidate needed the file's own language
+beside it, and a file that says `und` or nothing has none. On one full
+library seven ebooks asked for this reason.
+
+An empty or undetermined language is now filled without the file's own
+language when the candidate fills an empty field, it is the only candidate,
+and at least two independent source correlations support it. Several sources
+repeating one upstream record remain one correlation. A second language, from
+a source or the file, is still a `field_policy_conflict` and stays the
+owner's, and so does a current value that names another language (#2256).
+Respelling, the audiobook regional tag and the library's own language list
+(`library_languages_valid`) are unchanged. This switches on a narrowed form
+of `language_two_correlations_without_local`
+([ADR-0092](0092-keep-the-automatic-decision-abstention-gate.md)). Decision
+policy `deterministic-shadow-decision-policy-v38` and derived version 68
+carry the change; the proposal policy does not move.
+
 ## Alternatives considered
 
 ### Preserve one alternative per representation

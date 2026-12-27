@@ -20,8 +20,9 @@ from mechanical_librarian.domain.metadata_report import TargetDestination
         (TargetDestination.ISBN, "0-306-40615-2", "0306406152"),
         (TargetDestination.AUTHORS, ("Mick Herron",), ("mick herron",)),
         (TargetDestination.SUBTITLE, None, None),
+        (TargetDestination.EXPLICIT, True, True),
     ),
-    ids=("scalar", "identifier", "creator", "nullable"),
+    ids=("scalar", "identifier", "creator", "nullable", "boolean"),
 )
 def test_values_match_uses_the_field_canonical_comparison(
     destination: TargetDestination,
@@ -307,3 +308,40 @@ def test_mostly_quoted_praise_reads_attributed_quote_blocks(
     value: object, praise: bool
 ) -> None:
     assert mostly_quoted_praise(value) is praise
+
+
+_FORMAT_CHARACTERS = {
+    "zero_width_joiner": "\U0001f469\u200d\U0001f4bb",
+    "soft_hyphen": "soft\u00adhyphen",
+    "word_joiner": "a\u2060b",
+    "byte_order_mark": "a\ufeffb",
+    "only_format": "\u200b",
+    "broken_pattern": "C\u200b:\\x",
+}
+
+
+@pytest.mark.parametrize(
+    "destination",
+    (
+        TargetDestination.TAGS,
+        TargetDestination.GENRES,
+        TargetDestination.NARRATORS,
+        TargetDestination.AUTHORS,
+    ),
+    ids=("tags", "genres", "narrators", "authors"),
+)
+@pytest.mark.parametrize(
+    "current", _FORMAT_CHARACTERS.values(), ids=_FORMAT_CHARACTERS.keys()
+)
+def test_a_current_value_with_format_characters_still_compares(
+    destination: TargetDestination, current: str
+) -> None:
+    """The target admits these characters, so comparing them never raises
+    (#2359): they fold away, and a value of nothing else matches no text."""
+    assert values_match(destination, (current,), (current,))
+    assert not values_match(destination, (current,), ("Espionage",))
+
+
+def test_format_characters_fold_away_for_comparison() -> None:
+    assert values_match(TargetDestination.TAGS, ("soft\u00adhyphen",), ("softhyphen",))
+    assert values_match(TargetDestination.TITLE, "A\u2060 Title", "a title")

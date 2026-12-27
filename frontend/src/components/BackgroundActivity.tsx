@@ -1,9 +1,7 @@
-import { useMutation } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type {
   PreparationActionPath,
   PreparationView,
@@ -13,6 +11,7 @@ import type {
 import { formatWhen } from '../dates'
 import { scanStateLabels } from '../labels'
 import { useLibraryName } from '../libraryNames'
+import { usePreparationAction } from '../preparationAction'
 import {
   entryKey,
   fileManagedRetry,
@@ -28,24 +27,23 @@ import {
   timerDelay,
   useProviderRetry,
 } from '../providerThrottling'
-import { invalidateBackgroundQueries, invalidateForegroundQueries } from '../queryWork'
 import { IconButton, StatusIcon } from './MastheadIcons'
 import { SettingsPathText } from './SettingsPathText'
 
 type DiscoveryFailure = NonNullable<PreparationView['libraries'][number]['discovery_failure']>
 const notRecorded =
-  'Mechanical Librarian could not record this library’s books. Scan now to try again.'
+  'Mechanical Librarian could not record this library’s works. Scan now to try again.'
 // Why a library's discovery stopped (#2013), said under its name in place of
 // its state. Item failures never set it, so their library keeps its state line.
 const discoveryFailureLines = {
   library_unavailable:
     'Audiobookshelf no longer has this library. Check it in Settings → Libraries.',
   library_too_large:
-    'This library would take the catalogue past 10,000 books. Remove a library in Settings → Libraries.',
+    'This library would take the catalogue past 10,000 works. Remove a library in Settings → Libraries.',
   response_too_large:
     'An answer from Audiobookshelf was over the Audiobookshelf response limit. Raise it in Settings → Background work, or check this library in Audiobookshelf, then scan it again.',
   response_unreadable:
-    'Mechanical Librarian could not read Audiobookshelf’s book list for this library. Scan now to try again.',
+    'Mechanical Librarian could not read this library’s list of works from Audiobookshelf. Scan now to try again.',
   catalogue_unavailable: notRecorded,
   persistence: notRecorded,
   unknown: notRecorded,
@@ -258,24 +256,13 @@ export const BackgroundActivity = ({
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const popover = useRef<HTMLElement>(null)
-  const pending = useRef(false)
   const shown = useRef(false)
   const throttling = data?.provider_throttling ?? null
   const retry = useProviderRetry(http, queryClient, throttling, 'popover')
   const [clock, setClock] = useState(0)
   const now = new Date().getTime()
-  const action = useMutation({
-    mutationFn: (path: PreparationActionPath) => http.preparationAction(path),
-    retry: false,
-    onSettled: async () => {
-      pending.current = false
-      await invalidateForegroundQueries(queryClient, { queryKey: ['review-preparation'] })
-      await Promise.all([
-        invalidateBackgroundQueries(queryClient, { queryKey: ['library'] }),
-        invalidateBackgroundQueries(queryClient, { queryKey: ['attention'] }),
-      ])
-    },
-  })
+  const action = usePreparationAction(http, queryClient)
+  const { command } = action
   // Retry now's outcome is read from the snapshot once the raised generation
   // arrives, and set once; later refetches do not change it.
   const press = retry.press
@@ -316,13 +303,6 @@ export const BackgroundActivity = ({
   // Idle is a state the owner can act on: Scan now and Pause stay reachable.
   const unavailable = !data || data.libraries.length === 0
   const runScans = runScanIds(data)
-  // Each command is aria-disabled rather than disabled, so focus stays on it;
-  // the guard drops a press while one is pending or the command is refused.
-  const command = (path: PreparationActionPath, refused: boolean) => () => {
-    if (refused || pending.current) return
-    pending.current = true
-    action.mutate(path)
-  }
   useEffect(() => {
     if (!open || !unavailable) return
     requestAnimationFrame(() => {
@@ -390,8 +370,8 @@ export const BackgroundActivity = ({
           <h2>{data.recovery_required ? 'Preparation stopped' : 'Background activity'}</h2>
           {data.recovery_required ? (
             <p role="status">
-              Restart the Mechanical Librarian service to resume preparation. Prepared works can
-              still be reviewed.
+              Restart Mechanical Librarian to resume preparation. Prepared works can still be
+              reviewed.
             </p>
           ) : null}
           {data.libraries.map((item) => (
@@ -401,7 +381,7 @@ export const BackgroundActivity = ({
               data={data}
               name={names.name(item.library)}
               outsideRun={Boolean(runScans && item.scan_id && !runScans.includes(item.scan_id))}
-              pending={action.isPending}
+              pending={action.pending}
               command={command}
               onNavigate={closeForRoute}
               now={now}
@@ -413,8 +393,10 @@ export const BackgroundActivity = ({
            * schedule they do not control is documented in
            * `docs/operations/provider-recovery.md`. Said once, below the list,
            * because Retry shows only on a library whose run had failures.
+           * While paused no scan is scheduled and Scan now is refused, so
+           * nothing is tried again until Resume (#2602).
            */}
-          {!data.recovery_required ? (
+          {!data.recovery_required && !data.paused ? (
             <small className="activity-backup-note">
               Works that could not finish are tried again after an hour, then less often. Scan now
               tries them at once.
@@ -429,19 +411,13 @@ export const BackgroundActivity = ({
           />
           <button
             type="button"
-            aria-disabled={data.recovery_required || action.isPending}
-            aria-busy={action.isPending || undefined}
+            aria-disabled={data.recovery_required || action.pending}
+            aria-busy={action.pending || undefined}
             onClick={command(data.paused ? 'resume' : 'pause', data.recovery_required)}
           >
             {data.paused ? 'Resume' : 'Pause'}
           </button>
-          {action.isError ? (
-            <p role="alert">
-              {uncertainWriteOutcome(action.error)
-                ? 'No answer came back. Check whether the change took effect before pressing again.'
-                : refusalCopy(action.error, 'Preparation did not change. Try again.')}
-            </p>
-          ) : null}
+          {action.failure ? <p role="alert">{action.failure}</p> : null}
           {!data.recovery_required ? (
             <small className="activity-backup-note">
               Pause stops new scans. Lookups already waiting still retry on schedule.

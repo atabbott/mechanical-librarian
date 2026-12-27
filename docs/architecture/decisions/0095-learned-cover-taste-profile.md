@@ -11,6 +11,9 @@
   revert) and ADR-0094 (unconfirmed current covers)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
+  2026-11-26: the taste profile and its builds are ledger state; judgements and
+  verdicts are derived)
 
 ## Context
 
@@ -478,3 +481,37 @@ qualification, every verdict stays a suggestion.
   because it reads only what has been judged.
 - **What the owner sees.** Switched names the version and the cited rules as
   that version holds them. Activity names only the version.
+
+## Amendment: any 25 usable cover choices count (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Taste-driven proposals start only after one guided session of 25
+picks in the cover review section" under Calibration. No session is required.
+The first profile can be built once a taste model is set up and 25 usable
+cover choices exist, wherever the owner made them. A guided pick is one way to
+make such a choice.
+
+A choice is usable when it is the owner's current cover choice for its work,
+the comparison it was made from is still stored and offered at least two
+different arts, and the choice is not a replaced cover that was put back. The
+stored choice must also carry the image facts a build sends.
+
+The count has worked this way since the first build (#1860, 2026-11-15). The
+record changes because a cover chosen elsewhere teaches the profile as much as
+one picked in a session, and issue #1372 opens with "Once an owner has made
+about 25 cover choices". The guided session was the owner's decision of
+2026-10-25 (#1372). No owner decision that choices made elsewhere count
+towards the 25 was found on record before 2026-12-24. When the session is
+offered is not amended here; #2384 tracks that.
+
+## Amendment note: the contained transport was replaced (2026-12-24)
+
+This note changes no decision. "Reviewer access, privacy and logs" says the
+builder and the judge run "over the existing contained and OpenRouter
+transports". The contained transport was the Codex reviewer.
+[ADR-0109](0109-direct-lab-reviewer-access.md) replaced it with direct
+Anthropic and OpenAI access: #2096 removed it and #2113 added the two direct
+engines. The OpenRouter transport remains. "No new host, no new credential"
+described the transports of that time; ADR-0109 decisions 1 and 5 state the
+hosts and keys used now.

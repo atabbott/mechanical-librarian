@@ -35,7 +35,8 @@ export const reportDetail = (overrides: Overrides = {}) => ({
   provider_evidence: [],
   provider_evidence_truncated: false,
   report_id: `report_${'a'.repeat(64)}`,
-  schema_version: 'review-report-detail-v7',
+  schema_version: 'review-report-detail-v10',
+  sidecars_set_aside: [],
   audiobook_review_scope: null,
   recording_admission_basis: null,
   recording_identity_basis: null,
@@ -90,7 +91,7 @@ export const reviewField = (overrides: Overrides = {}) => ({
   choice_contexts: [fieldChoiceContext()],
   classification: 'needs_attention',
   classification_cause: 'review_needed',
-  classification_reason: 'This field needs your review.',
+  classification_reason: 'This field needs your choice.',
   corroboration_sources: [],
   cover_consideration: null,
   cover_taste_suggestion: null,
@@ -119,6 +120,7 @@ export const reviewField = (overrides: Overrides = {}) => ({
   owner_control: null,
   written_by_case: false,
   no_change_required: false,
+  current_not_valid: false,
   restore_unavailable: false,
   pin: null,
   change_written: false,
@@ -145,8 +147,10 @@ export const caseDetail = (overrides: Overrides = {}) => ({
   media_health: [],
   recording_admission_basis: null,
   recording_identity_basis: null,
+  recording_match_basis: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-detail-v19',
+  schema_version: 'review-case-detail-v22',
+  sidecars_set_aside: [],
   target: targetIdentity(),
   writes_consented: false,
   ...overrides,
@@ -304,6 +308,7 @@ export const historyCoverItem = (overrides: Overrides = {}) => ({
   decision_id: null,
   kind: 'no_action',
   occurred_at: 3,
+  picture_url: null,
   review_case_id: 'case-1',
   ...overrides,
 })
@@ -326,7 +331,7 @@ export const caseHistory = (overrides: Overrides = {}) => ({
   items: [],
   next_cursor: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-history-v10',
+  schema_version: 'review-case-history-v11',
   ...overrides,
 })
 
@@ -396,6 +401,8 @@ export const preparation = (overrides: Overrides = {}) => ({
   presentation: null,
   provider_throttling: null,
   recovery_required: false,
+  reviewer_pauses: [],
+  reviewer_limits: [],
   schema_version: 'review-preparation-v3',
   ...overrides,
 })
@@ -444,7 +451,7 @@ export const library = (overrides: Overrides = {}) => ({
   page: 1,
   previous_cursor: null,
   query: null,
-  schema_version: 'review-library-v13',
+  schema_version: 'review-library-v14',
   ...overrides,
 })
 
@@ -489,6 +496,7 @@ export const activityResponse = (overrides: Overrides = {}) => ({
   example: null,
   lapsed_consents: [],
   last_failure: null,
+  writes_failing: false,
   ledger: {
     event_type: 'all',
     page: 1,
@@ -500,11 +508,18 @@ export const activityResponse = (overrides: Overrides = {}) => ({
   },
   owner_action_required: 0,
   paused: false,
-  prepared: { automatic: 0, human: 0, total: 0 },
+  prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
   provider_recovery: [],
-  schema_version: 'continuous-field-activity-v7',
+  schema_version: 'continuous-field-activity-v9',
   suspensions: [],
-  waiting: { applying: 0, awaiting_permission: 0, held_for_recovery: 0, retrying: 0, scheduled: 0 },
+  waiting: {
+    applying: 0,
+    awaiting_permission: 0,
+    awaiting_preparation: 0,
+    held_for_recovery: 0,
+    retrying: 0,
+    scheduled: 0,
+  },
   ...overrides,
 })
 

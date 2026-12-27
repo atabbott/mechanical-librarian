@@ -37,6 +37,9 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
+    expand_cover_consideration,
+)
 from mechanical_librarian.adapters.persistence.decisions import (
     _automatic_decision_documents,
     field_change_waiting_sql,
@@ -53,6 +56,9 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
     current_level_offer,
     stored_level_offer_documents,
     target_level,
+)
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    answer_written_sql,
 )
 from mechanical_librarian.adapters.persistence.owner_links import (
     current_owner_link,
@@ -75,13 +81,16 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
     _AUTOMATIC_SAFETY_BLOCKED_SQL,
     _LATEST_PREPARATION_WORK_SQL,
+    _NO_OFFER_RULE_SQL,
     _POLICY_ASK_ATTENTION_SQL,
     _episode_decision_sql,
     _read_as_own_sql,
     _resumed_decision_sql,
     _withdrawn_automatic_sql,
     asked_again_document_sql,
+    carry_deferred_sql,
     carry_waiting_sql,
+    library_edit_held_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
@@ -125,6 +134,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetFieldState,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES, OfferRule
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -234,6 +244,9 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         except Exception as error:
             transaction.rollback()
             raise MetadataReportError("review snapshot is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def read_staged_description_preparation(
@@ -366,6 +379,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 settled_choice_destinations=self._settled_choice_destinations(
                     review_case_id
                 ),
+                offer_rules=self._offer_rules(review_case_id),
                 policy_kept_destinations=self._policy_kept_destinations(review_case_id),
                 automatic_attention_destinations=self._automatic_attention_destinations(
                     review_case_id
@@ -376,9 +390,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 shadow_abstention_destinations=self._shadow_abstention_destinations(
                     review_case_id
                 ),
-                override_blocked_destinations=self._override_blocked_destinations(
-                    review_case_id
+                override_blocked_destinations=tuple(
+                    blocked := self._override_blocked_destinations(review_case_id)
                 ),
+                written_cover_decision_ids=blocked.get("cover", frozenset()),
                 suspended_destinations=self._field_effect_capability_suspended_destinations(
                     review_case_id
                 ),
@@ -399,7 +414,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                         row
                         for row in self._connection.execute(
                             " UNION ALL ".join(
-                                f"SELECT current.selection_id,'{kind}',json_extract(selection.document,'$.candidate_artifact_id') FROM {kind}_cover_pointers current JOIN {kind}_cover_selections selection ON selection.selection_id=current.selection_id JOIN current_review_case_lineages lineage ON lineage.connection_name=current.connection_name AND lineage.library_name=current.library_name AND lineage.item_id=current.item_id WHERE lineage.review_case_id=?"
+                                f"SELECT current.selection_id,'{kind}',json_extract(selection.document,'$.candidate_artifact_id'),selection.decision_id FROM {kind}_cover_pointers current JOIN {kind}_cover_selections selection ON selection.selection_id=current.selection_id JOIN current_review_case_lineages lineage ON lineage.connection_name=current.connection_name AND lineage.library_name=current.library_name AND lineage.item_id=current.item_id WHERE lineage.review_case_id=?"
                                 for kind in ("owner", "automatic")
                             ),
                             (review_case_id, review_case_id),
@@ -469,7 +484,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     report.target.item,
                     {
                         **{
-                            field.destination.value: field.value
+                            field.destination.value: field.to_data()["value"]
                             for field in report.target.fields
                             if field.state is TargetFieldState.VALUE
                         },
@@ -538,10 +553,13 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         case, which then settles nothing (`_withdrawn_automatic_sql`); each
         the question check asks again here (`asked_again_sql`), with why and
         the earlier answer (`asked_again_document_sql`), or left
-        waiting for a plan or a Resume (`carry_waiting_sql`, ADR-0108); and
-        the case's owner decisions a completed Resume took back, which no
-        longer decide their field (D3). Kept apart so `read_current_review_case`
-        stays under the code-size guide."""
+        waiting for a plan or a Resume (`carry_waiting_sql`, ADR-0108); the
+        record answer's decision for each the check put off here while its
+        plan is in flight and that is not yet written, covers included, which
+        the case shows as the owner's meanwhile (#2264); and the case's owner
+        decisions a completed Resume took back, which no longer decide their
+        field (D3). Kept apart so `read_current_review_case` stays under the
+        code-size guide."""
         states: dict[str, list[str]] = {
             "held_destinations": [],
             "return_requested_destinations": [],
@@ -551,7 +569,9 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             "asked_again_destinations": [],
             "asked_again_answers": [],
             "carry_waiting_destinations": [],
+            "put_off_decision_documents": [],
         }
+        put_off_answers: list[tuple[str, str]] = []
         for (
             destination,
             opened,
@@ -560,6 +580,8 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             own,
             asked_again,
             waiting,
+            put_off,
+            answer_id,
         ) in self._connection.execute(
             "SELECT held.destination,held.open_resume_id IS NOT NULL,"
             "EXISTS (SELECT 1 FROM owner_field_events failed "
@@ -575,7 +597,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + asked_again_document_sql("held", ":case", "held.destination")
             + ","
             + carry_waiting_sql("held", ":case")
-            + " FROM "
+            + ",(SELECT put_off.document FROM human_decisions put_off "
+            "WHERE put_off.decision_id=held.answer_id AND "
+            + carry_deferred_sql("held", ":case")
+            + "),held.answer_id FROM "
             + _CASE_RECORD_ROWS_SQL.format(alias="held")
             + " ORDER BY held.destination",
             {"case": review_case_id},
@@ -601,6 +626,17 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 )
             if waiting and destination != "cover":
                 states["carry_waiting_destinations"].append(destination)
+            if put_off is not None:
+                put_off_answers.append((answer_id, put_off))
+        # Whether a put-off answer is written yet is asked only of those: no
+        # index finds the rows carried from its root, so asking it of every
+        # record row would read every owner decision for each.
+        for answer_id, put_off in put_off_answers:
+            (written,) = self._connection.execute(
+                "SELECT " + answer_written_sql("?"), (answer_id,)
+            ).fetchone()
+            if not written:
+                states["put_off_decision_documents"].append(put_off)
         return {
             **{name: tuple(values) for name, values in states.items()},
             "withdrawn_destinations": tuple(
@@ -611,6 +647,22 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     + _withdrawn_automatic_sql(":case", "decision.destination")
                     + " ORDER BY decision.destination",
                     {"case": review_case_id},
+                )
+            ),
+            # Fields a value changed in Audiobookshelf holds against
+            # Automatic (ADR-0085, Amendment 7).
+            "library_edit_destinations": tuple(
+                row[0]
+                for row in self._connection.execute(
+                    "SELECT edit.destination FROM current_review_case_lineages "
+                    "edit_case JOIN owner_library_edits edit "
+                    "ON edit.connection_name=edit_case.connection_name "
+                    "AND edit.library_name=edit_case.library_name "
+                    "AND edit.item_id=edit_case.item_id "
+                    "WHERE edit_case.review_case_id=? AND "
+                    + library_edit_held_sql("edit")
+                    + " ORDER BY edit.destination",
+                    (review_case_id,),
                 )
             ),
             "covered_decision_ids": tuple(
@@ -1202,6 +1254,23 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             raise MetadataReportError("review attention is unavailable")
         return tuple(row[0] for row in rows)
 
+    def _offer_rules(self, review_case_id: str) -> tuple[tuple[str, OfferRule], ...]:
+        rows = self._connection.execute(
+            "SELECT result.destination,result.offer_rule "
+            "FROM review_case_field_facts result JOIN review_cases rc "
+            "ON rc.review_case_id=result.review_case_id "
+            "WHERE result.review_case_id=? AND NOT "
+            + _NO_OFFER_RULE_SQL
+            + " ORDER BY result.destination",
+            (review_case_id,),
+        ).fetchall()
+        if any(
+            type(destination) is not str or rule not in OFFER_RULES
+            for destination, rule in rows
+        ):
+            raise MetadataReportError("review attention is unavailable")
+        return tuple((destination, rule) for destination, rule in rows)
+
     def _policy_kept_destinations(self, review_case_id: str) -> tuple[str, ...]:
         # Read from the policy the case's proposal set was evaluated under, by
         # the predicate its facts use: a fill's fact cannot say it (#1661).
@@ -1243,13 +1312,16 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     def _override_blocked_destinations(
         self,
         review_case_id: str,
-    ) -> tuple[str, ...]:
+    ) -> dict[str, frozenset[str]]:
+        """Each destination whose decision cannot be replaced now, with the
+        decisions whose write is checked; none while one is in flight (#2611)."""
         # An owner's own recorded decision is superseded by the next one. Only
         # an in-flight effect blocks scalar replacement; verified cover effects
         # remain closed because their incumbent artifact is not a new selectable
         # target. `record_human_decision` enforces this exact boundary on write.
         rows = self._connection.execute(
-            "SELECT DISTINCT recorded.destination FROM ("
+            "SELECT DISTINCT recorded.destination,recorded.decision_id,"
+            "effect.state<>'verified' FROM ("
             "SELECT destination,decision_id FROM automatic_decisions WHERE review_case_id=? "
             "UNION ALL "
             + " UNION ALL ".join(
@@ -1269,12 +1341,20 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + "=recorded.decision_id) "
             "WHERE effect.state IN ('claimed','applying','reconciling') OR "
             "(effect.state='verified' AND recorded.destination='cover') "
-            "ORDER BY recorded.destination",
+            "ORDER BY recorded.destination,recorded.decision_id",
             (review_case_id,) * 4,
         ).fetchall()
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")
-        return tuple(row[0] for row in rows)
+        in_flight = {destination for destination, _, flying in rows if flying}
+        return {
+            destination: frozenset(
+                decision_id
+                for written, decision_id, _ in rows
+                if written == destination and destination not in in_flight
+            )
+            for destination, _, _ in rows
+        }
 
     def _field_effect_capability_suspended_destinations(
         self,
@@ -1368,6 +1448,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         with self._consistent_review_read():
             return read_cover_page(
@@ -1379,6 +1460,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 self._current_cover_authority(),
                 before=before,
                 search=search,
+                show=show,
             )
 
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
@@ -1394,6 +1476,63 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
         with self._consistent_review_read():
             return read_earlier_choice_preview(self._connection, review_case_id)
+
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        """The kind, comparison and decision of one History cover choice.
+
+        Only an entry History names a picture for (#2276): the case is
+        current, the comparison has a chosen or kept event with this
+        decision, and the decision is one History joins, the same decisions
+        the case reads. History's newest-50 page is not a bound: an older
+        entry was shown when it was newer. Anything else is None; a store
+        fault raises.
+        """
+        with self._consistent_review_read():
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM current_review_case_lineages WHERE review_case_id=?",
+                    (review_case_id,),
+                ).fetchone()
+                is None
+            ):
+                return None
+            rows = self._connection.execute(
+                "SELECT event.kind,consideration.document,report.document,"
+                "report.document_digest,consideration.document_digest,"
+                "consideration.report_id FROM cover_consideration_events event "
+                "JOIN cover_considerations consideration "
+                "ON consideration.consideration_id=event.consideration_id "
+                "LEFT JOIN metadata_reports report "
+                "ON report.report_id=consideration.report_id "
+                "WHERE event.consideration_id=? AND event.review_case_id=? "
+                "AND event.decision_id=? AND event.kind IN ('selected','kept_incumbent') "
+                "LIMIT 2",
+                (consideration_id, review_case_id, decision_id),
+            ).fetchall()
+            if len(rows) != 1:
+                return None
+            case_document = self.get_review_case(review_case_id)
+            if json.loads(case_document).get("current") is not True:
+                return None
+            decision = next(
+                (
+                    document
+                    for document in self._current_generation_decisions(
+                        self.get_review_case_decisions(review_case_id, case_document)
+                    )[0]
+                    if json.loads(document).get("decision_id") == decision_id
+                ),
+                None,
+            )
+            if decision is None:
+                return None
+            return (
+                str(rows[0][0]),
+                expand_cover_consideration(*rows[0][1:]),
+                decision,
+            )
 
     def read_review_attention(
         self,

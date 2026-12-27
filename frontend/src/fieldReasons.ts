@@ -25,7 +25,7 @@ export const humanReasons = {
   keep_current: 'You kept the current value for this field.',
   reject: 'You declined the proposed change for this field.',
   owner_entered: 'You entered a value for this field.',
-  withdraw: 'You withdrew your decision for this field.',
+  withdraw: 'You withdrew your choice for this field.',
   // A field's decision is never a pin or an unpin: the server reads a pin
   // from its hold (ADR-0085, Amendment 2).
   pin: 'You pinned this field.',
@@ -42,9 +42,18 @@ export const dispositionReasons = {
   acceptable_choice: 'More than one value would do. Choose the one this work should use.',
   unresolved_choice: 'The sources disagree.',
   keep: 'The current value is proposed to stay. Compare the other values.',
-  defer: 'This field waits for your choice.',
-  ineligible: 'None of these values can be applied for you.',
+  defer: 'This field needs your choice.',
+  ineligible: 'None of these values can be chosen for you.',
 } satisfies Record<ProposalOutcome, string>
+// Why a decided cover cannot be changed now, in the server's words, wherever
+// the cover is shown: beside its comparison or with none (#2611).
+export const closedCoverReason = (field: ReviewField) =>
+  field.destination === 'cover' &&
+  !field.editable &&
+  (field.humanDecision !== null || field.automaticDecision !== null)
+    ? fieldReason(field)
+    : null
+
 export const fieldReason = (field: ReviewField) =>
   bounded(
     field.humanDecision
@@ -90,7 +99,7 @@ export const contextKind = (field: ReviewField) => {
 // server's facts, never from its reason's wording.
 export const offeredAnotherValue = (field: ReviewField) =>
   field.proposedValues.length > 0 && !field.preservationOnly
-// An optional choice already says no review is needed, so a limitation worded
+// An optional choice already says there is nothing to decide, so a limitation worded
 // as asking the owner to choose is left off its evidence too (#1557).
 export const ownerContext = (field: ReviewField, context: ChoiceContextView) =>
   field.classification === 'owner_choosable'
@@ -105,7 +114,7 @@ const nothingToApplyReasons: ReadonlySet<string> = new Set([
   ...choiceRequestReasons,
   'no_safe_bibliographic_combination',
 ])
-// An optional choice already says no review is needed, so a condition worded
+// An optional choice already says there is nothing to decide, so a condition worded
 // as asking the owner to choose is left off it (#1450). Other conditions still
 // explain the choice, such as a language respelling (#1496, #1557).
 // A field no source offered a different value for has nothing to choose or
@@ -137,7 +146,7 @@ export const noticeText = (field: ReviewField, notice: string, mediaKind: string
         ? UNOFFERED_DISSENT_TEXT
         : materialReasonLabel(notice)
 export const UNOFFERED_DISSENT_TEXT =
-  'Another source gave a value that isn’t offered here. Choose whether to use this one'
+  'Another source gave a value that is not offered here. Choose whether to use this one'
 // One candidate for an empty field shows no disagreement: the value it
 // disagrees with is not offered, such as one in another language (#1497).
 export const loneCandidateForEmpty = (field: ReviewField) =>

@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 from mechanical_librarian.application.cover_taste_contract import (
     TasteChargeUnknownError,
@@ -36,6 +36,7 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     taste_replacement_record,
 )
 from mechanical_librarian.domain.cover_taste import (
+    TASTE_FIRST_BUILD_DECISIONS,
     CoverTasteError,
     TasteBuildFailure,
     TasteEditAction,
@@ -62,6 +63,10 @@ class CoverTasteRepository(Protocol):
     ) -> str | None: ...
 
     def pending(self) -> str | None: ...
+
+    def asked_by_owner(self, build_id: str) -> bool: ...
+
+    def refusal(self, now: int, daily_limit: int) -> TasteBuildFailure | None: ...
 
     def claim(
         self, build_id: str, now: int, model: str, daily_limit: int
@@ -267,7 +272,9 @@ class CoverTasteBuildService:
 
     def _run(self, repository: CoverTasteRepository, build_id: str) -> None:
         try:
-            model, profile, client = self._access.open_taste_build()
+            model, profile, client = self._access.open_taste_build(
+                owner=repository.asked_by_owner(build_id)
+            )
         except ReviewerAccessApplicationError as error:
             _end(
                 repository,
@@ -291,6 +298,14 @@ class CoverTasteBuildService:
             inputs = assemble_taste_inputs(
                 repository.decisions(), self._read_preview, kept=kept, left_out=removed
             )
+            # Dropped previews can leave fewer decisions than a build is due
+            # on; no profile was measured from fewer picks (ADR-0095), so
+            # such a build ends before anything is sent or counted.
+            if (
+                inputs is not None
+                and cast(int, inputs.record["included"]) < TASTE_FIRST_BUILD_DECISIONS
+            ):
+                inputs = None
             request = (
                 None
                 if inputs is None
@@ -299,7 +314,17 @@ class CoverTasteBuildService:
             if inputs is None or request is None:
                 repository.fail(build_id, self._clock(), "unavailable")
                 return
-            if repository.claim(build_id, self._clock(), model, self._daily_limit):
+            now = self._clock()
+            try:
+                # One its own ceiling refuses below is never sent, so it
+                # leaves the paused service's check (#2817).
+                if repository.refusal(now, self._daily_limit) is None:
+                    client.take_check()
+            except ReviewerAccessApplicationError:
+                # Another question is the check, so nothing is counted or sent.
+                repository.fail(build_id, now, "unavailable")
+                return
+            if repository.claim(build_id, now, model, self._daily_limit):
                 return
             # From here a request may have reached the provider (#1372 S9).
             failure = "unknown_charge"

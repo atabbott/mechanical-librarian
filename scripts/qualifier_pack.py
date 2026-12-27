@@ -1883,7 +1883,9 @@ _CSP = (
 
 
 def _script_json(value: object) -> str:
-    return canonical_json(value).replace("</", "<\\/")
+    # No "<" at all: "</script" ends the element and "<!--<script" keeps the
+    # page's own end tag from ending it.
+    return canonical_json(value).replace("<", "\\u003c")
 
 
 def _page(title: str, intro: str, progress_button: str, body: str, script: str) -> str:

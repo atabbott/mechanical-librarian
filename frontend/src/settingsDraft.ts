@@ -3,6 +3,8 @@
 // values. The route renders them; nothing here touches the page.
 import {
   settingsAudibleMarketplaceOrder,
+  settingsBrowserAddressValid,
+  settingsEndpointNamesHost,
   settingsEndpointValid,
   settingsIntegerValid,
   settingsOpenLibraryEmailValid,
@@ -60,7 +62,7 @@ export const sections: readonly { id: Group; label: string; description: string 
   { id: 'libraries', label: 'Libraries', description: 'Sources and languages' },
   { id: 'providers', label: 'Metadata sources', description: 'Where evidence comes from' },
   { id: 'reviewer', label: 'Reviewer', description: 'Optional AI advice' },
-  { id: 'background', label: 'Background work', description: 'Requests, limits and polling' },
+  { id: 'background', label: 'Background work', description: 'Request limits and polling' },
   { id: 'access', label: 'Access and diagnostics', description: 'Sign-in length and timings' },
   { id: 'appearance', label: 'Appearance', description: 'Motion and theme' },
 ]
@@ -248,6 +250,22 @@ export const validationErrors = (
         fieldId: `connection.${connection.name}.endpoint`,
         message: 'Enter an Audiobookshelf endpoint of up to 2,048 characters.',
       })
+    // An address already saved never blocks another setting, as on the server.
+    else if (
+      !settingsEndpointNamesHost(connection.endpoint) &&
+      !view.document.connections.some((saved) => saved.endpoint === connection.endpoint)
+    )
+      errors.push({
+        fieldId: `connection.${connection.name}.endpoint`,
+        message:
+          'Enter an Audiobookshelf endpoint that starts with http:// or https:// and names the server, such as http://192.168.1.10:13378.',
+      })
+    if (connection.browser_address && !settingsBrowserAddressValid(connection.browser_address))
+      errors.push({
+        fieldId: `connection.${connection.name}.browser_address`,
+        message:
+          'Enter the address you open Audiobookshelf at, such as https://books.example.net. Leave out any user name, password, ? or #.',
+      })
     const fieldId = `connection.${connection.name}.key`
     const existing = view.secrets.find((item) => item.field_id === fieldId)?.configured === true
     const pending = secrets[fieldId]
@@ -340,13 +358,21 @@ export const describeChanges = (
   }
   const sourceList = (names: readonly string[]) =>
     names.length ? names.map(sourceName).join(', ') : 'No sources'
-  for (const connection of draft.connections)
+  for (const connection of draft.connections) {
+    const prior = saved.connections.find((item) => item.name === connection.name)
     add(
       `connection.${connection.name}.endpoint`,
       'Audiobookshelf endpoint',
-      saved.connections.find((item) => item.name === connection.name)?.endpoint ?? 'Not set',
+      prior?.endpoint ?? 'Not set',
       connection.endpoint,
     )
+    add(
+      `connection.${connection.name}.browser_address`,
+      'Browser address',
+      prior?.browser_address ?? 'Not set',
+      connection.browser_address ?? 'Not set',
+    )
+  }
   for (const provider of draft.providers) {
     const prior = saved.providers.find((item) => item.name === provider.name)
     const name = providerLabel(provider.adapter)
@@ -432,7 +458,7 @@ export const describeChanges = (
     motionWord(saved.reduced_motion),
     motionWord(draft.reduced_motion),
   )
-  if (!changes.length && JSON.stringify(saved) !== JSON.stringify(draft))
+  if (!changes.length && !same(saved, draft))
     changes.push({ fieldId: '', label: 'Other settings', before: 'Saved', after: 'Edited' })
   return changes.sort(
     (left, right) =>
@@ -441,12 +467,19 @@ export const describeChanges = (
   )
 }
 
+// An optional value cleared and entered again moves to the end of its object,
+// so the order of keys is not a difference.
+const inKeyOrder = (_key: string, value: unknown) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => (left < right ? -1 : 1)))
+    : value
+
 // Three-way merge of the owner's edits (base to draft) onto newer saved
 // values. A value edited here and unchanged elsewhere keeps the edit; a value
 // edited in both places differently takes the saved value and is counted, so
 // a revision change never silently drops or overwrites anyone's work.
 export const same = (left: unknown, right: unknown) =>
-  JSON.stringify(left) === JSON.stringify(right)
+  JSON.stringify(left, inKeyOrder) === JSON.stringify(right, inKeyOrder)
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const isNamedList = (value: unknown): value is Record<string, unknown>[] =>
@@ -457,9 +490,12 @@ export const rebase = (base: unknown, draft: unknown, latest: unknown): [unknown
   if (isRecord(base) && isRecord(draft) && isRecord(latest)) {
     let conflicts = 0
     const value = { ...latest }
-    for (const key of Object.keys(draft)) {
+    // An optional value is unset by leaving out its key, so one missing from
+    // the draft is an edit too.
+    for (const key of new Set([...Object.keys(base), ...Object.keys(draft)])) {
       const [merged, count] = rebase(base[key], draft[key], latest[key])
-      value[key] = merged
+      if (merged === undefined) Reflect.deleteProperty(value, key)
+      else value[key] = merged
       conflicts += count
     }
     return [value, conflicts]
@@ -481,6 +517,39 @@ export const rebase = (base: unknown, draft: unknown, latest: unknown): [unknown
     return [value, conflicts]
   }
   return [latest, 1]
+}
+
+// The settings merge. Edits made in two places can each be complete and still
+// not fit together, and Save refuses such a document without naming the value
+// (#2528). A source that is off therefore leaves every library and adds no
+// covers, as the page's own switch does, and added sources keep the saved
+// order. An edit made here that gives way to a source turned off elsewhere is
+// counted like any other.
+export const rebaseSettings = (
+  base: Document,
+  draft: Document,
+  latest: SettingsView['document'],
+): [Document, number] => {
+  const [merged, count] = rebase(base, draft, latest)
+  const value = clone(merged as Document)
+  let conflicts = count
+  value.providers.sort((left, right) => (left.name < right.name ? -1 : 1))
+  for (const provider of value.providers) {
+    if (provider.enabled) continue
+    if (provider.cover_enabled) {
+      provider.cover_enabled = false
+      if (draft.providers.find((item) => item.name === provider.name)?.cover_enabled) conflicts += 1
+    }
+    for (const library of value.libraries) {
+      if (!library.provider_connections.includes(provider.name)) continue
+      library.provider_connections = library.provider_connections.filter(
+        (name) => name !== provider.name,
+      )
+      const edited = draft.libraries.find((item) => item.name === library.name)
+      if (edited?.provider_connections.includes(provider.name)) conflicts += 1
+    }
+  }
+  return [value, conflicts]
 }
 
 // Credential-bearing capabilities start disabled. Inventaire is keyless and

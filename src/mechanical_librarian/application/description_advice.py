@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewerError,
@@ -16,7 +16,10 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.failure_diagnostics import (
     emit_reviewer_answer_fault,
 )
-from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from mechanical_librarian.application.reviewer_access import (
+    ReviewerAccessApplicationError,
+    ReviewerAccessOperations,
+)
 from mechanical_librarian.application.reviewer_answers import (
     ReviewerAnswerStore,
     reviewer_answer_key,
@@ -30,9 +33,11 @@ from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_OUTPUT_SCHEMA,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
+    DescriptionAdviceFailure,
     DescriptionAdviceInput,
     DescriptionAdviceOutput,
     DescriptionAdviceSettings,
+    DescriptionRetry,
     description_digest,
     description_document,
 )
@@ -66,7 +71,9 @@ class DescriptionAdviceRepository(Protocol):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None: ...
+    ) -> (
+        tuple[str, DescriptionAdviceCandidate | None, DescriptionRetry | None] | None
+    ): ...
 
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
@@ -79,8 +86,7 @@ class DescriptionAdviceRepository(Protocol):
         now: int,
         case_current: Callable[[], bool],
         *,
-        failure: Literal["unavailable", "invalid_output"] | None = None,
-        asked: bool = False,
+        failure: DescriptionAdviceFailure | None = None,
     ) -> bool: ...
 
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None: ...
@@ -277,30 +283,26 @@ class DescriptionAdviceService:
             except (ValueError, ContainedReviewerError):
                 self._answers.discard("description_rewrite", key, kept)
                 emit_reviewer_answer_fault("description_rewrite", "answer_refused")
-        failure: Literal["unavailable", "invalid_output"] | None = (
+        failure: DescriptionAdviceFailure | None = (
             None if candidate is not None else "unavailable"
         )
-        # A question with no kept answer, sent live and not as a retry, is
-        # counted for the upgrade notice (#2155).
-        asked = False
         try:
             if candidate is None:
-                dispatch = self._access.dispatch_description_rewrite()
+                # Refused, as access changed, unless it is still the
+                # question this request was prepared for.
+                dispatch = self._access.dispatch_description_rewrite(identity)
                 try:
-                    if (
-                        dispatch.access_revision,
-                        dispatch.engine,
-                        dispatch.model,
-                        dispatch.profile,
-                    ) != identity:
-                        raise ValueError("description dispatch changed")
-                    asked = not retried
+                    # A question with no kept answer is counted for the
+                    # upgrade notice once it is sent, whatever then becomes
+                    # of this attempt; the owner's Try again is not (#2189),
+                    # though one the product asks again itself is (#2833).
                     document = dispatch.runner(
                         profile,
                         request.instruction.encode(),
                         request.input_document.encode(),
                         request.output_schema.encode(),
                         (),
+                        sent=None if retried == "owner" else dispatch.count,
                     )
                 finally:
                     dispatch.close()
@@ -324,6 +326,12 @@ class DescriptionAdviceService:
                 if error.code == "malformed_response"
                 else "unavailable"
             )
+        except ReviewerAccessApplicationError as error:
+            # Refused unsent, so never counted (#2189). At its daily limit
+            # (#2773) it says so: it is asked once more by itself, and there
+            # is nothing to check in Settings (#2798).
+            if error.code == "daily_limit":
+                failure = "daily_limit"
         except Exception:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None
@@ -333,7 +341,6 @@ class DescriptionAdviceService:
             self._clock(),
             case_current,
             failure=failure,
-            asked=asked,
         )
         return candidate if admitted else None
 

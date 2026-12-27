@@ -84,3 +84,31 @@ does not read; a replacement always reads as a suggestion.
 `metadata-policy-preview-v1` keeps its name: one member, the library field a
 comparison is for, is added to each field comparison. Nothing is stored, and
 the response stays authenticated and private, no-store.
+
+## Amendment: invalid ISBN or ASIN (#2429, #2452)
+
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
+
+- Now: "Missing, null, and empty targets share the empty path; unusable target
+  states and ambiguous or insufficient evidence produce a typed abstention."
+- Becomes: "Missing, null, and empty targets share the empty path. A current
+  ISBN or ASIN that is not valid takes the empty path's evidence as a
+  replacement the owner may choose, and Automatic holds it until a
+  qualification record names it (#2429). Other unusable target states and
+  ambiguous or insufficient evidence produce a typed abstention."
+
+## Amendment: a title and subtitle held back together (#2846)
+
+Status: accepted (accepted by the owner on 2026-12-26, #2846)
+
+- Now: "A work is compiled only when the resolved draft differs from the
+  resolved active policy for its library, at most twice."
+- Becomes: "A work is compiled at most twice, and only for a field the draft
+  changes or a split subtitle that Preview would otherwise show as written."
+- Now: "What admission binds or refuses after the outcome set is not previewed.
+  The stated limit: a title and subtitle that would only be accepted together
+  are previewed field by field, so the pair's effect is not shown."
+- Becomes: "What admission binds or refuses after the outcome set is not
+  previewed, with one exception: when Automatic would hold an audiobook's title
+  and subtitle back together, both are shown as left to the owner, and a draft
+  that changes only Subtitle compares the title too."

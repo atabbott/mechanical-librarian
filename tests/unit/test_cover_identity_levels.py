@@ -59,7 +59,8 @@ from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_consideration_store import (
     InMemoryCoverConsiderationStore as _Store,
 )
-from tests.unit.test_cover_identity_listed_edition import (
+from tests.support.cover_producers import _preview
+from tests.support.listed_edition_covers import (
     _candidate,
     _claim,
     _default_source,
@@ -68,7 +69,6 @@ from tests.unit.test_cover_identity_listed_edition import (
     _report,
     _target,
 )
-from tests.unit.test_cover_packets import _preview
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER
 _EXACT = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
@@ -533,15 +533,12 @@ def _reviewing_service(
     *,
     fetching: bool = False,
 ) -> CoverConsiderationService:
-    from tests.unit.test_cover_consideration import (
-        ReviewerDispatch,
-        ReviewRunner,
-        _observer_result,
-    )
+    from mechanical_librarian.application.reviewer_contracts import ReviewerDispatch
+    from tests.support.cover_reviewer_results import _observer_result
 
     profile = b"openrouter-profile"
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append("openrouter")
         return _observer_result(*cast("Any", args))
 
@@ -551,7 +548,7 @@ def _reviewing_service(
         read_preview_digest=lambda digest: case.payload_by_preview[digest],
         clock=lambda: case.now,
         reviewer_dispatch=lambda: ReviewerDispatch(
-            7, "openrouter", "example/vision", profile, cast("ReviewRunner", reviewer)
+            7, "openrouter", "example/vision", profile, reviewer
         ),
         reviewer_identity=lambda: (7, "openrouter", "example/vision", profile),
         reviewer_revision_current=lambda revision: revision == 7,
@@ -568,7 +565,7 @@ def _reviewing_service(
 def test_a_level_change_refreshes_the_comparison_without_a_reviewer_request(
     first: WorkIdentityLevel, second: WorkIdentityLevel
 ) -> None:
-    from tests.unit.test_cover_consideration import _Case
+    from tests.support.audiobook_cover_case import _Case
 
     case = _Case()
     case_id = "review_case_" + "7" * 64
@@ -599,7 +596,7 @@ def test_a_comparison_made_while_sources_were_fetching_is_reviewed_afresh() -> N
     """A comparison made while providers were still fetching never had the
     observer review that follows fetching; a level change must not reuse its
     output in place of that review (reviewer observation 1)."""
-    from tests.unit.test_cover_consideration import _Case
+    from tests.support.audiobook_cover_case import _Case
 
     case = _Case()
     case_id = "review_case_" + "8" * 64
@@ -713,7 +710,7 @@ def test_the_shadow_election_confirms_a_level_matched_incumbent(
     confirmed current cover: a better level-matched alternative outranks it
     and is named, though the live policy says `unknown` (Codex r5, 1)."""
     from mechanical_librarian.application.cover_consideration import _would_admit
-    from tests.unit.test_cover_identity_listed_edition import _target
+    from tests.support.listed_edition_covers import _target
 
     target = _target()
     fields = tuple(
@@ -758,7 +755,7 @@ def _packet_case(
 
 
 def _sources_case(*sources: Any) -> Any:
-    from tests.unit.test_cover_packets import _report as _packet_report
+    from tests.support.cover_packet_cases import _report as _packet_report
 
     return lambda: _packet_case(
         _packet_report(tuple(sources)),
@@ -773,7 +770,7 @@ def _sources_case(*sources: Any) -> Any:
 
 
 def _typed_case(**values: Any) -> Any:
-    from tests.unit.test_cover_packets import _typed_discovery_identity_case
+    from tests.support.cover_packet_cases import _typed_discovery_identity_case
 
     def build() -> Any:
         report, packet, images, payload = _typed_discovery_identity_case(**values)
@@ -789,7 +786,7 @@ def _isbn_lane_case(source: Any, index: int) -> Any:
 
 
 def _corpus_sources() -> dict[str, Any]:
-    from tests.unit.test_cover_packets import _source
+    from tests.support.cover_producers import _source
 
     return {
         "embedded": _source(3, _preview(3), embedded=True),
@@ -1068,6 +1065,6 @@ def test_the_shadow_election_ranks_the_link_outcomes_as_s26_places_them() -> Non
 
 
 def _target_with_no_cover() -> TargetFacts:
-    from tests.unit.test_cover_identity_listed_edition import _target
+    from tests.support.listed_edition_covers import _target
 
     return _target()

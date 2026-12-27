@@ -9,11 +9,12 @@ once more, Keep restore point leaves it, and the second Delete removes the
 folder and says so. A reload then offers nothing. A copy 31 days old when the
 server starts is gone before the first read. The row fits a 320 px window at
 200% text in both themes, and the whole delete is done with the keyboard.
+After a password change while one is kept, Settings offers the delete, which
+opens the row's question (#2770).
 """
 
 from __future__ import annotations
 
-import calendar
 import os
 import re
 import sqlite3
@@ -21,7 +22,6 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -45,30 +45,19 @@ from tests.browser.test_review_browser import (
 )
 from tests.browser.text_size import set_root_text
 from tests.support.ports import ReservedPort
+from tests.support.restore_point_days import _DELETES_AT, _KEPT_UNTIL, _TAKEN
 
-# The copy is deleted at noon UTC 20 days from now, a day still ahead, which
-# the browser, in en-GB and UTC, reads with the year only in another year
-# ("Sun 20 Dec", "Sun, 3 Jan 2027"). en-GB writes September "Sept" where
-# Python writes "Sep", so a day in September moves 30 days on, into October.
-_TODAY = datetime.now(UTC)
-_DELETES_AT = calendar.timegm((_TODAY.year, _TODAY.month, _TODAY.day, 12, 0, 0)) + (
-    20 * 86_400
-)
-if datetime.fromtimestamp(_DELETES_AT, UTC).month == 9:
-    _DELETES_AT += 30 * 86_400
-_TAKEN = _DELETES_AT - 30 * 86_400
-_DAY = datetime.fromtimestamp(_DELETES_AT, UTC)
-_KEPT_UNTIL = (
-    f"{_DAY:%a} {_DAY.day} {_DAY:%b}"
-    if _DAY.year == _TODAY.year
-    else f"{_DAY:%a}, {_DAY.day} {_DAY:%b} {_DAY.year}"
-)
 # Playwright's text match reads the day's no-break spaces as spaces.
 _DESCRIPTION = (
     f"A copy of the database from before an upgrade, kept until {_KEPT_UNTIL}."
 )
 _QUESTION = "Delete the restore point? It cannot be undone."
 _DONE = "The restore point was deleted."
+_PASSWORD_OFFER = (
+    f"Until {_KEPT_UNTIL}, a database put back from the restore point uses the"
+    " password from before the upgrade. Without it you cannot put back the"
+    " database from before that upgrade."
+)
 
 
 @contextmanager
@@ -330,4 +319,33 @@ def test_the_server_deletes_a_restore_point_30_days_old(
             expect(
                 page.get_by_role("button", name="Delete restore point")
             ).to_have_count(0)
+            assert errors == []
+
+
+def test_a_password_change_offers_the_delete() -> None:
+    with _restore_point_server("store") as (browser, origin, root):
+        folder = _keep_restore_point(root)
+        context = _context(browser, 1440, 900)
+        with _closing_context(context):
+            page = context.new_page()
+            errors = _console_errors(page)
+            _login(page, origin)
+            _access(page, origin)
+            page.get_by_role("button", name="Change password").click()
+            page.get_by_label("Current password", exact=True).fill(_PASSWORD)
+            replacement = "another synthetic browser password"
+            page.get_by_label("New password", exact=True).fill(replacement)
+            page.get_by_label("Confirm new password", exact=True).fill(replacement)
+            page.get_by_role("button", name="Change password").click()
+            offer = page.get_by_role("region", name="Restore point notice")
+            expect(offer.get_by_role("status")).to_have_text(_PASSWORD_OFFER)
+            # The offer only opens the row's question.
+            offer.get_by_role("button", name="Delete restore point").click()
+            expect(offer).to_have_count(0)
+            group = page.get_by_role("group", name="Confirm delete restore point")
+            expect(group.get_by_text(_QUESTION)).to_be_focused()
+            assert os.listdir(folder) == ["epoch-0.sqlite3"]
+            group.get_by_role("button", name="Delete restore point").click()
+            expect(page.get_by_role("status").filter(has_text=_DONE)).to_be_focused()
+            assert not folder.exists()
             assert errors == []

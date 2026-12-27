@@ -11,7 +11,6 @@ import pytest
 from pydantic import ValidationError
 
 from mechanical_librarian.application.configuration import (
-    CONFIG_SCHEMA,
     ConfigurationError,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
@@ -39,79 +38,14 @@ from mechanical_librarian.infrastructure.security.credentials import (
 from mechanical_librarian.infrastructure.settings_authority import (
     REVIEW_BOOTSTRAP_SCHEMA,
 )
+from tests.support.configuration_sources import (
+    _SYNTHETIC_ROOT,
+    _review,
+    _review_with_work_identity,
+    _source,
+)
 
-# `ConfigurationInput.model_validate` and `load_configuration_file` never open a
-# declared secret; the secrets named below are absolute paths that do not exist,
-# exactly as the temporary-directory paths they replace were.
-_SYNTHETIC_ROOT = Path("/synthetic")
 _SYNTHETIC_SECRET = str(_SYNTHETIC_ROOT / "provider.secret")
-
-
-def _source(root: Path) -> dict[str, object]:
-    return {
-        "schema_version": CONFIG_SCHEMA,
-        "provider_recovery_generation": 1,
-        "connections": [
-            {
-                "name": "secondary",
-                "adapter": "audiobookshelf",
-                "endpoint": "https://secondary.invalid",
-                "secret_file": str(root / "secondary.secret"),
-            },
-            {
-                "name": "primary",
-                "adapter": "audiobookshelf",
-                "endpoint": "https://primary.invalid",
-                "secret_file": str(root / "primary.secret"),
-            },
-        ],
-        "libraries": [
-            {
-                "name": "books",
-                "connection": "primary",
-                "library_id": "library-a",
-                "mount": "books",
-                "provider_connections": ["second", "first"],
-            },
-            {
-                "name": "other",
-                "connection": "secondary",
-                "library_id": "library-b",
-                "mount": "other",
-                "provider_connections": ["first"],
-            },
-        ],
-        "mounts": [
-            {
-                "name": "other",
-                "container_path": "/media/other",
-                "service_path": "/other",
-                "read_only": True,
-            },
-            {
-                "name": "books",
-                "container_path": "/media/books",
-                "service_path": "/books",
-                "read_only": True,
-            },
-        ],
-        "providers": [
-            {
-                "name": "second",
-                "adapter": "hardcover",
-                "enabled": False,
-                "cover_enabled": False,
-                "secret_file": None,
-            },
-            {
-                "name": "first",
-                "adapter": "hardcover",
-                "enabled": False,
-                "cover_enabled": False,
-                "secret_file": None,
-            },
-        ],
-    }
 
 
 _AUDIO_ADAPTERS = ("audible_catalog", "audnexus", "audiosilo", "itunes_search")
@@ -313,15 +247,6 @@ def test_a_loaded_audible_catalog_carries_its_marketplaces_as_a_tuple(
         for value in configuration.providers
         if value.adapter != "audible_catalog"
     )
-
-
-def _review(root: Path) -> dict[str, object]:
-    return {
-        "canonical_origin": "https://review.example.invalid",
-        "owner_password_hash_file": str(root / "owner.hash"),
-        "tls_certificate_file": str(root / "review.crt"),
-        "tls_private_key_file": str(root / "review.key"),
-    }
 
 
 def test_owner_session_lifetime_defaults_to_thirty_days_and_rejects_noncanonical_values(
@@ -584,6 +509,26 @@ def test_duplicate_reference_unknown_field_and_implicit_old_schema_fail(mutate) 
         path.write_text(json.dumps(source), encoding="utf-8")
         with pytest.raises(ConfigurationError):
             load_configuration_file(path)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("mounts", "read_only", 1),
+        ("mounts", "read_only", 1.0),
+        ("providers", "enabled", 0),
+        ("providers", "cover_enabled", 0.0),
+    ],
+    ids=["read_only_1", "read_only_1.0", "enabled_0", "cover_enabled_0.0"],
+)
+def test_a_number_is_not_one_of_the_schemas_boolean_constants(
+    section: str, field: str, value: object
+) -> None:
+    """The published schema says `const: true` or `false`, and 1 == True."""
+    source = _source(_SYNTHETIC_ROOT)
+    cast("list[dict[str, object]]", source[section])[0][field] = value
+    with pytest.raises(ConfigurationError):
+        load_configuration_document(json.dumps(source).encode())
 
 
 def test_multiple_referenced_cover_providers_share_the_bounded_gallery() -> None:
@@ -887,6 +832,56 @@ def test_mount_paths_are_absolute_in_generated_schema_and_runtime(field: str) ->
 
 
 @pytest.mark.parametrize(
+    ("address", "accepted"),
+    (
+        (None, True),
+        ("https://books.example.net/audiobookshelf", True),
+        ("books.example.net", False),
+        ("https://owner:pass@books.example.net", False),
+        ("https://books.example.net?library=1", False),
+        ("https://books.example.net#shelf", False),
+        ("", False),
+        ("https://books.example.net/" + "a" * 2048, False),
+    ),
+    ids=(
+        "unset",
+        "host_and_path",
+        "no_scheme",
+        "user_and_password",
+        "query",
+        "fragment",
+        "empty",
+        "too_long",
+    ),
+)
+def test_a_connection_takes_an_optional_browser_address(
+    tmp_path: Path, address: str | None, accepted: bool
+) -> None:
+    """Where the owner opens Audiobookshelf, kept apart from the endpoint the
+    server reads (#2876)."""
+    source = _source(tmp_path)
+    assert "browser_address" not in source["connections"][0]
+    if address is not None:
+        source["connections"][0]["browser_address"] = address
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(source), encoding="utf-8")
+
+    if not accepted:
+        with pytest.raises(ConfigurationError):
+            load_configuration_file(path)
+        return
+    loaded = {
+        value.name: (value.endpoint, value.browser_address)
+        for value in load_configuration_file(path).connections
+    }
+    assert loaded == {
+        value["name"]: (value["endpoint"], value.get("browser_address"))
+        for value in source["connections"]
+    }
+    assert address in {opened for _, opened in loaded.values()}
+
+
+@pytest.mark.parametrize(
     ("section", "changes"),
     (
         ("connections", {"secret_file": "target.secret"}),
@@ -1110,18 +1105,6 @@ def test_browser_modes_match_domain_json_and_schema(
     assert len(combinations) == 3
 
 
-def _review_with_work_identity(**values: object) -> dict[str, object]:
-    review = {
-        "canonical_origin": "http://review.test",
-        "owner_password_hash_file": "/synthetic/owner.hash",
-        "trusted_proxy_ips": [],
-        "tls_certificate_file": None,
-        "tls_private_key_file": None,
-        **values,
-    }
-    return {**_source(_SYNTHETIC_ROOT), "review": review}
-
-
 @pytest.mark.parametrize(
     "level",
     ["identifier", "title_and_creator_exact", "title_and_creator"],
@@ -1206,6 +1189,51 @@ def test_the_taste_judge_ceiling_is_bounded(value: object, accepted: bool) -> No
     )
     assert default.review is not None
     assert default.review.cover_taste_judge_daily_requests == 5_000
+
+
+@pytest.mark.parametrize(
+    "key", ("cover_observation_daily_requests", "description_rewrite_daily_requests")
+)
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    ((1, True), (5_000, True), (50_000, True), (0, False), (50_001, False)),
+)
+def test_the_cover_and_description_daily_limits_are_bounded(
+    key: str, value: object, accepted: bool
+) -> None:
+    """#2773: each daily limit is 1 to 50,000, and a config-v14 file without
+    it reads 5,000."""
+    document = json.dumps(_review_with_work_identity(**{key: value})).encode()
+    if not accepted:
+        with pytest.raises(ConfigurationError):
+            load_configuration_document(document)
+        return
+    loaded = load_configuration_document(document)
+    assert loaded.review is not None
+    assert getattr(loaded.review, key) == value
+    default = load_configuration_document(
+        json.dumps(_review_with_work_identity()).encode()
+    )
+    assert default.review is not None
+    assert getattr(default.review, key) == 5_000
+
+
+@pytest.mark.parametrize("value", (True, "5000", 5_000.0))
+def test_a_daily_limit_is_a_whole_number(value: object) -> None:
+    with pytest.raises(ConfigurationError):
+        load_configuration_document(
+            json.dumps(
+                _review_with_work_identity(cover_observation_daily_requests=value)
+            ).encode()
+        )
+    with pytest.raises(ConfigurationError):
+        ReviewWebConfiguration(
+            tls_certificate_file="/synthetic/review.crt",
+            tls_private_key_file="/synthetic/review.key",
+            canonical_origin="https://review.example.invalid",
+            owner_password_hash_file="/synthetic/owner.hash",
+            description_rewrite_daily_requests=cast(int, value),
+        )
 
 
 @pytest.mark.parametrize(
@@ -1345,7 +1373,7 @@ def test_malformed_target_authorities_are_rejected_before_client_creation(
         target_client_token,
     )
 
-    with pytest.raises(CredentialError, match="target endpoint is invalid"):
+    with pytest.raises(CredentialError, match="^target endpoint is invalid$"):
         target_client_token(origin, "synthetic-token", 5)
 
 

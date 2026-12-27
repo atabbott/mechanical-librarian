@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import cache, partial
 from threading import RLock
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 
@@ -20,6 +22,7 @@ from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
     F19A_QUALIFIED_POLICY_OPTIONS,
     AutomaticSafetyState,
+    audiobook_split_held,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.cover_qualification_policy import (
@@ -59,6 +62,7 @@ from mechanical_librarian.domain.rich_metadata_qualification import (
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import (
     CONFLICT_REASONS,
+    ShadowFieldOutcome,
     ShadowOutcomeSet,
     rich_fields_left_to_owner,
 )
@@ -98,6 +102,21 @@ class PolicyContentionError(MetadataReportError):
             raise MetadataReportError("metadata policy contention is invalid")
         self.condition = condition
         super().__init__(message)
+
+
+class PolicyDraftNotFoundError(MetadataReportError):
+    """No policy has the identity asked for, which is not a store fault."""
+
+
+def _storable_text(value: object) -> bool:
+    """Text the store can hold: not empty, and with no lone surrogate."""
+    if type(value) is not str or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class AutomaticSafetyRepository(Protocol):
@@ -151,10 +170,8 @@ class AutomaticSafetyControls:
     def suspend(
         self, reason: str, updated_at: int, category: str | None = None
     ) -> AutomaticSafetyState:
-        if (
-            type(reason) is not str
-            or not reason
-            or (category is not None and (type(category) is not str or not category))
+        if not _storable_text(reason) or not (
+            category is None or _storable_text(category)
         ):
             raise MetadataPolicyApplicationError("automatic safety is invalid")
         current = self.state()
@@ -390,7 +407,10 @@ class PolicyPreviewRepository(Protocol):
     """
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...],
     ) -> PolicyPreviewCapture: ...
 
 
@@ -436,13 +456,20 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     ) -> str: ...
     def activate_qualified_automatic(self, updated_at: int) -> str: ...
 
-    def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]: ...
+    def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
-# outcome's own words.
+# outcome's own words. A file-stated ISBN is held until its record exists
+# (#2253), and so is replacing an ISBN that is not valid (#2429).
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
-    {"automatic_unqualified", "owner_link_unqualified"}
+    {
+        "automatic_unqualified",
+        "owner_link_unqualified",
+        "file_isbn_unqualified",
+        "file_page_isbn_unqualified",
+        "malformed_isbn_unqualified",
+    }
 )
 
 
@@ -500,9 +527,35 @@ _OUTCOME_DESTINATIONS: Final = (
 )
 
 
-def _outcome_fields(
+def _outcomes(
     policy: ResolvedMetadataPolicy,
     generation: int,
+    report: MetadataReport,
+    proposal: ProposalSet,
+) -> tuple[ShadowFieldOutcome, ...]:
+    """One work's outcomes from the real in-memory pipeline. Nothing is stored."""
+    case = ReviewCase.create(proposal, report)
+    decisions = decide_shadow_packet(
+        ShadowReviewPacket.create(case, proposal, report, include_policy_ignored=True)
+    )
+    return ShadowOutcomeSet.create(
+        case,
+        decisions,
+        policy,
+        generation,
+        report,
+        proposal,
+        media_kind=case.media_kind,
+    ).outcomes
+
+
+# One work's outcomes under one policy, compiled when first asked for and once.
+_WorkOutcomes = Callable[[], tuple[ShadowFieldOutcome, ...]]
+
+
+def _outcome_fields(
+    policy: ResolvedMetadataPolicy,
+    work_outcomes: _WorkOutcomes,
     report: MetadataReport,
     proposal: ProposalSet,
     fields: tuple[tuple[str, str], ...],
@@ -511,28 +564,16 @@ def _outcome_fields(
 
     The real in-memory pipeline runs to the outcome set and stops there, as
     the level derivation does. Nothing is stored, and what admission binds or
-    refuses afterwards is not previewed (ADR-0048). A result is what the
+    refuses afterwards is not previewed (ADR-0048), except that a title held
+    back for its subtitle is left to the owner (#2846). A result is what the
     policy does, never the identity it does it under: a write is `projected`,
     a value left to the owner is `suggested`, and anything else is `no_op`.
     A conflict the owner must settle is `suggested` with no value and its
     reason. The current value is the canonical one the pipeline compares.
     """
-    case = ReviewCase.create(proposal, report)
-    decisions = decide_shadow_packet(
-        ShadowReviewPacket.create(case, proposal, report, include_policy_ignored=True)
-    )
-    outcomes = {
-        outcome.destination: outcome
-        for outcome in ShadowOutcomeSet.create(
-            case,
-            decisions,
-            policy,
-            generation,
-            report,
-            proposal,
-            media_kind=case.media_kind,
-        ).outcomes
-    }
+    decided = work_outcomes()
+    outcomes = {outcome.destination: outcome for outcome in decided}
+    split_held = audiobook_split_held(decided)
     values = {
         alternative.alternative_id: alternative.value.to_data()["value"]
         for result in proposal.results
@@ -564,10 +605,17 @@ def _outcome_fields(
             and outcome.disposition in {"conflict", "manual"}
             and outcome.reason_code in CONFLICT_REASONS
         )
+        # A title Automatic would write but holds back for its subtitle (#2846).
+        held = (
+            split_held
+            and destination == "title"
+            and outcome is not None
+            and outcome.disposition == "candidate"
+        )
         asked = conflict or (
             desired is not None
             and outcome is not None
-            and (outcome.disposition == "manual" or link_only)
+            and (outcome.disposition == "manual" or link_only or held)
         )
         previews.append(
             (
@@ -592,7 +640,10 @@ def _outcome_fields(
                     else "owner_link_unqualified"
                     if asked and link_only and settings[field] == "automatic"
                     else "automatic_unqualified"
-                    if asked and settings[field] == "automatic" and not owner_band
+                    if asked
+                    and settings[field] == "automatic"
+                    and not owner_band
+                    and not held
                     else None,
                 ),
             )
@@ -662,7 +713,7 @@ def _cover_field(
 
 def _outcome_comparisons(
     policies: tuple[ResolvedMetadataPolicy, ResolvedMetadataPolicy],
-    generation: int,
+    work_outcomes: tuple[_WorkOutcomes, _WorkOutcomes],
     report: MetadataReport,
     compiled: tuple[ProposalSet, ProposalSet],
     cover: PolicyPreviewCover | None,
@@ -671,8 +722,14 @@ def _outcome_comparisons(
     """The fields the draft's changed rules govern beyond the rich eight.
 
     Only a field whose setting or option the draft changes for this library is
-    compiled, so an unchanged library costs no outcome compile at all.
+    listed, and an audiobook's title where the draft changes the subtitle it is
+    split into (#2846).
     """
+    split = report.audio is not None and any(
+        dict(policy.options)["subtitle"] == "corroborated_split" for policy in policies
+    )
+    if split and "subtitle" in categories:
+        categories = (*categories, "title_layout")
     fields = tuple(
         (destination, field)
         for destination, field in _OUTCOME_DESTINATIONS
@@ -682,7 +739,7 @@ def _outcome_comparisons(
     sides = [
         (
             *(
-                _outcome_fields(policy, generation, report, proposal, fields)
+                _outcome_fields(policy, outcomes, report, proposal, fields)
                 if fields
                 else ()
             ),
@@ -692,7 +749,9 @@ def _outcome_comparisons(
                 else ()
             ),
         )
-        for policy, proposal in zip(policies, compiled, strict=True)
+        for policy, outcomes, proposal in zip(
+            policies, work_outcomes, compiled, strict=True
+        )
     ]
     settings = [dict(policy.destinations) for policy in policies]
     return tuple(
@@ -746,8 +805,31 @@ def _kept_without_alternative(
     return replace(preview, fields=tuple(map(owner_reading, preview.fields)))
 
 
+def _subtitle_split_held(
+    preview: RichMetadataPreview,
+    policy: ResolvedMetadataPolicy,
+    work_outcomes: _WorkOutcomes,
+    proposal: ProposalSet,
+) -> bool:
+    """Whether a split the subtitle would be filled from is held back (#2846).
+
+    The outcomes are compiled only for a split Preview would show as written.
+    """
+    return (
+        proposal.media_kind == "audiobook"
+        and dict(policy.options)["subtitle"] == "corroborated_split"
+        and dict(policy.destinations)["subtitle"] == "automatic"
+        and any(
+            field.field == "subtitle" and field.outcome == "projected"
+            for field in preview.fields
+        )
+        and audiobook_split_held(work_outcomes())
+    )
+
+
 def _owner_reading(
     policy: ResolvedMetadataPolicy,
+    work_outcomes: _WorkOutcomes,
     report: MetadataReport,
     proposal: ProposalSet,
 ) -> RichMetadataPreview:
@@ -759,6 +841,8 @@ def _owner_reading(
     """
     preview = compile_rich_metadata_preview(policy, report, proposal)
     left = rich_fields_left_to_owner(preview, policy, report, proposal)
+    if _subtitle_split_held(preview, policy, work_outcomes, proposal):
+        left.setdefault("subtitle", "title_subtitle_split_held")
     return _kept_without_alternative(
         replace(
             preview,
@@ -827,13 +911,26 @@ def _library_impact(
         )
         for report, proposal in pairs
     )
-    active_cases = tuple(
-        _owner_reading(active, report, compiled[0])
+    # Shared by the rich preview and the outcome rows, so a work compiles its
+    # outcomes at most once under each policy.
+    work_outcomes = tuple(
+        (
+            cache(partial(_outcomes, active, generation, report, compiled[0])),
+            cache(partial(_outcomes, resolved, generation, report, compiled[1])),
+        )
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
+    active_cases = tuple(
+        _owner_reading(active, outcomes[0], report, compiled[0])
+        for (report, _), compiled, outcomes in zip(
+            pairs, compiled_pairs, work_outcomes, strict=True
+        )
+    )
     cases = tuple(
-        _owner_reading(resolved, report, compiled[1])
-        for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
+        _owner_reading(resolved, outcomes[1], report, compiled[1])
+        for (report, _), compiled, outcomes in zip(
+            pairs, compiled_pairs, work_outcomes, strict=True
+        )
     )
     covers = captured.covers or (None,) * len(pairs)
     comparisons = tuple(
@@ -853,12 +950,18 @@ def _library_impact(
                     for before, after in zip(old.fields, new.fields, strict=True)
                 ),
                 *_outcome_comparisons(
-                    (active, resolved), generation, report, compiled, cover, categories
+                    (active, resolved), outcomes, report, compiled, cover, categories
                 ),
             ),
         )
-        for old, new, (report, proposal), compiled, cover in zip(
-            active_cases, cases, pairs, compiled_pairs, covers, strict=True
+        for old, new, (report, proposal), compiled, cover, outcomes in zip(
+            active_cases,
+            cases,
+            pairs,
+            compiled_pairs,
+            covers,
+            work_outcomes,
+            strict=True,
         )
     )
     return LibraryPolicyImpact(
@@ -890,7 +993,13 @@ def preview_policy(
         raise MetadataPolicyApplicationError("policy preview is invalid")
     impacts: list[LibraryPolicyImpact] = []
     try:
-        capture = repository.capture_policy_preview(libraries, MAX_RICH_PREVIEW_CASES)
+        drafts = tuple(
+            resolve_policy(profile, library, overrides.get(library))
+            for library in libraries
+        )
+        capture = repository.capture_policy_preview(
+            libraries, MAX_RICH_PREVIEW_CASES, drafts
+        )
         active_profile = capture.active
         if (
             type(capture) is not PolicyPreviewCapture
@@ -901,9 +1010,8 @@ def preview_policy(
             > MAX_RICH_PREVIEW_CASES
         ):
             raise MetadataPolicyApplicationError("policy preview is unavailable")
-        for captured in capture.libraries:
+        for captured, resolved in zip(capture.libraries, drafts, strict=True):
             library = captured.library
-            resolved = resolve_policy(profile, library, overrides.get(library))
             configured_active = resolve_policy(
                 active_profile, library, overrides.get(library)
             )
@@ -1173,7 +1281,7 @@ class PolicyNotebook:
 
     def read(self, policy_id: object) -> MetadataPolicyProfile:
         if type(policy_id) is not str or not policy_id.startswith("policy_"):
-            raise MetadataPolicyApplicationError("policy draft is unavailable")
+            raise MetadataPolicyApplicationError("policy draft is not found")
         try:
             profile = MetadataPolicyProfile.from_data(
                 json.loads(self._repository.get_metadata_policy_draft(policy_id))
@@ -1183,6 +1291,8 @@ class PolicyNotebook:
             return profile
         except MetadataPolicyApplicationError:
             raise
+        except PolicyDraftNotFoundError as error:
+            raise MetadataPolicyApplicationError("policy draft is not found") from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy draft is unavailable"
@@ -1249,6 +1359,14 @@ class PolicyNotebook:
             return self.shadow_state()
         except MetadataPolicyApplicationError:
             raise
+        except PolicyContentionError as error:
+            # Leaving Automatic reactivates the policy, which an activation
+            # still being applied refuses; nothing changed (#2715).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "shadow posture is unavailable"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "shadow posture is unavailable"
@@ -1288,7 +1406,10 @@ class PolicyNotebook:
             raise MetadataPolicyApplicationError("shadow sample is invalid")
         try:
             items: list[dict[str, object]] = []
-            for document, evaluated_at in self._repository.list_shadow_outcomes(limit):
+            none_decided = True
+            for document, evaluated_at, decided in self._repository.list_shadow_sample(
+                limit
+            ):
                 candidate = {
                     **ShadowOutcomeSet.from_json(document).to_data(),
                     "evaluated_at": evaluated_at,
@@ -1297,6 +1418,7 @@ class PolicyNotebook:
                     "authority": "none",
                     "items": [*items, candidate],
                     "next_cursor": None,
+                    "none_decided": none_decided and not decided,
                     "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
                 }
                 if (
@@ -1314,10 +1436,14 @@ class PolicyNotebook:
                         raise ValueError
                     break
                 items.append(candidate)
+                # Automatic decides from these same results, so the sample says
+                # whether any listed result's work was decided (#2612).
+                none_decided = none_decided and not decided
             return {
                 "authority": "none",
                 "items": items,
                 "next_cursor": None,
+                "none_decided": none_decided,
                 "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
             }
         except Exception as error:
@@ -1450,6 +1576,14 @@ class PolicyNotebook:
             return self._repository.acknowledge_metadata_policy_transition(
                 transition_id, acknowledged_at
             )
+        except PolicyContentionError as error:
+            # The change was replaced, never existed, or is still running, so
+            # sending the same request again cannot succeed (#2579).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "policy transition is stale"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy transition is unavailable"

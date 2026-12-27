@@ -289,6 +289,23 @@ def test_post_commit_paused_library_addition_keeps_successor_available_until_res
     assert pipeline.requests == [("primary", "added", PreparationTrigger.LIBRARY_ADDED)]
 
 
+def test_request_shutdown_asks_the_bound_listener_owner_and_changes_nothing() -> None:
+    """A waiting page's confirmation stops its server (#2156): the request
+    reaches the owner bound last, and the current generation keeps serving
+    until the server drains it."""
+    first: list[str] = []
+    bound: list[str] = []
+    generation = RuntimeGeneration(_app)
+    dispatcher = MutableRuntimeDispatcher(
+        generation, request_shutdown=lambda: first.append("first")
+    )
+    dispatcher.bind_outer_server(lambda: bound.append("bound"), lambda _seconds: None)
+    dispatcher.start()
+    dispatcher.request_shutdown()
+    assert (first, bound) == ([], ["bound"])
+    assert dispatcher.current() is generation and generation.admitting
+
+
 def test_initial_budget_failure_closes_dormant_generation() -> None:
     events: list[str] = []
     generation = RuntimeGeneration(
@@ -386,7 +403,7 @@ def test_real_activity_generations_keep_root_and_successor_usable(tmp_path):
         admission=root_admission,
     )
     sessions = SQLiteReviewSessionRepository.open(tmp_path / "sessions.sqlite3")
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     try:
         with (
             activity_generation(
@@ -396,13 +413,13 @@ def test_real_activity_generations_keep_root_and_successor_usable(tmp_path):
                 root, tmp_path / "application.sqlite3", sessions, facts=facts
             ) as successor,
         ):
-            # Only the background projector publishes before a read, and it
+            # Only the background projector opens the file before a read, and it
             # starts with the generation, so its first step can come after
             # composition returns (seen under loaded parallel runs).
             deadline = time.monotonic() + 10
-            while facts.snapshot() is None and time.monotonic() < deadline:
+            while facts.contents() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
-            assert facts.snapshot() is not None
+            assert facts.contents() is not None
             projection = old._activity_projection
             assert projection is not None
             local = projection._operation_admission

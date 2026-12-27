@@ -221,3 +221,47 @@ document's whole price in its one wait.
 Hardcover covers keep their own one-second clock. Google Books and Open Library
 keep one request a second. The pacer stays in memory, so no store, report or
 derived version moves and no rebuild follows.
+
+## Amendment: Retry now reopens a source with nothing left to retry (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "A delivered job at the configured generation is the durable
+provenance that authorizes an authentication or authorization wake; without it
+the row remains dormant". When the operator generation is raised, by Retry now
+or in the configuration, a dormant scope with no outstanding job becomes
+`waiting`, due at once. If it still has no job when it is checked, it ends
+`exhausted`. In either state a lookup that joins later is claimed and retried.
+Until the generation is raised, a dormant scope with no outstanding job stays
+dormant.
+
+A scope with no outstanding job in another state is not parked as dormant
+either. A `waiting`, `exhausted` or `recovered` one keeps its state, and a
+`checking` or `fanout` one, whose lease is dropped, ends `exhausted`.
+
+This has been so since #1532 (2026-10-31). The record changes because the old
+rule left a later rate limit on such a source unretried, which was the defect
+in issue #1375. No owner decision was found on record before 2026-12-24.
+
+## Amendment: a spent daily quota holds its source (#2652, #2662)
+
+Status: accepted (accepted by the owner on 2026-12-25) (#2652)
+
+When Google Books or Hardcover answers that its daily quota is spent, nothing
+looks that source up until the quota renews: not preparation, recovery or an
+owner's search. Google Books waits until midnight Pacific, and Hardcover for
+the time its answer gives, at most 24 hours. Answers already stored are still
+used, and Hardcover covers are still downloaded.
+
+A lookup that the hold stops is recorded as rate limited and waits for the
+rest of the hold, which uses no attempt, unless the source had answered it
+with another rate limit. An owner's search is refused at once, with the time
+the source can be asked again.
+
+One hold covers every connection to the source. It is kept in memory only, so
+a restart, a saved settings change or Retry now ends it.
+
+Two more answers count as a spent day: a Google Books burst reason when every
+limit in its error details has the unit `1/d/{project}`, and a Hardcover
+`RateLimit` header with the `daily` entry alone and nothing remaining. A
+shorter `Retry-After` still holds no preparation lookup.

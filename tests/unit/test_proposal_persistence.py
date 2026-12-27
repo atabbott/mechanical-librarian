@@ -326,14 +326,16 @@ def test_actual_v32_baseline_table_refuses_before_rows_without_mutation(
     # (#1307), in the library languages v62 added (#1315), in the companion
     # section v63 added (#1319), in the EPUB cover recovery (#1357), in
     # the owner-link facts v82 added (#1477), in the description's
-    # formatted copy v83 added (#1995) and in the carried records v86 added
-    # (#1353).
+    # formatted copy v83 added (#1995), in the carried records v86 added
+    # (#1353) and in the Kindle header section and field-result source v90
+    # added (#751).
     produced = report.to_data()
     produced.pop("owner_link")
     produced.pop("carried_records")
     produced.pop("library_languages")
     produced.pop("companion")
     produced["local"].pop("cover_recovery")
+    produced["local"].pop("kindle")
     produced["schema_version"] = "metadata-report-v49"
     produced["comparison_version"] = "closed-title-creator-publication-work-identity-v5"
     for field in produced["target"]["fields"]:
@@ -343,7 +345,7 @@ def test_actual_v32_baseline_table_refuses_before_rows_without_mutation(
         result["sources"] = [
             source
             for source in result["sources"]
-            if source["source"] != "prior_admission"
+            if source["source"] not in {"prior_admission", "kindle_header"}
         ]
     produced.pop("report_id")
     produced["report_id"] = report_content_address(produced)

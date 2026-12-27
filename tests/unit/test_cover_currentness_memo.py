@@ -42,8 +42,7 @@ from mechanical_librarian.application.review_web import (
     ValidatedDocumentCache,
 )
 from mechanical_librarian.bootstrap import composition
-from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.unit.test_browse_attention_statements import (
+from tests.support.attention_states import (
     _LABELS,
     _SEARCHES,
     _case_ids,
@@ -54,6 +53,7 @@ from tests.unit.test_browse_attention_statements import (
     _library,
     _outcome,
 )
+from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 
 _REPLAY = "cover_replay_" + "1" * 64
 _OTHER_REPLAY = "cover_replay_" + "2" * 64

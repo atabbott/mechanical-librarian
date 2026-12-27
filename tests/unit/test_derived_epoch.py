@@ -37,21 +37,22 @@ from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import rewrite
-from tests.unit.test_level_proposal_sets import _policy as _level_policy
-from tests.unit.test_level_proposal_sets import _refused, _synopsis
-from tests.unit.test_level_proposal_sets import _report as _level_report
+from tests.support.level_answers import _policy as _level_policy
+from tests.support.level_answers import _refused, _synopsis
+from tests.support.level_answers import _report as _level_report
 
 _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # What 881a92c's evaluator, before the epoch existed, made of `_REPORT`,
-# restated under fixed-conservative-v52 and metadata-report-v88 (#2251).
+# restated under metadata-report-v94 (#2819), metadata-report-v95 (#1343) and
+# fixed-conservative-v63 (#2787).
 _PROPOSAL_SET_ID = (
-    "proposal_set_17bd25bbb5c278987f65c350932c861cce181d954f00a4c6916c46d54f2127f0"
+    "proposal_set_7805f87021624e4401c763ce6c37e1819a8a1f3705f4f02e0aaffa6119476761"
 )
 _REVIEW_CASE_ID = (
-    "review_case_4d5a76952859f999b3d5d4175cda84145189556e70e7fa730d9a9b943b3f11e4"
+    "review_case_069e8bdbfaa05b649e89c0e1075148ff67531504f8f9b53cdfd78e875fcd2f69"
 )
 _FIRST_REVIEW_PROPOSAL_ID = (
-    "review_proposal_b37fce216b3fa26b09b9d426db857552c328110f0f2316c116e601332cc49b07"
+    "review_proposal_bb07e84708c69aa36f9727a759614c6217750ce75a32f422a2286ad3b8125c28"
 )
 _SRC = Path(__file__).parents[2] / "src" / "mechanical_librarian"
 # The calls that need no epoch: a title conflict reads only the results, which

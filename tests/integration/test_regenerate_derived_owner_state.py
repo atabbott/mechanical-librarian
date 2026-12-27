@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import io
 import json
 import shutil
 import sqlite3
@@ -40,11 +39,9 @@ from mechanical_librarian.adapters.persistence.regeneration import (
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.regenerate_derived import (
-    Outcome,
     Reason,
     Refusal,
     RegenerationRefusal,
-    regenerate_derived,
 )
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.human_decision import HumanDecision
@@ -54,18 +51,17 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
-from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_cover_rules_activation import (
+from tests.support import authored_descriptions as carry
+from tests.support import ledger_fixture
+from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.cover_rule_changes import (
     _reprepare,
     _selections,
     _service,
 )
-from tests.integration.test_cover_taste_automatic import _republished
-from tests.integration.test_owner_field_record import _write_all, _writes
-from tests.support import ledger_fixture
+from tests.support.cover_taste_carry import _republished
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import opens, rewrite
@@ -76,7 +72,13 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
+from tests.support.owner_field_writes import _write_all, _writes
+from tests.support.owner_state_runs import _another_build, _run
 from tests.support.owner_values import OwnerStore
+from tests.support.policy_activations import (
+    _current_case_with_completed_work,
+    _draft,
+)
 from tests.support.prepared_library import (
     Library,
     accept,
@@ -86,37 +88,7 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
-from tests.unit.test_metadata_policy_activation import (
-    _current_case_with_completed_work,
-    _draft,
-)
-from tests.unit.test_regenerate_derived import _stage
-
-
-def _store_mode() -> Any:
-    raise FileNotFoundError
-
-
-def _another_build(path: Path) -> None:
-    """The ledger names a derived partition this build did not make, as an
-    upgrade leaves it."""
-    assert (
-        rewrite(
-            path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
-        )
-        == 1
-    )
-
-
-def _run(path: Path, *, retire_pending: bool = False) -> tuple[int, list[str], Outcome]:
-    outcome = regenerate_derived(
-        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
-        retire_pending=retire_pending,
-        configuration=_store_mode,
-    )
-    out = io.StringIO()
-    status = cli.render(outcome, out.write)
-    return status, out.getvalue().splitlines(), outcome
+from tests.support.regenerated_stores import _stage
 
 
 def _rows(path: Path, sql: str) -> list[tuple[Any, ...]]:
@@ -736,7 +708,8 @@ def _recurring_cover(
     listing."""
     from types import SimpleNamespace
 
-    from tests.integration import test_cover_choice_carry as covers
+    from tests.support import carried_cover_choices as covers
+    from tests.support import cover_rule_changes
 
     with covers._upgraded(
         tmp_path, monkeypatch, retire_pending=False, epoch_never_increments=frozen
@@ -746,7 +719,7 @@ def _recurring_cover(
         assert (upgraded.later.review_case_id == _root_case(upgraded)) is frozen
 
         def proof() -> None:
-            pending = covers._pending(repository)
+            pending = cover_rule_changes._pending(repository)
             assert root not in pending, "the old decision is pending"
             ((_, _, _, outcome, carried),) = covers._outcomes(repository)
             assert outcome == "carried" and pending == [carried]

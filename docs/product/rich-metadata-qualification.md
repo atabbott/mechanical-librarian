@@ -16,8 +16,8 @@ Each of the three current records holds one `authority` object:
 | Record | Media | What it holds |
 | --- | --- | --- |
 | [Ebook core fields (F19a)](../reference/f19a-qualification-current.json) | Ebook | Permitted operations for title, contributors, date, language and publisher |
-| [Ebook rich metadata (F20)](../reference/f20-rich-metadata-qualification-current.json) | Ebook | The rich-metadata options it permits, and a qualification result for every rich-metadata option |
-| [Audiobook (F46)](../reference/f46-audiobook-qualification-current.json) | Audiobook | Named audiobook operations, each written as `category:option:audiobook_<field>_<operation>` (for example `genres:add:audiobook_genres_fill`), and the title/subtitle pair. Every other audiobook operation is your choice |
+| [Ebook rich metadata (F20)](../reference/f20-rich-metadata-qualification-current.json) | Ebook | The rich-metadata options it permits, and a qualification result for each option in [the table below](#ebook-rich-metadata-results) |
+| [Audiobook (F46)](../reference/f46-audiobook-qualification-current.json) | Audiobook | Named audiobook operations, each written as `category:option:audiobook_<field>_<operation>` (for example `genres:add:audiobook_genres_fill`), and the title/subtitle pair. Every other audiobook operation is your choice. The record also still lists one retired operation, `cover_order:replace_if_strictly_better:audiobook_cover_replace`, which is never automatic |
 
 Each `authority` object holds the family, the media and the permitted
 operations. The F20 object also holds the rich-metadata results, and the F46
@@ -28,9 +28,9 @@ history or network archive while it runs. Each record is there for the check
 that compares it with the digest in the code.
 
 Mechanical Librarian rejects a stored decision that carries any digest other
-than the current one. Automatic decisions are rebuilt by preparation, so
-upgrading across a change to a record's digest needs a regeneration, which
-the container runs when it starts
+than the current one. Automatic decisions are rebuilt by preparation, so a
+release that changes a record's digest also has a new derived-state version,
+and the container regenerates them when it starts
 ([upgrades](../operations/upgrades.md#upgrading)).
 
 ### Ebook rich-metadata results
@@ -55,6 +55,20 @@ above:
   grants only `contributor_names:canonical:provider_consensus_display`.
 - The cover election qualification grants ebook
   `cover_order:fixed_source_order`.
+- An empty ebook ISBN chosen from the
+  [file's own statement](automation-policy.md#identifiers) has one record for
+  each of its two cases: the file with a source record, and the file's package
+  details with its copyright page. Neither record exists yet, so Automatic
+  writes neither fill. A field set to Automatic shows the ISBN and says why
+  it is left to you.
+  [Owner labels](../operations/owner-labels.md#file-stated-isbns) says how to
+  check a sample of the fills.
+- Replacing a current ISBN that is
+  [not a valid one](automation-policy.md#identifiers) has its own record,
+  whichever rule chose the replacement. The record does not exist yet, so
+  Automatic writes no replacement. A field set to Automatic shows the current
+  ISBN with the note "Not a valid ISBN", offers the valid one and says why it
+  is left to you.
 
 No record grants an option or operation outside its own family and media. The
 two ebook records, the contributor-display record and the cover election
@@ -78,7 +92,8 @@ a record's digest is taken over what it permits, not over the code.
   the same proof of behaviour, security and build as any other change.
 
 When the digest must change, update the record and its digest in the code
-together, then run:
+together. Give the change a new `DERIVED_VERSION`, which
+`tests/architecture/test_derived_version.py` asks for. Then run:
 
 ```sh
 uv run python scripts/verify_qualification_records.py

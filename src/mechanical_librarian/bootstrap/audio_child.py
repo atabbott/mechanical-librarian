@@ -11,13 +11,18 @@ from __future__ import annotations
 
 import json
 import os
-import resource
 import signal
 import sys
 import threading
 from typing import cast
 
+from mechanical_librarian.adapters.child_confinement import (
+    apply_child_limits as _apply_limits,
+)
 from mechanical_librarian.adapters.child_confinement import confine_interpreter
+from mechanical_librarian.adapters.child_confinement import (
+    install_parent_guard as _install_parent_guard,
+)
 from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioPathContext,
     AudioSidecar,
@@ -33,45 +38,10 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
 
 _ADDRESS_SPACE = 256 * 1024 * 1024
-_CPU_SECONDS = 30
-_OPEN_FILES = 64
 _CONTEXT_LIMIT = 12_582_912
 # One newline past the protocol's own ceiling, so exactly the largest report
 # `AudioInspection.from_json` accepts can also be written.
 _STDOUT_LIMIT = MAX_PUBLIC_REPORT_BYTES + 1
-
-
-def _apply_limits() -> None:
-    for limit, value in (
-        (resource.RLIMIT_CORE, 0),
-        (resource.RLIMIT_NOFILE, _OPEN_FILES),
-        (resource.RLIMIT_CPU, _CPU_SECONDS),
-    ):
-        current_soft, current_hard = resource.getrlimit(limit)
-        hard = (
-            value
-            if current_hard == resource.RLIM_INFINITY
-            else min(value, current_hard)
-        )
-        resource.setrlimit(limit, (min(value, hard), hard))
-    try:
-        current_soft, current_hard = resource.getrlimit(resource.RLIMIT_AS)
-        hard = (
-            _ADDRESS_SPACE
-            if current_hard == resource.RLIM_INFINITY
-            else min(_ADDRESS_SPACE, current_hard)
-        )
-        resource.setrlimit(resource.RLIMIT_AS, (min(_ADDRESS_SPACE, hard), hard))
-    except ValueError:
-        # Darwin's framework build rejects RLIMIT_AS below its shared-library
-        # reservations; macOS stays a development-only compatibility target and
-        # Linux production still fails closed.
-        if sys.platform != "darwin":
-            raise
-    if sys.platform.startswith("linux"):
-        current_soft, current_hard = resource.getrlimit(resource.RLIMIT_NPROC)
-        hard = 1 if current_hard == resource.RLIM_INFINITY else min(1, current_hard)
-        resource.setrlimit(resource.RLIMIT_NPROC, (hard, hard))
 
 
 def _closed_object(value: object, keys: set[str]) -> dict[str, object]:
@@ -187,39 +157,6 @@ def _expire(*_arguments: object) -> None:
     raise _Expired()
 
 
-def _parent_watch(descriptor: int, done: threading.Event) -> None:
-    try:
-        while os.read(descriptor, 1):
-            pass
-    except OSError:
-        pass
-    finally:
-        os.close(descriptor)
-    if not done.is_set():
-        os._exit(70)
-
-
-def _install_parent_guard(
-    descriptor: int, done: threading.Event, expected_parent: int
-) -> None:
-    if sys.platform.startswith("linux"):
-        import ctypes
-
-        if os.getppid() != expected_parent:
-            os._exit(70)
-        library = ctypes.CDLL(None, use_errno=True)
-        if library.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
-            raise OSError(ctypes.get_errno(), "could not install parent-death signal")
-        if os.getppid() != expected_parent:
-            os._exit(70)
-        os.close(descriptor)
-        return
-    watcher = threading.Thread(
-        target=_parent_watch, args=(descriptor, done), daemon=True
-    )
-    watcher.start()
-
-
 def _write_report(report: AudioInspection) -> None:
     payload = (report.to_json_within(_STDOUT_LIMIT - 1) + "\n").encode("utf-8")
     if len(payload) > _STDOUT_LIMIT:
@@ -242,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         # thread and the threads it starts later, never one already running.
         confine_interpreter()
         _install_parent_guard(control_descriptor, done, expected_parent)
-        _apply_limits()
+        _apply_limits(_ADDRESS_SPACE)
         signal.signal(signal.SIGXCPU, lambda *_arguments: os._exit(71))
         context = _read_context()
         if context["capability"] != "audio":

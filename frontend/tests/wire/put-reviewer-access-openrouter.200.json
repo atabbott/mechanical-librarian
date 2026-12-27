@@ -48,6 +48,7 @@
         }
       ]
     },
+    "cover_daily_requests": 5000,
     "cover_metadata": {
       "completion_price": null,
       "image_price": null,
@@ -64,6 +65,7 @@
       "state": "configured",
       "tier": null
     },
+    "description_daily_requests": 5000,
     "description_mapping": {
       "engine": "openrouter",
       "model": "openai/gpt-5.6-sol"

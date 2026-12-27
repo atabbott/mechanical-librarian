@@ -15,7 +15,7 @@ import json
 import sqlite3
 from typing import Any
 
-from mechanical_librarian.application.catalogue import UNTITLED_CATALOGUE_TITLE
+from mechanical_librarian.application.catalogue import UNTITLED_CATALOGUE_TITLES
 from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidate,
     DuplicateCandidates,
@@ -93,7 +93,7 @@ def read_duplicate_candidates(
         ((row[0], row[1], row[2]), row[3])
         for row in copies
         # A title the service did not give names no work.
-        if row[3] != UNTITLED_CATALOGUE_TITLE
+        if row[3] not in UNTITLED_CATALOGUE_TITLES
     )
     members = [row for row in copies if (row[0], row[1], row[2]) in wanted]
     facts: dict[str, dict[str, Any]] = {}

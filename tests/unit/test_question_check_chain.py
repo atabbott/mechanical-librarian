@@ -1,7 +1,8 @@
 """The question check's reading of an answer's carry chain (ADR-0108, steps 2
 and 3): a subtitle a title plan wrote as its companion is written with that
 plan's value, a title plan still writing it as its companion defers it, and
-an authored description's own plan in flight defers it."""
+an authored description's own plan in flight defers it. The retry's list of
+the cases still waiting is here too."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import pytest
 from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.question_check_runner import (
     _chain_plan,
+    retry_cases,
 )
 
 _SUBTITLE = "human_decision_" + "a" * 64
@@ -191,4 +193,102 @@ def test_a_title_plan_in_flight_defers_only_the_subtitle_it_names() -> None:
         {"plan": {"desired_value": "The Title"}},
     )
     assert _chain_plan(connection, _SUBTITLE, "subtitle") == ("none", None)
+    connection.close()
+
+
+def _waiting(
+    connection: sqlite3.Connection,
+    name: str,
+    outcomes: dict[str, str],
+    reopened: dict[str, str] | None = None,
+) -> str:
+    """Publish a case of book `name` in `Books`, with an answer of each field
+    named in `outcomes` given on an earlier case and that outcome there. The
+    answers' ids run opposite to the cases'. Given `reopened`, the case is on
+    episode 1, with those outcomes there."""
+    book = ("home", "Books", name)
+    case = "review_case_" + name * 64
+    connection.execute(
+        "INSERT INTO current_review_case_lineages VALUES(?,?,?,?,?,?,?,1,'admitted')",
+        (*book, "proposals", "report", case, "transition-" + name),
+    )
+    connection.execute(
+        "INSERT INTO current_review_packages(connection_name,library_name,item_id,"
+        "proposal_set_id,report_id,review_case_id,checkpoint,outcome) "
+        "VALUES(?,?,?,'proposals','report',?,1,'admitted')",
+        (*book, case),
+    )
+    if reopened is not None:
+        connection.execute("INSERT INTO review_case_episodes VALUES(?,1,1)", (case,))
+    recorded = [(0, field, outcome) for field, outcome in outcomes.items()]
+    recorded += [(1, field, outcome) for field, outcome in (reopened or {}).items()]
+    for index, destination in enumerate(dict.fromkeys(row[1] for row in recorded)):
+        answer = "human_decision_" + f"{15 - int(name, 16):x}{index}" * 32
+        connection.execute(
+            "INSERT INTO owner_field_answers(connection_name,library_name,item_id,"
+            "destination,source,answer_id,ordinal,outcome,value_document,recorded_at,"
+            "review_case_id,episode,carry_eligible) VALUES(?,?,?,?,'human',?,"
+            "(SELECT count(*)+1 FROM owner_field_answers),'accept','null',1,?,0,1)",
+            (*book, destination, answer, "review_case_" + "0" * 64),
+        )
+        connection.executemany(
+            "INSERT INTO carry_outcomes VALUES(?,?,?,?,?,?,?,?,NULL,1,1)",
+            [
+                (answer, case, episode, *book, field, outcome)
+                for episode, field, outcome in recorded
+                if field == destination
+            ],
+        )
+    return case
+
+
+@pytest.mark.parametrize("library", (None, ("home", "Books")))
+def test_a_retry_with_nothing_waiting_walks_no_answer(
+    library: tuple[str, str] | None,
+) -> None:
+    """The write loop asks on every pass, so the read starts from the waiting
+    outcomes: it does not walk the answers, nor a library's works (#2467)."""
+    connection = _ledger()
+    _waiting(connection, "a", {"title": "asked_again"})
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    assert retry_cases(connection, library, provisional_only=True) == ()
+    connection.set_trace_callback(None)
+    (statement,) = statements
+    steps = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + statement)]
+    assert steps[0] == "SCAN waiting"
+    (lineage,) = (step for step in steps if " lineage " in step)
+    assert lineage.endswith("(review_case_id=?)")
+    (record,) = (step for step in steps if " record " in step)
+    assert "(answer_id=?" in record
+    connection.close()
+
+
+def test_waiting_cases_are_listed_once_each_in_case_order() -> None:
+    """Whatever order the answers and their outcomes are stored in, and
+    however many of a case's answers wait, its case is named once, in order."""
+    connection = _ledger()
+    last = _waiting(connection, "c", {"title": "deferred"})
+    first = _waiting(
+        connection,
+        "a",
+        {"title": "deferred", "subtitle": "resume_pending", "publisher": "invalid"},
+    )
+    _waiting(connection, "d", {"title": "asked_again"})
+    middle = _waiting(connection, "b", {"title": "resume_pending"})
+    # On a case's second episode an outcome still waits, whichever episode it
+    # was recorded on, until the answer has a final one on the second.
+    _waiting(connection, "1", {"title": "asked_again"}, {})
+    earlier = _waiting(connection, "2", {"title": "deferred"}, {})
+    _waiting(connection, "3", {"title": "deferred"}, {"title": "asked_again"})
+    present = _waiting(connection, "4", {}, {"title": "deferred"})
+    for library in (None, ("home", "Books")):
+        assert retry_cases(connection, library, provisional_only=True) == (
+            earlier,
+            present,
+            first,
+            middle,
+            last,
+        )
+    assert retry_cases(connection, ("home", "Audio"), provisional_only=True) == ()
     connection.close()

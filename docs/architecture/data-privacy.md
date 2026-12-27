@@ -1,13 +1,33 @@
 # Data privacy
 
-Mechanical Librarian keeps the owner's library metadata and the evidence
-needed to explain and recover every change. All of it is private application
-state under `/data`. There is no retention period, pruning, purge or selective
-export, except that held provider answers past a size ceiling are removed: reports, ProposalSets, cases, decisions and Activity events are
-append-only, and recovery or deletion works on whole databases. Anyone who can read the volume or a backup can read everything,
-including secrets in store mode. Store `/data` and its backups as private,
-owner-only state with encryption at rest
-([backups and recovery](../operations/backups-and-recovery.md)).
+Mechanical Librarian keeps the owner's library metadata and the evidence needed
+to explain and recover every change. All of it is private application state
+under `/data`. Reports, ProposalSets, cases, decisions and Activity events are
+append-only, with no retention period, pruning, purge or selective export. A
+[regeneration](../operations/upgrades.md#upgrading) keeps the owner's
+decisions, every write, every "no change required" row and every value noticed
+as changed in Audiobookshelf, and drops everything
+else in the application database that preparation and Automatic made. Recovery
+or deletion works on whole databases. Anyone who can read the volume or a
+backup can read everything, including secrets in store mode. Store `/data` and
+its backups as private, owner-only state with encryption at rest ([backups and
+recovery](../operations/backups-and-recovery.md)).
+
+These are removed by age, count or size:
+
+- kept provider answers, reviewer answers and cover downloads, past each
+  store's [size ceiling](#what-is-retained);
+- the original an automatic cover switch replaced, once newer switches push it
+  past the most recent 1,000 or past 1.5 GiB ([prior cover
+  bytes](#prior-cover-bytes));
+- the [restore point](../operations/upgrades.md#the-restore-point), 30 days
+  after its newest copy was taken or reached the volume, whichever is later,
+  or after a forward jump of the clock the container saw;
+- a store moved to `/data/set-aside/`, at a start 30 days or more after the
+  move or after it reached the volume, whichever is later, or after a forward
+  jump of the clock the container saw;
+- expired sign-in sessions, and failed sign-in attempts older than five
+  minutes.
 
 The security invariants behind these rules are in [security](security.md).
 Where each store lives is in [SQLite topology](sqlite-topology.md).
@@ -62,7 +82,8 @@ reads it, and the answers fetched longest ago are removed past 2 GiB.
 answer the reviewer gave that passed admission, so a later preparation reuses
 it instead of asking again ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 An answer is kept under a digest of its question, never the request text, a
-header or a credential. Description answers are rewritten descriptions of the
+header or a credential; a cover observation is kept for each picture, under
+a digest of that picture and the reviewer. Description answers are rewritten descriptions of the
 owner's books, so the file is private evidence like the reports. No report,
 diagnostic or support bundle reads it, and the answers kept longest ago are
 removed past 512 MiB.
@@ -75,6 +96,15 @@ digest of its address, never the address, a header or the contact email. No
 report, diagnostic or support bundle reads it, and the covers kept longest ago
 are removed past 8 GiB.
 
+**Activity facts.** `/data/private/activity-facts.sqlite` keeps each event
+Activity shows, rendered, with its search text, and digests of the rows it was
+rendered from ([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md)).
+It holds titles, values and descriptions from the owner's library that the
+application database already holds, so it is private like the reports. It is
+created owner-only, no report, diagnostic or support bundle reads it, and it
+needs no backup: a restored copy is checked like any other, or discarded and
+built again from the application database.
+
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
 evidence references, hashed correlation groups and fixed codes already
@@ -85,8 +115,8 @@ are recomputed from those rows and add no new personal data.
 **Decisions and effects.** Owner and automatic decisions, cover
 considerations and field-effect plans retain the values needed for
 attribution and recovery: pre-values, desired values, owner-entered text,
-consent, state, attempts and failure codes. Owner-entered names are kept like
-owner-entered text; a clear stores no value. A work written in the last 30
+consent, state, attempts and failure codes. Owner-entered names and series are
+kept like owner-entered text; a clear stores no value. A work written in the last 30
 days keeps its current case when nothing is left to decide, holding no more
 than any case
 ([ADR-0105](decisions/0105-going-back-after-a-write.md)). Activity events are
@@ -134,8 +164,10 @@ No store, log, diagnostic, support bundle or API response contains:
   item's service and mount path and its folder path in the library; the one
   response that shows a path is the signed-in Duplicates read, which names
   each copy's folder as Audiobookshelf sees it so the owner can move it, and
-  no report, log or other list or response shows one), arbitrary EPUB text or
-  audio content;
+  no report, log or other list or response shows one), audio content, or EPUB
+  text beyond the bounded excerpt a value was read from, which the signed-in
+  evidence reads show beside that value, and the word or phrase, such as
+  "Copyright", that marked a page at the back of the book as worth reading;
 - an identifiers file, its paths or its rows (its preview, held in memory for
   15 minutes, keeps each row's number and reason and the work it would link;
   an import keeps its counts and the links it made);
@@ -145,8 +177,8 @@ No store, log, diagnostic, support bundle or API response contains:
 - the Open Library contact email anywhere except the settings and that
   provider's requests (it is also kept out of every report identity and
   fingerprint);
-- reviewer job files, raw streams, reasoning or auth state outside the
-  reviewer directory;
+- reviewer job files, raw streams, reasoning or auth state, except what an
+  earlier build left in `/data/reviewer`;
 - a [Find this book](../product/find-this-book.md) search's text, results or
   cover previews. They are held only in server memory, for the session that
   searched, for 15 minutes, and a new search, logout or restart discards
@@ -207,7 +239,9 @@ The product sends no telemetry. It contacts only:
 - **metadata providers** the owner enabled, with ISBNs, ASINs, titles and
   authors as query text, plus the configured API key or Open Library contact
   email. When Audiobookshelf names no author for an ebook, its EPUB's own
-  creators are sent instead. Hardcover also receives case forms of the title
+  creators are sent instead. An AZW3 or MOBI file's header title and authors
+  are sent too when they differ from Audiobookshelf's or it names no author.
+  Hardcover also receives case forms of the title
   and inverted or initials forms of an author's name, derived only from values
   already sent. For a book it found, Hardcover also receives that book's own
   id, to list its editions' covers, and its asset host receives the cover
@@ -215,14 +249,27 @@ The product sends no telemetry. It contacts only:
   audiobook's title and author once, to find its cover, and only while its
   cover switch is on. Find this book sends the title and authors, ISBN or
   ASIN the owner typed to the one source the owner picked
-  ([provider egress](provider-egress.md#owner-search));
+  ([provider egress](provider-egress.md#owner-search)). When Audible finds no
+  match for an audiobook's title, or the title is only its series' name,
+  Audible is sent one other title for it: its ebook's, its folder's name or its
+  single audio file's own. If Audiobookshelf has no title or author for it,
+  Audible is sent its ebook's. An ASIN written in a folder name is sent to
+  Audible, Audnexus and AudioSilo. While a source's Cover evidence is on, its
+  covers are downloaded from that source's image service: Hardcover's, Open
+  Library's and the Internet Archive's, Inventaire's, Amazon's for Audible, or
+  Apple's for iTunes. These requests carry no title or author. Open Library's
+  carry your contact email;
 - **an AI reviewer**, only if the owner selected one
   ([AI trust boundary](ai-boundary.md)). Cover review sends opaque candidate
   references, re-encoded previews, incumbent state and bounded public provider
   provenance; never a target, library, path, URL, credential, raw provider
-  response or private bibliographic value. Description advice sends only
-  provider-backed description texts and the three cleanup choices. The taste
-  profile sends up to 100 previews of covers the owner chose and passed over,
+  response or private bibliographic value. For each cover, the AI service also
+  receives the ISBN, publisher, publication date, place and country, language
+  and format its source gave, so it can tell which book it is. It receives a
+  small copy of your current cover too. The names you give your sources in
+  `config.json` are sent with cover review requests. Description advice sends
+  only provider-backed description texts and the three cleanup choices. The
+  taste profile sends up to 100 previews of covers the owner chose and passed over,
   as JPEGs, with each cover's size, shape, same-art group and role and the
   book's format, and the rules the owner wrote or edited and the texts the
   owner removed; never a title, author, identifier, path or provider text.
@@ -236,7 +283,10 @@ The product sends no telemetry. It contacts only:
 
 ## What surfaces show
 
-All owner surfaces need a session and are `private, no-store`.
+All owner surfaces need a session and are `private, no-store`, except cover
+previews in Library and in a cover comparison, other than a retained
+original's. Those are `private, max-age=31536000, immutable`, so the browser
+can show a viewed cover for up to a year, also after logout.
 
 - **Library, Attention and review** show the owner's own metadata and evidence.
 - **Library progress** returns counts only: works per lens in total and per
@@ -282,12 +332,12 @@ All owner surfaces need a session and are `private, no-store`.
   recovery bytes and retained originals are excluded.
 
 The process also keeps validated documents in memory to serve these reads:
-up to 64 MiB of Activity facts, report text bounded at 48 Mi characters,
-case, proposal and outcome text and evaluations bounded at 8 Mi characters,
-browse documents and up to 16,384 cover currentness documents.
-They are never persisted and disappear with the process
-([ADR-0082](decisions/0082-runtime-activity-facts.md),
-[ADR-0083](decisions/0083-validated-browse-document-reuse.md)).
+report text bounded at 48 Mi characters, case, proposal and outcome text and
+evaluations bounded at 8 Mi characters, browse documents and up to 16,384
+cover currentness documents. They are never persisted and disappear with the
+process ([ADR-0083](decisions/0083-validated-browse-document-reuse.md)).
+Activity's facts are kept in their own file instead
+([What is retained](#what-is-retained)).
 
 ## Contributor workbench
 

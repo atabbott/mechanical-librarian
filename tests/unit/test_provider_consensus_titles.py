@@ -19,7 +19,10 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from tests.support.proposal_evidence import (
+    _claim,
     _fields,
+    _local_subtitle,
+    _provider,
     _report,
 )
 from tests.support.proposal_evidence import (
@@ -105,6 +108,30 @@ def test_provider_consensus_requires_two_authority_correlations() -> None:
         providers=(
             _provider_title("first", "Plain Work", authority="open_library"),
             _provider_title("second", "Plain Work", authority="open_library"),
+        ),
+    )
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE is result.outcome
+    assert result.reasons == ("competing_evidence",)
+
+
+def test_provider_consensus_excludes_a_record_stating_its_title_twice() -> None:
+    twice = tuple(
+        _claim(
+            "hardcover",
+            "hardcover-edition",
+            ClaimKind.TITLE,
+            "Plain Work",
+            scope=ClaimScope.WORK,
+            order=order,
+        )
+        for order in range(2)
+    )
+    result = _title_result(
+        local="Plain Work [retail]",
+        providers=(
+            _provider_title("open_library", "Plain Work"),
+            _provider("hardcover", "hardcover-edition", twice, authority="hardcover"),
         ),
     )
 
@@ -203,6 +230,23 @@ def test_provider_consensus_requires_every_provider_title_observation_to_match()
     assert result.reasons == ("competing_evidence",)
 
 
+def test_provider_consensus_reads_a_title_its_edition_states_alike() -> None:
+    result = _title_result(
+        local="Plain Work [retail]",
+        providers=(
+            _provider_title("open_library", "Plain Work", edition_title="Plain Work"),
+            _provider_title("hardcover", "Plain Work"),
+        ),
+    )
+
+    assert ProposalOutcome.PROPOSE_CHANGE is result.outcome
+    assert ["Plain Work"] == [
+        value.value.value
+        for value in result.alternatives
+        if value.alternative_id == result.selected_alternative_id
+    ]
+
+
 def test_provider_decoration_never_inverts_the_local_consensus_direction() -> None:
     result = _title_result(
         local="Plain Work",
@@ -288,8 +332,46 @@ def test_an_explicit_local_subtitle_claim_still_elects_against_dissent() -> None
 
     assert ProposalOutcome.PROPOSE_CHANGE is subtitle.outcome
     assert subtitle.reasons == ("local_attested_subtitle",)
+    assert subtitle.dependencies == (TargetDestination.TITLE,)
     assert "A subtitle" == subtitle.alternatives[0].value.value
     assert report.local_claims
+
+
+def test_a_generic_local_subtitle_does_not_attest_the_titles_segment() -> None:
+    # "A Novel" says nothing about which subtitle the book carries, so the
+    # title's own segment stays the only local word for it and dissent holds.
+    _, _, subtitle = _title_and_subtitle_results(
+        local="Plain Work: A subtitle",
+        local_claims=(
+            _local_title("Plain Work: A subtitle"),
+            _local_subtitle("A Novel", ClaimScope.WORK),
+        ),
+        providers=(
+            _provider_title("open_library", "Plain Work", subtitle="A subtitle"),
+            _provider_title("hardcover", "Plain Work", subtitle="Different subtitle"),
+        ),
+    )
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE is subtitle.outcome
+    assert "subtitle_segment_provider_dissent" in subtitle.reasons
+    assert subtitle.selected_alternative_id is None
+
+
+def test_a_segment_one_source_states_is_not_called_uncorroborated() -> None:
+    _, _, subtitle = _title_and_subtitle_results(
+        local="Plain Work: A subtitle",
+        local_claims=(
+            _local_title("Plain Work: A subtitle"),
+            _local_subtitle("Other subtitle", ClaimScope.WORK),
+        ),
+        providers=(
+            _provider_title("open_library", "Plain Work", subtitle="A subtitle"),
+            _provider_title("hardcover", "Plain Work"),
+        ),
+    )
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE is subtitle.outcome
+    assert subtitle.reasons == ("competing_evidence",)
 
 
 def test_competing_provider_subtitles_keep_an_uncorroborated_segment_visible() -> None:

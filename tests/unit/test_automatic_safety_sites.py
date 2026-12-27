@@ -83,16 +83,15 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
-from tests.support.description_advice import _prepared
-from tests.support.prepared_library import accept as _accept
-from tests.unit.test_cover_activation import (
+from tests.support.cover_pipeline import (
     _measured_record,
-    _pipeline_configuration,
-    _qualified_cover_report,
     _run_qualified_cover_pipeline,
     _test_reviewer_access,
 )
-from tests.unit.test_description_advice_persistence import _publish_successor
+from tests.support.cover_producers import _qualified_cover_report
+from tests.support.description_advice import _prepared, _publish_successor
+from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.support.prepared_library import accept as _accept
 
 C = AutomaticCondition
 _REPOSITORY = Path(__file__).resolve().parents[2]
@@ -373,7 +372,8 @@ def test_field_sites_check_their_declared_sets(
             assert _mismatches(site, connection, own, acts, held) == [], site
     assert {site: _edges(connection, acts) for site, acts in planned.items()} == {
         "authority_current": ["acts", "refuses", "acts"],
-        "deferred": ["acts", "refuses", "acts"],
+        # Paused holds the plan whatever its category document says.
+        "deferred": ["acts", "refuses", "refuses"],
         "claim": ["refuses", "MetadataReportError", "JSONDecodeError"],
     }
 
@@ -539,6 +539,12 @@ def test_description_sites_check_their_declared_sets(
         lambda _text: False,
         C.DESCRIPTION_FLOOR,
     )
+    # The floor's source condition (#2771): nothing it adds is unsourced.
+    unsourced = (
+        "adds_unsourced_address",
+        lambda _text, _sources: True,
+        C.DESCRIPTION_FLOOR,
+    )
     manifest = (
         "description_qualification_manifest",
         lambda _cleanup: "f" * 64,
@@ -562,8 +568,17 @@ def test_description_sites_check_their_declared_sets(
             )
             held = {C.DESCRIPTION_APPLICATION: False}
             assert _mismatches(site, connection, "description", acts, held) == []
+        # Description set to Ask me or Ignore (the #2354 amendment of
+        # ADR-0115); test_automatic_description_adviser.py reads it from a
+        # real policy.
+        with monkeypatch.context() as varied:
+            varied.setattr(
+                type(store), "_description_field_automatic", lambda *_: False
+            )
+            held = {C.FIELD_AUTOMATIC: False}
+            assert _mismatches(site, connection, "description", acts, held) == []
 
-    check("description_admission", admits, floor)
+    check("description_admission", admits, floor, unsourced)
     with monkeypatch.context() as bypassed:
         bypassed.setattr(
             description_advice, "automatic_safety_row_permits", lambda *_: True
@@ -590,7 +605,7 @@ def test_description_sites_check_their_declared_sets(
             return False
         return True
 
-    check("description_authority", resolves, floor, manifest)
+    check("description_authority", resolves, floor, unsourced, manifest)
     assert _edges(connection, resolves) == ["refuses", "refuses", "refuses"]
 
     repository.close()
@@ -732,8 +747,9 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
     description, not by the policy's category (C2b-13). Here the policy sets
     no Automatic description, the owner kept the description on the work's
     earlier case, and Automatic's advice is recorded on its next case: Resume
-    is offered and taken exactly while Automatic is on and the setting is,
-    saved or, before any owner settings are saved, bound."""
+    is offered and taken exactly while Automatic is on, Description is set to
+    Automatic (the #2354 amendment of ADR-0115) and the setting is, saved or,
+    before any owner settings are saved, bound."""
     access: list[Any] = []
     repository, store, binding, _, _ = _prepared(
         tmp_path,
@@ -762,7 +778,10 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
         store, access[0], store.current_settings, lambda: 12
     ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
     assert candidate is not None
-    store.admit(candidate.candidate_id, fresh, "automatic_policy", "a" * 64, 15)
+    # The policy sets Description to Ask me; the advice is admitted as if it
+    # were Automatic, and Resume reads the field setting below.
+    with patch.object(type(store), "_description_field_automatic", lambda *_: True):
+        store.admit(candidate.candidate_id, fresh, "automatic_policy", "a" * 64, 15)
     assert connection.execute(
         "SELECT automatic_destination FROM shadow_outcome_field_facts "
         "WHERE review_case_id=? AND destination='description'",
@@ -776,9 +795,16 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
     scan = repository.request_review_scan(
         connection_name, library_name, f"library-{library_name}", "a" * 64, 16
     ).scan_id
-    acts = _resume_offer_acts(
+    asked = _resume_offer_acts(
         repository, fresh.review_case_id, owner.decision_id, scan, "description"
     )
+
+    def acts() -> bool:
+        # Description set to Automatic: Resume needs it too (the #2354
+        # amendment of ADR-0115).
+        with patch.object(schema, "_description_field_automatic_sql", lambda _: "1"):
+            return asked()
+
     bound = store.current_settings()
     assert bound.automatic_application is True
 
@@ -806,6 +832,8 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
     off = {C.FIELD_AUTOMATIC: False}
     assert _mismatches("resume_offer", connection, "description", acts) == []
     assert _mismatches("resume_offer", connection, "description", unbound, off) == []
+    # The real field setting, Ask me, holds Resume back in every row.
+    assert _mismatches("resume_offer", connection, "description", asked, off) == []
     assert (
         _mismatches("resume_offer", connection, "description", saved(False), off) == []
     )

@@ -211,15 +211,15 @@ def test_load_more_transitions_keeps_focus_while_it_reads_and_its_retry_focuses_
             lambda route: held.append(route),
         )
         page.goto(f"{origin}/activity")
-        page.get_by_role("heading", name="Ledger", exact=True).wait_for()
+        page.get_by_role("heading", name="Events", exact=True).wait_for()
         row = page.locator("article").filter(
-            has=page.get_by_role("list", name="Recorded transitions")
+            has=page.get_by_role("list", name="Steps", exact=True)
         )
         details = page.locator("article").filter(
             has=page.get_by_role("button", name=re.compile(r"^Details for "))
         )
         details.first.get_by_role("button", name=re.compile(r"^Details for ")).click()
-        more = row.get_by_role("button", name="Load more transitions")
+        more = row.get_by_role("button", name="Load more steps")
         expect(more).to_be_visible()
         answers: list[str] = ["mismatch"] if plain_mismatch else ["success", "abort"]
         for answer in answers:
@@ -228,7 +228,7 @@ def test_load_more_transitions_keeps_focus_while_it_reads_and_its_retry_focuses_
             pending = _held(page, held)
             # A read longer than a frame: the busy button keeps focus.
             page.wait_for_timeout(800)
-            busy = row.get_by_role("button", name="Loading transitions…")
+            busy = row.get_by_role("button", name="Loading steps…")
             expect(busy).to_be_focused()
             expect(busy).to_have_attribute("aria-disabled", "true")
             if answer == "success":
@@ -246,7 +246,7 @@ def test_load_more_transitions_keeps_focus_while_it_reads_and_its_retry_focuses_
         row.get_by_role("alert").get_by_role("button", name="Try again").click()
         pending = _held(page, held)
         page.wait_for_timeout(800)
-        expect(row.get_by_role("button", name="Loading transitions…")).to_be_focused()
+        expect(row.get_by_role("button", name="Loading steps…")).to_be_focused()
         _answer_as_next_build(pending)
         expect(row.get_by_role("button", name="Reload", exact=True)).to_be_focused()
 

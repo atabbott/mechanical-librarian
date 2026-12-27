@@ -14,7 +14,6 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
 
 import pytest
 
@@ -22,9 +21,6 @@ from mechanical_librarian.adapters.persistence import (
     decisions,
     owner_field_answers,
     schema,
-)
-from mechanical_librarian.adapters.persistence.level_reconciliation import (
-    HUMAN_DECISION_INSERT_SQL,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -59,6 +55,16 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _description_candidate, _prepared
+from tests.support.field_answer_events import (
+    _CASE,
+    _GENRES,
+    _KEY,
+    _OTHER_CASE,
+    _bare,
+    _decision,
+    _event,
+    _id,
+)
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import copied_store, opens, regenerate, rewrite
 from tests.support.owner_field_record import (
@@ -68,120 +74,7 @@ from tests.support.owner_field_record import (
 from tests.support.owner_values import OwnerStore
 from tests.support.proposal_evidence import _report, _target_work_report
 
-_CASE = "review_case_" + "a" * 64
-_OTHER_CASE = "review_case_" + "b" * 64
-_KEY = ("primary", "books", "work")
-_GENRES = '{"kind":"list","value":["Fantasy"]}'
 _SELECTION = "cover_selection_" + "c" * 64
-
-
-def _id(tag: str) -> str:
-    return "human_decision_" + hashlib.sha256(tag.encode()).hexdigest()
-
-
-def _bare() -> sqlite3.Connection:
-    connection = sqlite3.connect(":memory:")
-    schema._create_schema(connection)
-    return connection
-
-
-def _decision(
-    connection: sqlite3.Connection,
-    tag: str,
-    *,
-    destination: str = "genres",
-    outcome: str = "accept",
-    selected: str = _GENRES,
-    case: str = _CASE,
-    episode: int = 0,
-    cause: str | None = None,
-    key: tuple[str, str, str] = _KEY,
-    carried_from: str | None = None,
-    halves: tuple[str, str] | None = None,
-) -> str:
-    """A ledger decision row as the store writes its columns; the document
-    carries only what the record reads."""
-    decision_id = _id(tag)
-    document: dict[str, object] = {"cause": cause, "episode": episode}
-    if carried_from is not None:
-        document["carried_from"] = carried_from
-        halves = halves or ("1" * 64, "2" * 64)
-    connection.execute(
-        HUMAN_DECISION_INSERT_SQL,
-        (
-            next_ordinal(connection),
-            decision_id,
-            case,
-            "review_proposal_" + "d" * 64,
-            "e" * 64,
-            destination,
-            "owner",
-            outcome,
-            selected,
-            hashlib.sha256(("idempotency" + tag).encode()).hexdigest(),
-            "f" * 64,
-            7,
-            json.dumps(document),
-            *key,
-            case,
-            case,
-            "null",
-            None,
-            carried_from,
-            *(halves or (None, None)),
-        ),
-    )
-    return decision_id
-
-
-def _event(
-    connection: sqlite3.Connection,
-    kind: str,
-    *,
-    request: str | None = None,
-    over: int = 2,
-    destination: str = "genres",
-    key: tuple[str, str, str] = _KEY,
-    event_id: str | None = None,
-    answer: str | None = None,
-) -> str:
-    previous = connection.execute(
-        "SELECT event_id FROM owner_field_events WHERE connection_name=? AND "
-        "library_name=? AND item_id=? AND destination=? ORDER BY rowid DESC LIMIT 1",
-        (*key, destination),
-    ).fetchone()
-    values = {
-        "connection_name": key[0],
-        "library_name": key[1],
-        "item_id": key[2],
-        "destination": destination,
-        "kind": kind,
-        "request_id": request,
-        "over_ordinal": over,
-        "scan_id": "scan-1" if kind == "resume_requested" else None,
-        "answer_id": answer,
-        "occurred_at": 9,
-    }
-    event_id = event_id or owner_field_event_id(
-        connection_name=key[0],
-        library_name=key[1],
-        item_id=key[2],
-        destination=destination,
-        kind=kind,
-        request_id=request,
-        over_ordinal=over,
-        scan_id=cast("str | None", values["scan_id"]),
-        answer_id=answer,
-        occurred_at=9,
-        previous_event_id=None if previous is None else previous[0],
-    )
-    connection.execute(
-        "INSERT INTO owner_field_events(event_id,connection_name,library_name,"
-        "item_id,destination,kind,request_id,over_ordinal,scan_id,answer_id,"
-        "occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        (event_id, *values.values()),
-    )
-    return event_id
 
 
 @pytest.fixture
@@ -717,6 +610,40 @@ def test_an_event_whose_id_does_not_recompute_is_refused(
     _refused(ledger, -1)
 
 
+def test_each_fields_events_chain_apart_from_every_other_fields(
+    ledger: sqlite3.Connection,
+) -> None:
+    """The chain is the field's own, whatever another field, or the same field
+    of a book with the same id in another library, had written between."""
+    fields: tuple[tuple[tuple[str, str, str], str], ...] = (
+        (_KEY, "title"),
+        (_KEY, "authors"),
+        ((_KEY[0], "audiobooks", _KEY[2]), "title"),
+    )
+    requests = [
+        _event(ledger, "resume_requested", destination=destination, key=key)
+        for key, destination in fields
+    ]
+    for (key, destination), request in zip(fields, requests, strict=True):
+        _event(
+            ledger, "resume_failed", request=request, destination=destination, key=key
+        )
+    validate_owner_field_answers(ledger)
+
+
+def test_a_record_unlike_the_fold_names_both_and_none_for_a_missing_row(
+    ledger: sqlite3.Connection,
+) -> None:
+    [folded] = stored_answers(ledger)
+    ledger.execute("UPDATE owner_field_answers SET carry_eligible=0")
+    [stored] = stored_answers(ledger)
+    assert stored != folded
+    differences = owner_field_answers.record_differences
+    assert differences(ledger) == {folded.key: (folded, stored)}
+    ledger.execute("DELETE FROM owner_field_answers")
+    assert differences(ledger) == {folded.key: (folded, None)}
+
+
 # -- the counter -------------------------------------------------------------
 
 
@@ -880,6 +807,13 @@ def test_withdrawing_the_answer_restores_its_previous_one_not_carried() -> None:
     restored = restored_answer((a, b, withdraw), _id("a"))
     assert restored is not None and restored.carry_eligible is False
     assert restored_answer((a, b), None) is None
+
+
+def test_an_answer_handed_back_is_no_longer_carried() -> None:
+    a, b = _row("a", 1), _row("b", 2, case=_OTHER_CASE)
+    restored = restored_answer((a, b), _id("a"))
+    assert restored is not None
+    assert (restored.answer_id, restored.carry_eligible) == (_id("a"), False)
 
 
 def test_withdrawing_with_nothing_earlier_leaves_the_field_without_an_answer() -> None:
@@ -1103,6 +1037,15 @@ def test_a_retired_answer_stays_and_is_no_longer_carried() -> None:
         None,
         True,
     )
+
+
+def test_the_answer_at_a_new_episodes_floor_belongs_to_the_earlier_one() -> None:
+    """The floor is the case's last decision before it was read again, so a
+    withdrawal or a pin in the new episode does not act on that answer."""
+    a = _row("a", 1)
+    assert _record(a, _row("w", 2, "withdraw", episode=1))["answer"] == _id("a")
+    pin = _record(a, _row("p", 2, "pin", episode=1))
+    assert (pin["answer"], pin["previous"]) == (_id("p"), _id("a"))
 
 
 def test_the_record_copies_the_answers_question_halves() -> None:
@@ -1707,6 +1650,39 @@ def test_a_withdrawal_while_resume_is_open_keeps_or_closes_it(earlier: bool) -> 
         assert _firing(connection) == []
     finally:
         connection.close()
+
+
+def test_withdrawing_another_cases_answer_leaves_the_fields_answer() -> None:
+    """The field's answer was given on a later case, so taking the earlier
+    case's answer back neither restores nor empties the field."""
+    connection = _bare()
+    try:
+        owner_field_answers.record_answer(
+            connection, "human", _decision(connection, "earlier", case=_OTHER_CASE)
+        )
+        owner_field_answers.record_answer(
+            connection, "human", _decision(connection, "answer")
+        )
+        before = list(stored_answers(connection))
+        assert [answer.answer_id for answer in before] == [_id("answer")]
+        withdrawal = _decision(
+            connection, "withdrawal", outcome="withdraw", case=_OTHER_CASE
+        )
+        owner_field_answers.withdraw_answer(connection, withdrawal)
+        assert list(stored_answers(connection)) == before
+        assert _firing(connection) == []
+    finally:
+        connection.close()
+
+
+def test_a_resume_with_no_answer_left_completes_handing_none_back(
+    ledger: sqlite3.Connection,
+) -> None:
+    _event(ledger, "resume_requested", destination="title")
+    assert owner_field_answers.complete_resume(ledger, _KEY, "title", 9)
+    assert _kinds(ledger) == [("resume_requested", None), ("resume_completed", None)]
+    assert not owner_field_answers.complete_resume(ledger, _KEY, "title", 9)
+    validate_owner_field_answers(ledger)
 
 
 def test_an_answers_supersession_rolls_back_with_it(

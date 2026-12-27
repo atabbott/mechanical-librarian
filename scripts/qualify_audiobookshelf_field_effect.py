@@ -1058,6 +1058,15 @@ OWNER_VALUE_ENTRIES: tuple[tuple[str, object], ...] = (
     ("genres", ["Qualification", "Owner genre"]),
     ("narrators", ["Owner Narrator", "Second Owner Narrator"]),
     ("authors", ["Owner Author", "Second Owner Author"]),
+    # A trilogy inside a larger series, and one with no number (#2110).
+    (
+        "series",
+        [
+            {"name": "Owner Series", "sequence": "4"},
+            {"name": "The Owner Series Trilogy", "sequence": "1"},
+            {"name": "Second Owner Series", "sequence": None},
+        ],
+    ),
 )
 # The fields an owner may empty, and the form each reads back in once it is
 # empty on every pinned version (#1523 probe): `null` for a scalar and `[]`
@@ -1085,7 +1094,7 @@ def _owner_value_canary(
 
     Every step is one human write through its own repository, read back by the
     guarded path. Going back writes the value the entry replaced, which is a
-    clear when the field was empty. A clear is also checked raw: the service's
+    clear when the field was empty, and is left out where that can't be. A clear is also checked raw: the service's
     item must hold the empty form the adapter reads back as no value.
     """
     rows: list[dict[str, object]] = []
@@ -1105,7 +1114,10 @@ def _owner_value_canary(
                 },
             )()
         ).value
-        steps: list[tuple[str, object]] = [("entered", entered), ("back", before)]
+        steps: list[tuple[str, object]] = [("entered", entered)]
+        # A field that was empty and can't be emptied has no way back.
+        if before is not None or destination in OWNER_CLEARED_FORMS:
+            steps.append(("back", before))
         if destination in OWNER_CLEARED_FORMS and before is not None:
             steps.append(("clear", None))
         for step, desired in steps:
@@ -3112,7 +3124,11 @@ def _installed_continuous_qualification(
                 suspensions=tuple(lifecycle_activity.json().get("suspensions", [])),
                 pending_cleanup_plan_ids=tuple(
                     continuous._serialize(
-                        partial(repository.pending_field_effect_cleanups, 1)
+                        partial(
+                            repository.pending_field_effect_cleanups,
+                            1,
+                            int(time.time()),
+                        )
                     )
                 ),
                 event_documents=tuple(

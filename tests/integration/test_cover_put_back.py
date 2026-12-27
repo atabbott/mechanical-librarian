@@ -51,6 +51,10 @@ from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.cover_images import synthetic_image
+from tests.support.cover_retention import _automatic_cover
+from tests.support.cover_retention import (
+    _measured_record as _measured_record,  # autouse: a switch is the measured replacement
+)
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
@@ -63,11 +67,7 @@ from tests.support.field_effects import (
     effects as effects,
 )
 from tests.support.owner_field_record import record_recomputes  # noqa: F401
-from tests.unit.test_cover_retention import _automatic_cover
-from tests.unit.test_cover_retention import (
-    _measured_record as _measured_record,  # autouse: a switch is the measured replacement
-)
-from tests.unit.test_not_matched_lens import (
+from tests.support.unmatched_books import (
     _audiobook,
     _completes_without_identity,
     _for,
@@ -206,6 +206,21 @@ def test_a_verified_switch_prepares_its_work_afresh_on_the_next_scan(
     assert _drain(repository, 101) == (
         ["discovery", "extraction"] if verified else ["discovery"]
     )
+
+
+def test_a_switch_confirmed_by_a_later_read_prepares_its_work_afresh(
+    effects: _EffectEnvironment,
+) -> None:
+    """A send whose answer was lost is confirmed by reading the cover back;
+    the work is then prepared afresh as after any verified switch."""
+    rescans: list[tuple[str, str]] = []
+    application = _application(effects, rescans)
+    planned = _switch(effects, application)
+    effects.target.ambiguous_next = "desired"
+
+    assert application.apply(planned.plan.plan_id).state == "verified"
+
+    assert rescans == [("primary", "books")]
 
 
 def _refresh_requested(effects: _EffectEnvironment) -> int:

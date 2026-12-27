@@ -17,6 +17,7 @@ import sqlite3
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -49,6 +50,7 @@ from mechanical_librarian.application.review_web import (
     _review_search,
 )
 from mechanical_librarian.domain.metadata_report import (
+    CreatorFold,
     FileFacts,
     MetadataReport,
     ProviderObservation,
@@ -56,12 +58,21 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFacts,
     TargetFieldState,
+    creator_name_key,
     default_target_fields,
 )
+from mechanical_librarian.domain.name_variants import name_form_digest, needed_folds
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.support.audiobook_reports import admitted_audiobook_report
+from mechanical_librarian.domain.search_fold import search_fold
+from tests.support.audiobook_reports import (
+    NAMED_CHAPTERS,
+    admitted_audiobook_report,
+    asserted_asin_report,
+    numbered_audiobook_report,
+)
+from tests.support.name_variants import GROUPED, NEVER_GROUPED, named_report
 from tests.support.provider_recovery_rail import provider_failure_report
-from tests.support.review_cases import _report
+from tests.support.review_cases import _report, _resolve_policies
 
 # --- Equality oracle: the statements as they read before #1199 (verbatim). ---
 
@@ -316,7 +327,10 @@ def _pattern(search: str | None) -> tuple[str | None, str]:
     if search is None:
         return None, "%"
     escaped = (
-        search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        search_fold(search)
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
     )
     return search, f"%{escaped}%"
 
@@ -530,38 +544,6 @@ _EDGE_SEARCHES: tuple[str | None, ...] = (
     "a",
 )
 _EDGE_PAGES = ((25, 0), (3, 0), (3, 3), (2, 7), (4, 50))
-
-
-def _resolve_policies(
-    repository: SQLiteMetadataReportRepository, ask_library: str
-) -> None:
-    """Resolve every proposal's policy: one library asks, the rest automate."""
-    connection = repository._connection
-    destinations = (
-        "title_layout",
-        "contributor_names",
-        "series",
-        "description_fill",
-        "isbn_form",
-        "genres",
-        "language_rendering",
-        "subtitle",
-    )
-    for library, resolved in connection.execute(
-        "SELECT DISTINCT mr.library_name,json_extract(p.document,'$.resolved_policy_id') "
-        "FROM proposal_sets p JOIN metadata_reports mr USING(report_id)"
-    ).fetchall():
-        mode = "ask" if library == ask_library else "automatic"
-        connection.execute(
-            "INSERT INTO metadata_policy_resolutions"
-            "(generation,library_name,resolved_policy_id,document) VALUES(1,?,?,?)",
-            (
-                library,
-                resolved,
-                json.dumps({"destinations": dict.fromkeys(destinations, mode)}),
-            ),
-        )
-    connection.commit()
 
 
 def _edge_report(
@@ -895,7 +877,7 @@ def test_report_insert_projects_exact_folded_facts(tmp_path: Path) -> None:
         # A limited lane under a CANDIDATES aggregate is still limited.
         assert facts["work-0015"] == ("lane limited", "epub", "epub", 1)
         assert facts["work-0000"] == ("strasse und weg", "epub", "epub", 0)
-        assert facts["work-0001"] == ("σίσυφοσ", "epub", "epub", 1)
+        assert facts["work-0001"] == ("σισυφοσ", "epub", "epub", 1)
         assert facts["work-0007"] == ("", "epub", "epub", 0)
         assert facts["recording-0"][1:] == ("m4b", "m4b", 0)
         authors = connection.execute(
@@ -975,6 +957,11 @@ def test_connection_without_casefold_writes_and_validates_nothing(
         connection.close()
     unfolded = sqlite3.connect(database)
     try:
+        # The field facts' offer rule is read too (#2252); the fold alone is
+        # missing here.
+        unfolded.create_function(
+            "ml_offer_rule", 6, schema._offer_rule, deterministic=True
+        )
         # Facts are validated through the registered function only.
         with pytest.raises(sqlite3.OperationalError, match="ml_casefold"):
             schema._validate_schema(unfolded)
@@ -1232,6 +1219,8 @@ _DROP_BROWSE_FACTS_SQL = (
     "DROP TRIGGER metadata_reports_project_browse_facts;"
     "DROP TABLE metadata_report_browse_authors;"
     "DROP TABLE metadata_report_value_flags;"
+    "DROP TABLE metadata_report_name_forms;"
+    "DROP TABLE metadata_report_media_health;"
     "DROP TABLE metadata_report_browse_facts;"
     "DROP TRIGGER proposal_sets_project_browse_facts;"
     "DROP TABLE proposal_set_browse_facts;"
@@ -1324,14 +1313,21 @@ def test_startup_refuses_the_predecessor_store_without_value_flags(
 
 @pytest.mark.parametrize(
     "value",
-    ["The  Book", "The Other　Tale", "  Ada\tLovelace  ", "a   b", "x"],
+    [
+        "The  Book",
+        "The Other　Tale",
+        "  Ada\tLovelace  ",
+        "a   b",
+        "x",
+        "Die Ra\u0308uber",
+    ],
 )
 def test_the_stored_fold_is_the_typed_searchs_fold(value: str) -> None:
-    """A stored key and a typed search fold whitespace and case alike, so a
-    work is found by its own title or author however its spacing reads."""
+    """A stored key and a typed search fold whitespace, case and Unicode form
+    alike, so a work is found by its own title or author however it reads."""
     typed = _review_search(value)
     assert typed is not None
-    assert schema._review_casefold(value) == typed.casefold()
+    assert schema._review_casefold(value) == search_fold(typed)
 
 
 def test_a_title_or_author_with_extra_spaces_is_found_as_typed(
@@ -1378,3 +1374,343 @@ def test_a_title_or_author_with_extra_spaces_is_found_as_typed(
         )
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize("stored_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("typed_form", ["NFC", "NFD"])
+def test_a_title_or_author_is_found_in_either_unicode_form(
+    tmp_path: Path,
+    stored_form: Literal["NFC", "NFD"],
+    typed_form: Literal["NFC", "NFD"],
+) -> None:
+    """#2556: a title taken from a macOS file name holds its marks apart from
+    their letters; it is found as typed, and shown as written."""
+    books = (
+        ("Die Räuber", "Jörg Müller", ("Räuber", "müller")),
+        ("ガラスの塔", "ドナルド", ("ガラス", "ドナ")),
+        ("돌의 탑", "김민수", ("돌의", "민수")),
+        ("Мой край", "Андрей Йолкин", ("мой", "йолкин")),
+        ("Żółw", "Ćwik", ("żółw", "ćwik")),
+        ("İstanbul", "Işıl", ("istanbul", "IŞIL", "isil")),
+        ("L'Été", "Bœuf", ("ete", "boeuf")),
+        ("Łódź", "Sørensen", ("lodz", "sorensen")),
+        ("Полёт", "Королёв", ("полет", "королев")),
+        ("كَلِيلَة", "دِمْنَة", ("كليلة", "دمنة")),
+        ("שִׁיר", "דָּוִד", ("שיר", "דוד")),
+    )
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        reports = [
+            _edge_report(
+                index,
+                unicodedata.normalize(stored_form, title),
+                authors=(unicodedata.normalize(stored_form, author),),
+            )
+            for index, (title, author, _) in enumerate(books)
+        ]
+        for report in reports:
+            _publish(repository, report)
+
+        def found(typed: str) -> list[str]:
+            page = repository.read_current_library_page(
+                _review_search(unicodedata.normalize(typed_form, typed)), 10, 0, None
+            )
+            return [document for _, document in page.rows]
+
+        for report, (_, _, searches) in zip(reports, books, strict=True):
+            for typed in searches:
+                assert found(typed) == [report.to_json()], typed
+        # A search finds an accent it leaves out, but not another letter.
+        assert found("Rauber") == [reports[0].to_json()]
+        assert found("カラス") == []
+        # The report keeps the title as written.
+        document = repository._connection.execute(
+            "SELECT document FROM metadata_reports WHERE item_id='work-0000'"
+        ).fetchone()[0]
+        written = [field["value"] for field in json.loads(document)["target"]["fields"]]
+        assert unicodedata.normalize(stored_form, books[0][0]) in written
+    finally:
+        repository.close()
+
+
+# --- Name forms (#1522) ----------------------------------------------------------
+
+_ROLES = (TargetDestination.AUTHORS, TargetDestination.NARRATORS)
+_NAME_FORM_ROWS_SQL = (
+    "SELECT destination,form,form_key,form_digest FROM metadata_report_name_forms "
+    "ORDER BY destination,form"
+)
+
+
+def _expected_rows(
+    forms: tuple[str, ...], roles: tuple[TargetDestination, ...] = _ROLES
+) -> list[tuple[str, str, str, str]]:
+    return sorted(
+        (role.value, form, creator_name_key(form), name_form_digest(form))
+        for role in roles
+        for form in set(forms)
+    )
+
+
+@pytest.mark.parametrize(
+    ("forms", "folds"),
+    [(forms, folds) for _, forms, folds in GROUPED],
+    ids=[name for name, _, _ in GROUPED],
+)
+def test_report_insert_projects_each_author_and_narrator_form(
+    tmp_path: Path, forms: tuple[str, ...], folds: tuple[CreatorFold, ...]
+) -> None:
+    """Every fold step, for both roles: each stored form once, keyed alike."""
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        # A form held twice in one field is one row.
+        _publish(repository, named_report(1, (*forms, forms[0]), forms))
+        rows = repository._connection.execute(_NAME_FORM_ROWS_SQL).fetchall()
+        assert rows == _expected_rows(forms)
+        for role in _ROLES:
+            held = [row for row in rows if row[0] == role.value]
+            assert len({row[2] for row in held}) == 1
+            assert needed_folds([row[1] for row in held]) == folds
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(first, second) for _, first, second in NEVER_GROUPED],
+    ids=[name for name, _, _ in NEVER_GROUPED],
+)
+def test_never_grouped_forms_are_stored_under_their_own_keys(
+    tmp_path: Path, first: str, second: str
+) -> None:
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        _publish(repository, named_report(1, (first, second), (first, second)))
+        rows = repository._connection.execute(_NAME_FORM_ROWS_SQL).fetchall()
+        assert rows == _expected_rows((first, second))
+        for role in _ROLES:
+            assert len({row[2] for row in rows if row[0] == role.value}) == 2
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "state",
+    [state for state in TargetFieldState if state is not TargetFieldState.VALUE],
+    ids=[
+        state.value for state in TargetFieldState if state is not TargetFieldState.VALUE
+    ],
+)
+def test_a_field_not_holding_a_value_adds_no_name_form(
+    tmp_path: Path, state: TargetFieldState
+) -> None:
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        _publish(repository, named_report(1, state, ("Reader One",)))
+        _publish(repository, named_report(2, ("Given Family",), state))
+        assert repository._connection.execute(
+            "SELECT destination,form FROM metadata_report_name_forms ORDER BY 1"
+        ).fetchall() == [("authors", "Given Family"), ("narrators", "Reader One")]
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    (
+        "UPDATE metadata_report_name_forms SET form_key='other' WHERE form='Given Family'",
+        "UPDATE metadata_report_name_forms SET form_digest='" + "0" * 64 + "' "
+        "WHERE form='Given Family'",
+        "UPDATE metadata_report_name_forms SET destination='narrators' "
+        "WHERE form='Given Family'",
+        "DELETE FROM metadata_report_name_forms WHERE form='Given Family'",
+        "INSERT INTO metadata_report_name_forms(report_id,destination,form,form_key,"
+        "form_digest) SELECT report_id,'authors','Invented','invented','"
+        + "1" * 64
+        + "' FROM metadata_reports",
+    ),
+    ids=["key", "digest", "role", "missing", "invented"],
+)
+def test_open_refuses_name_forms_that_disagree_with_reports(
+    tmp_path: Path, corruption: str
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    _publish(repository, named_report(1, ("Given Family",), ("Reader One",)))
+    repository.close()
+    connection = sqlite3.connect(database)
+    assert connection.execute(corruption).rowcount == 1
+    connection.commit()
+    connection.close()
+    before = database.read_bytes()
+    with pytest.raises(
+        MetadataReportError, match="database is unavailable or incompatible"
+    ):
+        open_repository(database, create=False)
+    assert database.read_bytes() == before
+
+
+def test_an_audiobook_report_states_its_media_health_kinds_when_published(
+    tmp_path: Path,
+) -> None:
+    """Every kind the report supports, those a work's own page holds back
+    included, and nothing for an ebook or an audiobook with no problem (#1343)."""
+    numbered = numbered_audiobook_report(library="audio", item="item-1")
+    short = asserted_asin_report(
+        provider_duration="72000.000", local_asin="B0SYNE7P1K", item="item-2"
+    )
+    fine = admitted_audiobook_report(
+        item="item-3", identity="c" * 64, chapters=NAMED_CHAPTERS
+    )
+    uncut = admitted_audiobook_report(item="item-4", identity="d" * 64)
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        for report in (numbered, short, fine, uncut, _edge_report(1, "Ab")):
+            _publish(repository, report, propose=False)
+        rows = repository._connection.execute(
+            "SELECT report_id,kind FROM metadata_report_media_health"
+        ).fetchall()
+        # Reselecting a stored report compares its facts again.
+        repository.publish(numbered, lambda: True)
+    finally:
+        repository.close()
+    assert sorted(rows) == sorted(
+        (
+            *(
+                (numbered.report_id, kind)
+                for kind in (
+                    "container_unexpected",
+                    "track_sequence_disorder",
+                    "track_sequence_gap",
+                )
+            ),
+            (short.report_id, "runtime_short_of_every_edition"),
+            (short.report_id, "runtime_short_of_provider"),
+            (uncut.report_id, "chapters_absent"),
+        )
+    )
+    open_repository(tmp_path / "application.sqlite3", create=False).close()
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    (
+        "UPDATE metadata_report_media_health SET kind='codec_unexpected' "
+        "WHERE kind='container_unexpected'",
+        "DELETE FROM metadata_report_media_health WHERE kind='track_sequence_gap'",
+        "INSERT INTO metadata_report_media_health(report_id,kind) "
+        "SELECT report_id,'media_unreadable' FROM metadata_reports",
+    ),
+    ids=["changed", "missing", "invented"],
+)
+def test_open_refuses_media_health_that_disagrees_with_reports(
+    tmp_path: Path, corruption: str
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    report = numbered_audiobook_report(library="audio", item="item-1")
+    _publish(repository, report, propose=False)
+    repository.close()
+    connection = sqlite3.connect(database)
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE metadata_report_media_health SET kind='too_quiet'")
+    assert connection.execute(corruption).rowcount == 1
+    connection.commit()
+    connection.close()
+    before = database.read_bytes()
+    with pytest.raises(
+        MetadataReportError, match="database is unavailable or incompatible"
+    ):
+        open_repository(database, create=False)
+    assert database.read_bytes() == before
+
+
+def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
+    """Register the derived-fact functions `_register_casefold` gives, but one."""
+    for name, arity, call in (
+        ("ml_casefold", 1, schema._review_casefold),
+        ("ml_value_flags", 2, schema._review_value_flags),
+        ("ml_pin_fingerprint", 2, schema._pin_fingerprint),
+        ("ml_media_health", 2, schema._review_media_health),
+        ("ml_name_form_key", 1, schema._name_form_key),
+        ("ml_name_form_digest", 1, schema._name_form_digest),
+        ("ml_offer_rule", 6, schema._offer_rule),
+    ):
+        if name != function:
+            connection.create_function(name, arity, call, deterministic=True)
+
+
+@pytest.mark.parametrize(
+    "function",
+    ["ml_name_form_key", "ml_name_form_digest", "ml_media_health"],
+    ids=["key", "digest", "media-health"],
+)
+def test_connection_without_a_fact_function_writes_and_validates_nothing(
+    tmp_path: Path, function: str
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    open_repository(database).close()
+    connection = sqlite3.connect(database)
+    try:
+        _register_all_but(connection, function)
+        with pytest.raises(sqlite3.OperationalError, match=function):
+            connection.execute(
+                _INSERT_REPORT_SQL, _report_row(named_report(1, ("Given Family",)))
+            )
+        assert connection.execute(
+            "SELECT (SELECT count(*) FROM metadata_reports),"
+            "(SELECT count(*) FROM metadata_report_name_forms)"
+        ).fetchone() == (0, 0)
+        connection.rollback()
+        schema._register_casefold(connection)
+        connection.execute(
+            _INSERT_REPORT_SQL, _report_row(named_report(1, ("Given Family",)))
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    without = sqlite3.connect(database)
+    try:
+        _register_all_but(without, function)
+        # The rows are validated through the registered functions only.
+        with pytest.raises(sqlite3.OperationalError, match=function):
+            schema._validate_schema(without)
+    finally:
+        without.close()
+    open_repository(database, create=False).close()
+
+
+def test_a_different_name_form_key_writes_rows_that_open_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    with monkeypatch.context() as patched:
+        patched.setattr(schema, "_name_form_key", lambda value: value)
+        repository = open_repository(database)
+        _publish(repository, named_report(1, ("Given Family",)), propose=False)
+        repository.close()
+    with pytest.raises(
+        MetadataReportError, match="database is unavailable or incompatible"
+    ):
+        open_repository(database, create=False)
+
+
+def test_name_forms_keyed_under_another_unicode_version_need_regeneration(
+    tmp_path: Path,
+) -> None:
+    """The keys read the Unicode database the browse facts record."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    _publish(repository, named_report(1, ("Zo\u00e9 Family",), ("Reader One",)))
+    repository.close()
+    connection = sqlite3.connect(database)
+    assert connection.execute(
+        "SELECT count(*) FROM metadata_report_name_forms"
+    ).fetchone() == (2,)
+    connection.execute("UPDATE browse_fact_identity SET unicode_version='15.0.0-other'")
+    connection.commit()
+    connection.close()
+    before = database.read_bytes()
+    with pytest.raises(DerivedRegenerationRequired):
+        open_repository(database, create=False)
+    assert database.read_bytes() == before

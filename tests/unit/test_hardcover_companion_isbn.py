@@ -8,243 +8,38 @@ the observation. The report built from the observation replays the rule.
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, cast
 
 import httpx
 
-from mechanical_librarian.adapters.providers.hardcover_metadata import (
-    HardcoverMetadataProvider,
-)
-from mechanical_librarian.application.metadata_report import (
-    MetadataDiscoveryPlan,
-    audiobook_discovery_plan,
-    companion_binding_plan,
-)
 from mechanical_librarian.application.provider_retry_successor import (
     GenerateProviderRetrySuccessor,
 )
-from mechanical_librarian.domain import metadata_report as dom
+from mechanical_librarian.domain.cover_evidence import CoverDesignation
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
-    ClaimScope,
-    CompanionEbook,
-    FileFacts,
-    LocalClaim,
     MetadataReport,
-    ProviderLaneObservation,
-    ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
-    TargetFacts,
 )
-from tests.support.audiobook_providers import (
-    audio_target,
-    local_runtime_claim,
-    target_title_claim,
+from tests.support.hardcover_companion_isbns import (
+    _AUTHOR,
+    _COMPANION_BOOK,
+    _ISBN,
+    _LOCAL_SECONDS,
+    _SEARCH_BOOK,
+    _TITLE,
+    _edition,
+    _isbn_lane,
+    _observe,
+    _page,
+    _plan,
+    _report,
+    _result,
 )
-from tests.support.hardcover_evidence import hardcover_answer
-from tests.support.metadata_report_doubles import single_track_audio_facts
 
-_TITLE = "Ember Tide Protocol"
-_AUTHOR = "Corin Halloway"
-_LOCAL_SECONDS = 58_244
-_ISBN = "9780306406157"
 _OTHER_ISBN = "9780140328721"
-_COMPANION_BOOK = 20
-_SEARCH_BOOK = 10
-
-
-def _dispatch(lane: ProviderLaneObservation) -> dom.ProviderLaneDispatch:
-    """How a lane's dispatch ended, as the generator records it."""
-    outcome = dom.lane_dispatch_outcome(lane, starved=False)
-    assert outcome is not None
-    return dom.ProviderLaneDispatch(outcome)
-
-
-def _companion_claim(kind: ClaimKind, value: str, **fields: object) -> LocalClaim:
-    return LocalClaim.create(
-        kind=kind,
-        observed=value,
-        canonical=value,
-        excerpt=value,
-        applicability=str(fields.pop("applicability", "not_applicable")),
-        basis="package_metadata",
-        checksum=str(fields.pop("checksum", "not_applicable")),
-        applicability_basis=str(fields.pop("applicability_basis", "not_applicable")),
-        **fields,  # type: ignore[arg-type]
-    )
-
-
-def _companion() -> CompanionEbook:
-    return CompanionEbook(
-        "e" * 64,
-        "c" * 64,
-        (
-            _companion_claim(
-                ClaimKind.ISBN,
-                _ISBN,
-                applicability="ebook",
-                checksum="valid_isbn_13",
-                applicability_basis="ebook",
-                scope=ClaimScope.EDITION,
-            ),
-        ),
-    )
-
-
-def _plan(author: str = _AUTHOR) -> MetadataDiscoveryPlan:
-    return companion_binding_plan(
-        audiobook_discovery_plan(
-            audio_target(_TITLE, (author,)),
-            (target_title_claim(_TITLE), local_runtime_claim()),
-            audio=single_track_audio_facts(),
-            companion=_companion(),
-        ),
-        "hardcover",
-    )
-
-
-def _book(book_id: int, title: str) -> dict[str, object]:
-    return {
-        "id": book_id,
-        "title": title,
-        "contributions": [
-            {
-                "id": book_id * 10,
-                "contribution": None,
-                "author": {"id": 7, "name": _AUTHOR},
-            }
-        ],
-    }
-
-
-def _edition(
-    edition_id: int,
-    seconds: int,
-    *,
-    book_id: int = _COMPANION_BOOK,
-    asin: str | None = None,
-) -> dict[str, object]:
-    return {
-        "id": edition_id,
-        "book_id": book_id,
-        "asin": asin,
-        "audio_seconds": seconds,
-        "image": None,
-        "language": None,
-        "contributions": [
-            {"id": 7, "contribution": "Author", "author": {"id": 7, "name": _AUTHOR}},
-            {
-                "id": 100,
-                "contribution": "Narrator",
-                "author": {"id": 100, "name": "Imra Vossel"},
-            },
-        ],
-    }
-
-
-def _observe(
-    *,
-    companion_title: str = "A Different Title",
-    isbn: str = _ISBN,
-    isbn_rows: bool = True,
-    search_books: tuple[int, ...] = (),
-    editions: Callable[[int, int], httpx.Response],
-    plan: MetadataDiscoveryPlan | None = None,
-    isbn_fails: bool = False,
-) -> tuple[ProviderObservation, list[str]]:
-    sent: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        sent.append(body["operationName"])
-        if body["operationName"] == "AudioEditions":
-            return editions(body["variables"]["book"], body["variables"]["offset"])
-        if body["operationName"] == "MetadataEvidenceByIsbn":
-            if isbn_fails:
-                return httpx.Response(500, json={})
-            return httpx.Response(
-                200,
-                json=hardcover_answer(
-                    request,
-                    [
-                        {
-                            "id": 900,
-                            "book_id": _COMPANION_BOOK,
-                            "isbn_13": isbn,
-                            "title": companion_title,
-                        }
-                    ]
-                    if isbn_rows
-                    else [],
-                    [_book(_COMPANION_BOOK, companion_title)],
-                ),
-            )
-        return httpx.Response(
-            200,
-            json=hardcover_answer(
-                request, [], [_book(book_id, _TITLE) for book_id in search_books]
-            ),
-        )
-
-    observation = (
-        HardcoverMetadataProvider(
-            "catalogue",
-            httpx.Client(transport=httpx.MockTransport(handler)),
-            262_144,
-            clock=lambda: 0.0,
-            wall_clock=lambda: 1_700_000_000.0,
-            sleep=lambda _seconds: None,
-            jitter=lambda: 0.0,
-        )
-        .observe(_plan() if plan is None else plan)
-        .observation
-    )
-    return observation, sent
-
-
-def _page(*rows: dict[str, object]) -> httpx.Response:
-    return httpx.Response(200, json={"data": {"editions": list(rows)}})
-
-
-def _report(observation: ProviderObservation, author: str = _AUTHOR) -> MetadataReport:
-    fields = audio_target(_TITLE, (author,)).fields
-    return MetadataReport.create(
-        target=TargetFacts("primary", "audiobooks", "item-1", fields),
-        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
-        local_claims=(
-            target_title_claim(_TITLE),
-            local_runtime_claim(),
-            *dom.target_performance_claims(fields),
-        ),
-        local_reasons=("no_local_audio_claims",),
-        # The generator records how each audio lane's dispatch ended.
-        providers=(
-            replace(
-                observation,
-                # An adapter's answer is bound to its authority after it returns.
-                authority="hardcover",
-                lanes=tuple(
-                    replace(
-                        lane,
-                        dispatch=_dispatch(lane),
-                    )
-                    for lane in observation.lanes
-                ),
-            ),
-        ),
-        audio=single_track_audio_facts(),
-        companion=_companion(),
-    )
-
-
-def _isbn_lane(observation: ProviderObservation):
-    return next(
-        lane for lane in observation.lanes if lane.kind is ProviderQueryKind.ISBN
-    )
 
 
 def test_the_companion_book_and_its_counted_edition_are_kept() -> None:
@@ -324,6 +119,53 @@ def test_this_work_is_kept_by_the_author_without_its_producer_suffix() -> None:
     assert _isbn_lane(observation).status is ProviderStatus.CANDIDATES
     report = _report(observation, credited)
     assert MetadataReport.from_json(report.to_json()) == report
+
+
+def test_only_the_kept_books_edition_covers_are_offered() -> None:
+    """The ISBN names two books; the one that is not this work brings none."""
+
+    def editions(book: int, _offset: int) -> httpx.Response:
+        return _page(
+            {
+                # Another recording's running time, so no edition links a book.
+                **_edition(book, _LOCAL_SECONDS + 3_600, book_id=book),
+                "image": {
+                    "url": f"https://assets.hardcover.app/editions/{book}.jpg",
+                    "width": 600,
+                    "height": 600,
+                },
+                "language": {"code2": "en", "code3": None},
+            }
+        )
+
+    result, _sent = _result(
+        companion_title=_TITLE,
+        other_books=(21,),
+        editions=editions,
+        plan=replace(_plan(), library_languages=("en",)),
+    )
+
+    assert [value.identity for value in result.observation.candidates] == [
+        "hardcover-work-0000000020"
+    ]
+    assert [
+        value.provenance.work_identity
+        for value in result.cover_descriptors
+        if value.provenance is not None
+        and value.provenance.designation is CoverDesignation.LISTED_EDITION
+    ] == ["hardcover-work-0000000020"]
+
+
+def test_an_isbn_that_names_six_books_is_over_the_limit() -> None:
+    observation, _sent = _observe(
+        companion_title=_TITLE,
+        other_books=(21, 22, 23, 24, 25),
+        editions=lambda _book, _offset: _page(),
+    )
+
+    lane = _isbn_lane(observation)
+    assert lane.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+    assert lane.candidates == ()
 
 
 def test_an_edition_row_of_another_isbn_names_nothing() -> None:

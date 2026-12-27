@@ -9,6 +9,7 @@ from mechanical_librarian.application.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
+    ResolvedMetadataPolicy,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -31,7 +32,10 @@ class _Capture:
         self.reports, self.active, self.covers = reports, active, covers
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
         captured = []
         for library in libraries:

@@ -40,7 +40,11 @@ Each result has one outcome:
 
 The active metadata profile is replayed from its persisted per-library
 resolution. Ask leaves results for owner review. Ignore turns the category
-into a non-actionable `policy_ignored` result before combinations are formed.
+into a non-actionable `policy_ignored` result. For subtitle and series this
+happens after the title combinations are formed, so the title is decided as
+it is on Ask me. The result each would have had on Ask me is kept in
+`policy_withheld` for that decision only. It is never offered to the owner or
+sent to the reviewer.
 Automatic applies only where the active policy and safety posture qualify, and
 creates no plan or write. The ID is derived from the canonical bytes, not
 stored in the document.
@@ -93,7 +97,12 @@ string, and changes a result only in the case the last point below describes.
   any source, or more than 256 do, each affected destination with alternatives
   is `unresolved_choice` with `no_safe_bibliographic_combination`, and review
   marks all three fields manual. A title elected with
-  `isbn_creator_supported_title` stays elected and is not manual.
+  `isbn_creator_supported_title` stays elected and is not manual. A subtitle
+  row whose offer only repeats the title (`subtitle_repeats_title`,
+  [evaluation rules](#evaluation-rules)) is offered without asking too, and the
+  title and series keep their review
+  ([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md),
+  Amendment).
 
 ## Evaluation rules
 
@@ -108,9 +117,39 @@ AI.
 - **Single-source choices** are a choice, to fill or to replace, whose reasons
   are exactly `insufficient_independent_corroboration` and whose only
   alternative that does not preserve the target comes from one correlation
-  group. They stay the owner's to choose but are not queued, on every medium.
-  An explicit Ask, a manual requirement and an unsafe bibliographic combination
-  still queue them (#1310).
+  group. They stay the owner's to choose but are not queued, on every medium,
+  and Automatic's abstention over one (`insufficient_support`) does not queue
+  it either. An explicit Ask, a manual requirement and an unsafe bibliographic
+  combination still queue them (#1310).
+- **Choices no offered value answers** stay the owner's to choose and are not
+  queued (#2252). `review_case_field_facts.offer_rule` names the rule:
+  - `isbn_editions`: an empty ebook ISBN, `unresolved_choice` with
+    `manifestation_verification_required`, with two or more alternatives of
+    which the file attests none or more than one. A file that attests exactly
+    one still queues.
+  - `asin_confirmed`: a populated audiobook ASIN, `unresolved_choice` with
+    `competing_evidence`, where a source's claim preserves the target and
+    another alternative is offered. It holds under an explicit Ask too,
+    because ASIN is Ask me by default.
+  - `date_year_kept`: a populated audiobook `publishedDate` with any
+    `unresolved_choice`.
+  - `subtitle_repeats_title` and `subtitle_single_source`: an empty subtitle
+    whose only alternative has fewer than two correlation groups and no local
+    attestation. The first repeats the current title by the combination
+    veto's own tokens, under `unique_typed_candidate` or
+    `no_safe_bibliographic_combination`. The second is any other one under
+    `unique_typed_candidate`, including one that restates the series.
+
+  An explicit Ask for the field queues every rule but the ASIN's and
+  `single_source`'s, which, as #1310's choice, asks only where the policy's
+  Ask names its field. Subtitle or Title and subtitle on Ask me turns the
+  subtitle rules off, and the subtitle then reads as it would without them:
+  the policy's Ask queues it only when neither control is Automatic, and the
+  combination's manual review still queues it. Only `subtitle_repeats_title`
+  lifts the combination's manual review, and only from the subtitle row. A
+  safety pause still queues, and so does Automatic abstaining for a reason the
+  rule does not answer, such as a link it cannot qualify. A new case whose
+  evidence no longer fits the rule queues as any other.
 - **Linked fields** stay whole: ordered author and narrator lists, series name
   and sequence, and date and year are never edited piecemeal. Untyped
   contributor evidence never becomes a partial narrator list.
@@ -150,6 +189,29 @@ AI.
   and format facts, and exactly one verified ISBN family; the value follows
   `preserve_exact` or `prefer_isbn13`
   ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
+  An empty ebook ISBN may also be elected from the file's own `accepted` ISBN
+  when it is the only ISBN family on offer and a second witness states that
+  family. The reason is `file_stated_isbn` when the witness is an `accepted`
+  or `associated` edition claim on a source record matched to this work, and
+  `file_page_isbn` when it is the package metadata and the copyright page
+  together. Nothing is elected when the file labels an ISBN of
+  the family print or ambiguous (a catalogue form word such as `pbk.` reads as
+  print, another format such as an audiobook as ambiguous), when the back of
+  the book states another ISBN (an ISBN there with a format named on its line
+  or the line before reads as ambiguous), when the ISBN is a placeholder
+  (a repeated digit or the counting sequence), or when
+  a source record carrying the family
+  is `unrelated`, names another book, or cannot be compared because the work
+  lacks a title or a complete author list. A record reached only through the
+  owner's link can stop the election but is never a witness. A valid
+  populated ISBN, an audiobook and an ASIN are left alone. A current ISBN or
+  ASIN whose stored text is not a valid one is decided as an empty field is,
+  so a valid alternative is proposed in its place. Automatic holds that ISBN
+  replacement until its qualification record exists, and is never offered the
+  ASIN replacement. Automatic holds both reasons
+  until each has its
+  [qualification record](../product/rich-metadata-qualification.md#separate-records)
+  ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
   On an audiobook, exactly one ISBN family with its own `recording_associated`
   relationship can be proposed, for an empty or a populated ISBN.
 - **Explicit** needs direct evidence; absence supports neither `false` nor
@@ -162,17 +224,25 @@ AI.
 
 Titles that differ only by a dropped leading `The`, `A` or `An` form one
 alternative, which states a form with the article. When only the current title
-has the article, the bare form preserves it. Two different articles are two
-titles, and a bare form beside both joins neither. Apostrophes and other
-spelling stay as they are when alternatives are formed. Every election below
-compares titles the same way.
+has the article, the bare form preserves it, or, where the current title also
+carries a label such as `(epub)` or a series position, the alternative states
+the current title's words without the label. Two different articles are two
+titles, and a bare form beside both joins neither, except that it still
+preserves a current title that is itself the form with an article. Titles
+and author names that differ only by a straight or curly apostrophe are the
+same, and the library's form is kept. Of spellings that differ only by small and
+capital letters, the alternative states the one that
+[Automatic policy](../product/automation-policy.md#title) names. Other spelling
+stays as it is when alternatives are formed. Every election below compares
+titles the same way.
 
 A title may be elected by any of these, each with its own reason:
 
 - **ISBN and creator** (`isbn_creator_supported_title`): a provider title from
   a successful ISBN lane plus positive creator identity. One provider is
   enough, and same-work print and ebook ISBNs may coexist. Competing work,
-  author, title or variant evidence withholds it
+  author, title or variant evidence withholds it. So does a title that takes a
+  volume number off the current one and leaves only the series' name
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A
@@ -240,12 +310,17 @@ source's evidence and keeps the order given by the most distinct sources, where
 several records from one source count once; a tie takes the list whose canonical
 document sorts first. Numbers are compared as written, so `1` and `1.0` stay
 apart, and a list that names a series twice differs from one that names it once.
-A list that orders the current series differently is still a change. Provider
-series output with no name is not evidence. A named incomplete or unpositioned
-membership, a real competing alternative, or a failed ISBN, WORK or ASIN
-lookup that could have contributed keeps the field abstained, and the reason
-names the failed kind. A series may share its name with a preserved title
-(kept, held or set to Ignore) when it fills an empty series.
+A list with the same memberships as the current value, in any order, is offered
+in the current order, each series as a source spells it, and is never offered as
+a reorder. A different number or a different set of series is still a change.
+Provider series output with no name is not evidence. A blank or whitespace-only
+position from Audible, Audnexus or AudioSilo is read as no number, like a
+position the source leaves out, so the rest of that source's list still counts.
+A named incomplete or unpositioned membership, a real competing alternative, or
+a failed ISBN, WORK or ASIN lookup that could have contributed keeps the field
+abstained, and the reason names the failed kind. A series may share its name
+with a preserved title (kept, held or set to Ignore) when it fills an empty
+series.
 
 ### Covers
 
@@ -286,7 +361,9 @@ admitted observation agrees, so a local year with two agreeing provider days
 supports only the year; conflicting years give no candidate. A timestamp with
 `Z` or an exact signed `HH:MM` offset supports its stated calendar day without
 conversion. Naive timestamps and offsets with seconds do not vote. No missing
-component is invented.
+component is invented. Where the library's date agrees with every admitted
+observation and is more exact than the candidate, the alternative states the
+library's date, without any time of day, and preserves it.
 
 A candidate whose year differs from the target's current `publishedYear` is
 `unresolved_choice` (`date_year_conflict`). A candidate is not a

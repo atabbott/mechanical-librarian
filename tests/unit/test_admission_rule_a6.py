@@ -13,7 +13,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import scripts.admission_rule_a6 as a6
@@ -28,8 +28,7 @@ from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support.proposal_evidence import consensus_provider_title
-from tests.unit.test_admission_rule_ledger import (
+from tests.support.admission_ledgers import (
     _SENTINEL,
     EBOOK_REVISION,
     REPOSITORY,
@@ -42,8 +41,13 @@ from tests.unit.test_admission_rule_ledger import (
     _strings,
     _test_vocabulary,
 )
-from tests.unit.test_bibliographic_bundles import _bibliographic_report
-from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
+from tests.support.proposal_evidence import consensus_provider_title
 
 V22 = "deterministic-shadow-decision-policy-v22"
 SCALAR = ("authors", "language", "narrators", "publishedDate", "publisher", "title")
@@ -224,17 +228,58 @@ def test_candidate_and_field_states_are_not_checks() -> None:
     ]
 
 
-def test_the_checkout_engine_is_mirrored_by_the_v23_table() -> None:
+def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
-    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v23"
+    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v38"
+    assert a6.table_for("deterministic-shadow-decision-policy-v37") == "v23"
+    assert a6.table_for("deterministic-shadow-decision-policy-v29") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v22") == "v22"
     assert a6.table_for("deterministic-shadow-decision-policy-v23") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v9") == "v9"
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v30") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v39") is None
+
+
+def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:
+    """Main fills an empty language on two sources alone (#2251), so that is
+    no longer a relaxation; replacing a language on sources alone still is."""
+    text = Sentinels()
+    fill = _candidate(text, assessment="fills_empty", local=0, correlations=2)
+    proposal = _proposal(text, "language", [fill])
+    assert a6.failing_checks(proposal, fill, "v23", report_only=True) == (
+        "support_local",
+    )
+    assert a6.failing_checks(proposal, fill, "v38", report_only=True) == ()
+    assert a6.relax(proposal) == ("main_passes", None)
+    publisher = _proposal(text, "publisher", [fill])
+    assert a6.failing_checks(publisher, fill, "v38", report_only=True) == (
+        "support_local",
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "rivals"),
+    [
+        pytest.param({"correlations": 1}, 0, id="one-source"),
+        pytest.param({}, 1, id="competing-languages"),
+        pytest.param({"assessment": "replaces_target"}, 0, id="replaces-a-language"),
+    ],
+)
+def test_the_v38_table_still_wants_local_support_for_other_languages(
+    changed: dict[str, Any], rivals: int
+) -> None:
+    """Only an uncontested fill on two sources passes on them alone (#2251)."""
+    text = Sentinels()
+    fill = _candidate(text, assessment="fills_empty", local=0, correlations=2)
+    candidate = dataclasses.replace(fill, **changed)
+    rival = _candidate(text, assessment="fills_empty", local=0, correlations=1)
+    proposal = _proposal(text, "language", [candidate, *[rival] * rivals])
+    assert a6.failing_checks(proposal, candidate, "v38", report_only=True) == (
+        "support_local",
+    )
 
 
 def test_a_degraded_candidate_fails_its_own_check_from_v23() -> None:
@@ -300,6 +345,101 @@ def test_a_relaxation_refuses_a_degraded_candidate() -> None:
     )
     verdict, admitted = a6.relax(_proposal(text, "authors", [credit]))
     assert (verdict, admitted) == ("refused_degraded", None)
+
+
+@pytest.mark.parametrize(
+    ("destination", "current", "chosen", "rival", "outcome"),
+    [
+        (
+            "authors",
+            ["Zoë Hart", "Ann Lee"],
+            ["Ann Lee"],
+            ["Zoe Hart", "Ann Lee"],
+            "refused_rival",
+        ),
+        (
+            "authors",
+            ["Zoe Hart", "Ann Lee"],
+            ["Ann Lee"],
+            ["Ann Lee", "Zoe Hart"],
+            "refused_rival",
+        ),
+        ("authors", ["Zoe Hart", "Ann Lee"], ["Ann Lee"], ["Bo Park"], "admitted"),
+        (
+            "authors",
+            ["Ann Lee"],
+            ["Ann Lee", "Zoe Hart"],
+            ["Ann Lee"],
+            "admitted",
+        ),
+        ("title", "Café Nights", "Night Café", "Cafe Nights", "refused_rival"),
+        ("title", "Café Nights", "Café Nights", "Cafe Nights", "admitted"),
+        ("title", "Café Nights", "Night Café", "Nights", "admitted"),
+    ],
+    ids=[
+        "withheld-list-has-the-name",
+        "complete-list",
+        "no-list-has-the-name",
+        "nobody-left-out",
+        "withheld-title",
+        "title-kept-beside-a-withheld-one",
+        "no-withheld-title",
+    ],
+)
+def test_a_relaxation_refuses_what_main_refuses_for_another_candidate(
+    destination: str, current: object, chosen: object, rival: object, outcome: str
+) -> None:
+    # A list or title may be admitted alone and still be refused beside another
+    # candidate, though that candidate has too little support (#2844).
+    text = Sentinels()
+    kind = "text" if destination == "title" else "text_list"
+    support = {"local": 0, "correlations": 2 if destination == "title" else 1}
+    admitted = _work(
+        text, value={"kind": kind, "value": chosen}, eligible=False, **support
+    )
+    other = _work(
+        text,
+        value={"kind": kind, "value": rival},
+        local=0,
+        correlations=0,
+        eligible=False,
+    )
+    proposal = _proposal(
+        text, destination, [admitted, other], current={"kind": kind, "value": current}
+    )
+    assert a6.relax(proposal) == (
+        outcome,
+        admitted if outcome == "admitted" else None,
+    )
+
+
+def test_several_lists_are_ambiguous_before_they_are_refused_for_another() -> None:
+    text = Sentinels()
+    names = (["Ann Lee"], ["Bo Park"], ["Ann Lee", "Zoe Hart"])
+    short, other, complete = (
+        _work(
+            text,
+            value={"kind": "text_list", "value": value},
+            local=0,
+            correlations=correlations,
+            eligible=False,
+        )
+        for value, correlations in zip(names, (1, 1, 0), strict=True)
+    )
+    current = {"kind": "text_list", "value": ["Ann Lee", "Zoe Hart"]}
+    one = _proposal(text, "authors", [short, complete], current=current)
+    assert a6.relax(one) == ("refused_rival", None)
+    both = _proposal(text, "authors", [short, other, complete], current=current)
+    assert a6.relax(both) == ("refused_ambiguous", None)
+
+
+def test_the_refusal_cell_counts_in_its_headings_order() -> None:
+    order = ("none", "degraded", "rival", "ambiguous", "conflict")
+    tally = a6.RelaxationTally()
+    tally.outcomes.update(
+        {f"refused_{name}": count for count, name in enumerate(order, start=1)}
+    )
+    assert "1 / 2 / 3 / 4 / 5" in a6._relaxation_cells(a6._relaxation_entry(tally))
 
 
 @pytest.mark.parametrize(
@@ -755,7 +895,7 @@ def test_the_breakdown_markdown_reads_not_estimable_at_n_zero(tmp_path: Path) ->
     assert markdown.startswith("### Replay\n")
     assert "## Ranked gates" not in markdown
     assert (
-        "| authors_one_correlation | pooled | both | 0 | 0 | 0 / 0 / 0 / 0 | 0 | 0/0/0 "
+        "| authors_one_correlation | pooled | both | 0 | 0 | 0 / 0 / 0 / 0 / 0 | 0 | 0/0/0 "
         "| not estimable |"
     ) in markdown
     assert (

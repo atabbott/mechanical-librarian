@@ -129,3 +129,18 @@ journal itself, checking that its inode, size, modification time and digest are
 unchanged; opening it as root may change only its owner metadata. Without this,
 the journal would outlive its alias and refuse every later start. A hot journal
 is still rolled back and removed only by native SQLite, never by hand.
+
+## Amendment 2: admit a synced last header with no records (2026-12-25)
+
+- Status: accepted (accepted by the owner on 2026-12-25). It adds one state to
+  the list in Amendment 1.
+
+A commit's final journal sync leaves a synced header with no records when no
+page was journaled after the previous sync. The journal is complete and
+checksummed, and SQLite replays it.
+
+The envelope reader also admits:
+
+- A synced header with no records, as the last of two or more segments.
+
+A lone segment without records, or one followed by more, still refuses.

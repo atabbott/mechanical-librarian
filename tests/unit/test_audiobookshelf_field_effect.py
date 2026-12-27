@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 from tests.support.audiobookshelf_targets import SYNTHETIC_COVER_PNG as _PNG
 from tests.support.audiobookshelf_targets import FieldEffectTargetCase as _Case
-from tests.support.audiobookshelf_targets import target_snapshot
+from tests.support.audiobookshelf_targets import _plan, target_snapshot
 
 
 @pytest.fixture
@@ -71,53 +71,6 @@ def case() -> Iterator[_Case]:
         yield prepared
     finally:
         prepared.close()
-
-
-def _plan(
-    destination: str,
-    pre_value: object,
-    desired_value: object,
-    target_version: str | None = None,
-    envelope_identity: str = "a" * 64,
-    desired_form: str | None = None,
-) -> FieldEffectPlan:
-    authority = EffectAuthority(
-        "human_decision_" + "a" * 64,
-        "review_case_" + "b" * 64,
-        "c" * 64,
-        "fake_service",
-        "human",
-        "candidate",
-        None,
-        None,
-    )
-    consent = EffectConsent.create(
-        connection="primary",
-        library="books",
-        destination=destination,
-        envelope_identity=envelope_identity,
-        granted_at=1,
-    )
-    return FieldEffectPlan.create(
-        connection="primary",
-        library="books",
-        work_id="item-1",
-        destination=destination,
-        pre_value=pre_value,
-        desired_value=desired_value,
-        target_fingerprint="c" * 64,
-        target_version=(
-            target_version
-            if target_version is not None
-            else field_value_version(destination, pre_value)
-        ),
-        dependency_digests=("d" * 64,),
-        authority=authority,
-        consent=consent,
-        capability_digest="e" * 64,
-        created_at=1,
-        desired_form=desired_form,
-    )
 
 
 def test_metadata_effect_is_destination_minimal_and_readable(case: _Case) -> None:
@@ -141,6 +94,7 @@ def test_metadata_effect_is_destination_minimal_and_readable(case: _Case) -> Non
     "destination",
     (
         "subtitle",
+        "authors",
         "series",
         "genres",
         "narrators",
@@ -158,6 +112,7 @@ def test_rich_metadata_target_shapes_read_apply_and_read_back(
     metadata.update(
         {
             "subtitle": None,
+            "authors": [],
             "series": [],
             "genres": [],
             "narrators": [],
@@ -170,6 +125,7 @@ def test_rich_metadata_target_shapes_read_apply_and_read_back(
     case.detail["media"]["tags"] = []
     values = {
         "subtitle": "Synthetic subtitle",
+        "authors": ["Synthetic author", "Another author"],
         "series": [{"name": "Synthetic series", "sequence": "1"}],
         "genres": ["Synthetic genre"],
         "narrators": ["Synthetic narrator"],
@@ -184,6 +140,49 @@ def test_rich_metadata_target_shapes_read_apply_and_read_back(
     assert case.target.read(plan).value is None
     assert "accepted" == case.target.apply(plan).outcome
     assert desired == case.target.read(plan).value
+
+
+@pytest.mark.parametrize(
+    ("destination", "stored", "desired"),
+    (
+        ("isbn", "12345", "9780306406157"),
+        ("isbn", "1234567890128", "9780306406157"),
+        ("asin", "B00-BAD", "B000000001"),
+    ),
+    ids=("short_isbn", "ean", "asin"),
+)
+def test_an_identifier_that_is_not_one_is_replaced_from_its_stored_text(
+    case: _Case, destination: str, stored: str, desired: str
+) -> None:
+    """The stored text is the pre-value a replacement is planned over (#2429)."""
+    case.detail["media"]["metadata"][destination] = stored
+    plan = _plan(
+        destination,
+        stored,
+        desired,
+        target_version=field_value_version(destination, stored),
+    )
+    assert stored == case.target.read(plan).value
+    assert "accepted" == case.target.apply(plan).outcome
+    patch = next(request for request in case.requests if request.method == "PATCH")
+    assert {"metadata": {destination: desired}} == json.loads(patch.content)
+    after = case.target.read(plan)
+    assert (desired, field_value_version(destination, desired)) == (
+        after.value,
+        after.version,
+    )
+
+
+def test_a_stored_invalid_isbn_that_changed_refuses_the_patch(case: _Case) -> None:
+    case.detail["media"]["metadata"]["isbn"] = "12346"
+    plan = _plan(
+        "isbn",
+        "12345",
+        "9780306406157",
+        target_version=field_value_version("isbn", "12345"),
+    )
+    assert "conflict" == case.target.apply(plan).outcome
+    assert not any(request.method == "PATCH" for request in case.requests)
 
 
 def test_series_fill_preserves_null_sequence_through_supported_adapter(
@@ -842,6 +841,8 @@ def test_streamed_reads_reject_encoded_or_oversized_responses(case: _Case) -> No
         (429, ("connection", "connection_unavailable")),
         (400, ("destination", "unexpected_effect_behavior")),
         (410, ("destination", "unexpected_effect_behavior")),
+        # A book that is gone says nothing about the field on the others.
+        (404, ("connection", "connection_unavailable")),
     ),
 )
 def test_target_read_failures_preserve_connection_permission_and_unexpected_scope(
@@ -1497,6 +1498,13 @@ def test_a_description_plan_carries_its_form_in_its_identity() -> None:
             desired_form="<p>A <strong>bold</strong> one.<p>Two &amp; three</p></p>"
             "<ul><li>a</li><li>b</li></ul>",
         ),
+        # Nor is a copy with a reference Python cannot decode (#2495).
+        lambda: _plan(
+            "description",
+            "Earlier.",
+            _PLAIN,
+            desired_form=f"{_FORMATTED}&#{'1' * 5_000};",
+        ),
         lambda: FieldEffectPlan.from_data(missing),
     ):
         with pytest.raises(FieldEffectError):
@@ -1774,3 +1782,231 @@ def test_a_lost_connection_during_the_recovery_cover_read_is_connection_loss(
         "connection",
         "connection_unavailable",
     )
+
+
+def _target_answering(
+    case: _Case, handle: Callable[[httpx.Request], httpx.Response], **options: Any
+) -> AudiobookshelfFieldEffectTarget:
+    return AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        **{"artifacts": case.artifacts, **options},
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "size", "readable"),
+    (
+        ({"content-type": "application/json; charset=utf-8"}, None, True),
+        ({"content-encoding": "Identity"}, None, True),
+        ({"content-encoding": "gzip"}, None, False),
+        ({}, 1024, True),
+        ({}, 1025, False),
+        ({}, "not_utf8", False),
+    ),
+    ids=("charset", "identity", "compressed", "at_bound", "over_bound", "not_utf8"),
+)
+def test_an_item_answer_is_read_only_plain_within_its_bound_and_as_utf_8(
+    case: _Case, headers: dict[str, str], size: int | str | None, readable: bool
+) -> None:
+    body = json.dumps(case.detail).encode()
+    if size == "not_utf8":
+        body = body.replace(b"Before", b"Bef\xffre")
+    elif isinstance(size, int):
+        body = body.ljust(size)
+    if headers.get("content-encoding") == "gzip":
+        body = gzip.compress(body)
+    target = _target_answering(
+        case,
+        lambda request: httpx.Response(
+            200, headers={"content-type": "application/json"} | headers, content=body
+        ),
+        maximum_response_bytes=1024,
+    )
+    plan = _plan("title", "Before", "After")
+    if readable:
+        assert target.read(plan).value == "Before"
+        return
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read(plan)
+    assert (raised.value.scope, raised.value.reason) == (
+        "destination",
+        "field_unavailable",
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    ('The "[" Key', "Salt &amp; <b>Stone</b>"),
+    ids=("quoted_bracket", "markup"),
+)
+def test_a_title_is_read_exactly_as_the_service_holds_it(
+    case: _Case, title: str
+) -> None:
+    # Only a description is stored as HTML; the catalogue admits a title as it is.
+    case.detail["media"]["metadata"]["title"] = title
+    assert case.target.read(_plan("title", title, "After")).value == title
+
+
+def test_reads_ask_for_the_whole_item_and_the_stored_cover(case: _Case) -> None:
+    # Without these the service answers a shortened item and a converted image.
+    case.cover_bytes = _PNG
+    plan = _plan("cover", None, case.cover)
+    case.target.read(plan)
+    assert case.target.read_cover_bytes(plan) == _PNG
+    cover = ("/api/items/item-1/cover", {"raw": "1"})
+    assert [
+        (request.url.path, dict(request.url.params)) for request in case.requests
+    ] == [("/api/items/item-1", {"expanded": "1"}), cover, cover]
+
+
+def test_an_item_id_stays_one_part_of_every_address(case: _Case) -> None:
+    detail = {**case.detail, "id": "shelf/1"}
+    paths: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.raw_path)
+        return httpx.Response(200, json=detail)
+
+    plan = _plan("title", "Before", "After", work_id="shelf/1")
+    assert _target_answering(case, handle).apply(plan).outcome == "accepted"
+    assert paths == [
+        b"/api/items/shelf%2F1?expanded=1",
+        b"/api/items/shelf%2F1/media",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "media_type", "name"),
+    (
+        (b"\xff\xd8\xff\xe0synthetic-cover", "image/jpeg", "cover.jpg"),
+        (b"RIFF\x13\x00\x00\x00WEBPsynthetic-cover", "image/webp", "cover.webp"),
+        (b"RIFF\x04\x00\x00\x00WEBP", "image/webp", "cover.webp"),
+    ),
+    ids=("jpeg", "webp", "webp_header"),
+)
+def test_a_jpeg_or_webp_cover_is_sent_and_read_back_as_its_own_type(
+    case: _Case, body: bytes, media_type: str, name: str
+) -> None:
+    class Artifacts:
+        def read_original_digest(self, digest: str) -> bytes:
+            return body
+
+    sent: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append(request.content)
+            return httpx.Response(200)
+        if request.url.path.endswith("/cover"):
+            if not sent:
+                return httpx.Response(404)
+            return httpx.Response(
+                200, headers={"content-type": media_type}, content=body
+            )
+        return httpx.Response(200, json=case.detail)
+
+    target = _target_answering(case, handle, artifacts=Artifacts())
+    cover = "cover_" + hashlib.sha256(body).hexdigest()
+    plan = _plan("cover", None, cover)
+    assert target.apply(plan).outcome == "accepted"
+    [upload] = sent
+    assert f'name="cover"; filename="{name}"'.encode() in upload
+    assert f"Content-Type: {media_type}\r\n\r\n".encode() + body in upload
+    assert target.read(plan).value == cover
+    assert target.read_cover_bytes(plan) == body
+
+
+_COVER_LIMIT = 8 * 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type", "readable"),
+    (
+        (_PNG, "image/png; charset=binary", True),
+        (_PNG, None, False),
+        (_PNG, "image/jpeg", False),
+        (b"RIFF\x13\x00\x00\x00WAVEsynthetic-sound", "image/webp", False),
+        (b"FORM\x13\x00\x00\x00WEBPsynthetic-cover", "image/webp", False),
+        (_PNG.ljust(_COVER_LIMIT), "image/png", True),
+        (_PNG.ljust(_COVER_LIMIT + 1), "image/png", False),
+    ),
+    ids=(
+        "parameter",
+        "no_type",
+        "other_type",
+        "sound",
+        "not_riff",
+        "at_bound",
+        "over_bound",
+    ),
+)
+def test_a_cover_is_read_only_within_its_bound_and_as_the_image_it_names(
+    case: _Case, body: bytes, content_type: str | None, readable: bool
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/cover"):
+            headers = {} if content_type is None else {"content-type": content_type}
+            return httpx.Response(200, headers=headers, content=body)
+        return httpx.Response(200, json=case.detail)
+
+    target = _target_answering(case, handle)
+    plan = _plan("cover", None, case.cover)
+    if readable:
+        digest = hashlib.sha256(body).hexdigest()
+        assert target.read(plan).value == "cover_" + digest
+        # The recovery copy is what puts this cover back.
+        assert target.read_cover_bytes(plan) == body
+        return
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read(plan)
+    assert (raised.value.scope, raised.value.reason) == (
+        "destination",
+        "field_unavailable",
+    )
+    # No recovery copy is taken of it either, so no cover is written over it.
+    with pytest.raises((TargetServiceUnavailable, ValueError)):
+        target.read_cover_bytes(plan)
+
+
+@pytest.mark.parametrize(
+    ("destination", "desired", "media", "category"),
+    (
+        ("explicit", True, {"metadata": {"explicit": False}}, "allowed"),
+        ("explicit", True, {"metadata": {"explicit": None}}, "allowed"),
+        ("explicit", True, {"metadata": {"explicit": "no"}}, "field_unavailable"),
+        ("title", "After", {"metadata": {"explicit": "no"}}, "allowed"),
+        ("tags", ["New"], {"metadata": {"tags": ["Old"]}}, "allowed"),
+        ("tags", ["New"], {"tags": [1], "metadata": {}}, "field_unavailable"),
+    ),
+    ids=(
+        "explicit",
+        "explicit_null",
+        "explicit_text",
+        "title_beside_explicit_text",
+        "tags_in_metadata",
+        "tags_not_text",
+    ),
+)
+def test_a_field_can_be_written_only_where_its_stored_shape_is_supported(
+    case: _Case, destination: str, desired: object, media: object, category: str
+) -> None:
+    # An unsupported shape refuses its own field and no other (ADR-0071).
+    user = {
+        "isActive": True,
+        "permissions": {"update": True, "upload": True, "accessAllLibraries": True},
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/me":
+            return httpx.Response(200, json=user)
+        return httpx.Response(200, json={**case.detail, "media": media})
+
+    capabilities = AudiobookshelfFieldEffectCapabilities(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+    )
+    observed = capabilities.observe(_plan(destination, None, desired))
+    assert observed.category == category

@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-08-20
 - Owners: project maintainers
+- Superseded by: ADR-0060 for the `review_sessions` and `review_login_failures`
+  placement
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
+  2026-11-26: one file, two partitions)
 
 ## Context
 

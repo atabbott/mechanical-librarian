@@ -1,0 +1,43 @@
+{
+  "body": {
+    "connection": "primary",
+    "groups": [
+      {
+        "folds": ["punctuation", "name_order"],
+        "forms": [
+          {
+            "composition_only": false,
+            "form": "Given O'Family",
+            "token": "1d2a4a5de7072ba359ef36f2bff07a920b50a8f1dcb640c9f29dd77adb41a139",
+            "works": 1
+          },
+          {
+            "composition_only": false,
+            "form": "Given O’Family",
+            "token": "c89ac994ddeded8cd92f8683d4a0698b34d8168d02a3e4b73b80b8e9aa0dc30b",
+            "works": 1
+          },
+          {
+            "composition_only": false,
+            "form": "O'Family, Given",
+            "token": "d7dd3588495cbf7e816394b8a0e89287e38ac8be4fa7383c9c6c0985a0bc1c9c",
+            "works": 1
+          }
+        ],
+        "more_forms": 0,
+        "token": "1d2a4a5de7072ba359ef36f2bff07a920b50a8f1dcb640c9f29dd77adb41a139",
+        "works": 3
+      }
+    ],
+    "library": "ebooks",
+    "next_cursor": null,
+    "previous_cursor": null,
+    "role": "authors",
+    "schema_version": "review-name-variants-v1",
+    "total_groups": 1,
+    "total_works": 3
+  },
+  "method": "GET",
+  "path": "/api/v1/library/names/groups?connection=primary&library=ebooks&role=authors",
+  "status": 200
+}

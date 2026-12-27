@@ -1,9 +1,10 @@
 """One hostile 1 MiB sidecar per recognition pattern, through the real child.
 
-S8 and L1 to L7 (#1481).  Each document is built to make one pattern
+S8 and L1 to L9 (#1481).  Each document is built to make one pattern
 backtrack: the `<meta` and element scanners (L1, L2, which main's patterns
 could not finish inside the child's limits), the attribute tokenizer, the NFO
-and CUE line grammars, the sequence shape and the ASIN token.  Each goes
+and CUE line grammars, the sequence shape and the ASIN token, and the two line
+grammars again with a padded value (L8, L9).  Each goes
 through the real probe and interpretation children under their own CPU and
 wall limits, and the item still inspects successfully.  Every byte here is
 synthetic.
@@ -69,6 +70,13 @@ _HOSTILE = (
     ("book.nfo", _fill("Series Part: ", "1")),
     # L7: an ASIN value far past its token.
     ("book.metadata.json", _fill('{"asin": "', "B", '"}')),
+    # L8: NFO lines whose key and value are padded, the value past its width.
+    (
+        "book.nfo",
+        _fill("", "Narrator" + " " * 56 + ":" + " " * 1_400 + "x" * 513 + "\n"),
+    ),
+    # L9: one CUE line of a key, spaces, and a value past its width.
+    ("book.cue", _fill("TITLE", " ", "x" * 513)),
 )
 
 
@@ -88,6 +96,8 @@ _IDS = (
     "L5_cue_line",
     "L6_sequence",
     "L7_asin",
+    "L8_nfo_padded_value",
+    "L9_cue_padded_value",
 )
 # #1796: each hostile document again, opening with one byte-order mark.  The
 # mark takes three bytes, so the document is cut by as many to stay inside the
@@ -183,6 +193,25 @@ def test_eight_marked_documents_in_one_item_read_twice_in_time(
 
     assert sorted(value.name for value in result.audio.sidecars) == sorted(_EIGHT)
     assert all(value.byte_order_mark is not None for value in result.audio.sidecars)
+    assert elapsed < 15, elapsed
+
+
+def test_eight_documents_of_long_descriptions_are_read_in_time(
+    media_root: Path,
+) -> None:
+    """Eight sidecars of long descriptions still inspect in time."""
+    document = (
+        "<package><metadata>"
+        + ("<dc:description>" + "a." * 2_048 + "</dc:description>") * 64
+        + "</metadata></package>"
+    )
+    names = ("book.opf", *(f"{letter}.opf" for letter in "abcdefg"))
+
+    started = time.monotonic()
+    result = _inspect_item(media_root, dict.fromkeys(names, document))
+    elapsed = time.monotonic() - started
+
+    assert sorted(value.name for value in result.audio.sidecars) == sorted(names)
     assert elapsed < 15, elapsed
 
 

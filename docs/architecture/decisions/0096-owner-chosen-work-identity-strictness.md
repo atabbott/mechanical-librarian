@@ -506,3 +506,27 @@ Grouping is disjoint: a set of items the predicate does not join pairwise
 splits into its exact classes, so no item is in two groups. The tiers and the
 copy to keep are product rules, stated in
 [Duplicates](../../product/duplicates.md), not part of this decision.
+
+## Amendment: a description's formatting is read from stored level answers (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Only this seam reads them", said of the retained refused answers,
+and "no automatic decision, consent, planning or write path reads level
+storage" under Readers. The #1336 amendment above already lets the write plan
+read a source's name from a retained refused answer.
+[ADR-0107](0107-write-description-formatting.md) added another reader. When
+the owner accepts a description from a level offer, write planning reads that
+stored offer to find the claims it cites, then reads those claims' formatted
+copy, which may be in a retained refused answer. If the copies agree, that one
+is written; otherwise plain text is. The review page reads the same copy to
+show it.
+
+This reading chooses formatting only. It makes no offer, changes none of the
+words, and gives no permission to write. No automatic decision or consent
+reads level storage.
+
+This has been so since #2002 (2026-11-19). The record changes because the
+alternative is to write such a description without its paragraphs and lists.
+ADR-0107, accepted on 2026-12-07, covers writing the copy; no owner decision
+on reading the retained answers was found on record before 2026-12-24.

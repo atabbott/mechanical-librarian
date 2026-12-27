@@ -34,6 +34,7 @@ from tests.support.proposal_evidence import (
     _fields,
     _identity_bound_alias_report,
     _local_creator,
+    _narrator,
     _partially_bound_direct_author_report,
     _provider,
     _report,
@@ -253,6 +254,46 @@ def test_ambiguous_provider_author_credits_do_not_become_partial_authors(
             role=role,
             order=1,
         ),
+    )
+    result = _result(
+        evaluate_report(
+            _report(
+                title=None,
+                fields=_fields(
+                    None,
+                    authors=TargetField(
+                        TargetDestination.AUTHORS,
+                        TargetFieldState.MISSING,
+                    ),
+                ),
+                providers=(_provider("catalogue", "edition-1", claims),),
+            )
+        ),
+        TargetDestination.AUTHORS,
+    )
+    assert ProposalOutcome.INELIGIBLE == result.outcome
+    assert () == result.alternatives
+
+
+@pytest.mark.parametrize(
+    "role", (None, "translator"), ids=("unspecified", "translator")
+)
+def test_a_record_with_another_kind_of_creator_offers_no_partial_authors(
+    role: str | None,
+) -> None:
+    claims = tuple(
+        _claim(
+            "catalogue",
+            "edition-1",
+            ClaimKind.CREATOR,
+            name,
+            scope=ClaimScope.WORK,
+            role=creator_role,
+            order=order,
+        )
+        for order, (name, creator_role) in enumerate(
+            (("Ada Author", "author"), ("Bea Credit", role))
+        )
     )
     result = _result(
         evaluate_report(
@@ -855,17 +896,6 @@ def test_ambiguous_provider_contributor_does_not_become_partial_narrators() -> N
     assert () == result.alternatives
 
 
-def _narrator(provider: str, candidate: str) -> ProviderClaim:
-    return _claim(
-        provider,
-        candidate,
-        ClaimKind.CONTRIBUTOR,
-        "Nia Narrator",
-        scope=ClaimScope.WORK,
-        role="narrator",
-    )
-
-
 def test_a_narrator_cast_one_source_states_is_held_for_the_owner() -> None:
     proposal_set = evaluate_report(
         _report(
@@ -1195,6 +1225,8 @@ def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -
     (
         ("Seán Example", "Sean Example", True),
         ("Seán Example", "SEAN EXAMPLE", True),
+        ("Seán  Example", "Sean Example", True),
+        ("Seán\u00a0Example", "Sean Example", True),
         ("Séan Example", "Seán Example", True),
         ("Zoë Sample", "Zoe Sample", True),
         ("Sean Example", "Seán Example", False),
@@ -1202,6 +1234,9 @@ def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -
         ("Seán Example", "Shaun Example", False),
         ("Seán Example", "Sean Examples", False),
         ("Sean Example", "Sean Example", False),
+        pytest.param("Élodie Example", "Elodie Example", True, id="first_letter"),
+        # A dotless i counts as an i with a mark, as ł, ø and ß do (#2555).
+        pytest.param("Işık Example", "Isik Example", True, id="undecomposed_letter"),
     ),
 )
 def test_a_mark_stripped_member_drops_a_current_mark_from_the_same_letters(

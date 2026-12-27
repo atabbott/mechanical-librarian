@@ -2,6 +2,12 @@
 
 Status: Accepted
 
+Reviewer-dependent recommendation and manual-only cover authority are
+superseded by [ADR-0059](0059-deterministic-cover-election.md).
+
+Amended by [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26:
+the owner cover selections and pointer are ledger state).
+
 ## Context
 
 ADRs 0045–0047 established exact report-bound cover packets, conservative

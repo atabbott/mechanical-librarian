@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import signal
 import stat
 import sys
 import time
@@ -15,18 +14,42 @@ from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
-from mechanical_librarian.application.metadata_report import PersistedStateRefusal
+from mechanical_librarian.application.configuration import (
+    ConfigurationFileInvalid,
+    ReviewBootstrapUnavailable,
+    StartupVariablesRefused,
+)
+from mechanical_librarian.application.metadata_report import (
+    MetadataReportError,
+    PersistedStateRefusal,
+)
 from mechanical_librarian.application.regenerate_derived import (
+    rebuild_refused_on_start,
     regenerate_derived,
+    start_rebuilding_refused,
     upgrade_on_start,
+    wait_for_upgrade,
+)
+from mechanical_librarian.application.restore_point_lapse import (
+    process_clock_stepped,
+    sample_process_clock,
 )
 from mechanical_librarian.bootstrap.composition import (
     run_review_server,
     serve_upgrade_waiting,
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
-from mechanical_librarian.infrastructure.first_boot import select_first_boot_mode
+from mechanical_librarian.infrastructure.container_stop import ending_on_stop
+from mechanical_librarian.infrastructure.first_boot import (
+    FirstBootError,
+    VolumeUnrecognised,
+    select_first_boot_mode,
+)
 from mechanical_librarian.interfaces.cli.regenerate import (
+    CONFIGURATION_UNREADABLE,
+    SETUP_SETTINGS_UNREADABLE,
+    VOLUME_UNRECOGNISED,
+    VOLUME_UNUSABLE,
     parse_container_arguments,
     render,
 )
@@ -46,9 +69,8 @@ PORT = 8443
 STOP_GRACE_SECONDS = 610
 
 
-def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
-    """Turn Uvicorn's post-shutdown SIGTERM replay into a clean container exit."""
-    raise SystemExit(0)
+class _VolumeUnusable(RuntimeError):
+    """/data is missing, not a folder, owned by another user or read-only."""
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -56,7 +78,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     retire_pending = parse_container_arguments(sys.argv[1:] if argv is None else argv)
     try:
         if retire_pending is None:
-            _serve()
+            with ending_on_stop():
+                _serve()
             return
         _data_volume()
         outcome = regenerate_derived(
@@ -68,27 +91,65 @@ def main(argv: Sequence[str] | None = None) -> None:
     except PersistedStateRefusal as refusal:
         # One line on stderr and exit status 1, the owner's guidance only.
         raise SystemExit(str(refusal)) from None
+    except ConfigurationFileInvalid:
+        raise SystemExit(CONFIGURATION_UNREADABLE) from None
+    except StartupVariablesRefused as refusal:
+        # Already the owner's one line: the variable to correct, no value.
+        raise SystemExit(str(refusal)) from None
+    except ReviewBootstrapUnavailable:
+        raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
+    except VolumeUnrecognised:
+        raise SystemExit(VOLUME_UNRECOGNISED) from None
+    except _VolumeUnusable:
+        raise SystemExit(VOLUME_UNUSABLE.format(uid=os.geteuid())) from None
 
 
 def _data_volume() -> None:
-    information = DATA.lstat()
-    if not stat.S_ISDIR(information.st_mode) or information.st_uid != os.geteuid():
-        raise RuntimeError("container data volume is unavailable")
-    os.chmod(DATA, 0o700)
+    try:
+        information = DATA.lstat()
+        if not stat.S_ISDIR(information.st_mode) or information.st_uid != os.geteuid():
+            raise _VolumeUnusable("container data volume is unavailable")
+        os.chmod(DATA, 0o700)
+    except OSError:
+        raise _VolumeUnusable("container data volume is unavailable") from None
 
 
 def _serve() -> None:
-    signal.signal(signal.SIGTERM, _exit_on_container_stop)
+    sample_process_clock()
     _data_volume()
-    waiting = upgrade_on_start(
-        SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
-        configuration=lambda: load_configuration_file(CONFIG),
-        grace_seconds=STOP_GRACE_SECONDS,
-    ) or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
-    if waiting is not None:
-        serve_upgrade_waiting(CONFIG, HOST, PORT, waiting)
+    store = SQLiteRegenerationStore(DATABASE, lambda: int(time.time()))
+    # A reset's page hands back the owner's confirmation for one more attempt.
+    if not wait_for_upgrade(
+        lambda confirmation: (
+            upgrade_on_start(
+                store,
+                configuration=lambda: load_configuration_file(CONFIG),
+                grace_seconds=STOP_GRACE_SECONDS,
+                confirmation=confirmation,
+            )
+            or set_aside_stores(
+                DATA,
+                grace_seconds=STOP_GRACE_SECONDS,
+                clock_stepped=process_clock_stepped,
+            )
+        ),
+        lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
+    ):
         return
+    start_rebuilding_refused(
+        _start_server,
+        lambda: rebuild_refused_on_start(
+            store, configuration=lambda: load_configuration_file(CONFIG)
+        ),
+        refused=store.open_refuses,
+        refusals=(MetadataReportError, FirstBootError),
+        serve_waiting=lambda waiting: serve_upgrade_waiting(
+            CONFIG, HOST, PORT, waiting
+        ),
+    )
 
+
+def _start_server() -> None:
     def complete_store() -> bool:
         repository = open_repository(
             DATABASE, create=False, recover_stale_bindings=True

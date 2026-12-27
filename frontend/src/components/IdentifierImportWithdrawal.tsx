@@ -10,6 +10,7 @@ import type { ActivityEventView } from '../api/http'
 import { formatWhen } from '../dates'
 import { withdrawQuestion, withdrewLine } from '../identifierImport'
 import { invalidateForegroundQueries, queryWorkClass, useRequiredQuery } from '../queryWork'
+import { requestKey } from '../reviewDecisionController'
 import { useReviewContext } from '../router'
 import { Button } from './Button'
 
@@ -20,7 +21,7 @@ type Phase =
   | { kind: 'done'; text: string }
 
 const noneRemain = 'No links from this import remain.'
-const uncertain = 'No answer came back. The ledger below shows whether the links were withdrawn.'
+const uncertain = 'No answer came back. The list below shows whether the links were withdrawn.'
 
 /** The import's current state, read once for the Details and their button. */
 function useImportStatus(importId: string) {
@@ -157,7 +158,7 @@ export function IdentifierImportWithdrawal({
               type="button"
               variant="danger"
               aria-disabled={phase.kind === 'withdrawing' || undefined}
-              onClick={() => phase.kind === 'confirming' && void withdraw(crypto.randomUUID())}
+              onClick={() => phase.kind === 'confirming' && void withdraw(requestKey())}
             >
               {phase.kind === 'withdrawing' ? 'Withdrawing…' : 'Withdraw links'}
             </Button>

@@ -33,11 +33,11 @@ from mechanical_librarian.domain.shadow_review_actions import (
     compile_shadow_review_actions,
 )
 from tests.support.proposal_evidence import _report
-from tests.unit.shadow_packet_fixtures import synthetic_packet
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-    _source,
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
 )
+from tests.support.proposal_evidence import bibliographic_source as _source
+from tests.unit.shadow_packet_fixtures import synthetic_packet
 
 
 def _packet_data() -> dict[str, object]:

@@ -1668,6 +1668,7 @@ def test_supported_fixture_activity_projects_real_owner_history(tmp_path: Path) 
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
         consent = fixture.application.activity_consent()
@@ -1774,7 +1775,7 @@ def test_write_plan_export_reads_its_own_query_only_snapshot(tmp_path: Path) -> 
                 assert application.activity()["ledger"]["total"] > 0
                 assert time.monotonic() - started < 5
                 with application._browse_lifetime:
-                    application._browse_closed = True
+                    application._browse_draining = True
                 release.set()
                 stopped = time.monotonic()
                 with pytest.raises(GuardedApplicationError, match="^unavailable$"):
@@ -2058,7 +2059,7 @@ def test_dormant_preparation_classifies_startup_and_recovery_as_background(
 def test_active_cover_acquisition_has_collection_detail_attention_parity(tmp_path):
     from dataclasses import replace
 
-    from tests.unit.test_provider_recovery import _job
+    from tests.support.provider_recovery_rail import _job
 
     fixture = OwnerResponsivenessFixture(tmp_path, 1)
     try:
@@ -2114,7 +2115,7 @@ def test_cover_confirmation_refreshes_reviewer_authority_before_transaction(
     from concurrent.futures import ThreadPoolExecutor
 
     from mechanical_librarian.application.review_web import ReviewWebError
-    from tests.unit.test_reviewer_access_application import _OpenRouter
+    from tests.support.reviewer_access_doubles import _OpenRouter
 
     fixture = OwnerResponsivenessFixture(tmp_path, 1)
     entered, release, competing = (
@@ -2278,7 +2279,7 @@ def test_retained_incumbent_readiness_preserves_admitted_actions(
     from mechanical_librarian.application.review_web import ReviewWebError
     from mechanical_librarian.domain.cover_evidence import CoverSourceKind
     from tests.support import owner_responsiveness
-    from tests.unit.test_cover_packets import _typed_discovery_identity_case
+    from tests.support.cover_packet_cases import _typed_discovery_identity_case
 
     original = owner_responsiveness._qualified_cover_report
 

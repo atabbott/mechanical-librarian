@@ -14,10 +14,16 @@ import type {
   WorkAddress,
 } from './api/http'
 import type { LibraryWorkView } from './api/http'
-import { ApiError, TARGET_DESTINATIONS, uncertainWriteOutcome } from './api/http'
+import {
+  ApiError,
+  CsrfRenewedError,
+  TARGET_DESTINATIONS,
+  sessionRefreshedCopy,
+  uncertainWriteOutcome,
+} from './api/http'
 import { givenUpCopy } from './bookMatchingRetry'
 import { formatRunningTime, formatWhen } from './dates'
-import { destinationPhrase, languageName, listPhrase } from './labels'
+import { destinationPhrase, isolated, languageName, listPhrase } from './labels'
 
 /**
  * The selected work's header actions, in order (L1). Swapping Evidence and
@@ -79,14 +85,24 @@ export const linkTone = (state: OwnerLinkState) =>
 
 const creatorsText = (creators: readonly string[]) => creators.join(', ')
 const byCreators = (creators: readonly string[]) =>
-  creators.length ? ` by ${creatorsText(creators)}` : ''
+  creators.length ? ` by ${isolated(creatorsText(creators))}` : ''
+
+// A link read by ISBN and stored before #2452 to thirteen digits outside 978
+// and 979 names a number, not an ISBN.
+const identifierName = (
+  link: Pick<OwnerLinkCurrent, 'scope'> & { reason?: OwnerLinkCurrent['reason'] },
+) => (link.scope === 'recording' ? 'ASIN' : link.reason === 'not_an_isbn' ? 'number' : 'ISBN')
 
 /**
  * What a link names: its record's title, or for a link from an identifiers
  * file, which keeps no title, its ISBN or ASIN (#1478).
  */
-export const linkName = (link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'>): string =>
-  link.title ?? `${link.scope === 'recording' ? 'ASIN' : 'ISBN'} ${link.identifier ?? ''}`
+export const linkName = (
+  link: Pick<OwnerLinkCurrent, 'title' | 'scope' | 'identifier'> & {
+    reason?: OwnerLinkCurrent['reason']
+  },
+): string =>
+  link.title === null ? `${identifierName(link)} ${link.identifier ?? ''}` : isolated(link.title)
 
 // The link view's two lines and its state line (§6).
 export const linkLine = (link: OwnerLinkCurrent) =>
@@ -94,13 +110,15 @@ export const linkLine = (link: OwnerLinkCurrent) =>
     ? `Linked to ${linkName(link)} from an identifiers file`
     : `Linked to ${linkName(link)}${byCreators(link.creators)} on ${sourceName(link.provider)}`
 // A file link's line above already names its identifier (#1478).
-export const scopeLine = (link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider'>) =>
+export const scopeLine = (
+  link: Pick<OwnerLinkCurrent, 'scope' | 'identifier' | 'provider' | 'reason'>,
+) =>
   link.scope === 'work'
     ? 'As this book'
     : link.scope === 'edition'
       ? link.provider === null
         ? 'As this edition'
-        : `As this edition, ISBN ${link.identifier ?? ''}`
+        : `As this edition, ${identifierName(link)} ${link.identifier ?? ''}`
       : link.provider === null
         ? 'As this recording'
         : `As this recording, ASIN ${link.identifier ?? ''}`
@@ -133,6 +151,8 @@ const replacingReason = (link: OwnerLinkCurrent, mediaKind: 'ebook' | 'audiobook
       return file
         ? `No source that reads ${link.scope === 'recording' ? 'ASINs' : 'ISBNs'} is turned on for this library.`
         : `${source} is turned off for this library.`
+    case 'not_an_isbn':
+      return `The number ${link.identifier ?? ''} is not an ISBN.`
     default:
       return mediaKind === 'audiobook'
         ? 'This work is now an audiobook.'
@@ -194,8 +214,9 @@ export const stateLine = (
   }
 }
 
+// An AZW3 or MOBI file is an ebook as an EPUB is (#751).
 export const mediumOf = (mediaKind: string): 'ebook' | 'audiobook' =>
-  mediaKind === 'epub' ? 'ebook' : 'audiobook'
+  ['epub', 'azw3', 'mobi'].includes(mediaKind) ? 'ebook' : 'audiobook'
 
 // Results (§6).
 export const resultCount = (count: number) =>
@@ -232,7 +253,7 @@ export const cardFacts = (card: OwnerSearchCard) =>
 
 // Confirmation (§6).
 export const confirmQuestion = (card: OwnerSearchCard, provider: OwnerLinkProvider) =>
-  `Link this work to ${card.title}${byCreators(card.creators)} from ${sourceName(provider)}?`
+  `Link this work to ${isolated(card.title)}${byCreators(card.creators)} from ${sourceName(provider)}?`
 export const contradictionLines = (card: OwnerSearchCard) =>
   card.contradictions.map((each) => {
     switch (each.code) {
@@ -346,7 +367,8 @@ export const isbnValid = (value: string) => {
     )
     return sum % 11 === 0
   }
-  if (/^\d{13}$/.test(value)) {
+  // Thirteen digits are an ISBN only under 978 or 979 (#2452).
+  if (/^97[89]\d{10}$/.test(value)) {
     const sum = Array.from(value).reduce(
       (total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3),
       0,
@@ -360,7 +382,7 @@ export const asinValid = (value: string) => /^[0-9A-Z]{10}$/.test(value)
 export const fieldRefusals = {
   title: 'Enter a title of up to 512 characters, with no web address or file path.',
   author: 'Enter the author’s name, up to 512 characters, with no web address or file path.',
-  isbn: 'Enter an ISBN of 10 or 13 digits.',
+  isbn: 'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
   asin: 'Enter an ASIN of 10 letters and digits.',
 } as const
 
@@ -380,6 +402,8 @@ export const refusalFor = (
   now: Date,
 ): Refusal => {
   const source = provider === null ? 'Its sources' : sourceName(provider)
+  // The request was refused before it was read, so the same press is safe.
+  if (error instanceof CsrfRenewedError) return { at: action, text: sessionRefreshedCopy }
   // A write whose answer was lost, or a 503 after it, may have landed.
   if (
     action !== 'search' &&
@@ -469,4 +493,11 @@ export const refusalFor = (
         ? { at: 'search', text: `${source} did not answer. Search again.` }
         : { at: action, text: uncertainLinkCopy }
   }
+}
+
+// How far along a work's open More list must move to lie between `from` and
+// `to`: nothing where it already does, and its start wins where it cannot.
+export function menuShift(left: number, right: number, from: number, to: number): number {
+  if (left < from) return from - left
+  return Math.min(to - right, 0)
 }

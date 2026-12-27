@@ -17,7 +17,9 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldCause,
+    ReviewFieldClassification,
     ReviewFieldClassificationCause,
+    ReviewFieldClosure,
     classify_review_field,
 )
 from tests.support.review_cases import _report
@@ -202,7 +204,9 @@ def test_owner_choosable_is_an_uncounted_inspectable_choice() -> None:
     assert value.recorded is False
     assert value.preservation_only is False
     # The browser's needs-review filter must never read this reason.
-    assert not re.search(r"needs (?:your )?review", value.reason, re.IGNORECASE)
+    assert not re.search(
+        r"needs (?:your )?(?:review|choice)", value.reason, re.IGNORECASE
+    )
 
 
 def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
@@ -219,13 +223,13 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
     )
 
     assert plain.reason == (
-        "No review is needed. You can still keep the current value or "
+        "Nothing to decide. You can still keep the current value or "
         "choose a proposed one."
     )
     assert immaterial.reason == (
-        "The proposed values only shorten or extend the current one, so no "
-        "review is needed. You can still keep the current value or choose a "
-        "proposed one."
+        "The proposed values only shorten or extend the current one, so "
+        "there is nothing to decide. You can still keep the current value or "
+        "choose a proposed one."
     )
     assert immaterial == plain.__class__(
         plain.state,
@@ -245,8 +249,8 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
         kept_cover=True,
     )
     assert kept.reason == (
-        "Your current cover is kept, so no review is needed. You can still "
-        "choose another cover."
+        "Your current cover is kept, so there is nothing to decide. You can "
+        "still choose another cover."
     )
     assert (kept.state, kept.cause, kept.needs_attention, kept.editable) == (
         plain.state,
@@ -263,7 +267,7 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
             owner_choosable=True,
             immaterial_alternatives=True,
         ).reason
-        == "This field needs your review."
+        == "This field needs your choice."
     )
 
 
@@ -273,17 +277,18 @@ def test_an_immaterial_optional_choice_says_why_no_review_is_needed() -> None:
         (
             "kept_by_fill_policy",
             "Your setting only fills empty fields, so the current value is kept "
-            "and no review is needed. You can still choose a proposed one.",
+            "and there is nothing to decide. You can still choose a proposed one.",
         ),
         (
             "kept_by_tags_off",
             "Tags are off in your settings, so your tags are left as they are "
-            "and no review is needed. You can still choose proposed tags.",
+            "and there is nothing to decide. You can still choose proposed tags.",
         ),
         (
             "single_source",
             "Only one source suggests this, and nothing else confirms it, so it "
-            "isn't used and no review is needed. You can still choose it.",
+            "is not used and there is nothing to decide. You can still choose "
+            "it.",
         ),
     ),
 )
@@ -310,11 +315,11 @@ def test_a_choice_the_policy_settles_says_the_value_is_kept(
     (
         (
             "unsupported",
-            "Your library service cannot change this field.",
+            "Audiobookshelf cannot change this field.",
         ),
         (
             "automatic_safety_suspended",
-            "Automatic is paused, so this field is waiting for you.",
+            "Automatic is paused, so this field needs your choice.",
         ),
         (
             "external_field_failure",
@@ -353,12 +358,12 @@ def test_owner_guidance_is_distinct_for_each_typed_unavailable_cause(
         ({}, "unsupported", "nothing_to_decide"),
         ({"owner_entry": True}, "unsupported", "nothing_to_decide"),
         (
-            {"automatic_outcome": "candidate", "override_available": False},
+            {"automatic_outcome": "candidate", "closed": "writing"},
             "automatic_recorded",
             "automatic_decided",
         ),
         (
-            {"has_human_decision": True, "override_available": False},
+            {"has_human_decision": True, "closed": "writing"},
             "human_recorded",
             "human_decided",
         ),
@@ -409,7 +414,7 @@ def test_the_code_list_holds_every_input_cause() -> None:
 
 
 _HELD = (
-    "Your earlier decision still holds this field, so turning on Automatic "
+    "Your earlier choice still holds this field, so turning on Automatic "
     "leaves it as it is."
 )
 
@@ -624,7 +629,7 @@ def test_advanced_automatic_effect_is_inspect_only() -> None:
     value = classify_review_field(
         attention_candidate=True,
         automatic_outcome="candidate",
-        override_available=False,
+        closed="writing",
         has_human_decision=False,
         suspended=False,
         current_value="Current",
@@ -856,8 +861,8 @@ def test_a_repeated_description_says_every_source_repeats_it() -> None:
     assert value.state == "owner_choosable"
     assert value.cause == "owner_choosable"
     assert value.reason == (
-        "Every source repeats your current description, so no review is "
-        "needed. You can still keep it or choose the adviser's text."
+        "Every source repeats your current description, so there is "
+        "nothing to decide. You can still keep it or choose the adviser's text."
     )
     assert value.needs_attention is False
     assert value.editable is True
@@ -875,39 +880,76 @@ def test_a_repeated_description_says_every_source_repeats_it() -> None:
     )
 
 
+@pytest.mark.parametrize("decider", ("Automatic", "You"))
+@pytest.mark.parametrize("changeable", (True, False))
+def test_a_decided_reason_offers_a_change_only_where_one_is_offered(
+    decider: str, changeable: bool
+) -> None:
+    # "You can change it here" only where a choice or the owner's own value is
+    # offered (BT F1).
+    value = _decided(decider, closed=None, changeable=changeable)
+    assert value.reason == f"{decider} decided this field." + (
+        " You can change it here." if changeable else ""
+    )
+    assert value.editable is True
+
+
+@pytest.mark.parametrize("changeable", (True, False))
 @pytest.mark.parametrize(
-    ("override_available", "changeable", "reason"),
+    ("decider", "closed", "reason"),
     (
-        (True, True, "Automatic decided this field. You can change it here."),
-        (True, False, "Automatic decided this field."),
+        ("You", "writing", "Your choice is being written and cannot be changed yet."),
         (
-            False,
-            True,
-            "Automatic\u2019s change is being applied and cannot be changed yet.",
+            "You",
+            "written",
+            "Your choice was written and checked. It cannot be changed here.",
+        ),
+        ("You", "earlier_written", "You decided this field."),
+        (
+            "You",
+            "comparison",
+            "You decided this field. You can change it once a cover comparison is "
+            "ready.",
         ),
         (
-            False,
-            False,
-            "Automatic\u2019s change is being applied and cannot be changed yet.",
+            "Automatic",
+            "writing",
+            "Automatic\u2019s change is being written and cannot be changed yet.",
+        ),
+        (
+            "Automatic",
+            "written",
+            "Automatic\u2019s change was written and checked. It cannot be changed "
+            "here.",
+        ),
+        ("Automatic", "earlier_written", "Automatic decided this field."),
+        (
+            "Automatic",
+            "comparison",
+            "Automatic decided this field. You can change it once a cover "
+            "comparison is ready.",
         ),
     ),
-    ids=("changeable", "nothing_to_change", "applying", "applying_unchangeable"),
 )
-def test_automatic_reason_offers_a_change_only_where_one_is_offered(
-    override_available: bool, changeable: bool, reason: str
+def test_a_closed_field_says_what_closes_it(
+    decider: str, closed: ReviewFieldClosure, reason: str, changeable: bool
 ) -> None:
-    # The same rule as the owner's own line: "You can change it here" only
-    # where a choice or the owner's own value is offered (BT F1).
-    value = classify_review_field(
+    """Only a write in flight reads as being written (#2611)."""
+    value = _decided(decider, closed=closed, changeable=changeable)
+    assert value.reason == reason
+    assert value.editable is False
+
+
+def _decided(
+    decider: str, *, closed: ReviewFieldClosure | None, changeable: bool
+) -> ReviewFieldClassification:
+    return classify_review_field(
         attention_candidate=False,
-        automatic_outcome="keep_current",
-        has_human_decision=False,
+        automatic_outcome="keep_current" if decider == "Automatic" else None,
+        has_human_decision=decider == "You",
         suspended=False,
         current_value="Title",
         proposed_values=("Title",),
-        override_available=override_available,
+        closed=closed,
         changeable=changeable,
     )
-    assert value.state == "automatic_recorded"
-    assert value.reason == reason
-    assert value.editable is override_available

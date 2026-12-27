@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
+from unicodedata import category
 
 import pytest
 
 from mechanical_librarian.domain.validation import (
     boolean,
+    boolean_constants_hold_booleans,
     bounded_integer,
     bounded_utf8_text,
     closed_document,
     exact_type,
+    invisible_character,
     list_of,
     literal,
     non_negative_integer,
@@ -17,6 +21,7 @@ from mechanical_librarian.domain.validation import (
     one_of,
     optional,
     prefixed_hex_identity,
+    shows_visible_character,
     text,
     tuple_of,
 )
@@ -57,6 +62,66 @@ def test_boolean_rejects_the_integers_that_equal_it() -> None:
 def test_text_rejects_a_string_subclass() -> None:
     assert text("")
     assert not text(_Text("value"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        " \t\n\u00a0\u2028\u3000",
+        "\x00\x7f",
+        "\u200b\u200c\u200d\u2060\ufeff\u00ad\u180e",
+        "\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0",
+        "\u180b\ufe0f\U000e0100",
+        "\u2800",
+        "\U000e0041",
+        "\u2065\U000e0000",
+        _Text("visible"),
+        None,
+    ],
+    ids=[
+        "empty",
+        "whitespace",
+        "controls",
+        "format",
+        "fillers",
+        "variation_selectors",
+        "braille_blank",
+        "tag_character",
+        "reserved",
+        "subclass",
+        "not_text",
+    ],
+)
+def test_shows_visible_character_refuses_text_that_shows_nothing(
+    value: object,
+) -> None:
+    assert not shows_visible_character(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["A story.", "\u200bx\u200b", "\u00e9", "\u2801"],
+    ids=["words", "one_among_zero_width", "accented", "braille_dot"],
+)
+def test_shows_visible_character_accepts_one_visible_character(value: str) -> None:
+    assert shows_visible_character(value)
+
+
+def test_characters_unicode_reserves_as_invisible_are_invisible() -> None:
+    """The unassigned default-ignorable code points draw nothing either
+    (#2771); an unassigned one outside them, and signs beside them, do not
+    count."""
+    reserved = [
+        character
+        for character in map(
+            chr, (0x2065, *range(0xFFF0, 0xFFF9), *range(0xE0000, 0xE1000))
+        )
+        if category(character) == "Cn"
+    ]
+    assert len(reserved) == 3_769
+    assert all(map(invisible_character, reserved))
+    assert not any(map(invisible_character, "\u0378\ufffc\ufffd\U000e1000"))
 
 
 def test_nonempty_text_requires_exact_text_with_content() -> None:
@@ -130,6 +195,37 @@ def test_prefixed_hex_identity_requires_exact_lowercase_64_hex_suffix() -> None:
     assert not check("record_" + "A" * 64)
     assert not check("record_" + "a" * 63)
     assert not check(_Text("record_" + "a" * 64))
+
+
+_DIGEST = "0123456789abcdef" * 4
+
+
+def test_prefixed_hex_identity_reads_the_whole_value_and_its_prefix_literally() -> None:
+    assert prefixed_hex_identity("a.b(")("a.b(" + _DIGEST)
+
+
+@pytest.mark.parametrize(
+    "refused",
+    (
+        pytest.param("a.b(" + _DIGEST + "\n", id="line_end_after"),
+        pytest.param("a.b(" + _DIGEST + "0", id="digit_too_many"),
+        pytest.param("\na.b(" + _DIGEST, id="line_end_before"),
+        pytest.param(" a.b(" + _DIGEST, id="space_before"),
+        pytest.param("axb(" + _DIGEST, id="prefix_as_pattern"),
+        pytest.param("A.b(" + _DIGEST, id="prefix_in_capitals"),
+        pytest.param(_DIGEST, id="no_prefix"),
+        pytest.param("a.b(" + _DIGEST[:-1] + "g", id="not_hexadecimal"),
+        pytest.param("a.b(" + _DIGEST[:-1] + "\u0660", id="arabic_digit"),
+        pytest.param("a.b(" + _DIGEST[:-1] + "\uff11", id="fullwidth_digit"),
+        pytest.param("", id="empty"),
+        pytest.param(None, id="none"),
+        pytest.param(b"a.b(" + _DIGEST.encode(), id="bytes"),
+        pytest.param(1, id="integer"),
+        pytest.param(["a.b(" + _DIGEST], id="list"),
+    ),
+)
+def test_prefixed_hex_identity_refuses_all_but_the_whole_value(refused: object) -> None:
+    assert not prefixed_hex_identity("a.b(")(refused)
 
 
 def test_one_of_accepts_only_exact_text_from_its_closed_set() -> None:
@@ -355,3 +451,44 @@ def test_optional_accepts_none_or_whatever_its_check_accepts() -> None:
     assert maybe_text("value")
     assert not maybe_text(_Text("value"))
     assert not maybe_text(0)
+
+
+_CONSTANTS: dict[str, object] = {
+    "on": Literal[True],
+    "off": Literal[False],
+    "level": Literal[1],
+    "mixed": Literal[True, 1],
+    "unhashable": Literal[[1]],
+    "plain": bool,
+}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"on": True, "off": False}, True),
+        ({}, True),
+        ({"level": 1, "mixed": 1, "unhashable": 1, "plain": 1}, True),
+        ({"on": 1}, False),
+        ({"off": 0.0}, False),
+        ({"off": None}, False),
+        (["on", 1], True),
+        ("text", True),
+    ],
+    ids=[
+        "booleans",
+        "absent",
+        "other_annotations",
+        "one",
+        "zero_point_zero",
+        "none",
+        "not_a_mapping",
+        "text",
+    ],
+)
+def test_boolean_constants_hold_booleans_only_where_the_annotation_is_one(
+    value: object, expected: bool
+) -> None:
+    """Only a single-boolean ``Literal`` is checked, by exact type; any other
+    annotation, absent field or non-mapping is left to the model."""
+    assert boolean_constants_hold_booleans(_CONSTANTS, value) is expected

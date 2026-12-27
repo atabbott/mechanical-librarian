@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any, cast
 
@@ -71,6 +71,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _episode_decision_sql,
     _pin_record_sql,
     _record_holds_sql,
+    library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
@@ -85,6 +86,7 @@ from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticDecisionError,
     AutomaticSafetyState,
+    audiobook_split_requested,
     audiobook_title_candidate_bundle,
     audiobook_title_subtitle_bundle,
     automatic_safety_category,
@@ -119,6 +121,7 @@ from mechanical_librarian.domain.human_decision import (
     chosen_value_fingerprint,
     description_unrestorable,
     pinned_field_fingerprint,
+    policy_ignored_proposal,
     target_value,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkAction, OwnerLinkScope
@@ -189,7 +192,11 @@ _OWNER_MINT_CONFLICT_SQL = (
     "AND latest.outcome NOT IN ('pin','unpin') "
     "ORDER BY latest.ordinal DESC LIMIT 1),'')<>'withdraw') UNION ALL "
     + case_record_sql(":case", ":destination")
-    + " AND record.pin_fingerprint IS NOT NULL"
+    + " AND record.pin_fingerprint IS NOT NULL UNION ALL SELECT 1 WHERE "
+    # A value changed in Audiobookshelf since the product left it, that no
+    # answer has replaced and no Resume has handed back (ADR-0085,
+    # Amendment 7).
+    + library_edit_hold_sql(":case", ":destination")
 )
 # What keeps Automatic from deciding a field on a case: the owner's conflict
 # above, or its own decision in this generation. Bound by
@@ -470,7 +477,8 @@ class SQLiteDecisionRepository(ConnectionScoped):
             [tuple[object, ...] | sqlite3.Row], tuple[str, int]
         ],
         previous_field_values: Callable[
-            [str, str, str], tuple[tuple[str, object], ...]
+            [str, str, str, Mapping[str, object] | None],
+            tuple[tuple[str, object], ...],
         ],
         written_field_values: Callable[[str], tuple[tuple[str, object], ...]],
         recorded_follows: Callable[[HumanDecision], tuple[str | None, bool]],
@@ -615,11 +623,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
                     ).encode("utf-8")
                 ).hexdigest()
             )
-        split_requested = any(
-            field.policy_category == "subtitle"
-            and (field.policy_option or "").startswith("corroborated_split:")
-            for field in outcome.outcomes
-        )
+        split_requested = audiobook_split_requested(outcome.outcomes)
         split_members = tuple(
             field
             for field in outcome.outcomes
@@ -911,7 +915,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
             ):
                 raise HumanDecisionError("stale")
             case = ReviewCase.create_from_data(case_envelope["case"])
-            target = case.target
             # The book link changed since this case's report was prepared
             # (#1477 Q6, L9): every owner write binding the report waits for it.
             if not owner_link_bound(self._connection, case.review_case_id):
@@ -925,13 +928,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             )
             decision.validate_new_for(
                 case,
-                dict(
-                    self._previous_field_values(
-                        str(target["connection"]),
-                        str(target["library"]),
-                        str(target["item"]),
-                    )
-                ).get(decision.destination)
+                self._offered_previous(case, decision.destination, written)
                 if entered
                 else None,
                 offer,
@@ -1023,9 +1020,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
         except HumanDecisionError:
             transaction.rollback()
             raise
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (
             sqlite3.Error,
             ReviewCaseValueError,
@@ -1034,6 +1028,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise MetadataReportError("human decision persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _insert_owner_decision(
         self,
@@ -1077,6 +1074,25 @@ class SQLiteDecisionRepository(ConnectionScoped):
         )
         self._record_human_decision_event(decision, copies[:3])
 
+    def _offered_previous(
+        self, case: ReviewCase, destination: str, written: Mapping[str, object]
+    ) -> object:
+        """The previous value the case's page offers for the field: only while
+        the field still reads what its latest verified write left (#1523, S6)."""
+        target = case.target
+        return dict(
+            self._previous_field_values(
+                str(target["connection"]),
+                str(target["library"]),
+                str(target["item"]),
+                {
+                    destination: written[destination]
+                    if destination in written
+                    else target_value(case, destination)
+                },
+            )
+        ).get(destination)
+
     def record_carried_decision(
         self,
         case: ReviewCase,
@@ -1107,7 +1123,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
         if row is None:
             raise MetadataReportError("human decision persistence failed")
         original = HumanDecision.from_json(row[0])
-        target = case.target
         entered = original.outcome == "owner_entered"
         written_values = (
             dict(self._written_field_values(case.review_case_id)) if entered else {}
@@ -1120,13 +1135,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             written=written,
             episode=episode,
             occurred_at=occurred_at,
-            previous=dict(
-                self._previous_field_values(
-                    str(target["connection"]),
-                    str(target["library"]),
-                    str(target["item"]),
-                )
-            ).get(original.destination)
+            previous=self._offered_previous(case, original.destination, written_values)
             if entered
             else None,
             case_written=(written_values[original.destination],)
@@ -1136,7 +1145,20 @@ class SQLiteDecisionRepository(ConnectionScoped):
         follows, _nothing_to_write = self._recorded_follows(decision)
         decision = replace(decision, follows=follows)
         previous, authored, automatic = self._replacement_authorities(decision, case)
-        self._insert_owner_decision(decision, case, offer)
+        # A choice carried onto a field now on Ignore keeps the question it
+        # was given against, so a later case that offers the field again
+        # compares that offer (#2721).
+        ignored = any(
+            proposal.get("destination") == decision.destination
+            and policy_ignored_proposal(proposal)
+            for proposal in offer
+        )
+        self._insert_owner_decision(
+            decision,
+            case,
+            offer,
+            (expected.offer_part, expected.target_part) if ignored else None,
+        )
         self._close_replaced_authorities(
             decision, previous, authored, automatic, pin=None
         )
@@ -1399,12 +1421,12 @@ class SQLiteDecisionRepository(ConnectionScoped):
                     review_case_id=review_case_id,
                 )
             transaction.commit()
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("human decision persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
         if not bound:
             raise HumanDecisionError("link_changed")
         if unreconciled:
@@ -1683,6 +1705,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
             raise MetadataReportError(
                 "automatic safety state is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def pause_automatic_safety(

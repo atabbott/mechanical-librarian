@@ -8,6 +8,8 @@
   no recording is admitted)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0102](0102-search-every-finished-book-again.md) (accepted
+  2026-12-07: which works are searched again, and what a search may replace)
 
 ## Context
 
@@ -149,6 +151,8 @@ provider over a complete report, or when it now identifies nothing over a
 case. A matched report sets the slot mark rather than clearing it.
 
 ## Amendment: a recording the owner linked counts as matched (#2220)
+
+- Status: accepted (accepted by the owner on 2026-12-24) (built in #2243)
 
 A recording the owner's link keeps past the tight band is one the owner named,
 so `recording_admitted` counts the work as matched, as it does for a link

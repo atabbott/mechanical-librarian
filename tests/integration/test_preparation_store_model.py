@@ -1,0 +1,242 @@
+"""What an owner and the clock do to preparation never costs the store or a save.
+
+The model in `tests/support/preparation_store_model.py` plays seeded random
+steps against the real preparation pipeline and Settings store. This module
+plays a few short runs, and the shortest steps of each defect the model has
+found. `tests/slow/test_preparation_store_model.py` plays many longer ones.
+
+To look at a failure, play its steps again: the message lists them in order,
+each as the `Step` it is.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+)
+from mechanical_librarian.adapters.persistence.owner_settings import (
+    OwnerSettingsStore,
+)
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from tests.support.preparation_store_model import (
+    PreparationStoreModel,
+    Step,
+    StoreModelFailure,
+    plan,
+    run,
+)
+
+_SEEDS = range(8)
+_STEPS = 30
+
+
+@pytest.mark.parametrize("seed", _SEEDS)
+def test_a_random_run_keeps_the_store_and_every_save(tmp_path: Path, seed: int) -> None:
+    run(tmp_path / "store.sqlite3", plan(seed, _STEPS))
+
+
+@pytest.mark.parametrize(
+    "steps",
+    (
+        pytest.param((Step(0, "work", 7),), id="outage_during_a_scan"),
+        pytest.param(
+            (
+                Step(0, "work"),
+                Step(10, "work", 9),
+                Step(20, "check_connection"),
+                Step(30, "pause"),
+            ),
+            id="outage_over_and_then_paused",
+        ),
+        pytest.param(
+            (
+                Step(0, "work", 2),
+                Step(0, "link_scan"),
+                Step(-193, "acknowledge"),
+                Step(-193, "save_library", 2),
+                Step(-193, "check_connection"),
+                Step(-193, "work"),
+                Step(-193, "work_on", 6),
+                Step(7105, "scan_now", 1),
+                Step(7105, "work", 6),
+                Step(7105, "work", 0, "stop"),
+                Step(7105, "work"),
+                Step(7105, "work", 9),
+            ),
+            id="outage_on_a_book_outside_the_run",
+        ),
+        pytest.param(
+            (
+                Step(1, "work"),
+                Step(2, "save_library", 1),
+                Step(3, "save_library"),
+                Step(4, "pause"),
+                Step(5, "save_library"),
+            ),
+            id="library_added_back_while_paused",
+        ),
+        pytest.param(
+            (
+                Step(0, "work"),
+                Step(1, "work"),
+                Step(2, "work_on"),
+                Step(3, "save_library", 1),
+                Step(4, "save_library"),
+                Step(5, "save_matching", 1),
+                Step(6, "pause"),
+                Step(7, "save_library"),
+            ),
+            id="library_added_back_with_prepared_books",
+        ),
+        pytest.param(
+            (
+                Step(1, "work"),
+                Step(2, "save_library", 1),
+                Step(3, "save_library"),
+                Step(4, "pause"),
+                Step(5, "save_library"),
+                Step(6, "save_library", 2),
+            ),
+            id="another_library_after_one_added_back",
+        ),
+        pytest.param(
+            (
+                Step(0, "work"),
+                Step(10, "work"),
+                Step(20, "save_sources"),
+                Step(30, "work", 6),
+            ),
+            id="unread_library_after_a_source_change",
+        ),
+        pytest.param(
+            (
+                Step(0, "work_on"),
+                Step(0, "scan_now"),
+                Step(0, "work"),
+                Step(0, "save_sources"),
+            ),
+            id="source_change_in_the_second_of_scan_now",
+        ),
+        pytest.param(
+            (
+                Step(10, "work_on"),
+                Step(20, "scan_now"),
+                Step(30, "work"),
+                Step(-50, "save_sources"),
+            ),
+            id="source_change_after_a_clock_step_back",
+        ),
+        pytest.param(
+            (
+                Step(0, "work", 4),
+                Step(0, "work"),
+                Step(0, "work"),
+                Step(0, "pause"),
+                Step(0, "work_on"),
+                Step(0, "work_on"),
+                Step(0, "work_on"),
+                Step(0, "save_description"),
+                Step(0, "resume"),
+                Step(0, "save_description"),
+            ),
+            id="description_advice_saved_twice_in_a_second",
+        ),
+        pytest.param(
+            (
+                Step(0, "link_scan"),
+                Step(0, "work", 3),
+                Step(0, "work_on"),
+                Step(0, "work_on"),
+                Step(0, "work"),
+                Step(0, "work"),
+                Step(0, "work_on"),
+                Step(-90, "work"),
+                Step(-90, "save_description"),
+                Step(-90, "pause"),
+            ),
+            id="resume_after_a_clock_step_back",
+        ),
+    ),
+)
+def test_steps_that_once_cost_the_store_or_a_save(
+    tmp_path: Path, steps: tuple[Step, ...]
+) -> None:
+    run(tmp_path / "store.sqlite3", steps)
+
+
+def test_a_seed_always_plays_the_same_way(tmp_path: Path) -> None:
+    (tmp_path / "first").mkdir(mode=0o700)
+    (tmp_path / "second").mkdir(mode=0o700)
+
+    first = run(tmp_path / "first" / "store.sqlite3", plan(3, 12))
+    second = run(tmp_path / "second" / "store.sqlite3", plan(3, 12))
+
+    assert first.trace == second.trace
+
+
+def test_the_model_reports_a_store_the_next_start_refuses(tmp_path: Path) -> None:
+    model = PreparationStoreModel(tmp_path / "store.sqlite3")
+    try:
+        model.play(Step(0, "work"))
+        # The model owns this connection; a row no product write can leave.
+        model.root._connection.execute(
+            "UPDATE review_preparation_presentation SET total=0 WHERE row_kind='run'"
+        )
+        model.root._connection.commit()
+        with pytest.raises(StoreModelFailure, match="the next start is refused"):
+            model.play(Step(1, "poll"))
+    finally:
+        model.close()
+
+
+def test_the_model_reports_a_result_a_stage_could_not_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object) -> str:
+        raise MetadataReportError("review preparation persistence failed")
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "publish_proposal", refuse)
+
+    with pytest.raises(StoreModelFailure, match="a stage could not keep its result"):
+        run(tmp_path / "store.sqlite3", (Step(0, "work"), Step(1, "work_on")))
+
+
+def test_the_model_reports_a_scan_lost_while_it_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next poll reads the library again, so only the scan itself shows it."""
+    complete = SQLiteMetadataReportRepository.complete_review_discovery
+    refusals = [MetadataReportError("review preparation persistence failed")]
+
+    def refuse_once(
+        store: SQLiteMetadataReportRepository, *args: Any, **kwargs: Any
+    ) -> object:
+        if refusals:
+            raise refusals.pop()
+        return complete(store, *args, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "complete_review_discovery", refuse_once
+    )
+
+    with pytest.raises(StoreModelFailure, match="a stage could not keep its result"):
+        run(tmp_path / "store.sqlite3", ())
+
+
+def test_the_model_reports_a_save_that_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = PreparationStoreModel(tmp_path / "store.sqlite3")
+    monkeypatch.setattr(OwnerSettingsStore, "write", lambda *_args, **_kwargs: None)
+    try:
+        with pytest.raises(
+            StoreModelFailure, match="the saved settings are not the stored ones"
+        ):
+            model.play(Step(0, "save_matching", 1))
+    finally:
+        model.close()

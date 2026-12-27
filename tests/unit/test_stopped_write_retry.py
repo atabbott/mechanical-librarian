@@ -14,12 +14,21 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
+from mechanical_librarian.adapters.persistence import field_effects
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
+from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
@@ -43,6 +52,13 @@ from mechanical_librarian.domain.field_effect import (
     field_hold_seconds,
 )
 from mechanical_librarian.domain.readable_activity import failure_reason
+from tests.support.activity_ledger_reads import _activity, _events
+from tests.support.connection_probes import (
+    _automatic_tags_lane,
+    _kinds,
+    _probes,
+    _sent,
+)
 from tests.support.field_effects import (
     _current_case,
     _EffectEnvironment,
@@ -55,13 +71,6 @@ from tests.support.field_effects import (
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
-)
-from tests.unit.test_activity_notes import _activity, _events
-from tests.unit.test_connection_replan import (
-    _automatic_tags_lane,
-    _kinds,
-    _probes,
-    _sent,
 )
 
 
@@ -246,6 +255,85 @@ def test_a_refused_permission_spends_no_rounds_and_resumes_when_cleared(
     # Restored, it is tried on the next pass (CodeRabbit R1 4948168105).
     assert effects.service.status(plan_id).state == "retryable"
     assert effects.service.apply(plan_id).state == "verified"
+
+
+def test_a_refused_field_is_asked_about_through_each_stopped_write_in_turn(
+    effects: _EffectEnvironment,
+) -> None:
+    """One write at a time, so an item that keeps failing hides none (#2454)."""
+    operations = [_plan(effects, suffix=suffix) for suffix in ("a", "b")]
+    _current_case(effects, operations[0])
+    plans = sorted(operation.plan.plan_id for operation in operations)
+    for plan_id in plans:
+        effects.repository.transition_field_effect(
+            plan_id, "planned", "stale", effects.clock(), "capability"
+        )
+    plan = operations[0].plan
+    library = (plan.connection, plan.library)
+
+    def asked(after: str | None, *libraries: tuple[str, str]) -> list[str]:
+        writes = effects.repository.next_refused_field_effect_writes(
+            libraries or (library,),
+            {} if after is None else {(plan.connection, "title"): after},
+        )
+        assert all(write[:4] == (*library, plan.work_id, "title") for write in writes)
+        return [write[4] for write in writes]
+
+    def suspend(scope: str, destination: str, reason: str) -> None:
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection=plan.connection,
+            destination=destination,
+            reason=reason,
+            changed_at=effects.clock(),
+        )
+
+    assert asked(None) == []
+    suspend("destination", "title", "field_unavailable")
+    assert asked(None) == [plans[0]]
+    assert asked(plans[0]) == [plans[1]]
+    assert asked(plans[1]) == [plans[0]]
+    assert asked(None, (plan.connection, "removed")) == []
+    # A lost connection has its own watch.
+    suspend("connection", "title", "connection_unavailable")
+    assert asked(None) == []
+
+
+def test_each_connection_keeps_its_own_turn_through_its_stopped_writes(
+    effects: _EffectEnvironment,
+) -> None:
+    """Two services refusing one field do not move each other's turn (#2454)."""
+    plans: dict[str, list[str]] = {}
+    for connection, suffixes in (("primary", "ab"), ("secondary", "cd")):
+        operations = [
+            _plan(effects, suffix=suffix, connection=connection) for suffix in suffixes
+        ]
+        _current_case(effects, operations[0])
+        plans[connection] = sorted(value.plan.plan_id for value in operations)
+        for plan_id in plans[connection]:
+            effects.repository.transition_field_effect(
+                plan_id, "planned", "stale", effects.clock(), "capability"
+            )
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection=connection,
+            destination="title",
+            reason="field_unavailable",
+            changed_at=effects.clock(),
+        )
+    after: dict[tuple[str, str], str] = {}
+    asked: dict[str, list[str]] = {connection: [] for connection in plans}
+    for _ in range(3):
+        writes = effects.repository.next_refused_field_effect_writes(
+            tuple((connection, "books") for connection in plans), after
+        )
+        for connection, _library, _work_id, destination, plan_id in writes:
+            asked[connection].append(plan_id)
+            after[connection, destination] = plan_id
+    assert asked == {
+        connection: [first, second, first]
+        for connection, (first, second) in plans.items()
+    }
 
 
 def test_a_field_hold_or_paused_writes_wait_without_spending_rounds(
@@ -503,7 +591,7 @@ def test_a_stopped_formatting_write_says_to_choose_the_description_again(
     effects: _EffectEnvironment,
 ) -> None:
     assert failure_reason("not_sent", "stale") == (
-        "Mechanical Librarian can't write this description's formatting. "
+        "Mechanical Librarian cannot write this description’s formatting. "
         "Choose the description again"
     )
     # A write that was not sent and is tried again keeps its own reason.
@@ -691,6 +779,29 @@ def test_a_revived_write_whose_earlier_send_landed_is_read_back_not_closed(
     assert len(sent) == 1
 
 
+def test_a_revived_write_whose_read_back_found_the_old_value_has_no_unknown_outcome(
+    effects: _EffectEnvironment,
+) -> None:
+    """Only a retry the stop interrupted keeps its failure: once the third
+    send's read-back finds the value from before, nothing of it is unknown,
+    and its next round starts clean (#1402, #2245)."""
+    operation = _plan(effects, suffix="e")
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    for _ in range(2):
+        effects.target.fail_next = True
+        assert effects.service.apply(plan_id).state == "retryable"
+    effects.target.ambiguous_next = "pre"
+    stopped = effects.service.apply(plan_id)
+    assert (stopped.state, stopped.failure) == ("stale", "retry_exhausted")
+    assert (
+        effects.repository.revive_due_field_effect_retries(stopped.updated_at + 3_601)
+        == 1
+    )
+    revived = effects.service.status(plan_id)
+    assert (revived.state, revived.failure) == ("retryable", None)
+
+
 def test_a_write_stopped_before_its_first_send_gets_one_send_per_round(
     effects: _EffectEnvironment,
 ) -> None:
@@ -814,7 +925,7 @@ def _what_happened(row: dict[str, object]) -> str:
         ("retry_exhausted", "Audiobookshelf did not take the change on its latest try"),
         (
             "connection_exhausted",
-            "Audiobookshelf could not be reached for this book on its latest try",
+            "Audiobookshelf could not be reached for this work on its latest try",
         ),
         ("authority", "The policy did not allow this change on its latest try"),
         ("backup", "No backup of the current value could be made"),
@@ -987,6 +1098,41 @@ def test_a_restored_permission_makes_its_stopped_writes_due_at_once(
     )
 
 
+def test_a_restored_permission_reaches_past_a_write_that_stopped_trying(
+    effects: _EffectEnvironment,
+) -> None:
+    """One check proves the permission for every book: a book whose write
+    stopped trying leaves another book's stopped write due at once, dated when
+    the permission came back."""
+    spent = _plan(effects, destination="description", suffix="b")
+    waiting = _plan(effects, destination="description", suffix="c", work_id="book-2")
+    for operation in (spent, waiting):
+        _current_case(effects, operation)
+    _stop_rounds(effects, spent, "capability", FIELD_EFFECT_RETRY_ROUNDS)
+    effects.repository.transition_field_effect(
+        waiting.plan.plan_id, "planned", "stale", effects.clock(), "capability"
+    )
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="description",
+        reason="insufficient_permission",
+        changed_at=effects.clock(),
+    )
+    effects.clock.value += 60
+    restored_at = effects.clock()
+    effects.repository.clear_field_effect_capability_suspension(
+        scope="destination",
+        connection="primary",
+        destination="description",
+        reason="insufficient_permission",
+        observed_at=restored_at,
+    )
+    retried = effects.service.status(waiting.plan.plan_id)
+    assert (retried.state, retried.updated_at) == ("retryable", restored_at)
+    assert effects.service.status(spent.plan.plan_id).state == "stale"
+
+
 def test_an_exhausted_write_is_tried_again_once_its_connection_answers(
     effects: _EffectEnvironment,
 ) -> None:
@@ -1124,8 +1270,6 @@ def test_revival_leaves_a_write_whose_history_has_no_room(
 ) -> None:
     """Automatic revival never takes a history past what Activity reads: a
     write with no room for another round is not revived."""
-    from mechanical_librarian.adapters.persistence import field_effects
-
     operation = _plan(effects, suffix="0")
     plan_id = operation.plan.plan_id
     _current_case(effects, operation)
@@ -1145,12 +1289,12 @@ def test_revival_leaves_a_write_whose_history_has_no_room(
         == 0
     )
     monkeypatch.undo()
-    assert (
-        effects.repository.revive_due_field_effect_retries(
-            stopped.updated_at + 2 * 86_400
+    # Nothing was committed, so only a new repository reads the rows again.
+    with closing(_second_repository(effects)) as repository:
+        assert (
+            repository.revive_due_field_effect_retries(stopped.updated_at + 2 * 86_400)
+            == 1
         )
-        == 1
-    )
 
 
 def test_a_cleared_field_check_leaves_its_stopped_writes_on_their_wait(
@@ -1235,3 +1379,373 @@ def test_an_exhausted_write_held_while_its_connection_is_up_is_no_probe(
         lane._run_until_idle()
     assert "connection" not in walks
     assert effects.service.status(plan_id).state == "stale"
+
+
+def _probe_reads(
+    effects: _EffectEnvironment, read: Callable[[], object]
+) -> tuple[object, int, int]:
+    """What `read` answers, how often it scanned the stored writes for a lost
+    connection's probe, and how often it asked whether a connection is lost."""
+    connection = effects.repository._connection
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    try:
+        answer = read()
+    finally:
+        connection.set_trace_callback(None)
+    return (
+        answer,
+        sum(
+            "FROM field_effects effect WHERE (" in sql
+            and "='connection_exhausted'" in sql
+            for sql in statements
+        ),
+        sum(
+            sql.startswith("SELECT 1 FROM field_effect_suspensions lost ")
+            for sql in statements
+        ),
+    )
+
+
+def test_no_stored_write_is_read_for_a_probe_while_no_connection_is_lost(
+    effects: _EffectEnvironment,
+) -> None:
+    """With nothing lost no write can be a probe, and a write waiting for its
+    connection is still named (#2467)."""
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    now = effects.clock()
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
+    assert _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "books", None, now
+        ),
+    ) == ((plan_id, "book-1", "title"), 0, 1)
+    # A suspension that is not a lost connection makes no write a probe either.
+    for scope, reason in (
+        ("connection", "insufficient_permission"),
+        ("destination", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection="primary",
+            destination="title",
+            reason=reason,
+            changed_at=now,
+        )
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
+
+
+def test_another_lost_connection_reads_no_stored_write_for_this_one(
+    effects: _EffectEnvironment,
+) -> None:
+    operation = _plan(effects, suffix="2")
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    now = effects.clock()
+    effects.repository.suspend_field_effect_capability(
+        scope="connection",
+        connection="secondary",
+        destination="title",
+        reason="connection_unavailable",
+        changed_at=now,
+    )
+    assert (
+        effects.repository.field_effect_capability_suspension("secondary", "")
+        == "connection_unavailable"
+    )
+    assert _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "books", None, now
+        ),
+    ) == ((plan_id, "book-1", "title"), 0, 1)
+
+
+def test_a_lost_connections_exhausted_write_is_still_named_as_its_probe(
+    effects: _EffectEnvironment,
+) -> None:
+    _, _, operation, lane = _automatic_tags_lane(effects)
+    plan = operation.plan
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    effects.capabilities.connection_reached = True
+    for _ in range(8):
+        lane._run_until_idle()
+    stopped = effects.service.status(plan.plan_id)
+    assert stopped.failure == "connection_exhausted"
+    now = stopped.updated_at + field_hold_seconds(1) + 1
+    waiting, scans, _ = _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    )
+    assert (waiting, scans) == (frozenset({("primary", "ebooks")}), 1)
+    named, scans, _ = _probe_reads(
+        effects,
+        lambda: effects.repository.next_field_effect_connection_replan(
+            "primary", "ebooks", None, now
+        ),
+    )
+    assert (named, scans) == ((plan.plan_id, "item-1", "tags"), 1)
+
+
+@pytest.mark.parametrize(
+    ("rounds", "observed"),
+    (
+        (FIELD_EFFECT_RETRY_ROUNDS - 1, frozenset({("primary", "books")})),
+        (FIELD_EFFECT_RETRY_ROUNDS, frozenset()),
+    ),
+    ids=("one_round_left", "stopped_trying"),
+)
+def test_a_write_that_stopped_trying_is_no_lost_connections_probe(
+    effects: _EffectEnvironment, rounds: int, observed: frozenset[tuple[str, str]]
+) -> None:
+    """A write that waits for the owner is not tried again when its lost
+    connection answers, so the connection is not observed for it (#2245)."""
+    operation = _plan(effects, destination="publisher", suffix="d")
+    _current_case(effects, operation)
+    _stop_rounds(effects, operation, "connection_exhausted", rounds)
+    effects.repository.suspend_field_effect_capability(
+        scope="connection",
+        connection="primary",
+        destination="publisher",
+        reason="connection_unavailable",
+        changed_at=effects.clock(),
+    )
+    effects.clock.value += 2 * 86_400
+    assert (
+        effects.repository.field_effect_exhausted_waiting(effects.clock()) == observed
+    )
+
+
+def test_a_stored_write_cannot_hold_a_malformed_document(
+    effects: _EffectEnvironment,
+) -> None:
+    """So skipping the read of every stored write hides no damaged one: the
+    index `field_effects_companion_decision` reads each document as it is
+    stored, and a start refuses a database without that index."""
+    operation = _plan(effects, suffix="3")
+    with pytest.raises(sqlite3.OperationalError, match="malformed JSON"):
+        effects.repository._connection.execute(
+            "UPDATE field_effects SET document='{{' WHERE plan_id=?",
+            (operation.plan.plan_id,),
+        )
+
+
+def _second_repository(effects: _EffectEnvironment) -> SQLiteMetadataReportRepository:
+    """Another connection to the same store, as a lane or a request has."""
+    return open_repository(
+        effects.database_path, create=False, authority=effects.repository.authority
+    )
+
+
+def _revival(effects: _EffectEnvironment, now: int) -> tuple[int, int]:
+    """How many writes a pass revived, and how often it read the stored ones."""
+    connection = effects.repository._connection
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    try:
+        revived = effects.repository.revive_due_field_effect_retries(now)
+    finally:
+        connection.set_trace_callback(None)
+    return revived, sum(
+        sql.startswith("SELECT effect.plan_id,effect.updated_at,") for sql in statements
+    )
+
+
+def _waiting(
+    effects: _EffectEnvironment, suffix: str = "1", destination: str = "title"
+) -> int:
+    """Stop one write on a retried failure; the last second it still waits."""
+    operation = _plan(effects, destination=destination, suffix=suffix)
+    _current_case(effects, operation)
+    _stop_rounds(effects, operation, "retry_exhausted", 1)
+    stopped = effects.service.status(operation.plan.plan_id)
+    return stopped.updated_at + field_hold_seconds(1)
+
+
+def test_a_pass_that_found_nothing_due_answers_until_the_first_write_is_due(
+    effects: _EffectEnvironment,
+) -> None:
+    """The stored writes are read once, not on every idle pass, and the first
+    of several waits to end is still met at its exact second (#2854)."""
+    first = _waiting(effects)
+    effects.clock.value += 600
+    second = _waiting(effects, "2", "publisher")
+    started = effects.clock()
+    assert started < first < second
+
+    assert _revival(effects, started) == (0, 1)
+    # A clock moved back finds nothing due either: a wait only ever ends.
+    for now in (started, started + 5, started - 500, 0, first):
+        assert _revival(effects, now) == (0, 0)
+    assert _revival(effects, first + 1) == (1, 1)
+    # The revival committed, so the next pass reads again, once.
+    assert _revival(effects, first + 1) == (0, 1)
+    assert _revival(effects, second) == (0, 0)
+    assert _revival(effects, second + 1) == (1, 1)
+
+
+def test_a_pass_reads_again_from_the_moment_a_wait_has_passed(
+    effects: _EffectEnvironment,
+) -> None:
+    """A clock that ran past a wait and back leaves the kept answer right on
+    both sides of that second, while nothing is committed."""
+    until = _waiting(effects)
+    now = effects.clock()
+    effects.repository.set_field_effect_paused(True, now)
+    assert _revival(effects, now) == (0, 1)
+    # Paused, nothing is due at any time; only a commit can change that.
+    assert _revival(effects, until + 10**6) == (0, 0)
+    effects.repository.set_field_effect_paused(False, now)
+    assert _revival(effects, until) == (0, 1)
+    assert _revival(effects, now) == (0, 0)
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_a_commit_by_another_connection_ends_a_kept_revival_answer(
+    effects: _EffectEnvironment,
+) -> None:
+    until = _waiting(effects)
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    assert _revival(effects, until + 1) == (0, 1)
+    with closing(_second_repository(effects)) as other:
+        assert _revival(effects, until + 1) == (0, 0)
+        other.set_field_effect_paused(False, effects.clock())
+        assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_a_commit_that_lands_as_a_pass_ends_is_seen_by_the_next(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept revision is the one the rows were read at, not a later one."""
+    until = _waiting(effects)
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    commit = TransactionScope.commit
+    with closing(_second_repository(effects)) as other:
+
+        def resumed(
+            scope: TransactionScope, *, after_commit: Callable[[], None] | None = None
+        ) -> None:
+            commit(scope, after_commit=after_commit)
+            monkeypatch.undo()
+            other.set_field_effect_paused(False, effects.clock())
+
+        monkeypatch.setattr(TransactionScope, "commit", resumed)
+        assert _revival(effects, until + 1) == (0, 1)
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_nothing_a_revival_reads_in_an_open_transaction_is_kept(
+    effects: _EffectEnvironment,
+) -> None:
+    """A rollback moves no revision back, so an answer from inside one would
+    outlive the rows it read."""
+    until = _waiting(effects)
+    connection = effects.repository._connection
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute("UPDATE field_effect_control SET paused=1")
+    assert _revival(effects, until + 1) == (0, 1)
+    assert _revival(effects, until + 1) == (0, 1)
+    connection.execute("ROLLBACK")
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def _running_time(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Put the clock a kept answer is timed by under the test's hand."""
+    running = [50_000.0]
+    monkeypatch.setattr(field_effects, "_elapsed", lambda: running[0])
+    return running
+
+
+def test_a_kept_revival_answer_lasts_as_long_as_a_full_check_at_most(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing committed and nothing due, the stored writes are still
+    read again once the time a full check answers for has run (#2854)."""
+    running = _running_time(monkeypatch)
+    until = _waiting(effects)
+    now = effects.clock()
+    assert now < until
+    assert _revival(effects, now) == (0, 1)
+    running[0] += field_effects._FULL_CHECK_SECONDS - 1
+    assert _revival(effects, now) == (0, 0)
+    running[0] += 1
+    assert _revival(effects, now) == (0, 1)
+    # The new answer counts from its own read, and a running time that went
+    # back is no reason to trust an answer either.
+    running[0] += field_effects._FULL_CHECK_SECONDS - 1
+    assert _revival(effects, now) == (0, 0)
+    running[0] -= field_effects._FULL_CHECK_SECONDS
+    assert _revival(effects, now) == (0, 1)
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_stored_writes_that_can_no_longer_be_read_are_refused_within_the_bound(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept answer cannot notice stored writes damaged where they lie: no
+    commit says so. The pass after the bound reads them and refuses, and a
+    refused pass keeps nothing. The authorizer stands in for the damage."""
+    running = _running_time(monkeypatch)
+    until = _waiting(effects)
+    now = effects.clock()
+    assert _revival(effects, now) == (0, 1)
+
+    def unreadable(action: int, table: str | None, *_rest: object) -> int:
+        if action == sqlite3.SQLITE_READ and table == "field_effects":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    connection = effects.repository._connection
+    connection.set_authorizer(unreadable)
+    try:
+        running[0] += field_effects._FULL_CHECK_SECONDS - 1
+        assert effects.repository.revive_due_field_effect_retries(now) == 0
+        running[0] += 1
+        for _ in range(2):
+            with pytest.raises(FieldEffectError, match="persistence"):
+                effects.repository.revive_due_field_effect_retries(now)
+            assert not connection.in_transaction
+        # The answer from before the refusal is gone, whatever the time says.
+        running[0] -= 1
+        with pytest.raises(FieldEffectError, match="persistence"):
+            effects.repository.revive_due_field_effect_retries(now)
+    finally:
+        connection.set_authorizer(None)
+    assert _revival(effects, now) == (0, 1)
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_a_revival_answer_without_a_revision_is_not_kept(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    until = _waiting(effects)
+    monkeypatch.setattr(field_effects, "database_revision", lambda _connection: None)
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    assert _revival(effects, until + 1) == (0, 1)
+    effects.repository.set_field_effect_paused(False, effects.clock())
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_a_closed_store_still_refuses_a_revival_with_a_kept_answer(
+    effects: _EffectEnvironment,
+) -> None:
+    _waiting(effects)
+    now = effects.clock()
+    assert _revival(effects, now) == (0, 1)
+    for invalid in ((-1, 100), (now, 0), (now, 101)):
+        with pytest.raises(FieldEffectError, match="invalid_limit"):
+            effects.repository.revive_due_field_effect_retries(*invalid)
+    effects.repository._connection.close()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        effects.repository.revive_due_field_effect_retries(now)

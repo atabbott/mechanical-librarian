@@ -8,8 +8,9 @@ reading the current catalogue fails here rather than in a screenshot.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 
@@ -47,6 +48,7 @@ from mechanical_librarian.domain.readable_activity import (
     set_change,
     value_text,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 
 _LONG = "An unbounded synthetic description. " * 40
 
@@ -124,18 +126,18 @@ def _facts(event: dict[str, object]) -> dict[str, str]:
         ("withdraw", "Withdrawn"),
         ("pin", "Pinned"),
         ("unpin", "Unpinned"),
-        ("completed", "Cover advice completed"),
-        ("unavailable", "Cover advice unavailable"),
-        ("failed", "Cover advice failed"),
+        ("completed", "Cover review completed"),
+        ("unavailable", "Cover review unavailable"),
+        ("failed", "Cover review failed"),
         ("selected", "Your cover choice recorded"),
         ("retry", "Cover retried by you"),
         ("no_change_required", "No change needed"),
-        ("applying", "Applying"),
+        ("applying", "Writing"),
         ("claimed", "Preparing"),
         ("planned", "Planned"),
         ("reconciling", "Checking"),
         ("retryable", "Waiting to retry"),
-        ("verified", "Verified"),
+        ("verified", "Written and checked"),
         ("stale", "Closed"),
         ("superseded", "Replaced"),
         ("abandoned", "Stopped"),
@@ -159,7 +161,7 @@ def test_each_durable_state_has_one_closed_owner_visible_result(
         ("connection", "Waiting to retry"),
         ("connection_exhausted", "Closed"),
         ("capability", "Closed"),
-        ("target_changed", "Closed because the item changed"),
+        ("target_changed", "Closed because the work changed"),
     ),
 )
 def test_only_a_connection_stale_reads_as_waiting(failure: str, result: str) -> None:
@@ -307,7 +309,9 @@ def test_an_owner_keep_states_one_retained_value_and_no_new_one() -> None:
         ("verified", None, "went_back", "Went back"),
         # Until its write back verifies, it reads in that write's own word.
         ("planned", None, "planned", "Planned"),
-        ("applying", None, "applying", "Applying"),
+        ("applying", None, "applying", "Writing"),
+        # Still being checked, so no failed check is claimed (#2839).
+        ("reconciling", "restart_readback", "reconciling", "Checking"),
         ("stale", "restore_unavailable", "stale", "Closed"),
         ("stale", "connection", "stale", "Waiting to retry"),
         # Not planned yet: recorded, never Kept current.
@@ -348,7 +352,7 @@ def test_a_keep_that_goes_back_on_a_write_reads_as_that_change(
         "Value before your change": "The Dispossessed",
         "Chosen by": "You",
     }
-    assert ("What happened" in facts) is (failure is not None)
+    assert ("What happened" in facts) is (written == "stale")
     assert "Kept" not in str(event) and "Current value" not in str(event)
 
 
@@ -476,7 +480,7 @@ def test_an_automatic_decision_names_the_policy_that_chose_it() -> None:
         "Previous value": ABSENT,
         "New value": "Earthsea Cycle (1)",
         "Chosen by": "Automatic policy",
-        "Policy option": "Series memberships: Primary narrative",
+        "Policy option": "Series: Main series",
         "Policy generation": "4",
     }
 
@@ -534,7 +538,9 @@ def test_an_automatic_keep_shows_the_unchanged_value_on_both_sides() -> None:
     assert event["change"] == "Kept The Farthest Shore"
     assert facts["Previous value"] == "The Farthest Shore"
     assert facts["New value"] == "The Farthest Shore"
-    assert facts["Policy option"] == "Title and subtitle: Preserve current layout"
+    assert (
+        facts["Policy option"] == "Title and subtitle: Ask me before splitting a title"
+    )
     assert "Policy setting" not in facts
 
 
@@ -557,7 +563,7 @@ def test_unavailable_automatic_authority_has_one_value_free_diagnostic() -> None
     }
     # The change column says "Details unavailable"; only the reason follows.
     assert _facts(event) == {
-        "Reason": "The automatic decision it records can no longer be read",
+        "Reason": "The automatic choice it records can no longer be read",
     }
 
 
@@ -664,7 +670,8 @@ def test_a_write_distinguishes_its_lifecycle_while_keeping_one_change(
             "superseded",
             "authority_superseded",
             "Prepared change replaced",
-            "A newer decision replaced the one behind this change",
+            "The choice behind this change was replaced or withdrawn, or its work "
+            "was prepared again",
         ),
         (
             "stale",
@@ -726,7 +733,7 @@ def test_a_stopped_write_says_why_and_never_claims_a_new_value(
             "stale",
             "connection",
             "Prepared change waiting",
-            "Audiobookshelf could not be reached for this book",
+            "Audiobookshelf could not be reached for this work",
             "Mechanical Librarian prepares it again once Audiobookshelf can be "
             "reached. Prepared again 2 of 3 times.",
         ),
@@ -734,7 +741,7 @@ def test_a_stopped_write_says_why_and_never_claims_a_new_value(
             "stale",
             "connection_exhausted",
             "Prepared change closed",
-            "Audiobookshelf could not be reached for this book, and this change "
+            "Audiobookshelf could not be reached for this work, and this change "
             "stopped after it was prepared again 3 times",
             None,
         ),
@@ -879,7 +886,7 @@ def test_other_categories_never_inherit_policy_detail_bulk() -> None:
     (
         ("selected", "Chose a different cover"),
         ("kept_incumbent", "Kept the current cover"),
-        ("unavailable", "Cover advice unavailable"),
+        ("unavailable", "Cover review unavailable"),
         ("stale", "Prepared cover closed"),
     ),
     ids=("selected", "kept", "unavailable", "stale"),
@@ -1447,6 +1454,18 @@ def _bounded_records() -> list[tuple[dict[str, object], MetadataReport | None]]:
         )
         for state in ("requested", "running", "succeeded", "failed", "interrupted")
     ]
+    records.append(
+        (
+            {
+                "state": "failed",
+                "record": {
+                    "source_kind": "description_preparation",
+                    "failure": "daily_limit",
+                },
+            },
+            None,
+        )
+    )
     records += [
         (
             {
@@ -1510,6 +1529,37 @@ def _bounded_records() -> list[tuple[dict[str, object], MetadataReport | None]]:
         for reason in ISBN_REFUSAL_REASONS
     ]
     return records
+
+
+@pytest.mark.parametrize(
+    ("failure", "retry"),
+    (
+        (
+            "unavailable",
+            "Request it again from Description in Library. "
+            "It is not retried on its own.",
+        ),
+        (
+            "daily_limit",
+            "It was left out at the daily limit. "
+            "It is asked for again when the limit resets.",
+        ),
+    ),
+    ids=("unavailable", "daily_limit"),
+)
+def test_a_failed_description_says_whether_it_is_asked_again_by_itself(
+    failure: str, retry: str
+) -> None:
+    """One refused at its daily limit is asked again by itself (#2798)."""
+    event = _project(
+        _event(
+            destination="description",
+            state="failed",
+            record={"source_kind": "description_preparation", "failure": failure},
+        ),
+        None,
+    )
+    assert _facts(event)["Retry"] == retry
 
 
 def test_every_fact_fits_the_evidence_bound_for_a_maximum_length_value() -> None:
@@ -1810,6 +1860,26 @@ def test_a_description_write_shows_each_value_with_its_own_copy() -> None:
         None,
     )
     assert "<" not in searched and "qualified description" in searched
+
+
+@pytest.mark.parametrize("stored_form", ["NFC", "NFD"])
+def test_the_searched_words_take_the_form_a_typed_search_takes(
+    stored_form: Literal["NFC", "NFD"],
+) -> None:
+    """#2556: a value is searched in one Unicode form, however it is stored."""
+    searched = activity_search_text(
+        _event(
+            destination="title",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": None,
+                "desired_value": unicodedata.normalize(stored_form, "Die Räuber"),
+            },
+        ),
+        None,
+    )
+    assert search_fold("RÄUBER") in searched
+    assert search_fold("Rauber") in searched  # an accent may be left out (#2794)
 
 
 def test_a_value_with_no_copy_or_another_field_carries_none() -> None:

@@ -19,11 +19,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
-    ClaimScope,
-    FileFacts,
-    MetadataReport,
     TargetDestination,
-    TargetFacts,
     TargetField,
     TargetFieldState,
     TargetSeries,
@@ -50,121 +46,17 @@ from mechanical_librarian.domain.shadow_review import (
 from mechanical_librarian.domain.shadow_review_actions import (
     compile_shadow_review_actions,
 )
-from tests.support.audiobook_reports import (
-    audio_local_claims,
-    audio_target_fields,
-    audiobook_candidate,
-    qualified_audiobook,
-)
-from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.proposal_evidence import (
-    _claim,
-    _fields,
-    _provider,
+    _recording_with_series,
     _report,
     consensus_local_title,
     consensus_provider_title,
     retained_decoration_report,
 )
-
-
-def _bibliographic_report(
-    *,
-    current_title: str | None,
-    providers: tuple,
-    local_claims: tuple = (),
-):
-    return _report(
-        fields=_fields(
-            current_title,
-            subtitle=TargetField(
-                TargetDestination.SUBTITLE,
-                TargetFieldState.MISSING,
-            ),
-            series=TargetField(
-                TargetDestination.SERIES,
-                TargetFieldState.MISSING,
-            ),
-        ),
-        local_claims=local_claims,
-        providers=providers,
-    )
-
-
-def _source(
-    name: str,
-    candidate: str,
-    *,
-    titles: tuple[str, ...],
-    edition_title: str | None = None,
-    subtitle: str | None = None,
-    series: str | None = None,
-    sequence: str | None = None,
-):
-    claims = [
-        _claim(
-            name,
-            candidate,
-            ClaimKind.TITLE,
-            title,
-            scope=ClaimScope.WORK,
-            order=index,
-        )
-        for index, title in enumerate(titles)
-    ]
-    if edition_title is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.TITLE,
-                edition_title,
-                scope=ClaimScope.EDITION,
-                order=len(claims),
-            )
-        )
-    if subtitle is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SUBTITLE,
-                subtitle,
-                scope=ClaimScope.EDITION,
-                order=len(claims),
-                applicability="ebook",
-            )
-        )
-    if series is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SERIES,
-                series,
-                scope=ClaimScope.WORK,
-                order=len(claims),
-            )
-        )
-    if sequence is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SERIES_SEQUENCE,
-                sequence,
-                scope=ClaimScope.WORK,
-                order=len(claims),
-            )
-        )
-    return _provider(
-        name,
-        candidate,
-        tuple(claims),
-        authority=(
-            name if name in {"google_books", "hardcover", "open_library"} else None
-        ),
-    )
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 
 
 def _selections(proposal) -> list[dict[str, object]]:
@@ -203,6 +95,24 @@ def test_title_to_subtitle_is_one_explicit_complete_combination() -> None:
     assert "candidate" == selections[1].kind.value
     assert "preserve_target" == selections[2].kind.value
     assert selections[2].target_field_fingerprint is not None
+
+
+def test_one_combination_names_every_source_that_states_it() -> None:
+    stated = {"titles": ("Secret History",), "subtitle": "A Mistborn Novella"}
+    combinations = [
+        evaluate_report(
+            _bibliographic_report(
+                current_title="Secret History: A Mistborn Novella",
+                providers=tuple(_source(name, "edition-1", **stated) for name in names),
+            )
+        ).bibliographic_combinations
+        for names in (("catalogue",), ("search",), ("catalogue", "search"))
+    ]
+    ((catalogue,), (search,), (both,)) = combinations
+
+    assert sorted(
+        (*catalogue.source_representations, *search.source_representations)
+    ) == list(both.source_representations)
 
 
 def test_title_to_series_does_not_duplicate_the_component() -> None:
@@ -371,6 +281,62 @@ def test_generic_subtitle_preservation_needs_a_kept_title() -> None:
     assert () == proposal.bibliographic_combinations
 
 
+def test_a_series_fills_beside_no_title_at_all() -> None:
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=None,
+            providers=(
+                _source(
+                    "hardcover",
+                    "edition-1",
+                    titles=(),
+                    series="Example Saga",
+                    sequence="2",
+                ),
+            ),
+        )
+    )
+
+    series = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.SERIES
+    )
+    assert ProposalOutcome.PROPOSE_CHANGE is series.outcome
+    assert "no_safe_bibliographic_combination" not in series.reasons
+
+
+def test_a_source_without_the_article_pairs_its_series_with_the_article_form() -> None:
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=None,
+            providers=(
+                _source("hardcover", "edition-1", titles=("The Plain Work",)),
+                _source(
+                    "open_library",
+                    "edition-2",
+                    titles=("Plain Work",),
+                    series="Example Saga",
+                    sequence="2",
+                ),
+            ),
+        )
+    )
+
+    title = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.TITLE
+    )
+    (offered,) = title.alternatives
+    assert "The Plain Work" == offered.value.value
+    assert offered.alternative_id in {
+        selection["alternative_id"]
+        for selection in _selections(proposal)
+        if selection["destination"] == "title"
+    }
+
+
 def test_no_safe_combination_leaves_affected_results_unresolved() -> None:
     report = _bibliographic_report(
         current_title="Mistborn Secret History",
@@ -421,54 +387,6 @@ def test_sequence_only_duplication_is_also_withheld() -> None:
         for value in proposal.results
         if value.destination is TargetDestination.SERIES
     ).reasons
-
-
-def _recording_with_series(
-    title: str, current: tuple[str, str] = ("Reading Order", "2")
-) -> MetadataReport:
-    """Two audiobook authorities giving a series, with title.
-
-    The series is the recording's own unless `current` names another.
-    """
-    claims = audio_local_claims()
-    series = ("Reading Order", "2")
-    return MetadataReport.create(
-        target=TargetFacts(
-            "primary",
-            "audio",
-            "item-1",
-            tuple(
-                TargetField(
-                    TargetDestination.SERIES,
-                    TargetFieldState.VALUE,
-                    (TargetSeries(*current),),
-                )
-                if field.destination is TargetDestination.SERIES
-                else field
-                for field in audio_target_fields()
-            ),
-        ),
-        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
-        local_claims=claims,
-        local_reasons=("embedded_tag_duration",),
-        providers=tuple(
-            qualified_audiobook(
-                claims,
-                authority=authority,
-                provider=provider,
-                candidates=(
-                    audiobook_candidate(
-                        claims, provider=provider, series=series, title=title
-                    ),
-                ),
-            )
-            for provider, authority in (
-                ("catalogue", "audible_catalog"),
-                ("registry", "audnexus"),
-            )
-        ),
-        audio=single_track_audio_facts("b" * 64),
-    )
 
 
 def test_a_kept_series_left_unresolved_reads_as_disagreement(
@@ -1039,7 +957,6 @@ def test_ignored_members_are_not_resurrected_by_decoration_association(ignored):
 def test_same_name_exception_is_confined_to_supported_empty_series_name(mutation):
     from dataclasses import replace
 
-    from mechanical_librarian.domain.metadata_report import TargetSeries
     from mechanical_librarian.domain.proposal_set import (
         BibliographicSelectionKind,
         _duplicates_bibliographic_component,

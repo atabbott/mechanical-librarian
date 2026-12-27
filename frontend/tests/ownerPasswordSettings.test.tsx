@@ -409,6 +409,11 @@ describe('Owner password', () => {
       'Too many password attempts from this device. Wait five minutes, then try again.',
     ],
     [
+      'too many attempts from every device together',
+      new ApiError(429, 'throttled_all'),
+      'Too many password attempts in the last five minutes. Wait five minutes, then try again.',
+    ],
+    [
       'a rule it cannot place',
       new ApiError(422, 'invalid_password'),
       'The password was not changed. Try again.',

@@ -28,7 +28,11 @@
   while the server's own open still refuses them; its
   [kept-answers amendment](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)
   (#2244, accepted) adds the provider-response, reviewer-answer and
-  cover-download databases
+  cover-download databases;
+  [ADR-0103](0103-keep-the-library-visit-on-the-server.md),
+  [ADR-0104](0104-owner-identity-links.md) and
+  [ADR-0105](0105-going-back-after-a-write.md) (each accepted 2026-12-07: one
+  more clean rebuild)
 
 ## Context
 
@@ -754,3 +758,30 @@ out of the source fingerprint, so a `catalogue-v4` database is refused. The
 application database and every report, proposal and decision version are
 unchanged. The catalogue is reconstructible: the owner moves
 `/data/catalogue.sqlite3` aside and restarts, and the next refresh rebuilds it.
+
+Issue #2373 moves only the catalogue. `catalogue-v6` keeps each entry's list
+row digest and the time its detail was read, so a scan can keep an unchanged
+item's entry without reading its detail
+([ADR-0032](0032-continuous-review-reconciliation.md)). Neither joins the
+source fingerprint, so no work is prepared again. A `catalogue-v5` database is
+refused, and the container moves it aside as it starts; the next scan reads
+every item into a fresh one. The same issue moves the scan interval's default
+to 300 seconds, which the owner settings schema names, so the application
+database takes ledger format 10 through a step that changes no row: a saved
+interval is kept. Every report, proposal and decision version is unchanged.
+
+Issue #2876 gives each connection in the owner settings an optional browser
+address, which the owner settings schema names, so the application database
+takes ledger format 12 through a step that changes no row: settings that name
+no address are stored without the key. No other version moves.
+
+Issue #1343 moves the catalogue and what preparation rebuilds. `catalogue-v7`
+keeps the reason an item is not prepared, so a `catalogue-v6` database is
+refused, and the container moves it aside as it starts. The reason stays out of
+the source fingerprint. `metadata_report_media_health` holds the kinds of
+media-health observation each report supports, derived as the report is
+inserted, and a failed preparation may name the file count or an encrypted EPUB
+as its cause. An upgrade regenerates both; no ledger table changes. The two
+every-edition kinds of [ADR-0074](0074-headers-only-media-health-facts.md) widen
+that table's `CHECK` and are regenerated the same way. So does the failure
+`daily_limit` of a description attempt refused at its daily limit (#2798).

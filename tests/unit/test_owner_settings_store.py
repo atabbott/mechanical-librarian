@@ -39,38 +39,14 @@ from mechanical_librarian.domain.reviewer_access import (
     ReviewerAccessDocument,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.owner_settings_stores import (
+    owner_settings_document as _document,
+)
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
+from tests.support.owner_settings_stores import (
+    settings_with_libraries as _settings_with_libraries,
+)
 from tests.support.review_cases import record_terminal_work
-
-
-def _document(revision: int = 1) -> OwnerSettingsDocument:
-    return OwnerSettingsDocument.model_validate(
-        {
-            "schema_version": OWNER_SETTINGS_SCHEMA,
-            "revision": revision,
-            "connections": [
-                {"name": "primary", "endpoint": "https://library.example.invalid"}
-            ],
-            "providers": [
-                {"name": "books", "adapter": "google_books", "enabled": True},
-                {
-                    "name": "open",
-                    "adapter": "open_library",
-                    "enabled": True,
-                    "contact_email": "owner@example.invalid",
-                },
-            ],
-            "libraries": [
-                {
-                    "name": "ebooks",
-                    "connection": "primary",
-                    "library_id": "library-1",
-                    "media_kind": "ebook",
-                    "provider_connections": ["books", "open"],
-                    "mount": "books",
-                }
-            ],
-        }
-    )
 
 
 def test_owner_settings_predecessors_are_rejected_and_clean_v4_restarts(
@@ -192,39 +168,6 @@ def _cover_document(revision: int) -> OwnerSettingsDocument:
         "prefer_edition": True,
     }
     return OwnerSettingsDocument.model_validate(value)
-
-
-def _settings_with_libraries(
-    revision: int, names: tuple[str, ...]
-) -> OwnerSettingsDocument:
-    value = _document(revision).model_dump()
-    template = value["libraries"][0]
-    value["libraries"] = [
-        {**template, "name": name, "library_id": f"library-{index}"}
-        for index, name in enumerate(names, 1)
-    ]
-    return OwnerSettingsDocument.model_validate(value)
-
-
-def _seed_full_store(
-    path: Path, names: tuple[str, ...] = ("ebooks",)
-) -> tuple[object, OwnerSettingsStore]:
-    repository = open_repository(path, cross_thread=True)
-    document = _settings_with_libraries(1, names)
-    repository._connection.execute(
-        "INSERT INTO owner_settings VALUES(1,?,?)",
-        (document.revision, _canonical_json(document.model_dump())),
-    )
-    repository._connection.executemany(
-        "INSERT INTO owner_setting_secrets VALUES(?,?)",
-        (
-            ("connection.primary.key", "target-secret-1234"),
-            ("provider.books.key", "provider-secret-1234"),
-            ("owner.password.verifier", "$argon2id$synthetic"),
-        ),
-    )
-    repository._connection.commit()
-    return repository, repository.owner_settings_store()
 
 
 def _reviewer_document() -> ReviewerAccessDocument:
@@ -494,6 +437,27 @@ def test_library_languages_are_stored_in_order_and_read_back() -> None:
     cleared["libraries"][0]["languages"] = []
     store.write(OwnerSettingsDocument.model_validate(cleared), 2, ())
     assert "languages" not in store.read().document.model_dump()["libraries"][0]
+
+
+def test_a_browser_address_is_stored_only_while_set() -> None:
+    """The endpoint is one thing and where the owner opens it another (#2876);
+    unset, it leaves the stored text exactly as an earlier version wrote it."""
+    store = _store()
+    unset = _canonical_json(_document(3).model_dump())
+    assert "browser_address" not in unset
+    value = _document(2).model_dump()
+    value["connections"][0]["browser_address"] = "https://books.example.net"
+
+    store.write(OwnerSettingsDocument.model_validate(value), 1, ())
+
+    document = store.read().document
+    assert document.connections[0].browser_address == "https://books.example.net"
+    assert document.connections[0].endpoint == _document().connections[0].endpoint
+    assert document.pending_restart == []
+    cleared = document.model_dump() | {"revision": 3}
+    cleared["connections"][0]["browser_address"] = None
+    store.write(OwnerSettingsDocument.model_validate(cleared), 2, ())
+    assert _canonical_json(store.read().document.model_dump()) == unset
 
 
 @pytest.mark.parametrize(
@@ -1694,6 +1658,28 @@ def test_cover_authority_pair_refuses_policy_change_during_external_identity_cap
     assert before[0] != after[0] and before[1] != after[1]
 
 
+def test_cover_authority_holds_when_a_save_republishes_the_same_policy() -> None:
+    """A read under way outlives a save that leaves the cover policy alone (#2627)."""
+    armed = False
+
+    def identity():
+        if armed:
+            service._policy = CoverPolicy(True, False, False)
+        return None
+
+    service = CoverConsiderationService(
+        cast("CoverConsiderationStore", object()),
+        read_preview=lambda *_: b"",
+        read_preview_digest=lambda _: b"",
+        clock=lambda: 0,
+        policy=CoverPolicy(True, False, False),
+        reviewer_identity=identity,
+    )
+    before = service.current_authority()
+    armed = True
+    assert service.current_authority() == before
+
+
 def test_taste_switching_is_stored_closed_and_applied_live() -> None:
     """#1372 PR 5 K3: Suggest only by default; Automatic round-trips."""
     store = _store()
@@ -1712,3 +1698,20 @@ def test_taste_switching_is_stored_closed_and_applied_live() -> None:
         value["cover_preferences"]["taste_switching"] = bad
         with pytest.raises(ValidationError):
             OwnerSettingsDocument.model_validate(value)
+
+
+@pytest.mark.parametrize("value", [0, 0.0], ids=["zero", "zero_point_zero"])
+def test_a_number_is_not_a_providers_constant_cover_setting(value: float) -> None:
+    """A `Literal[False]` compares by equality, which 0 and 0.0 pass; the
+    stored document and the browser's settings body admit the boolean alone."""
+    from mechanical_librarian.interfaces.web.app import _OwnerSettingsDocumentCopy
+
+    document = _document().model_dump()
+    document["providers"][0]["cover_enabled"] = False
+    OwnerSettingsDocument.model_validate(document)
+    document["providers"][0]["cover_enabled"] = value
+    with pytest.raises(ValidationError):
+        OwnerSettingsDocument.model_validate(document)
+    del document["schema_version"]
+    with pytest.raises(ValidationError):
+        _OwnerSettingsDocumentCopy.model_validate(document)
