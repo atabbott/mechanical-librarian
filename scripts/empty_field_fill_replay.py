@@ -40,8 +40,9 @@ it is as private as the detail file.
 
 ``compare`` refuses two files that read different database bytes, a
 ``--before`` that is not main's rule at derived version 64 (main at
-1cc238b), or an ``--after`` that is not this checkout's build. It prints
-counts only: both builds' derived versions and commits; reports read,
+1cc238b) or whose checkout has changed code, or an ``--after`` that is not this checkout's build. It prints
+counts only: both builds' derived versions and commits, and whether the
+``--after`` checkout has changed code; reports read,
 replayed and not replayed; per medium and field, over fields empty now, the
 fields newly filled, no longer filled, filled both times with the same
 value, filled both times with a different value and still not filled, read
@@ -220,6 +221,7 @@ _KEYS: Final = frozenset(
         "derived_version_after",
         "commit_before",
         "commit_after",
+        "source_changed_after",
         "audiobook_automatic",
         "left_to_owner_before",
         "left_to_owner_after",
@@ -728,6 +730,8 @@ def _require_builds(before: Mapping[str, object], after: Mapping[str, object]) -
             f"--before is not from main's build at derived version "
             f"{MAIN_DERIVED_VERSION}"
         )
+    if before.get("source_changed") is not False:
+        raise Refusal("--before comes from a main checkout with changed code")
     if after.get("derived_version") != schema.DERIVED_VERSION:
         raise Refusal("--after is not from this checkout's build")
     if before.get("database_sha256") != after.get("database_sha256"):
@@ -770,6 +774,7 @@ def compare(
         "derived_version_after": after["derived_version"],
         "commit_before": before.get("commit"),
         "commit_after": after.get("commit"),
+        "source_changed_after": after.get("source_changed") is True,
         "reports": {
             "read": reports_after["read"],
             "replayed": len(works_before.keys() & works_after.keys()),

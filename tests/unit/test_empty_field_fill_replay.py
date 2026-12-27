@@ -102,6 +102,7 @@ def _as_main(
     document = json.loads(json.dumps(emitted))
     document["rule"] = replay.BEFORE_RULE
     document["derived_version"] = replay.MAIN_DERIVED_VERSION
+    document["source_changed"] = False
     for key, work in document["works"].items():
         if item is not None and json.loads(key)[2] == f"item-{item}":
             for name, verdict in fields.items():
@@ -504,3 +505,76 @@ def test_two_emissions_of_the_new_rule_are_refused(tmp_path: Path) -> None:
         "empty-field-fill-replay: --before must come from main's build "
         "and --after from this one's\n"
     )
+
+
+def _after_edit(after: Path, item: str, name: str, **verdict: object) -> None:
+    """Edit one field of ``item-<item>`` in an emitted file, as ``_as_main`` does."""
+    document = json.loads(after.read_text(encoding="utf-8"))
+    for key, work in document["works"].items():
+        if json.loads(key)[2] == f"item-{item}":
+            work["fields"][name].update(verdict)
+    after.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _compare_files(before: Path, after: Path) -> tuple[int, str, str]:
+    return _run("compare", "--before", str(before), "--after", str(after))
+
+
+def test_a_projection_left_to_the_owner_is_split_from_the_automatic_count(
+    tmp_path: Path,
+) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    before = _as_main(
+        _emit(database, after),
+        tmp_path / "before.json",
+        "audiobook",
+        series=_abstained(_MAIN_SERIES_REASON),
+    )
+    _after_edit(after, "audiobook", "series", left_to_owner="automatic_unqualified")
+
+    code, stdout, stderr = _compare_files(before, after)
+
+    assert (code, stderr) == (0, "")
+    document = json.loads(stdout)
+    assert document["audiobook_automatic"]["series"]["still_not_filled"] == 1
+    series = document["fields"]["audiobook"]["series"]
+    assert series["projected"]["newly_filled"] == 1
+    assert series["automatic"]["still_not_filled"] == 1
+    assert document["left_to_owner_after"]["audiobook"]["series"] == {
+        "automatic_unqualified": 1
+    }
+
+
+def test_a_main_side_with_changed_code_is_refused(tmp_path: Path) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    before = _as_main(_emit(database, after), tmp_path / "before.json")
+    document = json.loads(before.read_text(encoding="utf-8"))
+    document["source_changed"] = True
+    before.write_text(json.dumps(document), encoding="utf-8")
+
+    code, stdout, stderr = _compare_files(before, after)
+
+    assert (code, stdout) == (2, "")
+    assert stderr == (
+        "empty-field-fill-replay: --before comes from a main checkout with "
+        "changed code\n"
+    )
+
+
+@pytest.mark.parametrize("changed", (False, True))
+def test_the_after_sides_changed_code_is_shown_as_a_flag(
+    tmp_path: Path, changed: bool
+) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    before = _as_main(_emit(database, after), tmp_path / "before.json")
+    document = json.loads(after.read_text(encoding="utf-8"))
+    document["source_changed"] = changed
+    after.write_text(json.dumps(document), encoding="utf-8")
+
+    code, stdout, stderr = _compare_files(before, after)
+
+    assert (code, stderr) == (0, "")
+    assert json.loads(stdout)["source_changed_after"] is changed
