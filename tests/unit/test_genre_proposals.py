@@ -43,7 +43,12 @@ def _result(
 
 
 def _offered(report: MetadataReport) -> list[tuple[str, ...]]:
-    return [alternative.value.value for alternative in _result(report).alternatives]
+    offered = []
+    for alternative in _result(report).alternatives:
+        value = alternative.value.value
+        assert isinstance(value, tuple)
+        offered.append(tuple(str(item) for item in value))
+    return offered
 
 
 def _claims(report: MetadataReport, kind: ClaimKind) -> dict[str, str]:

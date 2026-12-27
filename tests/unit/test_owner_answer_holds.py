@@ -261,7 +261,9 @@ def test_genres_picked_from_the_list_stay_against_automatic_replace(
     assert queued is not None
     assert store.plan(queued).plan.desired_value == ["Fantasy Fiction", "Ghost Stories"]
     listed = {"kind": "list", "value": ["Fantasy", "Horror"]}
-    assert listed in _field(store, "genres")["proposed_values"]
+    proposed = _field(store, "genres")["proposed_values"]
+    assert isinstance(proposed, list)
+    assert listed in proposed
     decision = store.decide("accept", listed, destination="genres")
     store.write(decision)
     assert _hold(store, "genres") == decision.decision_id

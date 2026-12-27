@@ -15,6 +15,7 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     MetadataReport,
+    ProviderCandidate,
     ProviderObservation,
     TargetDestination,
     TargetFacts,
@@ -95,7 +96,7 @@ def genre_report(
 
 
 def sourced_genre_report(
-    *sources: tuple[str, str | None, tuple[str, ...], tuple[str, ...]],
+    *sources: tuple[str, str, tuple[str, ...], tuple[str, ...]],
     current: tuple[str, ...] | None = None,
 ) -> MetadataReport:
     """An ebook whose sources each state genre and tag names (#1347).
@@ -105,7 +106,9 @@ def sourced_genre_report(
     and a second source beside it can be stated together.
     """
 
-    def candidate(provider: str, genres: tuple[str, ...], tags: tuple[str, ...]):
+    def candidate(
+        provider: str, genres: tuple[str, ...], tags: tuple[str, ...]
+    ) -> ProviderCandidate:
         base = _target_work_candidate(provider, "edition-1", "work-1")
         return replace(
             base,
