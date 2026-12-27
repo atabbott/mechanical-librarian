@@ -1435,10 +1435,58 @@ describe('Activity route', () => {
 
     vi.mocked(http.getPreparation).mockResolvedValue(running)
     await user.click(resume)
-    expect(http.preparationAction).toHaveBeenLastCalledWith('resume')
+    expect(vi.mocked(http.preparationAction).mock.calls).toEqual([['resume'], ['resume']])
     const heading = await screen.findByRole('heading', { name: 'No action needed' })
     expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
     expect(heading).toHaveFocus()
+  })
+
+  it('drops a press in the masthead while Activity’s resume is under way (#2260)', async () => {
+    const user = userEvent.setup()
+    const http = preparationHttp(2)
+    const paused: PreparationView = {
+      ...(await http.getPreparation()),
+      libraries: [
+        {
+          blocked: 0,
+          recorded: 0,
+          not_matched: 0,
+          checked: 0,
+          connection: 'primary',
+          library: 'books',
+          library_id: 'books',
+          ready: 0,
+          rescan_requested: false,
+          discovery_failure: null,
+          next_scan_at: null,
+          scan_id: null,
+          state: 'idle',
+          total: 0,
+          stages: [],
+        },
+      ],
+    }
+    vi.mocked(http.getPreparation).mockResolvedValue(paused)
+    let release: () => void = () => undefined
+    vi.mocked(http.preparationAction)
+      .mockReset()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve(paused)
+        }),
+      )
+    renderRoute('/activity', http)
+
+    await user.click(await screen.findByRole('button', { name: 'Resume preparation' }))
+    await user.click(screen.getByRole('button', { name: 'Preparation paused' }))
+    const popover = await screen.findByRole('region', { name: 'Background activity' })
+    const masthead = within(popover).getByRole('button', { name: 'Resume' })
+    expect(masthead).toHaveAttribute('aria-disabled', 'true')
+    await user.click(masthead)
+    expect(http.preparationAction).toHaveBeenCalledTimes(1)
+
+    release()
+    await waitFor(() => expect(masthead).toHaveAttribute('aria-disabled', 'false'))
   })
 
   it('offers no resume for preparation that stopped until a restart (#2260)', async () => {
