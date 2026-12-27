@@ -4461,9 +4461,14 @@ describe('the libraries a metadata source is used for (#1495)', () => {
   })
   const scanLine = 'Saving scans each newly ticked library. A large library takes hours or days.'
   const pausedLine =
-    'Preparation is paused, so each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
-  const paidLine = (source: string) =>
-    `Each ebook that gains a cover from ${source} is one paid question to the cover reviewer.`
+    'Each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
+  const costLine = 'Each ebook that gains a cover costs one question to the cover reviewer.'
+  // What a source's own list says of its cost, read as its description.
+  const saysCost = (source: string) => {
+    const list = screen.getByRole('group', { name: `Libraries for ${source}` })
+    const notes = window.document.getElementById(list.getAttribute('aria-describedby') ?? '')
+    return notes?.textContent.includes(costLine) === true
+  }
   const coverReviewer = labsAt(3, {
     keys_configured: { anthropic: true, openai: false, openrouter: false },
     mappings: {
@@ -4643,23 +4648,23 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     expect(http.getReviewerLabAccess).not.toHaveBeenCalled()
     for (const name of ['Inventaire', 'Google Books', 'Audible'])
       await user.click(screen.getByRole('button', { name: `Add ${name}` }))
-    expect(await screen.findByText(paidLine('Inventaire'))).toBeVisible()
-    expect(screen.queryByText(paidLine('Google Books'))).toBeNull()
-    expect(screen.queryByText(paidLine('Audible'))).toBeNull()
+    await waitFor(() => expect(saysCost('Inventaire')).toBe(true))
+    expect(saysCost('Google Books')).toBe(false)
+    expect(saysCost('Audible')).toBe(false)
 
     await user.click(segment('Inventaire cover evidence', 'Off'))
-    expect(screen.queryByText(paidLine('Inventaire'))).toBeNull()
+    expect(saysCost('Inventaire')).toBe(false)
 
     // Open Library serves both libraries, and only the ebook one asks about covers.
     await user.click(screen.getByRole('button', { name: 'Add Open Library' }))
-    expect(await screen.findByText(paidLine('Open Library'))).toBeVisible()
+    await waitFor(() => expect(saysCost('Open Library')).toBe(true))
     await user.click(
       within(screen.getByRole('group', { name: 'Libraries for Open Library' })).getByRole(
         'checkbox',
         { name: 'Ebooks & Audiobooks: Collected Editions' },
       ),
     )
-    expect(screen.queryByText(paidLine('Open Library'))).toBeNull()
+    expect(saysCost('Open Library')).toBe(false)
   })
 
   it('names no cost while no cover reviewer is on', async () => {
@@ -4668,7 +4673,7 @@ describe('the libraries a metadata source is used for (#1495)', () => {
     await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
     expect(await screen.findByText(scanLine)).toBeVisible()
     await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
-    expect(screen.queryByText(/paid question/u)).toBeNull()
+    expect(screen.queryByText(costLine)).toBeNull()
   })
 
   it('shows no list in a file-managed deployment', async () => {

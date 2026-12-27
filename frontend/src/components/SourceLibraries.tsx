@@ -22,7 +22,7 @@ const GainedNotes = ({
 }) => {
   const paused = usePreparation().data?.paused
   const reviewerReady = useCoverReviewerReady(http)
-  const paid =
+  const asksReviewer =
     reviewerReady &&
     gained.some((library) => library.media_kind !== 'audiobook') &&
     servesKind(source.adapter, 'ebook') &&
@@ -33,15 +33,12 @@ const GainedNotes = ({
       {paused === undefined ? null : (
         <p>
           {paused
-            ? 'Preparation is paused, so each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
+            ? 'Each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
             : 'Saving scans each newly ticked library. A large library takes hours or days.'}
         </p>
       )}
-      {paid ? (
-        <p>
-          Each ebook that gains a cover from {providerLabel(source.adapter)} is one paid question to
-          the cover reviewer.
-        </p>
+      {asksReviewer ? (
+        <p>Each ebook that gains a cover costs one question to the cover reviewer.</p>
       ) : null}
     </>
   )

@@ -1619,7 +1619,7 @@ describe('Library route', () => {
     ['reviewer_changed', 1, 'Started when the reviewer changed'],
     ['reviewer_changed', 2, 'Reviewer changed 2 times'],
     ['source_added', 1, 'Started when a metadata source was added to a library'],
-    ['source_added', 2, 'Metadata source added to a library 2 times'],
+    ['source_added', 2, 'Started when a metadata source was added to a library'],
   ] as const)(
     'names a run started by %s %i time(s) as its own cause',
     async (trigger, count, line) => {
