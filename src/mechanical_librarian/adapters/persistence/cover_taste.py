@@ -337,7 +337,8 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
     def claim(
         self, build_id: str, now: int, model: str, daily_limit: int
     ) -> TasteBuildFailure | None:
-        """Start one build and count its request before dispatch, or refuse it."""
+        """Start one build before dispatch, or refuse it; its charge counts
+        its request as it is sent (ADR-0120)."""
         with self._transaction("taste_claim"):
             refusal = self._refusal(now, daily_limit)
             changed = self._connection.execute(
@@ -353,13 +354,6 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             ).rowcount
             if changed != 1:
                 return "interrupted"
-            if refusal is None:
-                self._connection.execute(
-                    "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
-                    "VALUES(?,?,1,NULL) "
-                    "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
-                    (_TASK, _day(now)),
-                )
             return refusal
 
     @local_operation
