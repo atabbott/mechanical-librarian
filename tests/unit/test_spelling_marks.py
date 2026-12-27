@@ -289,9 +289,9 @@ def test_every_comparison_reads_the_spelled_name_as_the_plain_one(
     assert work_identity._relation_tokens(spelled) == work_identity._relation_tokens(
         plain
     )
-    assert proposal_set._bibliographic_tokens(
+    assert proposal_set.bibliographic_tokens(
         spelled
-    ) == proposal_set._bibliographic_tokens(plain)
+    ) == proposal_set.bibliographic_tokens(plain)
     assert _review_casefold(spelled) == _review_casefold(plain)
 
 

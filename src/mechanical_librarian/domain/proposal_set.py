@@ -1348,8 +1348,9 @@ class ProposalSet:
 class LevelFills:
     """The empty fields a live set takes from a wider Book matching level.
 
-    The owner chose the level, so an empty description or genre list that only
-    the level's admissions fill is decided from them (ADR-0096, #2899). Every
+    The owner chose the level, so an empty description, genre list or series
+    that only the level's admissions fill is decided from them (ADR-0096,
+    #2899; ADR-0097, #1748). Every
     other result of the set is the ``identifier`` one.
     """
 
@@ -1435,10 +1436,12 @@ def ignored_policy_targets(
 # are formed, so the title is decided as with that field on Ask me (#2722).
 _WITHHELD_DESTINATIONS: Final = (TargetDestination.SUBTITLE, TargetDestination.SERIES)
 # The only fields a live set may take from a wider Book matching level, and only
-# while they are empty (ADR-0096, #2899).
+# while they are empty (ADR-0096, #2899). A series only when the evidence agrees
+# on it (ADR-0097, #1748).
 LEVEL_FILL_DESTINATIONS: Final = (
     TargetDestination.DESCRIPTION,
     TargetDestination.GENRES,
+    TargetDestination.SERIES,
 )
 
 
@@ -2434,6 +2437,27 @@ def with_level_fills(
         derived_epoch=live.derived_epoch,
         policy_withheld=live.policy_withheld,
         level_fills=fills,
+    )
+
+
+def keeps_combinations(live: ProposalSet, results: tuple[ProposalResult, ...]) -> bool:
+    """Whether these results still hold every value the live combinations name.
+
+    Taking a series from the level must not undo the title combinations the
+    ``identifier`` set formed (#1748).
+    """
+    held = {
+        value.destination: {
+            alternative.alternative_id for alternative in value.alternatives
+        }
+        for value in results
+    }
+    return all(
+        selection.alternative_id is None
+        or selection.destination not in held
+        or selection.alternative_id in held[selection.destination]
+        for combination in live.bibliographic_combinations
+        for selection in combination.selections
     )
 
 
@@ -7198,7 +7222,7 @@ def _series_observations(
             and claim.scope is ClaimScope.WORK
             and claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
         )
-        observed = _series_from_claims(source_claims)
+        observed = series_from_claims(source_claims)
         if observed is not None:
             values.append(
                 _Observed(
@@ -7221,7 +7245,7 @@ def _series_observations(
                 if claim.scope is ClaimScope.WORK
                 and claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
             )
-            observed = _series_from_claims(source_claims)
+            observed = series_from_claims(source_claims)
             if observed is not None:
                 values.append(
                     _Observed(
@@ -7235,7 +7259,7 @@ def _series_observations(
     return tuple(values)
 
 
-def _series_from_claims(
+def series_from_claims(
     claims: tuple[LocalClaim | ProviderClaim, ...],
 ) -> tuple[TargetSeries, ...] | None:
     series_count = sum(claim.kind is ClaimKind.SERIES for claim in claims)
@@ -9963,7 +9987,7 @@ def _duplicates_bibliographic_component(
     )
     if type(title_value) is not str:
         return False
-    title_tokens = _bibliographic_tokens(title_value)
+    title_tokens = bibliographic_tokens(title_value)
     if not title_tokens:
         return False
     for destination in (
@@ -10002,7 +10026,7 @@ def _duplicates_bibliographic_component(
                                 TargetFieldState.NULL,
                                 TargetFieldState.EMPTY,
                             }
-                            and _bibliographic_tokens(value.name) == title_tokens
+                            and bibliographic_tokens(value.name) == title_tokens
                         )
                         else (value.name,)
                     ),
@@ -10022,7 +10046,7 @@ def _duplicates_bibliographic_component(
         if any(
             _contains_exact_component(
                 title_tokens,
-                _bibliographic_tokens(value),
+                bibliographic_tokens(value),
             )
             for value in component_values
         ):
@@ -10046,7 +10070,7 @@ def _selected_bibliographic_value(
     return None if alternative is None else alternative.value.value
 
 
-def _bibliographic_tokens(value: str) -> tuple[str, ...]:
+def bibliographic_tokens(value: str) -> tuple[str, ...]:
     return tuple(
         token.casefold()
         for token in re.findall(
@@ -10439,6 +10463,7 @@ __all__ = [
     "provider_candidate_bound_identifiers",
     "provider_candidate_level_admission",
     "level_evidence",
+    "keeps_combinations",
     "level_fill_evidence",
     "with_level_fills",
     "proposal_alternative_from_data",
@@ -10474,6 +10499,7 @@ __all__ = [
     "ProposalValue",
     "ProposalValueError",
     "ProposalValueKind",
+    "bibliographic_tokens",
     "case_series_names",
     "evaluate_report",
     "source_named_genre_result",

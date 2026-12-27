@@ -64,7 +64,7 @@ describe('Book matching', () => {
     expect(option(scope, 'Confirmed matches only')).toHaveAttribute('aria-pressed', 'true')
     expect(
       within(scope).queryByText(
-        'A field that needs you also offers values from these records, and covers from them say “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty description or empty genres, where those are set to Automatic.',
+        'A field that needs you also offers values from these records, and covers from them say “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty description, empty genres or an empty series they agree on, where those are set to Automatic.',
       ),
     ).toBeNull()
     const save = within(scope).getByRole('button', { name: 'Save book matching' })
@@ -73,7 +73,7 @@ describe('Book matching', () => {
     await user.click(option(scope, 'Same title and every author'))
     expect(
       within(scope).getByText(
-        'A field that needs you also offers values from these records, and covers from them say “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty description or empty genres, where those are set to Automatic.',
+        'A field that needs you also offers values from these records, and covers from them say “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty description, empty genres or an empty series they agree on, where those are set to Automatic.',
       ),
     ).toBeVisible()
     expect(
@@ -185,7 +185,7 @@ describe('Book matching', () => {
     expect(within(scope).getByRole('button', { name: 'Save book matching' })).toBeDisabled()
     expect(
       within(scope).getByText(
-        'A field that needs you also offers values from these records, and covers from them say “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty description or empty genres, where those are set to Automatic.',
+        'A field that needs you also offers values from these records, and covers from them say “Same title and author”. Mechanical Librarian chooses them for you only to fill an empty description, empty genres or an empty series they agree on, where those are set to Automatic.',
       ),
     ).toBeVisible()
   })

@@ -291,6 +291,11 @@ def decorated_isbn_proof(
     return True
 
 
+def names_collection(text: str) -> bool:
+    """Whether a title or subtitle names several books."""
+    return _COLLECTION.search(text) is not None
+
+
 def failed_lookup_kind(
     report: MetadataReport, records: Iterable[Record]
 ) -> ProviderQueryKind | None:
@@ -834,15 +839,15 @@ def _names_part(text: str, positions: frozenset[float]) -> bool:
         if match.group().casefold() != "part":
             return True
         number = _PART_NUMBER.match(text, match.start())
-        if number is None or _part_number(number.group(1)) not in positions:
+        if number is None or stated_number(number.group(1)) not in positions:
             return True
     return False
 
 
-def _part_number(text: str) -> float | None:
-    """The number "Part" names: digits, a number word or a roman numeral."""
+def stated_number(text: str) -> float | None:
+    """The number a word states: digits, a number word or a roman numeral."""
     word = text.casefold()
-    if word.isdigit():
+    if word.isdecimal():
         return float(word)
     if word in _NUMBER_WORDS:
         return float(_NUMBER_WORDS[word])
@@ -922,10 +927,12 @@ __all__ = [
     "failed_lookup_kind",
     "first_refusal",
     "item_languages",
+    "names_collection",
     "own_identifier_lookup",
     "proof_records",
     "proven_record_refusal",
     "record_contradicts_book",
     "record_proves_book",
     "source_language_differs",
+    "stated_number",
 ]

@@ -12,7 +12,9 @@
 - Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: a
   carried owner answer keeps its cause and stays supersedable by a later
   `matching_changed` row, which ends its carry; terminal decisions are not
-  re-checked against level offers a regeneration dropped)
+  re-checked against level offers a regeneration dropped),
+  [ADR-0097](0097-keep-the-bibliographic-combination-gate.md) (its agreed series
+  amendment, accepted 2026-12-27: an empty series a wider level's records agree on)
 - Supersedes: none
 - Superseded by: none
 
