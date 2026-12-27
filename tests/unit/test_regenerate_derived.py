@@ -3419,9 +3419,9 @@ def test_only_the_commands_connection_holds_the_larger_page_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The run reads whole tables again and again, so its own connection keeps
-    64 MiB of pages; nothing of that reaches its private copy, the server's
-    connections, open beside it in the same process or opened after it, nor
-    the file (#2853)."""
+    64 MiB of pages; nothing of that reaches the copy it tries the change on,
+    the restore point it compares, the server's connections, open beside it in
+    the same process or opened after it, nor the file (#2853)."""
     path = _fresh(tmp_path / "data")
     server = _fresh(tmp_path / "server")
     _another_build(path)
@@ -3449,9 +3449,19 @@ def test_only_the_commands_connection_holds_the_larger_page_cache(
         return digest(connection, *table)
 
     monkeypatch.setattr(regeneration, "_table_digest", table_digest)
+    validate = regeneration._validate_schema_contents
+    tried: list[int] = []
+
+    def validated(connection: sqlite3.Connection, *more: Any, **named: Any) -> None:
+        tried.append(_cache_size(connection))
+        validate(connection, *more, **named)
+
+    monkeypatch.setattr(regeneration, "_validate_schema_contents", validated)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
     assert compared == {-64 * 1024, default}
+    # The one whole check of the run is of the copy the change is tried on.
+    assert tried == [default]
     root = open_repository(path, create=False)
     try:
         dependent = open_repository(path, create=False, authority=root.authority)

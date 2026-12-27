@@ -97,9 +97,9 @@ The connection that serves owner requests holds a 64 MiB page cache
 the catalogue, attached for one read, keeps nothing. SQLite discards the cache
 when another connection commits, so it helps between writes, not during
 preparation, and sizes a sort's memory from the same setting, so a sort may
-hold as much again before it spills to `/tmp`. Each generation has its own,
-closed when its requests drain. `regenerate-derived` holds 64 MiB for its run.
-Other connections keep SQLite's 2 MiB default.
+hold as much again before it spills to `/tmp`. Each generation has its own
+until its requests drain. `regenerate-derived` and a start's upgrade hold
+64 MiB too. Others keep SQLite's 2 MiB default.
 
 A sort is not the only use of `/tmp`. In a large library every Covers list
 read, in any of its views, builds its list of works there and frees it when it
