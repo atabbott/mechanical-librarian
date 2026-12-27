@@ -282,8 +282,10 @@ cover answer's 1-16 hour pace. A pause holds back only the cover answers of the
 service covers use now; failed answers from a service covers have left are
 asked of the current one. A taste profile build or suggestion refused for
 credit pauses the service too. None is sent while the pause lasts, except as
-the one question let through, and its answer ends the pause. The pause
-retries by itself, so it is not an owner stop under
+the one question let through, or a profile the owner asks for with Try
+again, which goes at once. Any answer ends the pause. A suggestion refused
+for credit stays due and is asked again. The pause retries by itself, so it
+is not an owner stop under
 [ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md).
 
 ## Amendment: a daily limit on cover and description requests (#2773)

@@ -2205,7 +2205,7 @@ def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
     now[0] = 4_600
     calls.clear()
 
-    def fault(*_args: object) -> bool:
+    def fault(*_args: object, **_options: object) -> bool:
         raise ReviewerAccessStoreError("reviewer access is unavailable")
 
     setattr(operations._repository, failing, fault)

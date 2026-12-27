@@ -233,9 +233,12 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
         return self._serialized(read)
 
-    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
+    def claim_hold(
+        self, engine: ReviewerEngine, revision: int, now: int, *, early: bool = False
+    ) -> bool:
         """Take the paused service's one due question, moving its next check
-        on by its pace, so no other question goes through meanwhile."""
+        on by its pace, so no other question goes through meanwhile. With
+        ``early`` it need not be due yet (#2817)."""
 
         def claim() -> bool:
             transaction = self._transaction("claim_reviewer_hold")
@@ -245,8 +248,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                     "SELECT refusals FROM reviewer_service_holds WHERE engine=? "
                     "AND access_revision=? AND access_revision="
                     + _LIVE_REVISION
-                    + " AND next_check_at<=?",
-                    (engine, revision, now),
+                    + " AND (? OR next_check_at<=?)",
+                    (engine, revision, early, now),
                 ).fetchone()
                 if row is not None:
                     self._paused(
@@ -428,9 +431,10 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         refused requests on, ask once more each current case whose
         description was started that day and refused at the limit, and record
         the day as resumed; whether a day was. One that was sent and failed
-        waits for the owner's retry (#2798). One refused before midnight may be recorded after it, so a
-        day waits until every attempt started by then has ended, and an hour
-        at most: a fault can leave one running until the next start."""
+        waits for the owner's retry (#2798). One refused before midnight may
+        be recorded after it, so a day waits until every attempt started by
+        then has ended, and an hour at most: a fault can leave one running
+        until the next start."""
 
         def resume() -> bool:
             transaction = self._transaction("resume_limited_descriptions")

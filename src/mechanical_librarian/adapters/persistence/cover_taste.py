@@ -331,6 +331,17 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         return None if row is None else cast(str, row[0])
 
     @local_operation
+    def asked_by_owner(self, build_id: str) -> bool:
+        """Whether a build is the owner's Try again."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM cover_taste_builds WHERE build_id=? AND trigger='retry'",
+                (build_id,),
+            ).fetchone()
+            is not None
+        )
+
+    @local_operation
     def claim(
         self, build_id: str, now: int, model: str, daily_limit: int
     ) -> TasteBuildFailure | None:

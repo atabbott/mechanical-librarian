@@ -63,6 +63,8 @@ class CoverTasteRepository(Protocol):
 
     def pending(self) -> str | None: ...
 
+    def asked_by_owner(self, build_id: str) -> bool: ...
+
     def claim(
         self, build_id: str, now: int, model: str, daily_limit: int
     ) -> TasteBuildFailure | None: ...
@@ -267,7 +269,9 @@ class CoverTasteBuildService:
 
     def _run(self, repository: CoverTasteRepository, build_id: str) -> None:
         try:
-            model, profile, client = self._access.open_taste_build()
+            model, profile, client = self._access.open_taste_build(
+                owner=repository.asked_by_owner(build_id)
+            )
         except ReviewerAccessApplicationError as error:
             _end(
                 repository,

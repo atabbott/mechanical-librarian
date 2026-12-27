@@ -169,8 +169,8 @@ version behind a switch.
   `cover_taste_judge_daily_requests`; one answered from a kept answer is not.
   A new version is judged after it has stood 120 seconds; an engine failure
   pauses judging for 10 minutes, and a refusal for credit pauses its service
-  for every task (#2817). A failed field waits for a new version or the
-  owner's Try again, which counts like any other judgement.
+  for every task and leaves the field due (#2817). A failed field waits for a
+  new version or the owner's Try again, which counts like any other judgement.
 - **Storage and redaction.** Verdicts name the comparison's own reference and
   are append-only by trigger; opening the database refuses one that no
   succeeded judgement of that field and version wrote. Failures are closed

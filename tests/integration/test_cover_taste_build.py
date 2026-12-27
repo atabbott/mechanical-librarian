@@ -38,8 +38,10 @@ from mechanical_librarian.application.cover_taste_inputs import assemble_taste_i
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
+    ReviewerAccessApplicationError,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.cover_taste import TASTE_MIN_ARTS, TasteProfile
 from mechanical_librarian.interfaces.web.app import REVIEW_TASTE_PROFILE_SCHEMA
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
@@ -285,6 +287,42 @@ def test_a_failed_build_is_retried_once_by_the_owner(tmp_path) -> None:
         built.openrouter.clear()
         built.service.wake(NOW + 1)
         assert [row[0] for row in built.service.read()["versions"]] == [1]
+
+
+def test_a_retry_after_credit_is_added_is_sent_at_once(tmp_path) -> None:
+    """A build refused for credit pauses its service. The owner's Try again
+    does not wait for the pause's next check, since on a service only the
+    profile uses no other question would end it (#2817)."""
+    with _built(tmp_path) as built:
+        now = [NOW]
+        built.access._clock = built.service._clock = lambda: now[0]
+        refused = _TasteOpenRouter(
+            "k", MODEL, answer=OpenRouterReviewerError("quota_exhausted")
+        )
+        built.openrouter.append(refused)
+
+        def retry() -> object:
+            build = cast("dict[str, Any]", built.service.read()["build"])
+            built.service.retry(build["build_id"])
+            built.service.wake(now[0])
+            return built.service.read()["build"]
+
+        def sent() -> int:
+            return sum(len(client.requests) for client in built.openrouter)
+
+        built.service.wake(NOW)
+        assert (sent(), len(built.access.paused_services())) == (1, 1)
+        now[0] = NOW + 60
+        assert cast("dict[str, Any]", retry())["failure"] == "unavailable"
+        assert (sent(), len(built.access.paused_services())) == (2, 1)
+        # Every other question still waits for the pause.
+        with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+            built.access.open_taste_build()
+        refused.answer = None
+        now[0] = NOW + 120
+        assert retry() is None
+        assert [row[0] for row in built.service.read()["versions"]] == [1]
+        assert (sent(), built.access.paused_services()) == (3, ())
 
 
 def test_profile_content_never_reaches_operational_output(

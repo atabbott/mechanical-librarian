@@ -136,7 +136,8 @@ _ELIGIBLE_FROM_SQL = (
 _DUE_FROM_SQL = (
     _ELIGIBLE_FROM_SQL +
     # Never attempted under this version, or its newest attempt is the
-    # owner's Try again, still waiting (#1372 PR 4b).
+    # owner's Try again, still waiting (#1372 PR 4b), or one refused for
+    # credit (#2817).
     "AND (NOT EXISTS (SELECT 1 FROM cover_taste_judgements attempted "
     "WHERE attempted.consideration_id=consideration.consideration_id "
     "AND attempted.version=?) OR EXISTS (SELECT 1 FROM cover_taste_judgements "
@@ -846,6 +847,17 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         except BaseException:
             transaction.rollback()
             raise
+
+    @local_operation
+    def defer(self, judgement_id: str, now: int) -> None:
+        """Leave a judgement its service refused for credit waiting, as a Try
+        again waits, so its field is still due (#2817). Its request stays
+        counted."""
+        self._connection.execute(
+            "UPDATE cover_taste_judgements SET state='requested',model=NULL,"
+            "updated_at=max(?,updated_at) WHERE judgement_id=? AND state='running'",
+            (now, judgement_id),
+        )
 
     @local_operation
     def succeed(

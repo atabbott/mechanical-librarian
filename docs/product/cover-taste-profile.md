@@ -29,8 +29,10 @@ in one line under "No taste profile yet", or above the profile in use, such as
 "The taste profile could not be written." ("could not be updated" beside a
 profile), and offers Try again. A daily limit or an unconfirmed charge names
 the local time to try again after, and Try again waits until then; after that
-time it reads as a build that was not written. Try again counts against the
-daily limit, and focus moves to the build's state. With no
+time it reads as a build that was not written. A build refused because the
+model's service is out of credit is sent again when you choose Try again, which
+does not wait for the [paused service](../operations/review-case.md#covers).
+Try again counts against the daily limit, and focus moves to the build's state. With no
 model chosen, the tab names Settings instead. Once one is chosen, a build that
 failed for lack of a model reads "could not be written" or "could not be
 updated" and offers Try again. The 10 more choices count from the last build
@@ -102,10 +104,10 @@ Under the build's state, the tab says when suggestions wait: "Set up the
 suggestion model in Settings." with no model, the daily limit or an unconfirmed
 charge with the local time they resume, and "The suggestion model could not
 check {n} works against your taste profile." with Try again, which compares
-them again and says "The suggestion model will check {n} works again.". While
-the model's service is out of credit nothing is sent, and suggestions resume
-when it [answers again](../operations/review-case.md#covers). During
-a stop, the line says when Try again returns instead. A work counts only while
+them again and says "The suggestion model will check {n} works again.". During
+a stop, the line says when Try again returns instead. While the model's service
+is out of credit, suggestions wait and resume by themselves when it
+[answers again](../operations/review-case.md#covers). A work counts only while
 it could still be compared. At most 5,000 suggestions are asked for a day by
 default ([configuration](../reference/configuration.md#taste-profile)). Inside
 [Switching](#automatic-switching), "Confirmed {n} of {m} suggestions" counts

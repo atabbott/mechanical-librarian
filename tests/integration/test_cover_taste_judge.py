@@ -159,8 +159,9 @@ def _judged(
 def test_a_judge_out_of_credit_pauses_its_service_until_it_answers(
     tmp_path: Path,
 ) -> None:
-    """On a service only taste uses, one refused judgement stops the rest,
-    and the next one due is the check that starts them again (#2817)."""
+    """On a service only taste uses, one refused judgement stops the rest.
+    Its work stays due, however often it is refused, so there is always a
+    check to start them again, and no work is lost (#2817)."""
     with _judged(tmp_path) as judged:
         judged.access._clock = lambda: judged.clock[0]
         counted = (
@@ -182,12 +183,24 @@ def test_a_judge_out_of_credit_pauses_its_service_until_it_answers(
             "reason": "quota_exhausted",
             "next_check_at": None,
         }
+        # More refusals than there are works.
+        for refusals, waited in enumerate((3_600, 10_800, 25_200, 54_000), 2):
+            judged.run(NOW + waited - 1)
+            assert len(judged.requests()) == refusals - 1
+            judged.run(NOW + waited + 600)
+            assert len(judged.requests()) == refusals
+        assert set(judged.rows("SELECT state,failure FROM cover_taste_judgements")) == {
+            ("requested", None)
+        }
         judged.clients[0].answer = _answer
-        judged.run(NOW + 3_599 + 600)
-        assert len(judged.requests()) == 3
-        assert judged.rows(counted) == [(3, None)]
-        assert len(_verdicts(judged)) == 2
+        judged.run(NOW + 86_400 * 2)
+        assert len(judged.requests()) == 5 + 3
+        assert len(_verdicts(judged)) == 3
         assert judged.access.paused_services() == ()
+        # Each judgement counts once for the upgrade notice.
+        assert judged.rows(
+            "SELECT requests FROM reviewer_requests WHERE task='cover_taste_judge'"
+        ) == [(3,)]
 
 
 def _verdicts(judged: _Judged) -> list[dict[str, object]]:

@@ -2632,8 +2632,10 @@ brackets are GitHub issues.
 - A taste profile build or suggestion that a service refuses for lack of
   credit now pauses that service, as a cover comparison or description does.
   Before, another work was tried every 10 minutes and lost its suggestion.
-  The next question let through, a taste one too, ends the pause when it is
-  answered. Taste daily limits count as before (#2817).
+  A refused suggestion is now asked again when the pause ends. The next
+  question let through, a taste one too, ends the pause when it is answered,
+  and Try again on a profile is sent at once. Taste daily limits count as
+  before (#2817).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

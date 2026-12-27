@@ -219,7 +219,9 @@ class ReviewerAccessRepository(Protocol):
         libraries: Collection[tuple[str, str]] | None,
     ) -> int | None: ...
 
-    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
+    def claim_hold(
+        self, engine: ReviewerEngine, revision: int, now: int, *, early: bool = False
+    ) -> bool: ...
 
     def record_refusal(
         self,
@@ -344,9 +346,10 @@ class TasteQuestion:
         self._checked = False
 
     def take_check(self) -> None:
-        """Take the paused service's due check, if it is paused. Called when
-        everything else is ready to send, so a question that is never sent
-        never spends the check; refused if another question took it."""
+        """Take the paused service's check, if it is paused by now. Called
+        when everything else is ready to send, so a question that is never
+        sent never spends the check; refused if it is not due, or another
+        question took it."""
         self._checked = self._take_check()
 
     def run_taste_build(
@@ -958,9 +961,13 @@ class ReviewerAccessOperations:
             None if selection is None or "openrouter" not in keys else selection.model
         )
 
-    def open_taste_build(self) -> tuple[str, bytes, TasteQuestion]:
-        """One question for one taste build, opened at the current access revision."""
-        _engine, model, profile, question = self._open_taste("cover_taste_build")
+    def open_taste_build(
+        self, *, owner: bool = False
+    ) -> tuple[str, bytes, TasteQuestion]:
+        """One question for one taste build, opened at the current access
+        revision. The owner's Try again is let through a pause at once: no
+        other question may be left to end it (#2817)."""
+        _engine, model, profile, question = self._open_taste("cover_taste_build", owner)
         return model, profile, question
 
     def open_taste_judge(self) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
@@ -968,7 +975,9 @@ class ReviewerAccessOperations:
         return self._open_taste("cover_taste_judge")
 
     def _open_taste(
-        self, task: Literal["cover_taste_build", "cover_taste_judge"]
+        self,
+        task: Literal["cover_taste_build", "cover_taste_judge"],
+        early: bool = False,
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         document, keys = self._keys()
         lab = _lab(getattr(document, task))
@@ -990,7 +999,7 @@ class ReviewerAccessOperations:
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable")
         identity = (document.revision, engine, model, profile)
-        paused = self._admit(engine, identity)
+        self._admit(engine, identity, early)
         try:
             client = (
                 self._openrouter_factory(key, model)
@@ -1014,7 +1023,9 @@ class ReviewerAccessOperations:
             profile,
             TasteQuestion(
                 client,
-                lambda: self._take_check(identity, paused),
+                lambda: self._take_check(
+                    identity, self._admit(engine, identity, early), early
+                ),
                 lambda checked, ask: self._settled(identity, checked, ask),
             ),
         )
@@ -1528,15 +1539,19 @@ class ReviewerAccessOperations:
         return next((hold for hold in holds if hold.engine == engine), None)
 
     def _admit(
-        self, engine: ReviewerEngine, identity: tuple[int, str, str, bytes]
+        self,
+        engine: ReviewerEngine,
+        identity: tuple[int, str, str, bytes],
+        early: bool = False,
     ) -> CreditRefusal | None:
         """Why the service is paused, while its check is due; None while it
         is not paused. Before its check is due the question is refused
-        without being sent, and nothing is built for it."""
+        without being sent, and nothing is built for it, unless it may go
+        ``early``."""
         hold = self._hold(engine)
         if hold is None:
             return None
-        if hold.next_check_at > int(self._clock()):
+        if hold.next_check_at > int(self._clock()) and not early:
             raise ReviewerAccessApplicationError(hold.reason, identity)
         return hold.reason
 
@@ -1590,7 +1605,10 @@ class ReviewerAccessOperations:
             raise
 
     def _take_check(
-        self, identity: tuple[int, str, str, bytes], paused: CreditRefusal | None
+        self,
+        identity: tuple[int, str, str, bytes],
+        paused: CreditRefusal | None,
+        early: bool = False,
     ) -> bool:
         """Take the paused service's due check, or be refused if another
         question took it; whether the question is the check."""
@@ -1601,7 +1619,7 @@ class ReviewerAccessOperations:
             "bool",
             self._serialized(
                 lambda: self._repository.claim_hold(
-                    engine, revision, int(self._clock())
+                    engine, revision, int(self._clock()), early=early
                 )
             ),
         )
