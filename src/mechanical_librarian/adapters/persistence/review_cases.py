@@ -369,6 +369,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 report,
                 current_policy,
                 self._revoke_matching_changed,
+                documents=self._documents,
             )
             outcome = "superseded" if prior_case_id is not None else "admitted"
             self._record_actionable_admission(

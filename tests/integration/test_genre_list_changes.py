@@ -17,6 +17,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -51,6 +52,7 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     decision_actions,
 )
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalSet,
@@ -253,7 +255,7 @@ def test_in_the_gap_the_old_case_reads_and_a_genres_answer_waits(
                     case, "genres", "accept", "genres-in-gap", _genre_values(old)[0]
                 )
             )
-        assert refused.value.code == "stale"
+        assert refused.value.code == "genre_list_changed"
         other = next(
             value["destination"]
             for value in case.proposals
@@ -591,6 +593,129 @@ def test_an_owners_accept_from_before_a_change_writes_what_was_chosen(
         assert snapshot.decision_value == kept.selected_value == chosen
     finally:
         repository.close()
+
+
+def _genres_plan(
+    repository: SQLiteMetadataReportRepository, tmp_path: Path, report: MetadataReport
+) -> tuple[AutomaticDecision, Any, Any, Any, Any]:
+    """Automatic's genres decision on a published case, with consent granted
+    and a plan made and seeded under it, not yet applied."""
+    from tests.support.description_advice import _guarded_application
+    from tests.support.field_effects import CAPABILITY
+
+    case_id, _ = publish_genre_case(repository, report)
+    (decision,) = (
+        AutomaticDecision.from_json(raw)
+        for raw in repository.get_review_case_decisions(case_id)
+        if json.loads(raw)["destination"] == "genres"
+    )
+    authority = PersistedFieldEffectAuthority(repository)
+    snapshot = authority.resolve(decision)
+    service, target = _guarded_application(repository, tmp_path, authority)
+    repository.grant_field_effect_consents(
+        "primary", (report.target.library,), ("genres",), 12
+    )
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination=snapshot.destination,
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    target.seed(operation.plan)
+    return decision, snapshot, service, target, operation
+
+
+@pytest.mark.parametrize("damaged", (True, False))
+def test_an_unreadable_genre_list_fails_automatic_genres_closed(
+    tmp_path: Path, damaged: bool
+) -> None:
+    """A list the store cannot fold back is no reading to stand on: Automatic's
+    genres decision authorizes nothing, as its neighbours refuse an
+    unreadable document, rather than escaping the authority seams untyped."""
+    report = genre_report(genres=("Fantasy Fiction", "Ghost Stories"))
+    with closing(open_repository(tmp_path / "damaged.sqlite")) as repository:
+        decision, _, _, _, operation = _genres_plan(repository, tmp_path, report)
+        authority = operation.plan.authority
+        before = repository.field_effect_authority_source(decision)
+        # A row naming a genre no list holds: valid to the table, unfoldable.
+        genre = "genre_" + "0" * 64 if damaged else FANTASY
+        with repository._connection:
+            repository._connection.execute(
+                "INSERT INTO genre_list_changes(library_name,revision,change,"
+                "name,name_key,genre_id,genres,idempotency_digest,"
+                "request_digest,created_at) "
+                "VALUES(?,1,'map_name','Zzqx Unsent',?,NULL,?,?,?,1)",
+                (
+                    report.target.library,
+                    "zzqx unsent",
+                    json.dumps([genre]),
+                    "a" * 64,
+                    "b" * 64,
+                ),
+            )
+        if damaged:
+            with pytest.raises(FieldEffectError, match="authority_binding"):
+                repository.field_effect_authority_source(decision)
+            assert not repository.field_effect_authority_is_current(authority)
+        else:
+            assert repository.field_effect_authority_source(decision) == before
+            assert repository.field_effect_authority_is_current(authority)
+
+
+@pytest.mark.parametrize("moved", (True, False))
+def test_a_genres_plan_made_before_a_change_ends_stale_unwritten(
+    tmp_path: Path, moved: bool
+) -> None:
+    """The write-time stop: a plan made under Automatic's genres decision is
+    rechecked when it is applied, so a change that reads the work's names
+    differently in between ends it stale with nothing written. A change that
+    reads them alike lets it land."""
+    from mechanical_librarian.application.field_effects import (
+        GuardedApplicationError,
+    )
+
+    report = genre_report(genres=("Fantasy Fiction", "Ghost Stories"))
+    with closing(open_repository(tmp_path / "plan.sqlite")) as repository:
+        _, snapshot, service, target, operation = _genres_plan(
+            repository, tmp_path, report
+        )
+        before = target.read(operation.plan).value
+        repository.record_genre_list_change(
+            GenreListChangeRequest(
+                report.target.library,
+                0,
+                "map_name",
+                name="Ghost Stories" if moved else "Zzqx Unsent",
+                genres=(FANTASY,),
+                replace=True,
+            ),
+            "a" * 64,
+            100,
+        )
+        assert (
+            repository.field_effect_authority_is_current(operation.plan.authority)
+            is not moved
+        )
+        try:
+            state = service.apply(operation.plan.plan_id).state
+        except GuardedApplicationError as error:
+            state = f"refused:{error.code}"
+        if moved:
+            assert state == "stale"
+            assert target.read(operation.plan).value == before
+        else:
+            assert state == "verified"
+            assert target.read(operation.plan).value == list(
+                snapshot.decision_value["value"]
+            )
 
 
 @pytest.mark.parametrize("moved", (True, False))

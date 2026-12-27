@@ -8521,6 +8521,9 @@ def _decision_call(call: Callable[[], dict[str, object]]) -> dict[str, object]:
             "offer_changed": 409,
             # The book link changed since the case's report (#1477 Q6).
             "link_changed": 409,
+            # The library's genre list reads a genres question differently
+            # since its case was prepared (#1347).
+            "genre_list_changed": 409,
             # A keep of a description whose formatting can't be written back
             # (#1424).
             "restore_unavailable": 409,

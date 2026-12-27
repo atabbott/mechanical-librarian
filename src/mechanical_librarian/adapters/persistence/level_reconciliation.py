@@ -29,7 +29,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
@@ -79,6 +79,11 @@ from mechanical_librarian.domain.review_case import (
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.activity_documents import (
+        ActivityDocuments,
+    )
+
 # A cover choice binds its consideration, not an offer digest (AC16).
 _UNBOUND_DESTINATIONS = frozenset({"cover"})
 _NOTE_COLUMNS = (
@@ -96,6 +101,7 @@ def reconcile_case_level_in_transaction(
     current_policy: ResolvedMetadataPolicy | None,
     revoke: Callable[[str, int], object],
     at: int | None = None,
+    documents: ActivityDocuments | None = None,
 ) -> None:
     """Reconcile one case to the configured level inside the caller's transaction.
 
@@ -120,7 +126,9 @@ def reconcile_case_level_in_transaction(
     offer = (
         None
         if level is WorkIdentityLevel.IDENTIFIER
-        else _store_level(connection, case, proposal, report, current_policy, level)
+        else _store_level(
+            connection, case, proposal, report, current_policy, level, documents
+        )
     )
     if previous is not level:
         _ask_changed_fields(
@@ -145,13 +153,14 @@ def _store_level(
     report: MetadataReport,
     current_policy: ResolvedMetadataPolicy | None,
     level: WorkIdentityLevel,
+    documents: ActivityDocuments | None = None,
 ) -> str | None:
     """Write the level set, notes and offer at ``level``; return the offer."""
     policy, generation = _decision_policy(connection, report, current_policy)
     try:
         # The level set reads names as its live set did (#1347).
         _, genre_list = proposal_genre_list(
-            connection, proposal.proposal_set_id, report.target.library
+            connection, proposal.proposal_set_id, report.target.library, documents
         )
         derivation = derive_level(
             report,

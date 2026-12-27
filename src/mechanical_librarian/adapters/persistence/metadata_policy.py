@@ -47,7 +47,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.genre_lists import (
@@ -107,6 +107,11 @@ from mechanical_librarian.domain.review_case import (
     ReviewCaseValueError,
     ReviewTransition,
 )
+
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.activity_documents import (
+        ActivityDocuments,
+    )
 
 # Each work whose current case an earlier activation retired and preparation
 # never readmitted: it can return only as a new episode, so nothing waiting on
@@ -170,8 +175,11 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             [tuple[tuple[str, str, str, str], ...], bool, int], int
         ],
         requeue_current_case_projections: Callable[[int], None],
+        documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection, binding)
+        # The composing repository's store, for the folded genre list (#1347).
+        self._documents = documents
         # Review preparation owns `review_preparation_work`, so the restart it
         # performs is injected under the name the moved call sites already use.
         self._restart_metadata_policy_work = restart_metadata_policy_work
@@ -559,7 +567,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                         total,
                         pairs,
                         tuple(self._preview_cover(report) for report, _ in pairs),
-                        current_genre_list(self._connection, library)[1].reader,
+                        current_genre_list(self._connection, library, self._documents)[
+                            1
+                        ].reader,
                     )
                 )
                 remaining -= len(pairs)
@@ -1547,6 +1557,7 @@ def _parsed_activation_resolutions(
 def _policy_resolution_stored(
     connection: sqlite3.Connection, resolved_policy_id: str
 ) -> bool:
+
     return (
         connection.execute(
             "SELECT 1 FROM metadata_policy_resolutions WHERE resolved_policy_id=? LIMIT 1",

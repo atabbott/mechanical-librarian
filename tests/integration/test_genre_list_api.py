@@ -24,7 +24,10 @@ from mechanical_librarian.application.owner_settings import (
     FileOwnerSettingsRepository,
     OwnerSettingsOperations,
 )
-from mechanical_librarian.domain.genre_list import genre_id_for_starter
+from mechanical_librarian.domain.genre_list import (
+    genre_id_for_owner,
+    genre_id_for_starter,
+)
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
@@ -254,6 +257,34 @@ def test_a_change_is_kept_replayed_and_refused_in_order(
         assert secret not in text.lower()
 
 
+def test_an_added_genre_is_found_by_its_id_in_the_refreshed_list(
+    tmp_path: Path,
+) -> None:
+    """An added genre answers no name row of its own: the screen opens it by
+    the id the refreshed list and a search give it, beside its name."""
+    name = "Zzqx Cosy Crime"
+    with _live(tmp_path) as live:
+        answer = _post(
+            live,
+            {"library": LIBRARY, "revision": 0, "change": "add_genre", "name": name},
+            "add-genre-key-0001",
+        )
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["revision"] == 1
+        expected = genre_id_for_owner(LIBRARY, 1)
+        _, _, _, summary = live.call("GET", "/api/v1/library/genres")
+        added = [row for row in summary["genres"] if row["name"] == name]
+        assert [row["id"] for row in added] == [expected]
+        assert all(row["name"] != name for row in summary["names"])
+        _, _, _, found = live.call(
+            "GET",
+            f"/api/v1/library/genres/search?library={LIBRARY}&q=zzqx%20cosy%20crime",
+        )
+        assert found["genres"] == [expected]
+        assert found["exact_genre_id"] == expected
+        assert found["exact_token"] is None
+
+
 def test_a_change_needs_a_session_a_token_an_origin_and_a_bounded_body(
     tmp_path: Path,
 ) -> None:
@@ -288,3 +319,58 @@ def test_a_change_needs_a_session_a_token_an_origin_and_a_bounded_body(
             )
             assert signed_out.status_code == 401, (method, signed_out.text)
         assert live.repository.read_genre_list(LIBRARY)[0] == 0
+
+
+def _genres_answer(live: _Live, case_id: str, key: str):
+    field = next(
+        f
+        for f in live.client.get(f"/api/v1/review-cases/{case_id}").json()["fields"]
+        if f["destination"] == "genres"
+    )
+    return live.client.post(
+        f"/api/v1/review-cases/{case_id}/decisions",
+        json={
+            "destination": "genres",
+            "outcome": "accept",
+            "proposal_id": field["proposal_id"],
+            "target_fingerprint": field["target_fingerprint"],
+            "offered_alternatives_digest": field["offer_digest"],
+            "selected_value": field["proposed_values"][0],
+        },
+        headers={**live.headers, "Idempotency-Key": key},
+    )
+
+
+@pytest.mark.parametrize("changed", (True, False))
+def test_a_genres_answer_after_a_list_change_is_refused_as_such(
+    tmp_path: Path, changed: bool
+) -> None:
+    """A genres answer on a question the changed list reads differently is
+    refused `genre_list_changed`, told apart from a stale case; a change
+    that reads the work alike leaves the answer to be recorded."""
+    repository, published = genre_store(
+        tmp_path / "store", (((SENTINEL, "Fantasy"), None),), cross_thread=True
+    )
+    try:
+        ((_, case_id),) = published
+        assert case_id is not None
+        with _signed_in(tmp_path, repository, settings=_settings()) as live:
+            body: dict[str, object] = (
+                _map()
+                if changed
+                else {
+                    "library": LIBRARY,
+                    "revision": 0,
+                    "change": "leave_out",
+                    "name": "Zzqx Unsent",
+                }
+            )
+            assert _post(live, body, "genre-change-key-0101").status_code == 200
+            response = _genres_answer(live, case_id, "genre-answer-key-0101")
+        if changed:
+            assert response.status_code == 409, response.text
+            assert response.json()["error"]["code"] == "genre_list_changed"
+        else:
+            assert response.status_code == 200, response.text
+    finally:
+        repository.close()
