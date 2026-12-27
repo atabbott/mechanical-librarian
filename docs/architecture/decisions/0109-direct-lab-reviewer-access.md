@@ -261,7 +261,8 @@ owner decision was found on record before 2026-12-24.
 ## Amendment: a service out of credit (#2279)
 
 Status: accepted (accepted by the owner on 2026-12-25) (#2279); the rule for
-taste profile builds and suggestions changed by #2817 (proposed)
+taste profile builds and suggestions changed by #2817 (accepted by the owner
+on 2026-12-27)
 
 When a service refuses a request because the account has no credit
 (`quota_exhausted`) or has reached a spending limit set on it

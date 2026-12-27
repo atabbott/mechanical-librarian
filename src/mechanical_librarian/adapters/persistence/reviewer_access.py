@@ -233,12 +233,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
         return self._serialized(read)
 
-    def claim_hold(
-        self, engine: ReviewerEngine, revision: int, now: int, *, early: bool = False
-    ) -> bool:
+    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
         """Take the paused service's one due question, moving its next check
-        on by its pace, so no other question goes through meanwhile. With
-        ``early`` it need not be due yet (#2817)."""
+        on by its pace, so no other question goes through meanwhile."""
 
         def claim() -> bool:
             transaction = self._transaction("claim_reviewer_hold")
@@ -248,8 +245,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                     "SELECT refusals FROM reviewer_service_holds WHERE engine=? "
                     "AND access_revision=? AND access_revision="
                     + _LIVE_REVISION
-                    + " AND (? OR next_check_at<=?)",
-                    (engine, revision, early, now),
+                    + " AND next_check_at<=?",
+                    (engine, revision, now),
                 ).fetchone()
                 if row is not None:
                     self._paused(

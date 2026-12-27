@@ -289,7 +289,9 @@ def test_a_failed_build_is_retried_once_by_the_owner(tmp_path) -> None:
         assert [row[0] for row in built.service.read()["versions"]] == [1]
 
 
-def test_a_retry_after_credit_is_added_is_sent_at_once(tmp_path) -> None:
+def test_a_retry_after_credit_is_added_is_sent_at_once(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A build refused for credit pauses its service. The owner's Try again
     does not wait for the pause's next check, since on a service only the
     profile uses no other question would end it (#2817)."""
@@ -310,6 +312,14 @@ def test_a_retry_after_credit_is_added_is_sent_at_once(tmp_path) -> None:
         def sent() -> int:
             return sum(len(client.requests) for client in built.openrouter)
 
+        opened: list[bool] = []
+        open_build = built.access.open_taste_build
+
+        def noted(*, owner: bool = False):
+            opened.append(owner)
+            return open_build(owner=owner)
+
+        monkeypatch.setattr(built.access, "open_taste_build", noted)
         built.service.wake(NOW)
         assert (sent(), len(built.access.paused_services())) == (1, 1)
         now[0] = NOW + 60
@@ -317,12 +327,13 @@ def test_a_retry_after_credit_is_added_is_sent_at_once(tmp_path) -> None:
         assert (sent(), len(built.access.paused_services())) == (2, 1)
         # Every other question still waits for the pause.
         with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-            built.access.open_taste_build()
+            open_build()
         refused.answer = None
         now[0] = NOW + 120
         assert retry() is None
         assert [row[0] for row in built.service.read()["versions"]] == [1]
         assert (sent(), built.access.paused_services()) == (3, ())
+        assert opened == [False, True, True]
 
 
 def test_profile_content_never_reaches_operational_output(

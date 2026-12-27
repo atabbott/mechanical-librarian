@@ -483,7 +483,6 @@ class _Access:
         return "example/vision"
 
     def open_taste_build(self, *, owner: bool = False):
-        self.owner = owner
         if isinstance(self.client, Exception):
             raise self.client
         return "example/vision", b"profile", self.client

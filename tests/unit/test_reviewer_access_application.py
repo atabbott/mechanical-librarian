@@ -2055,6 +2055,59 @@ def test_a_taste_credit_refusal_pauses_its_service_and_its_check_ends_it(
     assert _taste(operations, task) == "{}"
 
 
+def test_an_owners_taste_build_goes_early_and_leaves_the_pace_alone() -> None:
+    """The owner's Try again is sent at once during a pause. Refused, however
+    often, it does not put off the next check of every other question;
+    answered, it ends the pause (#2817)."""
+    operations, _calls, refusal, now = _paused_operations()
+
+    def build() -> object:
+        _model, profile, question = operations.open_taste_build(owner=True)
+        question.take_check()
+        return question.run_taste_build(profile, cast("Any", None))
+
+    def holds() -> list[tuple[int, int]]:
+        return [
+            (hold.refusals, hold.next_check_at)
+            for hold in operations._repository.holds()
+        ]
+
+    refusal[0] = "quota_exhausted"
+    with pytest.raises(OpenRouterReviewerError):
+        _ask(operations)
+    for minute in range(1, 6):
+        now[0] = 1_000 + 60 * minute
+        with pytest.raises(OpenRouterReviewerError, match="^quota_exhausted$"):
+            build()
+    assert holds() == [(1, 4_600)]
+    # Once the check is due, it is the check, as any question is.
+    now[0] = 4_600
+    with pytest.raises(OpenRouterReviewerError):
+        build()
+    assert holds() == [(2, 11_800)]
+    refusal[0] = None
+    now[0] = 4_660
+    assert build() == "{}"
+    assert holds() == []
+
+
+def test_a_taste_question_reads_the_pause_when_it_asks() -> None:
+    """A pause that began after a taste question was opened stops it, and one
+    that ended since no longer does (#2817)."""
+    operations, _calls, refusal, now = _paused_operations()
+    opened = operations.open_taste_build()[2]
+    refusal[0] = "quota_exhausted"
+    with pytest.raises(OpenRouterReviewerError):
+        _ask(operations)
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        opened.take_check()
+    now[0] = 4_600
+    opened = operations.open_taste_build()[2]
+    refusal[0] = None
+    assert _ask(operations) == "{}"
+    opened.take_check()
+
+
 def test_a_taste_refusal_pauses_covers_and_descriptions_on_the_same_service() -> None:
     """The pause is the service's, whichever question found it out of credit,
     and a taste answer ends it for them too (#2817)."""
@@ -2205,7 +2258,7 @@ def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
     now[0] = 4_600
     calls.clear()
 
-    def fault(*_args: object, **_options: object) -> bool:
+    def fault(*_args: object) -> bool:
         raise ReviewerAccessStoreError("reviewer access is unavailable")
 
     setattr(operations._repository, failing, fault)

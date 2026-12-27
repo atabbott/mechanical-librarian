@@ -171,9 +171,13 @@ def test_a_description_left_out_is_asked_though_its_book_changes_after_midnight(
             cover_sources=report.cover_sources,
         )
 
+    attempts = "SELECT count(*) FROM description_advice_attempts"
+    assert _query(volume, attempts) == [(2,)]
     change("d")
     assert _read(volume)["description_rewrite"] == 0
     assert _descriptions(volume)[1] == ("item-2", "failed", "daily_limit")
+    # The same day it is not even attempted again.
+    assert _query(volume, attempts) == [(2,)]
     volume.now = (day + 1) * _DAY + 10
     repository = open_repository(volume.database, cross_thread=True)
     try:

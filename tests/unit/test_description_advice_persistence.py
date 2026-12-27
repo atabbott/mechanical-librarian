@@ -838,6 +838,9 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessApplicationError,
+    )
     from mechanical_librarian.domain.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
@@ -887,6 +890,23 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     )
     assert attempts() == before
     assert len(calls) == 1
+
+    # One an earlier day's limit left out keeps saying so: only a preparation
+    # that may ask asks it again (#2798).
+    def limited(_identity):
+        raise ReviewerAccessApplicationError("daily_limit")
+
+    access.dispatch_description_rewrite = limited
+    shown = lambda: store.binding_is_current(fresh)  # noqa: E731
+    assert service.prepare(report, fresh, shown) is None
+    access.dispatch_description_rewrite = refuse
+    repository._connection.execute("DELETE FROM current_description_advice")
+    next_day = DescriptionAdviceService(
+        store, access, store.current_settings, lambda: 86_420
+    )
+    assert next_day.prepare(report, fresh, shown, reuse_only=True) is None
+    assert store.read(fresh.review_case_id)["failure"] == "daily_limit"
+    assert attempts() == before + 1
     repository.close()
 
 

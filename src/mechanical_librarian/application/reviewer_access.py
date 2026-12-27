@@ -219,9 +219,7 @@ class ReviewerAccessRepository(Protocol):
         libraries: Collection[tuple[str, str]] | None,
     ) -> int | None: ...
 
-    def claim_hold(
-        self, engine: ReviewerEngine, revision: int, now: int, *, early: bool = False
-    ) -> bool: ...
+    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
     def record_refusal(
         self,
@@ -1611,7 +1609,9 @@ class ReviewerAccessOperations:
         early: bool = False,
     ) -> bool:
         """Take the paused service's due check, or be refused if another
-        question took it; whether the question is the check."""
+        question took it; whether the question is the check. One that may go
+        ``early`` goes without the check when it is not due, so a refusal of
+        it leaves the pause's pace alone."""
         if paused is None:
             return False
         revision, engine = identity[0], cast("ReviewerEngine", identity[1])
@@ -1619,13 +1619,13 @@ class ReviewerAccessOperations:
             "bool",
             self._serialized(
                 lambda: self._repository.claim_hold(
-                    engine, revision, int(self._clock()), early=early
+                    engine, revision, int(self._clock())
                 )
             ),
         )
-        if not claimed:
+        if not claimed and not early:
             raise ReviewerAccessApplicationError(paused, identity)
-        return True
+        return claimed
 
     def _answer(
         self,
