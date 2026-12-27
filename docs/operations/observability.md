@@ -27,7 +27,7 @@ permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for
 no more tries, a description whose formatting
-can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field, write or cleanup that is tried
+can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. Any error the write worker does not expect counts, such as a full or failing disk, a database another process keeps locked or a fault in Mechanical Librarian itself; an Audiobookshelf outage or a write being tried again never does. A book, connection, field, write or cleanup that is tried
 again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers

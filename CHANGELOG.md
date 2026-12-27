@@ -358,6 +358,10 @@ brackets are GitHub issues.
 - When the write of a title and its subtitle stopped and you chose only the
   subtitle, Activity did not say that the title was left unwritten. The change
   now says so, and to choose the title again from the work's page (#2270).
+- When writes had failed for 30 minutes, Activity blamed Mechanical Librarian's
+  database, which was not always the cause. It now says that writes keep
+  failing, lists the disk and the database as things to check, and names the
+  container log line that holds the error (#2752).
 
 ## 0.39.0 — Owner trust (in progress)
 

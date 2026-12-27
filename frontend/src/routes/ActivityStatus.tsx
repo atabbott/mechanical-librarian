@@ -31,11 +31,13 @@ const recoveryDispatchLabel: Record<ProviderRecoveryDispatchReason, string> = {
 }
 
 // Writes that have failed for 30 minutes (#2711): the pill, then the status
-// heading and paragraph. Each is said here once.
+// heading and paragraph. Each is said here once. The cause can be any error the
+// write worker does not expect, so the database is only something to check
+// (#2752).
 export const writesFailingPill = 'Writes failing'
 export const writesFailingHeading = 'Writes are failing'
 export const writesFailingParagraph =
-  'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
+  'Writes have kept failing for at least 30 minutes. Nothing is being written to Audiobookshelf. Mechanical Librarian tries again every few seconds, and writes the waiting changes once a try works. Things to check: the disk that holds /data has free space, and no other program has the database open. The container log names the error on a line marked field_application_pass_failed.'
 
 // The heading above it says preparation is paused; the masthead's popover holds
 // the same command (#2260). Once preparation runs the button goes, and focus

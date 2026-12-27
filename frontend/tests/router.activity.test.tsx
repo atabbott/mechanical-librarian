@@ -1412,19 +1412,26 @@ describe('Activity route', () => {
     ['alone', {}, false],
     ['while writes are paused', { paused: true }, false],
     ['while a connection notice holds', {}, true],
-  ] as const)('says once that writes are failing %s (#2711)', async (_name, rest, notice) => {
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
-    }
-    if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
-    renderRoute('/activity', http)
+  ] as const)(
+    'says once that writes are failing %s (#2711, #2752)',
+    async (_name, rest, notice) => {
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
+      }
+      if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
+      renderRoute('/activity', http)
 
-    expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
-    expect(screen.getAllByText(writesFailingParagraph)).toHaveLength(1)
-    expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
-    expect(screen.queryByText('No action needed')).toBeNull()
-  })
+      expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
+      expect(
+        screen.getAllByText(
+          'Writes have kept failing for at least 30 minutes. Nothing is being written to Audiobookshelf. Mechanical Librarian tries again every few seconds, and writes the waiting changes once a try works. Things to check: the disk that holds /data has free space, and no other program has the database open. The container log names the error on a line marked field_application_pass_failed.',
+        ),
+      ).toHaveLength(1)
+      expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
+      expect(screen.queryByText('No action needed')).toBeNull()
+    },
+  )
 
   it.each([
     [1, '1 change waits until its work is prepared again. Resume preparation to continue.'],
