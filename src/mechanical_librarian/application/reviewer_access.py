@@ -345,7 +345,7 @@ class ReviewerAccessRepository(Protocol):
 
     def set_spending_limit(
         self, limit: int | None, expected_revision: int, now: int
-    ) -> SpendingLimit: ...
+    ) -> SpendingMonth: ...
 
     def spending_held(self, task: LimitedTask) -> bool: ...
 
@@ -2199,13 +2199,26 @@ class ReviewerAccessOperations:
         """Set, change or remove the limit, refused on a moved revision. It
         changes nothing else; a limit raised or removed asks again at once
         what was left out at the old one, best effort, as the next wake
-        does (decisions 1 and 15)."""
+        does (decisions 1 and 15). Once saved, the answer is the month as
+        it committed, or as that release left it."""
         now = int(self._clock())
-        self._serialized(
-            lambda: self._repository.set_spending_limit(limit, expected_revision, now)
+        document, _engines = cast(
+            "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+            self._serialized(self._repository.read),
         )
-        self._best_effort(lambda: self._repository.resume_after_spending(now))
-        return self.spending()
+        month = cast(
+            "SpendingMonth",
+            self._serialized(
+                lambda: self._repository.set_spending_limit(
+                    limit, expected_revision, now
+                )
+            ),
+        )
+        if self._best_effort(lambda: self._repository.resume_after_spending(now)):
+            month = (
+                self._best_effort(lambda: self._repository.spending_month(now)) or month
+            )
+        return _spending_view(month, now, document)
 
     def resume_after_spending(self) -> bool:
         """At a new month, or after the limit was raised or removed, ask

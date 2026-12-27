@@ -6363,6 +6363,41 @@ def test_history_carries_each_description_values_copy(tmp_path: Path) -> None:
         store.close()
 
 
+def test_the_spending_routes_without_reviewer_access_are_spending_unavailable(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """With no reviewer access authority, the spending view and the limit's
+    save answer 503 `spending_unavailable` (ADR-0120)."""
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            web.repository,
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+                session_lifetime_seconds=600,
+            ),
+            clock=lambda: web.now,
+            reviewer_access=None,
+        ),
+        base_url="https://review.test",
+    )
+    login = web.login()
+    headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+    for response in (
+        web.client.get("/api/v1/reviewer-spending"),
+        web.client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": 30, "expected_revision": 0},
+        ),
+    ):
+        assert response.status_code == 503, response.text
+        assert response.json()["error"]["code"] == "spending_unavailable"
+
+
 def test_the_monthly_limit_needs_the_session_and_its_token_and_echoes_no_amount(
     web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
 ) -> None:

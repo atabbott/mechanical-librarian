@@ -2743,6 +2743,25 @@ def test_settings_says_a_model_lists_no_price_as_it_is_chosen(
     assert operations.spending().unpriced_tasks == []
 
 
+def test_a_saved_limit_answers_saved_when_the_reads_after_it_fail(
+    tmp_path: Any,
+) -> None:
+    """Once the limit commits, a failing release or read after it never
+    answers that it was not saved: the answer is the month as it committed
+    (decision 15)."""
+    operations, _calls, _now, _seen = _limited_operations(tmp_path)
+    store = cast("ReviewerAccessStore", operations._repository)
+
+    def failing(*_args: object) -> object:
+        raise ReviewerAccessStoreError("reviewer access is unavailable")
+
+    for name in ("resume_after_spending", "spending_month"):
+        setattr(store, name, failing)
+    view = operations.set_monthly_limit(30, 0)
+    assert (view.revision, view.limit, view.left) == (1, 30, 30 * _DOLLAR)
+    assert store.spending_limit().limit == 30
+
+
 def test_the_spending_view_says_the_month_and_where_the_limit_stands(
     tmp_path: Any,
 ) -> None:

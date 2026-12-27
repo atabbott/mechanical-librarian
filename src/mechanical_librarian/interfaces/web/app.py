@@ -5083,6 +5083,12 @@ def _register_reviewer_access_routes(
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
 
+    def spending() -> ReviewerAccessOperations:
+        value = application.reviewer_access
+        if value is None:
+            raise HTTPException(503, detail={"code": "spending_unavailable"})
+        return value
+
     def spending_problem(error: Exception) -> HTTPException:
         if isinstance(error, ReviewerAccessRepositoryError):
             message = str(error)
@@ -5111,7 +5117,7 @@ def _register_reviewer_access_routes(
         """The month's reviewer figures and its limit (ADR-0120)."""
         _require_session(application, ml_session)
         try:
-            return authority().spending()
+            return spending().spending()
         except _REVIEWER_FAILURES as error:
             raise spending_problem(error) from None
 
@@ -5131,7 +5137,7 @@ def _register_reviewer_access_routes(
         """Set, change or remove the monthly limit (ADR-0120)."""
         _require_session(application, ml_session, x_csrf_token)
         try:
-            view = authority().set_monthly_limit(
+            view = spending().set_monthly_limit(
                 request.limit, request.expected_revision
             )
         except _REVIEWER_FAILURES as error:

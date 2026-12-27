@@ -829,10 +829,11 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
     def set_spending_limit(
         self, limit: int | None, expected_revision: int, now: int
-    ) -> SpendingLimit:
+    ) -> SpendingMonth:
         """Set, change or remove the limit at the next revision, refused when
-        ``expected_revision`` is no longer current. Nothing else changes: no
-        pause ends, no answer goes stale and no scan starts (decision 1)."""
+        ``expected_revision`` is no longer current, and the month of ``now``
+        as it committed. Nothing else changes: no pause ends, no answer goes
+        stale and no scan starts (decision 1)."""
         if (
             (limit is not None and (type(limit) is not int or not 1 <= limit <= 10_000))
             or type(expected_revision) is not int
@@ -842,7 +843,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         ):
             raise ReviewerAccessStoreError("reviewer access is invalid")
 
-        def write() -> SpendingLimit:
+        def write() -> SpendingMonth:
             transaction = self._transaction("set_reviewer_spending_limit")
             try:
                 transaction.begin()
@@ -855,8 +856,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                     "revision=excluded.revision,changed_at=excluded.changed_at",
                     (limit, expected_revision + 1, now),
                 )
+                month = self._spending_month(now)
                 transaction.commit()
-                return SpendingLimit(limit, expected_revision + 1)
+                return month
             except BaseException:
                 transaction.rollback()
                 raise
@@ -900,57 +902,56 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
     def spending_month(self, now: int) -> SpendingMonth:
         """The month of ``now``: its figures and where the limit stands."""
+        return self._serialized(lambda: self._spending_month(now))
 
-        def read() -> SpendingMonth:
-            limit = self._limit()
-            month = _month(now)
-            totals = self._paused(
-                "SELECT COALESCE(SUM(unconfirmed_questions),0),"
-                "COALESCE(SUM(unconfirmed),0),COALESCE(SUM(unpriced_questions),0) "
-                "FROM reviewer_spending WHERE month=?",
-                (month,),
-            ).fetchone()
-            state = self._paused(
-                "SELECT CASE WHEN reached_month IS :month AND reached_revision "
-                "IS :revision THEN reached_at END,CASE WHEN too_large_month IS "
-                ":month AND too_large_revision IS :revision THEN too_large END,"
-                "read_questions,read_cost FROM reviewer_spending_state",
-                {"month": month, "revision": limit.revision},
-            ).fetchone()
-            reached_at, too_large, questions, cost = (
-                (None, None, 0, 0) if state is None else state
-            )
-            left_out = spending_left_out_covers(self._connection) + int(
+    def _spending_month(self, now: int) -> SpendingMonth:
+        limit = self._limit()
+        month = _month(now)
+        totals = self._paused(
+            "SELECT COALESCE(SUM(unconfirmed_questions),0),"
+            "COALESCE(SUM(unconfirmed),0),COALESCE(SUM(unpriced_questions),0) "
+            "FROM reviewer_spending WHERE month=?",
+            (month,),
+        ).fetchone()
+        state = self._paused(
+            "SELECT CASE WHEN reached_month IS :month AND reached_revision "
+            "IS :revision THEN reached_at END,CASE WHEN too_large_month IS "
+            ":month AND too_large_revision IS :revision THEN too_large END,"
+            "read_questions,read_cost FROM reviewer_spending_state",
+            {"month": month, "revision": limit.revision},
+        ).fetchone()
+        reached_at, too_large, questions, cost = (
+            (None, None, 0, 0) if state is None else state
+        )
+        left_out = spending_left_out_covers(self._connection) + int(
+            self._paused(
+                "SELECT count(*) FROM current_description_advice p "
+                "JOIN description_advice_attempts a "
+                "ON a.attempt_id=p.attempt_id "
+                "WHERE a.state='failed' AND a.failure='spending_limit'",
+                (),
+            ).fetchone()[0]
+        )
+        busy = bool(self._paused(_BUSY_SQL, ()).fetchone()[0])
+        return SpendingMonth(
+            limit,
+            month,
+            self._used(month),
+            int(totals[0]),
+            int(totals[1]),
+            int(totals[2]),
+            reached_at,
+            too_large,
+            left_out,
+            (questions, cost) if busy and questions else None,
+            frozenset(
                 self._paused(
-                    "SELECT count(*) FROM current_description_advice p "
-                    "JOIN description_advice_attempts a "
-                    "ON a.attempt_id=p.attempt_id "
-                    "WHERE a.state='failed' AND a.failure='spending_limit'",
+                    "SELECT task,engine,model FROM reviewer_question_bounds "
+                    "WHERE worst_case IS NULL",
                     (),
-                ).fetchone()[0]
-            )
-            busy = bool(self._paused(_BUSY_SQL, ()).fetchone()[0])
-            return SpendingMonth(
-                limit,
-                month,
-                self._used(month),
-                int(totals[0]),
-                int(totals[1]),
-                int(totals[2]),
-                reached_at,
-                too_large,
-                left_out,
-                (questions, cost) if busy and questions else None,
-                frozenset(
-                    self._paused(
-                        "SELECT task,engine,model FROM reviewer_question_bounds "
-                        "WHERE worst_case IS NULL",
-                        (),
-                    ).fetchall()
-                ),
-            )
-
-        return self._serialized(read)
+                ).fetchall()
+            ),
+        )
 
     def resume_after_spending(self, now: int) -> bool:
         """At each background wake: a read that begins starts its count and

@@ -1283,18 +1283,18 @@ def test_a_monthly_limit_is_none_until_set_and_a_save_changes_nothing_else(
     for invalid in (0, 10_001, True, 1.5, "30"):
         with pytest.raises(ReviewerAccessStoreError, match="invalid"):
             store.set_spending_limit(cast("Any", invalid), 0, 200)
-    assert store.set_spending_limit(30, 0, 200) == SpendingLimit(30, 1)
+    assert store.set_spending_limit(30, 0, 200).limit == SpendingLimit(30, 1)
     with pytest.raises(
         ReviewerAccessStoreError, match="^reviewer spending limit is stale$"
     ):
         store.set_spending_limit(40, 0, 300)
-    assert store.set_spending_limit(10_000, 1, 300) == SpendingLimit(10_000, 2)
+    assert store.set_spending_limit(10_000, 1, 300).limit == SpendingLimit(10_000, 2)
     assert (_holds(store), _counts(store), _charges(store)) == before
     repository.close()
     repository = open_repository(path, create=False)
     store = repository.reviewer_access_store()
     assert store.spending_limit() == SpendingLimit(10_000, 2)
-    assert store.set_spending_limit(None, 2, 400) == SpendingLimit(None, 3)
+    assert store.set_spending_limit(None, 2, 400).limit == SpendingLimit(None, 3)
     assert store.spending_limit() == SpendingLimit(None, 3)
     assert (_holds(store), _counts(store), _charges(store)) == before
     repository.close()
