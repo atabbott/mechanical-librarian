@@ -100,10 +100,28 @@ def names_a_host(endpoint: str) -> bool:
         return False
 
 
+BrowserAddress = Annotated[StrictStr, Field(min_length=1, max_length=2048)]
+
+
+def opens_in_a_browser(address: str) -> bool:
+    """Whether a work's page can be linked by adding its path to an address.
+
+    Asked of an address being saved, as `names_a_host` is. A query or fragment
+    would swallow the path, and a user name or password would show in the link.
+    """
+    return names_a_host(address) and not any(mark in address for mark in "?#@")
+
+
 class TargetSettings(_Closed):
     name: Name
     endpoint: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
     adapter: Literal["audiobookshelf"] = "audiobookshelf"
+    # Where the owner opens Audiobookshelf, which the endpoint may not be: it
+    # can be a name only this container resolves. Left out of the document
+    # while unset, so a stored one keeps its exact text.
+    browser_address: BrowserAddress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class HardcoverProviderSettings(_Closed):
@@ -242,6 +260,25 @@ PROVIDER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "itunes_search": "iTunes",
         "open_library": "Open Library",
     }
+)
+
+# Where a value the library holds itself was read, by claim basis: the
+# browser's `claimBasisLabels` says the same words (#1797).
+LOCAL_SOURCE_LABELS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "opening_matter": "Opening pages",
+        "package_metadata": "EPUB metadata",
+        "target_metadata": "Audiobookshelf record",
+        "embedded_tag": "Audio file tags",
+        "sidecar": "Sidecar file",
+        "path": "Folder and file name",
+        "prior_admission": "Earlier matched edition",
+        "kindle_header": "Kindle file metadata",
+    }
+)
+# The two covers the library holds itself, by cover source kind.
+LOCAL_COVER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
+    {"abs": LOCAL_SOURCE_LABELS["target_metadata"], "epub": "EPUB file"}
 )
 
 
@@ -633,6 +670,8 @@ def file_field_metadata(
 
 
 __all__ = [
+    "LOCAL_COVER_LABELS",
+    "LOCAL_SOURCE_LABELS",
     "PROVIDER_LABELS",
     "AudibleCatalogProviderSettings",
     "AudioSiloProviderSettings",

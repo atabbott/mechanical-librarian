@@ -1843,8 +1843,12 @@ def _container(path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(container, "CONFIG", path.parent / "config.json")
     monkeypatch.setattr(container, "set_aside_stores", lambda *_a, **_k: None)
 
-    def run_review_server(*_arguments: Any, first_boot_mode: Any) -> None:
+    def run_review_server(
+        *_arguments: Any, first_boot_mode: Any, repository: Any, start_page: Any
+    ) -> None:
         served["mode"] = first_boot_mode
+        # The start still holds a finished install's store; a setup's it closed.
+        assert repository is None
         served["opens"] = opens(path)
 
     def serve_upgrade_waiting(

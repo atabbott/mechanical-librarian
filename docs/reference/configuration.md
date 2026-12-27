@@ -232,7 +232,7 @@ and the `review` section:
 
 ### Provider recovery generation
 
-`provider_recovery_generation` is the only way to wake provider recovery.
+`provider_recovery_generation` wakes provider recovery by hand.
 After fixing a provider credential, authorisation or configuration problem:
 
 - in store mode, press **Retry now** in the popover of the status icon in the
@@ -254,6 +254,10 @@ Each entry is one Audiobookshelf server.
 | `adapter` | Exactly `audiobookshelf` |
 | `endpoint` | 1–2,048 characters, with an explicit `http://` or `https://` scheme |
 | `secret_file` | Absolute path to the API token |
+| `browser_address` | Optional. Where your browser opens this server: like `endpoint`, with no user name, password, `?` or `#` |
+
+With `browser_address` set, each work links to its own page there. The service
+never calls that address.
 
 `endpoint` may be a service name or LAN address. HTTPS always verifies the
 certificate and host name. The token is sent only to the configured origin
@@ -610,8 +614,9 @@ case shows the manual comparison. Advice never selects or writes a cover.
 `cover_observation_daily_requests` is how many cover comparisons Mechanical
 Librarian sends in one UTC day, whatever the engine. Every request counts: a
 first question, a retry, Retry cover review, Scan now and a paused service's
-check. An answer the reviewer kept is used without a request and is not
-counted. At the limit nothing more is sent until the next UTC midnight: each
+check. A comparison sends only the pictures the reviewer has not described
+before, and counts once however many it holds. One whose pictures were all
+described before sends nothing and is not counted. At the limit nothing more is sent until the next UTC midnight: each
 case left out shows the manual comparison, and its comparison is asked once
 more after midnight. Settings → Reviewer shows the limit read-only; in store
 mode it is 5,000.

@@ -11,6 +11,7 @@ value-free `reviewer_answer_store` event.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
 from typing import Literal, Protocol
 
 from mechanical_librarian.application.contained_reviewer_contract import (
@@ -30,6 +31,11 @@ class ReviewerAnswerStore(Protocol):
     def put(self, task: ReviewerAnswerTask, key: str, document: str) -> None: ...
 
     def discard(self, task: ReviewerAnswerTask, key: str, document: str) -> None: ...
+
+    def kept(self, task: ReviewerAnswerTask) -> Iterator[tuple[int, str, str]]:
+        """Every verified answer `task` holds, as (time kept in microseconds,
+        key, answer), read in pages and writing nothing."""
+        ...
 
 
 def reviewer_answer_key(

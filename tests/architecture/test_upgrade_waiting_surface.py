@@ -226,3 +226,86 @@ def test_the_composition_root_names_no_set_aside() -> None:
     """Only the container entry point moves a store aside (#2202): the
     server's own open of each store keeps refusing another schema."""
     assert _named(COMPOSITION) & _SET_ASIDE == set()
+
+
+_INFRASTRUCTURE = PACKAGE_ROOT / "infrastructure"
+
+
+def test_the_start_page_is_given_no_store_and_no_credential() -> None:
+    """The page answers anyone while the database is unchecked (#2852), so
+    neither it nor what opens it names the data volume, a store, a credential
+    or a worker: its modules import the listener's settings and TLS identity
+    and nothing else of the product, and take no path but the settings'."""
+    allowed = {
+        "start_page.py": {
+            "mechanical_librarian.infrastructure.security.review_protocol",
+        },
+        "review_server.py": {
+            "mechanical_librarian.application.configuration",
+            "mechanical_librarian.infrastructure.security.review_protocol",
+            "mechanical_librarian.infrastructure.security.review_tls",
+            "mechanical_librarian.infrastructure.settings_authority",
+            "mechanical_librarian.infrastructure.start_page",
+        },
+    }
+    for name, modules in allowed.items():
+        path = _INFRASTRUCTURE / name
+        imported = {
+            node.module or ""
+            for node in ast.walk(_tree(path))
+            if isinstance(node, ast.ImportFrom)
+        }
+        assert {m for m in imported if m.startswith("mechanical")} == modules
+        assert not {
+            part
+            for part in _named(path)
+            if any(
+                word in part.lower()
+                for word in (
+                    "database",
+                    "catalogue",
+                    "artifact",
+                    "repository",
+                    "sqlite",
+                )
+            )
+        }
+    (opener,) = (
+        node
+        for node in _tree(_INFRASTRUCTURE / "review_server.py").body
+        if isinstance(node, ast.FunctionDef) and node.name == "open_start_page"
+    )
+    assert [argument.arg for argument in opener.args.args] == [
+        "listener",
+        "application",
+        "config_path",
+        "host",
+        "port",
+    ]
+    assert opener.args.kwonlyargs == []
+
+
+def test_the_container_gives_the_start_page_its_settings_and_address_only() -> None:
+    container = _tree(PACKAGE_ROOT / "bootstrap" / "container.py")
+    (call,) = (
+        node
+        for node in ast.walk(container)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "checking_page"
+    )
+    assert [ast.unparse(argument) for argument in call.args] == [
+        "CONFIG",
+        "HOST",
+        "PORT",
+    ]
+    assert call.keywords == []
+    (bound,) = (
+        node.value
+        for node in _tree(COMPOSITION).body
+        if isinstance(node, ast.Assign)
+        and ast.unparse(node.targets[0]) == "checking_page"
+    )
+    assert ast.unparse(bound) == (
+        "partial(open_start_page, _review_listener, create_checking_app)"
+    )

@@ -27,6 +27,8 @@ from mechanical_librarian.domain.description_advice import AuthoredDescriptionDe
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_COVER_LABELS,
+    LOCAL_SOURCE_LABELS,
     PROVIDER_LABELS,
     audio_edition_label,
     provider_label,
@@ -59,14 +61,12 @@ CLOSING_CHECK_ROWS: Final = 100
 # resolved when the time passes is finished.
 CHUNK_SNAPSHOT_SECONDS: Final = 0.25
 
-# A source the library itself holds: its own cover or local claims (D4).
-LOCAL_LIBRARY_RECORD: Final = "Local library record"
 # Every name a row's sources can carry: each provider, by book and by audio
-# edition, an unnamed provider either way, and the library's own record.
+# edition, an unnamed provider either way, and each local source and cover.
 PLAN_SOURCE_LABELS: Final = frozenset(
     {provider_label(authority) for authority in (*PROVIDER_LABELS, None)}
     | {audio_edition_label(authority) for authority in (*PROVIDER_LABELS, None)}
-    | {LOCAL_LIBRARY_RECORD}
+    | {*LOCAL_SOURCE_LABELS.values(), *LOCAL_COVER_LABELS.values()}
 )
 
 PlanKind = Literal["human", "automatic"]

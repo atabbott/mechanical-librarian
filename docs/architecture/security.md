@@ -55,7 +55,8 @@ owner-operation gate
 
 ### Unauthenticated reach
 
-Without a session a client can reach only liveness, readiness and owner words, the
+Without a session a client can reach only liveness, readiness and owner words,
+a start's fixed page while it checks the database and that page's assets, the
 login form and its assets, the workspace build's scripts, styles and fonts,
 redirects to sign-in or Library, the fixed login failure envelope and, until
 setup finishes, the setup page and its nonce, and, while an upgrade waits,
@@ -446,7 +447,9 @@ A model is untrusted ([ADR-0004](decisions/0004-ai-is-untrusted.md),
 [AI trust boundary](ai-boundary.md)). It never sees a target credential,
 chooses inputs, changes policy or gets write authority; everything it reads
 is evidence, never instructions. A kept answer is admitted exactly as a live
-one ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
+one; a cover comparison's kept and new observations, one per picture, are
+admitted together as one answer
+([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 Reviewer access is separate authority
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Dispatch reads

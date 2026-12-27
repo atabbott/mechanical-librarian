@@ -206,8 +206,12 @@ CEILING = {
     # one: one import and one keyword.
     # Then +6 since #2773 passes the two daily limits to reviewer access and
     # wraps the background wake in application's resume: two keywords, one
-    # import, one call (wiring).
-    "composition.py": 3312,
+    # import, one call (wiring). Then +6 since #2277 builds the kept cover
+    # observations once beside the reviewer-answer store and passes them to
+    # the comparisons: one import and one construction (wiring).
+    # 3282 since #2852 moved the listener's Uvicorn configuration to
+    # infrastructure, shared by both modes' servers and the start's page.
+    "composition.py": 3282,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -283,8 +287,10 @@ RESIDUAL: dict[str, int | None] = {
     # the cover observer's readiness to the stages: one keyword. 273 since
     # #2432 passes each source's Retry-After hold to the stages: one keyword.
     # 276 since #2773 wraps the background wake in application's resume of
-    # the descriptions a daily limit left: one call (wiring).
-    _C + "create_review_pipeline": 276,
+    # the descriptions a daily limit left: one call (wiring). 281 since #2277
+    # builds the kept cover observations once beside that store: one
+    # construction (wiring).
+    _C + "create_review_pipeline": 281,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor. 97
     # since #2432 passes each source's Retry-After hold to the activation. 98
@@ -346,8 +352,9 @@ RESIDUAL: dict[str, int | None] = {
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword. 189 since #1700
     # shares the store's generation builder. 191 since #2108 closes store
-    # mode's activation, and its Activity facts file, once served.
-    _C + "run_review_server": 191,
+    # mode's activation, and its Activity facts file, once served. 167 since
+    # #2852 serves file mode with _serve_runtime_dispatcher too.
+    _C + "run_review_server": 167,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

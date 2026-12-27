@@ -21,6 +21,14 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Ledger migration.** A work opens its own page in Audiobookshelf from More,
+  in a new tab, once Settings, Audiobookshelf has a browser address. The
+  address is optional, and separate from the endpoint, which your browser may
+  not be able to open. The start converts your stored settings, and nothing in
+  them changes (#2876).
+- A value read from your own file shows the words it was read from, such as
+  the opening-page line with the ISBN, in a case's evidence and in Recorded
+  evidence (#2877).
 - You can enter a book's series yourself, each a name and an optional number.
   Enter series also offers each series a source gives, the previous series and
   the pinned series. Audiobookshelf keeps the series a book already has first,
@@ -355,6 +363,9 @@ brackets are GitHub issues.
   preparation. A change closed because you withdrew your choice, or because its
   work was prepared again, no longer says only that a newer choice replaced it
   (#2260).
+- A cover comparison asks the reviewer only about the pictures it has not
+  described before, in one request counted once, and sends nothing when it has
+  described them all. Answers kept before are used picture by picture (#2277).
 - Choosing an audiobook's subtitle before its automatic title and subtitle
   were written together could stop every change behind them. Your subtitle and
   the later changes are now written. The automatic title is not written alone:
@@ -367,9 +378,39 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- A write limited each author, narrator, genre, tag or series name to 1,024
+  bytes, which a name of about 342 Chinese or Japanese characters passes. If
+  you accepted such a value, no write went out for any book. Every name of up
+  to 512 characters is now written, in any script. A value too large to write
+  at all is left unwritten, and holds back no other change (#2110).
+- A value read from a book's own files names where it was read, such as "Audio
+  file tags" or "EPUB metadata", and Audiobookshelf's own value reads
+  "Audiobookshelf record". Both read "Local library record" before. A value
+  only the book's own files suggest says so, not "Only one source" (#1797).
+- Every search of a finished book stored a new report, also when it changed
+  nothing, so the database kept growing on a server left alone. A search that
+  changes nothing now stores no report. The book, its answers and the time of
+  its next search are as before. Reports already stored stay (#2684).
+- A scan no longer repeats a source lookup that found too many results. The
+  answer is now kept like any other, so the next scan reaches the same outcome
+  without a request, which also spares a source's daily allowance. The search
+  every 90 days still asks the source again (#2879).
+- A lookup whose source had refused its key or permission could be given up
+  without the source being asked again: an ebook's on its first retry, and any
+  book's when the retry after Retry now met a temporary failure. The source is
+  now asked (#2881).
+- Lookups stopped by a refused key or permission are retried once the source
+  answers another lookup, in every library that uses it, without Retry now. If
+  that check does not end the refusal, the next one comes no sooner than 24
+  hours later. The source's waiting line says so. The source stops counting as
+  waiting on you as soon as it answers, and counts again if it refuses (#2676).
 
 ## 0.39.0 — Owner trust (in progress)
 
+- You can now pin an advised description after its choice has been asked
+  again. When a later change to the cleanup options or the description
+  adviser asked your choice again, nothing was waiting to be written, but
+  Pin was still refused as if it were (#2873).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
@@ -840,6 +881,11 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** File health lists a one-file audiobook of
+  an hour or more with one chapter or none, and an audiobook whose chapter
+  titles say no more than their position. A work's Media health leaves both out
+  until they have been checked on a real library. "Chapters differ from the
+  edition" now says when a set of files is cut one chapter per file (#1521).
 - **Derived regeneration required.** File health lists an audiobook at least
   10 minutes and 10% shorter, or longer, than every edition compared. A work's
   Media health leaves both out until a check on a real library passes. "Shorter
@@ -1279,6 +1325,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** An ebook title that differs from its
+  sources only in how it is written, or by series text the book keeps, a
+  sales line or an ending such as "A Novel", is now kept or tidied without
+  asking. A title naming an edition still asks. Authors written differently,
+  such as `Last, First`, no longer ask, nor does a cover over such a title.
+  A "Copyright" or "Contents" heading is never read as the title (#2250).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.
@@ -2725,6 +2777,11 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
+- While a start checks the database, the browser shows a page that says so and
+  then opens Mechanical Librarian; before, the address did not answer. The
+  health endpoints answer `503 checking` meanwhile. An install set up in the
+  browser also starts sooner: each start checked its whole database twice, and
+  now checks it once (#2852).
 - After an upgrade, preparing the library again before the server starts is
   faster: it no longer reads every answer you gave once for each answer. On a
   synthetic library of 10,000 works with history it takes about 2 minutes of
@@ -2770,6 +2827,10 @@ brackets are GitHub issues.
   work and not yet written, now shows on the work's page as your choice even
   where no advice was prepared for that reading, as when the description
   adviser was removed since. It shows the text that will be written (#2172).
+- The container now gives memory the server has freed back to the system once
+  a minute. On a synthetic library of 1,500 books it held 194 MiB instead of
+  291 two minutes after a full re-read, and 262 instead of 312 ten minutes
+  after it. The re-read took about 4% longer (#2255).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -128,7 +128,7 @@ refused.
 | --- | --- |
 | `metadata-report-v95` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v64` | The proposal policy |
+| `fixed-conservative-v65` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v8` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
@@ -137,8 +137,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v38` |
-| `deterministic-shadow-decision-policy-v38` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v39` |
+| `deterministic-shadow-decision-policy-v39` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
@@ -194,7 +194,7 @@ discarded and written again, so it never needs a clean rebuild.
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
 `review-library-v14`, `review-preparation-v3`, `review-case-detail-v22`,
-`review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
+`review-case-evidence-v6`, `review-report-detail-v10`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v9`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.

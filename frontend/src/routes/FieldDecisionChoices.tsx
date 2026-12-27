@@ -13,6 +13,7 @@ import type { ReactNode } from 'react'
 
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
+import { EvidencePassage } from '../components/EvidencePassage'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { firstClick } from '../choiceGroup'
 import type { choiceRadios } from '../choiceGroup'
@@ -130,6 +131,7 @@ export function ChoiceEvidencePanel({
                   : evidenceRoleLabel(row.role)}
               </span>
               <EvidenceObservation text={observationText(row)} />
+              <EvidencePassage passage={row.passage} />
             </li>
           ))}
         </ul>
@@ -229,6 +231,7 @@ export function RecordedFieldObservations({
                 text={fieldObservationText(item, field.destination)}
                 description={field.destination === 'description'}
               />
+              <EvidencePassage passage={item.passage} />
               <small>
                 {item.source} · {evidenceRoleLabel(item.role)}
               </small>

@@ -262,10 +262,16 @@ class TargetConnectionConfiguration:
     endpoint: str
     secret_file: str | None
     adapter: str = "audiobookshelf"
+    # Where the owner's browser opens Audiobookshelf; never called from here.
+    browser_address: str | None = None
 
     def __post_init__(self) -> None:
         _name(self.name, "target connection name")
-        if self.adapter != "audiobookshelf" or type(self.endpoint) is not str:
+        if (
+            self.adapter != "audiobookshelf"
+            or type(self.endpoint) is not str
+            or type(self.browser_address) not in {str, type(None)}
+        ):
             raise ConfigurationError("target connection is invalid")
         if self.secret_file is not None:
             _absolute_path(self.secret_file, "target secret file")
@@ -480,8 +486,9 @@ class ApplicationConfiguration:
             raise ConfigurationError("configuration schema is unsupported")
         # Recovery is deliberately tied to an operator-visible configuration
         # generation.  There is no file watcher, hash, or environment override:
-        # changing credentials or provider configuration requires an increment
-        # and process restart before a dormant provider may be considered again.
+        # after a credential or provider configuration change a dormant provider
+        # is considered again on an increment, or, when it had refused a key or
+        # permission, once it answers another lookup (#2676).
         if (
             type(self.provider_recovery_generation) is not int
             or self.provider_recovery_generation < 1

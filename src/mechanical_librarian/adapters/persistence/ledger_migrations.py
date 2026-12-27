@@ -378,6 +378,14 @@ def _task_requests_admit_daily_limits(connection: sqlite3.Connection) -> None:
     )
 
 
+# --- Format 11 -> 12: a browser address per connection (#2876) --------------
+# The owner settings document's schema admits an optional `browser_address` on
+# each connection. A document that names none is stored without the key, so no
+# row and no object changes.
+def _settings_admit_a_browser_address(_connection: sqlite3.Connection) -> None:
+    """Change nothing; format 12 only admits an optional settings key."""
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -415,6 +423,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     9: _V1_CONSENT_ENVELOPE,
     10: _V1_CONSENT_ENVELOPE,
     11: _V1_CONSENT_ENVELOPE,
+    12: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -513,6 +522,7 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         ),
         created=frozenset({("table", "reviewer_task_requests")}),
     ),
+    LedgerMigration(11, _settings_admit_a_browser_address),
 )
 
 

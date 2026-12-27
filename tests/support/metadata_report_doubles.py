@@ -7,7 +7,8 @@ builds the same application without redefining its collaborators.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import cast
 
 from mechanical_librarian.application.metadata_report import (
@@ -145,8 +146,12 @@ def audio_result(
     tracks: tuple[AudioTrackDigest, ...] | None = None,
     composition: AudioChapterComposition = AudioChapterComposition.SINGLE_FILE,
     observations: tuple[AudioObservation, ...] = (),
+    excerpts: Mapping[str, str] = MappingProxyType({}),
 ) -> AudioInspectionResult:
     """Build one audiobook evidence set from ``(kind, value, basis, role)`` facts.
+
+    ``excerpts`` names the words a value was read from; any other value is its
+    own excerpt.
 
     The default manifest is the one-track item the single-file cases use, so a
     double still produces a document the report invariants accept: a published
@@ -159,7 +164,7 @@ def audio_result(
                 kind=kind,
                 observed=value,
                 canonical=value,
-                excerpt=value,
+                excerpt=excerpts.get(value, value),
                 applicability="not_applicable",
                 basis=basis,
                 checksum="not_applicable",

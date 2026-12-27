@@ -26,7 +26,7 @@ from mechanical_librarian.application.cover_observation import (
     INSTRUCTION,
     OUTPUT_SCHEMA_VERSION,
     TAXONOMY_REFERENCE,
-    cover_observation_answer_key,
+    KeptCoverObservations,
     observe_cover_packet,
 )
 from mechanical_librarian.application.cover_observation import (
@@ -61,7 +61,6 @@ from mechanical_librarian.application.cover_policy import (
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
 )
-from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
 from mechanical_librarian.application.reviewer_contracts import (
     CREDIT_REFUSALS,
     OpenRouterPublicFailure,
@@ -88,7 +87,10 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from mechanical_librarian.domain.owner_settings import PROVIDER_LABELS
+from mechanical_librarian.domain.owner_settings import (
+    LOCAL_COVER_LABELS,
+    PROVIDER_LABELS,
+)
 from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_recording,
     work_route_cover_offered,
@@ -811,12 +813,12 @@ _COVER_EVIDENCE_STATEMENTS: Final[Mapping[CoverSourceKind, tuple[str, str, str]]
     MappingProxyType(
         {
             CoverSourceKind.ABS: (
-                "Local library record",
+                LOCAL_COVER_LABELS["abs"],
                 "local_presence",
                 "Your current cover.",
             ),
             CoverSourceKind.EPUB: (
-                "EPUB file",
+                LOCAL_COVER_LABELS["epub"],
                 "local_presence",
                 "The cover inside this file.",
             ),
@@ -1270,7 +1272,7 @@ class CoverConsiderationService:
         ) = None,
         require_retained: Callable[[str], None] | None = None,
         work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
-        answers: ReviewerAnswerStore | None = None,
+        answers: KeptCoverObservations | None = None,
     ) -> None:
         if type(work_identity_level) is not WorkIdentityLevel:
             raise ValueError("work identity level is invalid")
@@ -1790,12 +1792,7 @@ class CoverConsiderationService:
                 kept=(
                     None
                     if self._answers is None or engine is None or model is None
-                    else (
-                        self._answers,
-                        cover_observation_answer_key(
-                            image_payloads, engine, model, profile
-                        ),
-                    )
+                    else (self._answers, engine, model)
                 ),
             ).document
             return _ReviewerEvidence(
@@ -2692,7 +2689,7 @@ def _cover_choice_contexts(
         return rows or (
             [
                 {
-                    "source": "Local library record",
+                    "source": LOCAL_COVER_LABELS["abs"],
                     "role": "local_presence",
                     "observation": "Your current cover.",
                     "language": None,

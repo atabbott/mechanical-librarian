@@ -328,7 +328,14 @@ def test_real_app_gates_aliases_and_synthetic_cursors() -> None:
             admitted_destinations = {"title", "authors", "series"}
             assert all(
                 set(item)
-                == {"destinations", "language", "observation", "role", "source"}
+                == {
+                    "destinations",
+                    "language",
+                    "observation",
+                    "passage",
+                    "role",
+                    "source",
+                }
                 for item in page_2_payload["items"]
             )
             for item in page_2_payload["items"]:
@@ -551,7 +558,7 @@ def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
     )
     assert first.total == first.works == len(first.items) + len(second.items)
     assert second.items
-    assert sum(count.works for count in first.counts) == first.works + 2
+    assert sum(count.works for count in first.counts) == first.works + 3
     sources = {
         (bool(work.media_health), work.preparation is None, work.excluded is None)
         for work in first.items
