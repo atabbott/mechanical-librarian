@@ -209,7 +209,9 @@ CEILING = {
     # import, one call (wiring). Then +6 since #2277 builds the kept cover
     # observations once beside the reviewer-answer store and passes them to
     # the comparisons: one import and one construction (wiring).
-    "composition.py": 3318,
+    # 3601 since #2852 moved the listener's Uvicorn configuration to
+    # infrastructure, shared by both modes' servers and the start's page.
+    "composition.py": 3601,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -350,8 +352,9 @@ RESIDUAL: dict[str, int | None] = {
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword. 189 since #1700
     # shares the store's generation builder. 191 since #2108 closes store
-    # mode's activation, and its Activity facts file, once served.
-    _C + "run_review_server": 191,
+    # mode's activation, and its Activity facts file, once served. 167 since
+    # #2852 serves file mode with _serve_runtime_dispatcher too.
+    _C + "run_review_server": 167,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79
